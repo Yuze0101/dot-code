@@ -1,0 +1,112 @@
+use crate::error::HostError;
+use crate::home::{write_atomic, Home};
+use dot_code_core::provider::ProviderKind;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub default_connection: Option<String>,
+    #[serde(default)]
+    pub connections: BTreeMap<String, Connection>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            default_connection: None,
+            connections: BTreeMap::new(),
+        }
+    }
+}
+
+fn default_version() -> u32 {
+    CONFIG_VERSION
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Connection {
+    pub provider: ProviderKind,
+    pub api_base: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub oauth: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
+    #[serde(default)]
+    pub request_timeout_s: Option<u64>,
+    #[serde(default)]
+    pub stream_timeout_s: Option<u64>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub request_extra: Option<Value>,
+}
+
+impl Connection {
+    pub fn new(
+        provider: ProviderKind,
+        api_base: impl Into<String>,
+        model: impl Into<String>,
+    ) -> Self {
+        Self {
+            provider,
+            api_base: api_base.into(),
+            model: model.into(),
+            api_key_env: None,
+            oauth: None,
+            reasoning_effort: None,
+            max_output_tokens: None,
+            request_timeout_s: None,
+            stream_timeout_s: None,
+            headers: BTreeMap::new(),
+            request_extra: None,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(home: &Home) -> Result<Self, HostError> {
+        let path = home.config_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(serde_json::from_str(&text)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn save(&self, home: &Home) -> Result<(), HostError> {
+        let mut bytes = serde_json::to_vec_pretty(self)?;
+        bytes.push(b'\n');
+        write_atomic(&home.config_path(), &bytes, true)?;
+        Ok(())
+    }
+
+    pub fn select_default(&self) -> Option<(String, Connection)> {
+        if let Some(name) = &self.default_connection {
+            if let Some(connection) = self.connections.get(name) {
+                return Some((name.clone(), connection.clone()));
+            }
+        }
+        if self.connections.len() == 1 {
+            return self
+                .connections
+                .iter()
+                .next()
+                .map(|(name, connection)| (name.clone(), connection.clone()));
+        }
+        None
+    }
+}

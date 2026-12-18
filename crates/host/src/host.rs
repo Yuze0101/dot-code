@@ -1,0 +1,797 @@
+use crate::auth::AuthStore;
+use crate::catalog::preset;
+use crate::config::{Config, Connection};
+use crate::error::HostError;
+use crate::home::Home;
+use crate::oauth;
+use crate::session::DiskContextStore;
+use crate::session::{
+    canonical_string, clean_title, export_markdown, find_session, fork_session, latest_for_cwd,
+    list_sessions, new_session_dir, now_string, outputs_dir, read_events, remove_session,
+    save_session, EventLog, SessionLock, SessionMeta, StoredEvent,
+};
+use crate::skills::{discover_skills, initial_message, SkillInfo};
+use crate::trace::{self, FileTraceSink, TraceEntry};
+use dot_code_core::agent::{Agent, AgentOptions};
+use dot_code_core::cancel::CancelToken;
+use dot_code_core::context::{user_message, ContextFile, ContextStore};
+use dot_code_core::event::{Event, Usage};
+use dot_code_core::pricing::price_for;
+use dot_code_core::prompt::system_prompt;
+use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
+use serde::Serialize;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub enum RunSelection {
+    New,
+    Continue,
+    Resume(Option<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct RunOptions {
+    pub task: String,
+    pub cwd: PathBuf,
+    pub selection: RunSelection,
+    pub fork: bool,
+    pub model: Option<String>,
+    pub provider: Option<ProviderKind>,
+    pub api_base: Option<String>,
+    pub api_key_env: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub max_turns: Option<u32>,
+    pub cancel: CancelToken,
+}
+
+#[derive(Clone, Debug)]
+pub struct RunOutcome {
+    pub session_id: String,
+    pub status: String,
+    pub reply: String,
+    pub usage: Usage,
+    pub cost_usd: Option<f64>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ApiLogin {
+    pub service: String,
+    pub api_key: String,
+    pub default: bool,
+    pub provider: Option<ProviderKind>,
+    pub api_base: Option<String>,
+    pub model: Option<String>,
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoginOutcome {
+    pub service: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct OAuthOptions {
+    pub default: bool,
+    pub no_browser: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StatusReport {
+    pub root: String,
+    pub default_connection: Option<String>,
+    pub connections: Vec<ConnectionStatus>,
+    pub api_keys: Vec<String>,
+    pub oauth: Vec<OAuthStatus>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ConnectionStatus {
+    pub name: String,
+    pub provider: ProviderKind,
+    pub api_base: String,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub credential: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OAuthStatus {
+    pub service: String,
+    pub email: Option<String>,
+    pub account_id: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraceOptions {
+    pub session: Option<String>,
+    pub request: bool,
+    pub verify: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TraceReport {
+    pub session_id: String,
+    pub text: String,
+    pub verified: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Host {
+    home: Home,
+}
+
+struct RuntimeResolved {
+    connection_name: Option<String>,
+    connection: Connection,
+    provider: Box<dyn Provider>,
+    api_key_env: Option<String>,
+}
+
+impl Host {
+    pub fn open() -> Result<Self, HostError> {
+        let host = Self {
+            home: Home::from_env(),
+        };
+        host.home.ensure()?;
+        Ok(host)
+    }
+
+    pub fn at(root: PathBuf) -> Result<Self, HostError> {
+        let host = Self {
+            home: Home::at(root),
+        };
+        host.home.ensure()?;
+        Ok(host)
+    }
+
+    pub fn home(&self) -> &Home {
+        &self.home
+    }
+
+    pub fn login_api(&self, request: ApiLogin) -> Result<LoginOutcome, HostError> {
+        if request.service.trim().is_empty() {
+            return Err(HostError::message("service name is required"));
+        }
+        if !request.service.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        }) {
+            return Err(HostError::message(
+                "service name may contain only letters, digits, '-' and '_'",
+            ));
+        }
+        if request.api_key.trim().is_empty() {
+            return Err(HostError::message("API key is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let preset = preset(&request.service);
+        let provider = request
+            .provider
+            .or_else(|| preset.map(|preset| preset.provider))
+            .ok_or_else(|| {
+                HostError::message("custom connections require --provider, --api-base, and --model")
+            })?;
+        let api_base = request
+            .api_base
+            .or_else(|| preset.map(|preset| preset.api_base.to_string()))
+            .ok_or_else(|| {
+                HostError::message("custom connections require --provider, --api-base, and --model")
+            })?;
+        let model = request
+            .model
+            .or_else(|| preset.map(|preset| preset.default_model.to_string()))
+            .ok_or_else(|| {
+                HostError::message("custom connections require --provider, --api-base, and --model")
+            })?;
+        let api_key_env = request
+            .api_key_env
+            .or_else(|| preset.map(|preset| preset.api_key_env.to_string()))
+            .unwrap_or_else(|| {
+                format!(
+                    "DOT_CODE_{}_API_KEY",
+                    request
+                        .service
+                        .chars()
+                        .map(|character| {
+                            if character.is_ascii_alphanumeric() {
+                                character.to_ascii_uppercase()
+                            } else {
+                                '_'
+                            }
+                        })
+                        .collect::<String>()
+                )
+            });
+        auth.set_api_key(&api_key_env, request.api_key.trim());
+        let mut connection = Connection::new(provider, api_base, model);
+        connection.api_key_env = Some(api_key_env.clone());
+        config
+            .connections
+            .insert(request.service.clone(), connection);
+        let made_default = request.default || config.default_connection.is_none();
+        if made_default {
+            config.default_connection = Some(request.service.clone());
+        }
+        config.save(&self.home)?;
+        auth.save(&self.home)?;
+        let message = if made_default {
+            format!(
+                "Saved credentials for {}; new sessions use it.",
+                request.service
+            )
+        } else {
+            format!(
+                "Saved connection {}; current default remains {}.",
+                request.service,
+                config.default_connection.as_deref().unwrap_or("none")
+            )
+        };
+        Ok(LoginOutcome {
+            service: request.service,
+            message,
+        })
+    }
+
+    pub fn login_chatgpt(
+        &self,
+        options: &OAuthOptions,
+        notify: &mut dyn FnMut(&str),
+    ) -> Result<LoginOutcome, HostError> {
+        let mut auth = AuthStore::load(&self.home)?;
+        let account = oauth::login(&self.home, &mut auth, options.no_browser, notify)?;
+        let mut config = Config::load(&self.home)?;
+        let mut connection = Connection::new(
+            ProviderKind::Responses,
+            "https://api.openai.com/v1",
+            "gpt-6.1-sol",
+        );
+        connection.oauth = Some("chatgpt".to_string());
+        config.connections.insert("chatgpt".to_string(), connection);
+        let made_default = options.default || config.default_connection.is_none();
+        if made_default {
+            config.default_connection = Some("chatgpt".to_string());
+        }
+        config.save(&self.home)?;
+        let who = account.email.unwrap_or(account.account_id);
+        let message = if made_default {
+            format!("Signed in as {who}; new sessions use ChatGPT.")
+        } else {
+            format!("Signed in as {who}; current default connection was unchanged.")
+        };
+        Ok(LoginOutcome {
+            service: "chatgpt".to_string(),
+            message,
+        })
+    }
+
+    pub fn logout(&self, service: Option<&str>) -> Result<String, HostError> {
+        let mut config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let target = service
+            .map(ToString::to_string)
+            .or_else(|| config.default_connection.clone())
+            .or_else(|| {
+                if config.connections.len() == 1 {
+                    config.connections.keys().next().cloned()
+                } else {
+                    None
+                }
+            })
+            .or_else(|| auth.active_oauth.clone())
+            .ok_or_else(|| HostError::message("specify a service to log out"))?;
+        let mut changed = false;
+        if let Some(connection) = config.connections.get(&target).cloned() {
+            if let Some(env_name) = connection.api_key_env.as_deref() {
+                auth.remove_api_key(env_name);
+            }
+            if let Some(oauth_service) = connection.oauth.as_deref() {
+                auth.remove_oauth(oauth_service);
+            }
+            config.connections.remove(&target);
+            if config.default_connection.as_deref() == Some(target.as_str()) {
+                config.default_connection = None;
+            }
+            changed = true;
+        } else if let Some(preset) = preset(&target) {
+            changed |= auth.remove_api_key(preset.api_key_env);
+        }
+        if target == "chatgpt" {
+            changed |= auth.remove_oauth("chatgpt");
+        }
+        if !changed {
+            return Ok(format!("No saved credentials found for {target}."));
+        }
+        config.save(&self.home)?;
+        auth.save(&self.home)?;
+        Ok(format!("Removed saved credentials for {target}."))
+    }
+
+    pub fn status(&self) -> Result<StatusReport, HostError> {
+        let config = Config::load(&self.home)?;
+        let auth = AuthStore::load(&self.home)?;
+        let mut connections = Vec::new();
+        for (name, connection) in &config.connections {
+            let credential = if let Some(service) = connection.oauth.as_deref() {
+                match auth.oauth_account(service) {
+                    Some(account) => format!(
+                        "oauth ({})",
+                        account.email.as_deref().unwrap_or(&account.account_id)
+                    ),
+                    None => format!("oauth ({service}, missing)"),
+                }
+            } else if let Some(env_name) = connection.api_key_env.as_deref() {
+                if std::env::var(env_name)
+                    .ok()
+                    .is_some_and(|value| !value.is_empty())
+                {
+                    format!("environment {env_name}")
+                } else if auth.api_key(env_name).is_some() {
+                    format!("saved {env_name}")
+                } else {
+                    format!("missing {env_name}")
+                }
+            } else {
+                "no key".to_string()
+            };
+            connections.push(ConnectionStatus {
+                name: name.clone(),
+                provider: connection.provider,
+                api_base: connection.api_base.clone(),
+                model: connection.model.clone(),
+                api_key_env: connection.api_key_env.clone(),
+                credential,
+            });
+        }
+        let oauth = auth
+            .oauth
+            .iter()
+            .map(|(service, account)| OAuthStatus {
+                service: service.clone(),
+                email: account.email.clone(),
+                account_id: account.account_id.clone(),
+                expires_at: account.expires_at,
+            })
+            .collect();
+        Ok(StatusReport {
+            root: self.home.root().display().to_string(),
+            default_connection: config.default_connection.clone(),
+            connections,
+            api_keys: auth.api_keys.keys().cloned().collect(),
+            oauth,
+        })
+    }
+
+    pub fn models(&self, connection_name: Option<&str>) -> Result<Vec<ModelInfo>, HostError> {
+        let config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let (_, connection) = if let Some(name) = connection_name {
+            config
+                .connections
+                .get(name)
+                .map(|connection| (name.to_string(), connection.clone()))
+                .ok_or_else(|| HostError::message(format!("unknown connection {name}")))?
+        } else {
+            config
+                .select_default()
+                .ok_or_else(|| HostError::message("no default connection; run `dot-code login`"))?
+        };
+        let provider_config = self.provider_config(&connection, &mut auth)?;
+        let provider = build_provider(&provider_config).map_err(|error| {
+            HostError::message(format!("failed to configure provider: {}", error.message))
+        })?;
+        provider.list_models().map_err(|error| {
+            HostError::message(format!("failed to list models: {}", error.message))
+        })
+    }
+
+    pub fn skills(&self, cwd: &Path) -> Vec<SkillInfo> {
+        discover_skills(&self.home, cwd)
+    }
+
+    pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
+        list_sessions(&self.home)
+    }
+
+    pub fn export_session(&self, id: &str) -> Result<String, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let events = read_events(&dir)?;
+        Ok(export_markdown(&meta, &events))
+    }
+
+    pub fn remove_session(&self, id: &str) -> Result<(), HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        remove_session(&self.home, &meta.id)
+    }
+
+    pub fn fork_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        let (forked, _) = fork_session(&self.home, &meta)?;
+        Ok(forked)
+    }
+
+    pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
+        let (meta, _) =
+            if let Some(session) = options.session.as_deref().filter(|value| !value.is_empty()) {
+                find_session(&self.home, session)?
+            } else {
+                let mut sessions = list_sessions(&self.home)?;
+                if sessions.is_empty() {
+                    return Err(HostError::message("no sessions found"));
+                }
+                let meta = sessions.remove(0);
+                let dir = self.home.session_dir(&meta.id);
+                (meta, dir)
+            };
+        let dir = self.home.trace_dir().join(&meta.id);
+        let entries = trace::read_index(&dir)?;
+        if entries.is_empty() {
+            return Ok(TraceReport {
+                session_id: meta.id,
+                text: "No model calls were traced for this session.\n".to_string(),
+                verified: true,
+            });
+        }
+        let mut verified = true;
+        let mut text = String::new();
+        if options.verify {
+            let problems = trace::verify(&dir)?;
+            if problems.is_empty() {
+                text.push_str("Trace verification passed.\n");
+            } else {
+                verified = false;
+                text.push_str("Trace verification failed:\n");
+                for problem in problems {
+                    text.push_str(&format!("- {problem}\n"));
+                }
+            }
+        }
+        if options.request {
+            for entry in &entries {
+                let request = trace::read_request(&dir, entry)?;
+                text.push_str(&format!(
+                    "## call {}\n```json\n{}\n```\n",
+                    entry.seq,
+                    serde_json::to_string_pretty(&request)?
+                ));
+            }
+        } else {
+            for entry in &entries {
+                text.push_str(&format_trace_entry(entry));
+            }
+        }
+        Ok(TraceReport {
+            session_id: meta.id,
+            text,
+            verified,
+        })
+    }
+
+    pub fn run(
+        &self,
+        options: RunOptions,
+        emit: &mut dyn FnMut(StoredEvent),
+    ) -> Result<RunOutcome, HostError> {
+        if options.task.trim().is_empty() {
+            return Err(HostError::message("task is empty"));
+        }
+        let config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let cwd = options
+            .cwd
+            .canonicalize()
+            .unwrap_or_else(|_| options.cwd.clone());
+        let (mut meta, session_dir, fresh_context, resumed) = match &options.selection {
+            RunSelection::New => {
+                if options.fork {
+                    return Err(HostError::message("--fork requires -c or --resume"));
+                }
+                let (id, dir) = new_session_dir(&self.home)?;
+                (
+                    SessionMeta::new(id, canonical_string(&cwd)),
+                    dir,
+                    true,
+                    false,
+                )
+            }
+            RunSelection::Continue => {
+                let (meta, dir) = latest_for_cwd(&self.home, &cwd)?;
+                if options.fork {
+                    let (forked, forked_dir) = fork_session(&self.home, &meta)?;
+                    (forked, forked_dir, false, true)
+                } else {
+                    (meta, dir, false, true)
+                }
+            }
+            RunSelection::Resume(id) => {
+                let (meta, dir) = if let Some(id) = id.as_deref().filter(|value| !value.is_empty())
+                {
+                    find_session(&self.home, id)?
+                } else {
+                    latest_for_cwd(&self.home, &cwd)?
+                };
+                if options.fork {
+                    let (forked, forked_dir) = fork_session(&self.home, &meta)?;
+                    (forked, forked_dir, false, true)
+                } else {
+                    (meta, dir, false, true)
+                }
+            }
+        };
+        let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
+        let existing = if fresh_context { None } else { Some(&meta) };
+        let resolved = self.resolve_runtime(&config, &mut auth, existing, &options)?;
+        meta.connection = resolved.connection_name.clone();
+        meta.provider = resolved.connection.provider;
+        meta.model = resolved.connection.model.clone();
+        meta.api_base = resolved.connection.api_base.clone();
+        meta.api_key_env = resolved.api_key_env.clone();
+        meta.reasoning_effort = resolved.connection.reasoning_effort.clone();
+        if fresh_context {
+            meta.title = clean_title(&options.task);
+        }
+        meta.status = "running".to_string();
+        meta.updated_at = now_string();
+        save_session(&session_dir, &meta)?;
+        if fresh_context {
+            let mut context = ContextFile::empty();
+            context.items.push(user_message(&initial_message(
+                &self.home,
+                &cwd,
+                &options.task,
+            )));
+            DiskContextStore::initialize(&session_dir, &context)?;
+        } else {
+            let mut store = DiskContextStore::new(&session_dir);
+            let mut context = store
+                .reload_file()
+                .map_err(|error| HostError::message(format!("failed to load context: {error}")))?;
+            context.items.push(user_message(&options.task));
+            store
+                .save(&context)
+                .map_err(|error| HostError::message(format!("failed to save context: {error}")))?;
+        }
+        let mut log = EventLog::open(&session_dir)?;
+        let session_event = log.append(Event::Session {
+            session_id: meta.id.clone(),
+            title: meta.title.clone(),
+            cwd: meta.cwd.clone(),
+            resumed,
+        });
+        emit(session_event);
+        let user_event = log.append(Event::UserMessage {
+            session_id: meta.id.clone(),
+            text: options.task.clone(),
+        });
+        emit(user_event);
+        let trace_sink = Arc::new(FileTraceSink::new(self.home.trace_dir().join(&meta.id))?);
+        let absolute_session_dir = session_dir
+            .canonicalize()
+            .unwrap_or_else(|_| session_dir.clone());
+        let instructions = system_prompt(&absolute_session_dir.join("context.json"));
+        let agent_options = AgentOptions {
+            session_id: meta.id.clone(),
+            turn_number: meta.user_turns + 1,
+            cwd: cwd.clone(),
+            instructions,
+            provider: resolved.provider,
+            context: Box::new(DiskContextStore::new(&session_dir)),
+            outputs_dir: outputs_dir(&session_dir),
+            max_steps: options.max_turns.unwrap_or(64).max(1),
+            max_retries: 3,
+            preview_bytes: 8192,
+            bash_default_timeout_s: 120,
+            bash_max_timeout_s: 86_400,
+            price: price_for(&resolved.connection.model),
+            trace: Some(trace_sink),
+        };
+        let mut agent = Agent::new(agent_options)?;
+        let result = {
+            let mut callback = |event: Event| {
+                let stored = log.append(event);
+                emit(stored);
+            };
+            agent.run_turn(&options.cancel, &mut callback)
+        };
+        match result {
+            Ok(outcome) => {
+                meta.status = outcome.status.clone();
+                meta.updated_at = now_string();
+                meta.user_turns += 1;
+                meta.usage.add_assign(outcome.usage);
+                if let Some(cost) = outcome.cost_usd {
+                    meta.cost_usd = Some(meta.cost_usd.unwrap_or(0.0) + cost);
+                }
+                save_session(&session_dir, &meta)?;
+                if let Some(error) = log.write_error() {
+                    return Err(HostError::message(format!(
+                        "failed to write the session event log: {error}"
+                    )));
+                }
+                Ok(RunOutcome {
+                    session_id: meta.id,
+                    status: outcome.status,
+                    reply: outcome.reply,
+                    usage: outcome.usage,
+                    cost_usd: outcome.cost_usd,
+                    error: outcome.error,
+                })
+            }
+            Err(error) => {
+                let message = error.to_string();
+                let stored = log.append(Event::Error {
+                    session_id: meta.id.clone(),
+                    message: message.clone(),
+                });
+                emit(stored);
+                meta.status = "error".to_string();
+                meta.updated_at = now_string();
+                let _ = save_session(&session_dir, &meta);
+                Err(HostError::Agent(error))
+            }
+        }
+    }
+
+    fn provider_config(
+        &self,
+        connection: &Connection,
+        auth: &mut AuthStore,
+    ) -> Result<ProviderConfig, HostError> {
+        let api_key = if let Some(oauth_service) = connection.oauth.as_deref() {
+            Some(oauth::access_token(&self.home, auth, oauth_service, false)?)
+        } else if let Some(env_name) = connection
+            .api_key_env
+            .as_deref()
+            .filter(|name| !name.is_empty())
+        {
+            let env_value = std::env::var(env_name)
+                .ok()
+                .filter(|value| !value.is_empty());
+            let key = env_value
+                .or_else(|| auth.api_key(env_name).map(ToString::to_string))
+                .ok_or_else(|| {
+                    HostError::message(format!(
+                        "no credential for {env_name}; run `dot-code login` or export {env_name}"
+                    ))
+                })?;
+            Some(key)
+        } else {
+            None
+        };
+        Ok(ProviderConfig {
+            kind: connection.provider,
+            model: connection.model.clone(),
+            api_base: if connection.api_base.is_empty() {
+                connection.provider.default_api_base().to_string()
+            } else {
+                connection.api_base.clone()
+            },
+            api_key,
+            headers: connection.headers.clone(),
+            max_output_tokens: connection.max_output_tokens,
+            reasoning_effort: connection.reasoning_effort.clone(),
+            request_timeout: Duration::from_secs(connection.request_timeout_s.unwrap_or(60)),
+            stream_timeout: Duration::from_secs(connection.stream_timeout_s.unwrap_or(120)),
+            extra: connection.request_extra.clone(),
+        })
+    }
+
+    fn resolve_runtime(
+        &self,
+        config: &Config,
+        auth: &mut AuthStore,
+        existing: Option<&SessionMeta>,
+        options: &RunOptions,
+    ) -> Result<RuntimeResolved, HostError> {
+        let (connection_name, mut connection) = if let Some(meta) = existing {
+            let name = meta.connection.clone();
+            let mut connection = name
+                .as_ref()
+                .and_then(|name| config.connections.get(name))
+                .cloned()
+                .unwrap_or_else(|| {
+                    Connection::new(
+                        meta.provider,
+                        if meta.api_base.is_empty() {
+                            meta.provider.default_api_base().to_string()
+                        } else {
+                            meta.api_base.clone()
+                        },
+                        meta.model.clone(),
+                    )
+                });
+            if !meta.api_base.is_empty() {
+                connection.api_base = meta.api_base.clone();
+            }
+            if !meta.model.is_empty() {
+                connection.model = meta.model.clone();
+            }
+            connection.provider = meta.provider;
+            connection.api_key_env = meta.api_key_env.clone();
+            connection.reasoning_effort = meta.reasoning_effort.clone();
+            (name, connection)
+        } else if let Some((name, connection)) = config.select_default() {
+            (Some(name), connection)
+        } else if let (Some(provider), Some(api_base), Some(model)) = (
+            options.provider,
+            options.api_base.clone(),
+            options.model.clone(),
+        ) {
+            (None, Connection::new(provider, api_base, model))
+        } else {
+            return Err(HostError::message(
+                "no connection configured; run `dot-code login` or pass --provider, --api-base, and --model",
+            ));
+        };
+        let base_provider = connection.provider;
+        let base_api_base = connection.api_base.clone();
+        if let Some(provider) = options.provider {
+            connection.provider = provider;
+        }
+        if let Some(api_base) = &options.api_base {
+            connection.api_base = api_base.clone();
+        }
+        if let Some(model) = &options.model {
+            connection.model = model.clone();
+        }
+        if let Some(api_key_env) = &options.api_key_env {
+            connection.api_key_env = Some(api_key_env.clone());
+        }
+        if let Some(reasoning_effort) = &options.reasoning_effort {
+            connection.reasoning_effort = Some(reasoning_effort.clone());
+        }
+        if (connection.provider != base_provider || connection.api_base != base_api_base)
+            && (options.provider.is_some() || options.api_base.is_some())
+        {
+            connection.oauth = None;
+        }
+        if connection.api_base.trim().is_empty() {
+            connection.api_base = connection.provider.default_api_base().to_string();
+        }
+        if connection.model.trim().is_empty() {
+            return Err(HostError::message("no model selected; pass --model"));
+        }
+        let api_key_env = connection.api_key_env.clone();
+        let provider_config = self.provider_config(&connection, auth)?;
+        let provider = build_provider(&provider_config).map_err(|error| {
+            HostError::message(format!("failed to configure provider: {}", error.message))
+        })?;
+        Ok(RuntimeResolved {
+            connection_name,
+            connection,
+            provider,
+            api_key_env,
+        })
+    }
+}
+
+fn format_trace_entry(entry: &TraceEntry) -> String {
+    let usage = entry
+        .usage
+        .as_ref()
+        .map(|usage| {
+            let input = usage
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = usage
+                .get("output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            format!("input={input} output={output}")
+        })
+        .unwrap_or_else(|| "usage=none".to_string());
+    format!(
+        "{:06}\t{}\t{}\t{}\t{}\n",
+        entry.seq,
+        entry.status.as_deref().unwrap_or("unknown"),
+        entry.provider.as_deref().unwrap_or("unknown"),
+        entry.model.as_deref().unwrap_or("unknown"),
+        usage
+    )
+}

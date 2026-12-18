@@ -1,0 +1,582 @@
+mod common;
+
+use common::{login_local, sse_data, sse_events, FakeServer, Reply};
+use dot_code_host::{
+    CancelToken, Event, Host, ProviderKind, RunOptions, RunSelection, TraceOptions,
+};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+
+fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
+    RunOptions {
+        task: task.to_string(),
+        cwd: cwd.to_path_buf(),
+        selection,
+        fork: false,
+        model: None,
+        provider: None,
+        api_base: None,
+        api_key_env: None,
+        reasoning_effort: None,
+        max_turns: None,
+        cancel: CancelToken::new(),
+    }
+}
+
+fn function_call_reply(command: &str, call_id: &str) -> String {
+    let arguments = json!({"command": command}).to_string();
+    let item = json!({
+        "type": "function_call",
+        "call_id": call_id,
+        "name": "bash",
+        "arguments": arguments
+    });
+    sse_events(&[
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done", "item": item.clone()}),
+        ),
+        (
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [item],
+                    "usage": {
+                        "input_tokens": 12,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0}
+                    }
+                }
+            }),
+        ),
+    ])
+}
+
+fn text_reply(text: &str) -> String {
+    sse_events(&[
+        (
+            "response.output_text.delta",
+            json!({"type": "response.output_text.delta", "delta": text}),
+        ),
+        (
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": text}]
+                    }],
+                    "usage": {
+                        "input_tokens": 20,
+                        "output_tokens": 2,
+                        "input_tokens_details": {"cached_tokens": 3}
+                    }
+                }
+            }),
+        ),
+    ])
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn write_context_command(home: &Path, content: &str) -> String {
+    let sessions = home.join("sessions");
+    format!(
+        "f=$(find {} -name context.json -print -quit); printf '%s' {} > \"$f\"",
+        shell_quote(&sessions.to_string_lossy()),
+        shell_quote(content)
+    )
+}
+
+#[test]
+fn responses_turn_runs_bash_and_persists_full_output() {
+    let arguments = json!({"command": "seq 1 5000"}).to_string();
+    let item = json!({
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "bash",
+        "arguments": arguments
+    });
+    let first = sse_events(&[
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done", "item": item.clone()}),
+        ),
+        (
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [item],
+                    "usage": {
+                        "input_tokens": 12,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0}
+                    }
+                }
+            }),
+        ),
+    ]);
+    let server = FakeServer::start(vec![Reply::sse(first), Reply::sse(text_reply("Finished."))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("run output test", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Finished.");
+    assert_eq!(outcome.usage.input_tokens, 32);
+    assert_eq!(outcome.usage.output_tokens, 6);
+    assert_eq!(outcome.usage.cached_tokens, 3);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, "POST");
+    assert_eq!(requests[0].path, "/v1/responses");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer offline-test-secret")
+    );
+    let first_body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(first_body["tools"][0]["name"], "bash");
+    let second_body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert!(second_body["input"]
+        .to_string()
+        .contains("function_call_output"));
+    assert!(second_body["input"].to_string().contains("outputs/"));
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let context: Value =
+        serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
+            .unwrap();
+    let tool_output = context["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call_output")
+        .unwrap()["output"]
+        .as_str()
+        .unwrap();
+    assert!(tool_output.contains("omitted"));
+    assert!(tool_output.len() < 10_000);
+    let output_file = fs::read_dir(session_dir.join("outputs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let full_output = fs::read_to_string(output_file).unwrap();
+    assert!(full_output.len() > 20_000);
+    assert!(full_output.starts_with("1\n"));
+    assert!(events.iter().any(
+        |stored| matches!(&stored.event, Event::ToolFinished { status, .. } if status == "ok")
+    ));
+    assert!(events
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::UsageUpdated { .. })));
+    assert!(events.iter().any(|stored| matches!(&stored.event, Event::TurnFinished { status, .. } if status == "completed")));
+}
+
+#[test]
+fn model_can_edit_context_file_and_reload_before_next_call() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let edited = r#"{"version":1,"items":[{"type":"message","role":"user","content":[{"type":"input_text","text":"MARKER_FROM_BASH"}]}]}"#;
+    let command = write_context_command(home.path(), edited);
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply(&command, "call_edit")),
+        Reply::sse(text_reply("Edited.")),
+    ]);
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("edit context", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert!(events
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::ContextEdited { accepted: true, .. })));
+    let requests = server.requests();
+    let second: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert!(second["input"].to_string().contains("MARKER_FROM_BASH"));
+}
+
+#[test]
+fn invalid_context_edit_restores_last_valid_context() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let command = write_context_command(home.path(), "not json");
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply(&command, "call_bad")),
+        Reply::sse(text_reply("Recovered.")),
+    ]);
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("keep working", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ContextEdited {
+            accepted: false,
+            error: Some(_),
+            ..
+        }
+    )));
+    let requests = server.requests();
+    let second_request: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert!(second_request["input"]
+        .to_string()
+        .contains("function_call_output"));
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let context: Value =
+        serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
+            .unwrap();
+    assert_eq!(context["version"], 1);
+    assert!(context["items"]
+        .to_string()
+        .contains("function_call_output"));
+}
+
+#[test]
+fn anthropic_and_chat_providers_stream_and_translate_requests() {
+    let anthropic_events = sse_events(&[
+        (
+            "message_start",
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 2}}}),
+        ),
+        (
+            "content_block_start",
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+        ),
+        (
+            "content_block_delta",
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hello from Claude"}}),
+        ),
+        (
+            "content_block_stop",
+            json!({"type": "content_block_stop", "index": 0}),
+        ),
+        (
+            "message_delta",
+            json!({"type": "message_delta", "usage": {"output_tokens": 3}}),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ]);
+    let anthropic_server = FakeServer::start(vec![Reply::sse(anthropic_events)]);
+    let anthropic_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let anthropic_host = Host::at(anthropic_home.path().to_path_buf()).unwrap();
+    login_local(
+        &anthropic_host,
+        "anthropic-test",
+        ProviderKind::Anthropic,
+        &anthropic_server.v1(),
+        "claude-test",
+    );
+    let anthropic = anthropic_host
+        .run(
+            base_options("hello", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(anthropic.reply, "Hello from Claude");
+    assert_eq!(anthropic.usage.input_tokens, 10);
+    assert_eq!(anthropic.usage.output_tokens, 3);
+    assert_eq!(anthropic.usage.cached_tokens, 2);
+    let anthropic_requests = anthropic_server.requests();
+    assert_eq!(anthropic_requests[0].path, "/v1/messages");
+    assert_eq!(
+        anthropic_requests[0]
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("offline-test-secret")
+    );
+    let anthropic_body: Value = serde_json::from_str(&anthropic_requests[0].body).unwrap();
+    assert_eq!(anthropic_body["tools"][0]["name"], "bash");
+    assert!(anthropic_body["system"]
+        .as_str()
+        .unwrap()
+        .contains("Dot Code"));
+
+    let chat_body = sse_data(&[
+        json!({"choices": [{"delta": {"content": "Hello from Chat"}}]}),
+        json!({
+            "choices": [{"delta": {}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 4,
+                "prompt_tokens_details": {"cached_tokens": 1}
+            }
+        }),
+    ]);
+    let chat_server = FakeServer::start(vec![Reply::sse(chat_body)]);
+    let chat_home = tempfile::tempdir().unwrap();
+    let chat_host = Host::at(chat_home.path().to_path_buf()).unwrap();
+    login_local(
+        &chat_host,
+        "chat-test",
+        ProviderKind::Chat,
+        &chat_server.v1(),
+        "chat-model",
+    );
+    let chat = chat_host
+        .run(
+            base_options("hello", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(chat.reply, "Hello from Chat");
+    assert_eq!(chat.usage.input_tokens, 7);
+    assert_eq!(chat.usage.output_tokens, 4);
+    assert_eq!(chat.usage.cached_tokens, 1);
+    let chat_requests = chat_server.requests();
+    assert_eq!(chat_requests[0].path, "/v1/chat/completions");
+    let request_body: Value = serde_json::from_str(&chat_requests[0].body).unwrap();
+    assert_eq!(request_body["messages"][0]["role"], "system");
+    assert_eq!(request_body["tools"][0]["function"]["name"], "bash");
+}
+
+#[test]
+fn sessions_continue_fork_export_and_remove() {
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply("First answer")),
+        Reply::sse(text_reply("Second answer")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let first = host
+        .run(
+            base_options("first task", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    let second = host
+        .run(
+            base_options("second task", work.path(), RunSelection::Continue),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.session_id, second.session_id);
+    assert_eq!(second.reply, "Second answer");
+    let sessions = host.sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].user_turns, 2);
+    let markdown = host.export_session(&first.session_id).unwrap();
+    assert!(markdown.contains("first task"));
+    assert!(markdown.contains("First answer"));
+    assert!(markdown.contains("second task"));
+    assert!(markdown.contains("Second answer"));
+    let forked = host.fork_session(&first.session_id).unwrap();
+    assert_ne!(forked.id, first.session_id);
+    assert!(forked.title.ends_with("(fork)"));
+    assert_eq!(host.sessions().unwrap().len(), 2);
+    host.remove_session(&first.session_id).unwrap();
+    let remaining = host.sessions().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, forked.id);
+}
+
+#[test]
+fn rate_limit_is_retried_before_streaming() {
+    let server = FakeServer::start(vec![
+        Reply {
+            status: 429,
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Retry-After".to_string(), "0".to_string()),
+            ],
+            body: r#"{"error":{"message":"slow down"}}"#.to_string(),
+        },
+        Reply::sse(text_reply("After retry")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("retry", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "After retry");
+    assert_eq!(server.requests().len(), 2);
+    assert!(events
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::Note { .. })));
+}
+
+#[test]
+fn cancelled_run_stops_without_calling_the_provider() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        "http://127.0.0.1:9/v1",
+        "test-model",
+    );
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let mut options = base_options("cancel me", work.path(), RunSelection::New);
+    options.cancel = cancel;
+    let mut events = Vec::new();
+    let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+    assert_eq!(outcome.status, "cancelled");
+    assert!(events.iter().any(|stored| matches!(&stored.event, Event::TurnFinished { status, .. } if status == "cancelled")));
+}
+
+#[test]
+fn login_models_status_and_logout_use_the_host_store() {
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "data": [{"id": "model-b"}, {"id": "model-a"}]
+    }))]);
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let config = fs::read_to_string(home.path().join("config.json")).unwrap();
+    assert!(!config.contains("offline-test-secret"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(home.path().join("auth.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let status = host.status().unwrap();
+    assert_eq!(status.default_connection.as_deref(), Some("local"));
+    assert_eq!(
+        status.connections[0].credential,
+        "saved DOT_CODE_OFFLINE_TEST_KEY"
+    );
+    assert!(status
+        .api_keys
+        .contains(&"DOT_CODE_OFFLINE_TEST_KEY".to_string()));
+    assert!(!serde_json::to_string(&status)
+        .unwrap()
+        .contains("offline-test-secret"));
+    let models = host.models(None).unwrap();
+    let ids: Vec<String> = models.into_iter().map(|model| model.id).collect();
+    assert_eq!(ids, ["model-b", "model-a"]);
+    let requests = server.requests();
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(requests[0].path, "/v1/models");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer offline-test-secret")
+    );
+    host.logout(Some("local")).unwrap();
+    assert!(host.models(None).is_err());
+}
+
+#[test]
+fn trace_can_be_inspected_and_verified() {
+    let server = FakeServer::start(vec![Reply::sse(text_reply("Traced"))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let outcome = host
+        .run(
+            base_options("trace me", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    let report = host
+        .trace(&TraceOptions {
+            session: Some(outcome.session_id.clone()),
+            request: true,
+            verify: true,
+        })
+        .unwrap();
+    assert!(report.verified);
+    assert!(report.text.contains("Trace verification passed"));
+    assert!(report.text.contains("\"model\": \"test-model\""));
+    let request_file = home
+        .path()
+        .join("trace")
+        .join(&outcome.session_id)
+        .join("000001-request.json");
+    fs::write(&request_file, b"tampered").unwrap();
+    let report = host
+        .trace(&TraceOptions {
+            session: Some(outcome.session_id),
+            request: false,
+            verify: true,
+        })
+        .unwrap();
+    assert!(!report.verified);
+    assert!(report.text.contains("Trace verification failed"));
+}
