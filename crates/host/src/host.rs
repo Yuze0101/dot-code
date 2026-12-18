@@ -1,5 +1,6 @@
 use crate::auth::AuthStore;
 use crate::catalog::preset;
+use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
@@ -439,6 +440,32 @@ impl Host {
         rename_session(&self.home, &meta.id, title)
     }
 
+    pub fn events(&self, id: &str) -> Result<Vec<StoredEvent>, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        read_events(&dir)
+    }
+
+    pub fn revert_step(&self, id: &str, step: u32) -> Result<(), HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let patch = changes::patch_file(&dir.join("changes"), step);
+        if !patch.is_file() {
+            return Err(HostError::message(format!(
+                "step {step} has no recorded changes"
+            )));
+        }
+        let root = changes::repository_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        changes::apply_reverse(&root, &patch).map_err(HostError::message)?;
+        let mut log = EventLog::open(&dir)?;
+        log.append(Event::Note {
+            session_id: meta.id.clone(),
+            message: format!("reverted step {step}"),
+            error: false,
+        });
+        Ok(())
+    }
+
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
         let (meta, _) =
             if let Some(session) = options.session.as_deref().filter(|value| !value.is_empty()) {
@@ -643,10 +670,25 @@ impl Host {
             trace: Some(trace_sink),
         };
         let mut agent = Agent::new(agent_options)?;
+        let mut tracker = ChangeTracker::start(&cwd, &session_dir, self.home.root());
         let result = {
             let mut callback = |event: Event| {
+                let observed = match &event {
+                    Event::ToolFinished {
+                        call_id,
+                        exit_code: Some(_),
+                        ..
+                    } => Some(call_id.clone()),
+                    _ => None,
+                };
                 let stored = log.append(event);
                 emit(stored);
+                if let (Some(call_id), Some(tracker)) = (observed, tracker.as_mut()) {
+                    if let Some(changes) = tracker.observe(&meta.id, &call_id) {
+                        let stored = log.append(changes);
+                        emit(stored);
+                    }
+                }
             };
             agent.run_turn(&options.cancel, &mut callback)
         };

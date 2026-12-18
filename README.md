@@ -32,7 +32,12 @@ not require network access or real credentials.
 Dot Code stores data under `~/.dot-code` by default. Set `DOT_CODE_HOME` to
 use a different directory. Each session owns a directory containing metadata,
 the model-editable context file, its last valid copy, an append-only event
-log, and complete Bash output files.
+log, complete Bash output files, and one patch per Bash call that changed
+files (`changes/`).
+
+Change tracking compares the git working tree after each Bash call with its
+state when the run started, so edits that predate a run are not attributed
+to it. Outside a git repository no file changes are reported.
 
 Project `AGENTS.md` files and `.dot-code/skills` are loaded only after the
 repository is trusted with `dot-code trust [PATH]`. Use `dot-code untrust

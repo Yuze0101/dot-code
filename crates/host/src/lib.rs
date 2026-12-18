@@ -1,5 +1,6 @@
 mod auth;
 mod catalog;
+mod changes;
 mod config;
 mod error;
 mod home;
@@ -11,7 +12,7 @@ mod trace;
 
 pub use catalog::{preset, presets, Preset};
 pub use dot_code_core::cancel::CancelToken;
-pub use dot_code_core::event::{Event, Usage};
+pub use dot_code_core::event::{ChangeStatus, Event, FileChange, Usage};
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
 pub use host::{
