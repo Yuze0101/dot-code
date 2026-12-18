@@ -15,6 +15,23 @@ impl Usage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeStatus {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub status: ChangeStatus,
+    pub added: u32,
+    pub removed: u32,
+    pub binary: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
@@ -72,6 +89,13 @@ pub enum Event {
         usage: Usage,
         cost_usd: Option<f64>,
         context_tokens: u64,
+    },
+    Changes {
+        session_id: String,
+        step: u32,
+        call_id: String,
+        patch_path: String,
+        files: Vec<FileChange>,
     },
     Note {
         session_id: String,

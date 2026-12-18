@@ -2,11 +2,13 @@ mod common;
 
 use common::{login_local, sse_data, sse_events, FakeServer, Reply};
 use dot_code_host::{
-    CancelToken, Event, Host, ProviderKind, RunOptions, RunSelection, TraceOptions,
+    CancelToken, ChangeStatus, Event, Host, ProviderKind, RunOptions, RunOutcome, RunSelection,
+    StoredEvent, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
@@ -841,4 +843,333 @@ fn project_instructions_follow_the_trust_decision() {
     assert!(!requests[0].body.contains("PROJECT_RULE"));
     assert!(requests[1].body.contains("USER_RULE"));
     assert!(requests[1].body.contains("PROJECT_RULE"));
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=test@example.com", "-c", "user.name=Test"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_repo(dir: &Path) {
+    git(dir, &["init", "--quiet"]);
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "init"]);
+}
+
+fn host_with_server(home: &Path, replies: Vec<Reply>) -> (Host, FakeServer) {
+    let host = Host::at(home.to_path_buf()).unwrap();
+    let server = FakeServer::start(replies);
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    (host, server)
+}
+
+fn run(host: &Host, cwd: &Path, selection: RunSelection) -> (RunOutcome, Vec<StoredEvent>) {
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("change tracking", cwd, selection),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    (outcome, events)
+}
+
+fn run_with_replies(
+    home: &Path,
+    cwd: &Path,
+    selection: RunSelection,
+    replies: Vec<Reply>,
+) -> (Host, RunOutcome, Vec<StoredEvent>) {
+    let (host, _server) = host_with_server(home, replies);
+    let (outcome, events) = run(&host, cwd, selection);
+    (host, outcome, events)
+}
+
+fn changes_of(
+    events: &[StoredEvent],
+) -> Vec<(u32, String, String, Vec<dot_code_host::FileChange>)> {
+    events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            Event::Changes {
+                step,
+                call_id,
+                patch_path,
+                files,
+                ..
+            } => Some((*step, call_id.clone(), patch_path.clone(), files.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tool_call_edit_reports_a_change_step() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\ntwo\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    assert_eq!(outcome.status, "completed");
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (step, call_id, patch_path, files) = &changes[0];
+    assert_eq!(*step, 1);
+    assert_eq!(call_id, "call_edit");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "main.rs");
+    assert_eq!(files[0].status, ChangeStatus::Modified);
+    assert_eq!(files[0].added, 1);
+    assert_eq!(files[0].removed, 0);
+    assert!(!files[0].binary);
+    let patch = fs::read_to_string(patch_path).unwrap();
+    assert!(
+        patch.starts_with("diff --git a/main.rs b/main.rs\n"),
+        "{patch}"
+    );
+    assert!(patch.contains("+three"), "{patch}");
+    let tool = events
+        .iter()
+        .position(|stored| matches!(&stored.event, Event::ToolFinished { call_id, .. } if call_id == "call_edit"))
+        .unwrap();
+    let reported = events
+        .iter()
+        .position(|stored| matches!(&stored.event, Event::Changes { .. }))
+        .unwrap();
+    assert_eq!(reported, tool + 1);
+    let stored = host.events(&outcome.session_id).unwrap();
+    let durable: Vec<u64> = events
+        .iter()
+        .filter(|stored| stored.event.is_durable())
+        .map(|stored| stored.seq)
+        .collect();
+    assert_eq!(
+        stored.iter().map(|stored| stored.seq).collect::<Vec<u64>>(),
+        durable
+    );
+    assert!(stored
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::Changes { step: 1, .. })));
+}
+
+#[test]
+fn new_and_deleted_files_are_reported_in_one_step() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("old.txt"), "gone\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "rm old.txt && printf 'new\\n' > 'new file.txt'",
+                "call_swap",
+            )),
+            Reply::sse(text_reply("Swapped.")),
+        ],
+    );
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (_, _, patch_path, files) = &changes[0];
+    assert_eq!(files.len(), 2);
+    let deleted = files
+        .iter()
+        .find(|file| file.path == "old.txt")
+        .expect("old.txt");
+    assert_eq!(deleted.status, ChangeStatus::Deleted);
+    assert_eq!(deleted.removed, 1);
+    assert_eq!(deleted.added, 0);
+    let added = files
+        .iter()
+        .find(|file| file.path == "new file.txt")
+        .expect("new file.txt");
+    assert_eq!(added.status, ChangeStatus::Added);
+    assert_eq!(added.added, 1);
+    assert_eq!(added.removed, 0);
+    let patch = fs::read_to_string(patch_path).unwrap();
+    assert!(
+        patch.contains("diff --git \"a/new file.txt\" \"b/new file.txt\"\n"),
+        "{patch}"
+    );
+    host.revert_step(&outcome.session_id, 1).unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.path().join("old.txt")).unwrap(),
+        "gone\n"
+    );
+    assert!(!repo.path().join("new file.txt").exists());
+}
+
+#[test]
+fn changes_from_before_the_run_are_not_reported() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    fs::write(repo.path().join("main.rs"), "one\nlocal\n").unwrap();
+    fs::write(repo.path().join("notes.txt"), "draft\n").unwrap();
+    let (_, _, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_calls_reply(&[
+                ("true", "call_idle"),
+                ("printf 'one\\nlocal\\nagent\\n' > main.rs", "call_edit"),
+            ])),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (_, call_id, _, files) = &changes[0];
+    assert_eq!(call_id, "call_edit");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "main.rs");
+    assert_eq!(files[0].status, ChangeStatus::Modified);
+    assert_eq!(files[0].added, 1);
+    assert_eq!(files[0].removed, 0);
+}
+
+#[test]
+fn revert_step_restores_the_previous_content() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, _) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\n"
+    );
+    host.revert_step(&outcome.session_id, 1).unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\n"
+    );
+    assert!(host.events(&outcome.session_id).unwrap().iter().any(
+        |stored| matches!(&stored.event, Event::Note { message, .. } if message == "reverted step 1")
+    ));
+    assert!(host.revert_step(&outcome.session_id, 1).is_err());
+    assert!(host.revert_step(&outcome.session_id, 2).is_err());
+}
+
+#[test]
+fn resumed_session_continues_step_numbers() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_first",
+            )),
+            Reply::sse(text_reply("First.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_second",
+            )),
+            Reply::sse(text_reply("Second.")),
+        ],
+    );
+    let (outcome, first) = run(&host, repo.path(), RunSelection::New);
+    let (_, second) = run(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(outcome.session_id.clone())),
+    );
+    let steps: Vec<u32> = changes_of(&first)
+        .into_iter()
+        .chain(changes_of(&second))
+        .map(|(step, _, _, _)| step)
+        .collect();
+    assert_eq!(steps, vec![1, 2]);
+}
+
+#[test]
+fn session_storage_inside_the_repository_is_not_tracked() {
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let home = repo.path().join(".dot-code");
+    let (_, _, events) = run_with_replies(
+        &home,
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (_, _, _, files) = &changes[0];
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "main.rs");
+}
+
+#[test]
+fn sessions_outside_a_git_repository_report_no_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (_, _, events) = run_with_replies(
+        home.path(),
+        work.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'x\\n' > file.txt",
+                "call_write",
+            )),
+            Reply::sse(text_reply("Wrote.")),
+        ],
+    );
+    assert!(work.path().join("file.txt").exists());
+    assert!(changes_of(&events).is_empty());
 }
