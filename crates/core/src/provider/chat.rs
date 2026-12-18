@@ -1,0 +1,351 @@
+use super::http;
+use super::{
+    ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind, ProviderOutput,
+    ProviderRequest, StreamEvent,
+};
+use crate::context::{assistant_message, function_call, item_text};
+use crate::event::Usage;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub struct ChatProvider {
+    config: ProviderConfig,
+}
+
+impl ChatProvider {
+    pub fn new(config: ProviderConfig) -> Self {
+        Self { config }
+    }
+}
+
+#[derive(Default)]
+struct ToolAccumulator {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+impl Provider for ChatProvider {
+    fn name(&self) -> &'static str {
+        "openai-chat"
+    }
+
+    fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let value = http::get_json(&self.config, &http::endpoint(&self.config, "models"))?;
+        Ok(value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let id = item.get("id").and_then(Value::as_str)?.to_string();
+                        Some(ModelInfo {
+                            id,
+                            display_name: None,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn complete(
+        &self,
+        request: &ProviderRequest<'_>,
+        emit: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ProviderOutput, ProviderError> {
+        let mut body = json!({
+            "model": self.config.model,
+            "messages": to_chat_messages(request.items, request.instructions),
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": request.tool.name,
+                    "description": request.tool.description,
+                    "parameters": request.tool.parameters
+                }
+            }],
+            "stream": true,
+            "stream_options": {"include_usage": true}
+        });
+        if let Some(max_tokens) = self.config.max_output_tokens {
+            body["max_tokens"] = json!(max_tokens);
+        }
+        if let Some(effort) = self
+            .config
+            .reasoning_effort
+            .as_deref()
+            .filter(|effort| *effort != "none")
+        {
+            body["reasoning_effort"] = json!(effort);
+        }
+        if let Some(Value::Object(extra)) = &self.config.extra {
+            let target = body.as_object_mut().expect("object body");
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        let url = http::endpoint(&self.config, "chat/completions");
+        if let Some(trace) = request.trace {
+            trace.request(&json!({"provider": self.name(), "url": url, "body": body}));
+        }
+        let mut text = String::new();
+        let mut tools: BTreeMap<usize, ToolAccumulator> = BTreeMap::new();
+        let mut usage = Usage::default();
+        let mut done = false;
+        let mut finished = false;
+        let mut saw_event = false;
+        let result = http::post_sse(
+            &self.config,
+            &url,
+            &body,
+            request.cancel,
+            &mut |_event_name, data| {
+                if data.trim() == "[DONE]" {
+                    done = true;
+                    return Ok(());
+                }
+                let value = http::parse_json(data)?;
+                saw_event = true;
+                if value.get("error").is_some() {
+                    return Err(http::error_from_payload(&value));
+                }
+                if let Some(usage_value) = value.get("usage").filter(|value| value.is_object()) {
+                    usage = parse_chat_usage(usage_value);
+                }
+                let Some(choice) = value.pointer("/choices/0") else {
+                    return Ok(());
+                };
+                if let Some(delta) = choice.get("delta") {
+                    if let Some(content) = delta.get("content") {
+                        if let Some(part) = content.as_str() {
+                            text.push_str(part);
+                            if !part.is_empty() {
+                                emit(StreamEvent::TextDelta(part.to_string()));
+                            }
+                        } else if let Some(parts) = content.as_array() {
+                            for content_part in parts {
+                                if let Some(part) = content_part.get("text").and_then(Value::as_str)
+                                {
+                                    text.push_str(part);
+                                    if !part.is_empty() {
+                                        emit(StreamEvent::TextDelta(part.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(reasoning) = delta
+                        .get("reasoning_content")
+                        .or_else(|| delta.get("reasoning"))
+                        .and_then(Value::as_str)
+                    {
+                        if !reasoning.is_empty() {
+                            emit(StreamEvent::ReasoningDelta(reasoning.to_string()));
+                        }
+                    }
+                    if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                        for call in calls {
+                            let index =
+                                call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let entry = tools.entry(index).or_default();
+                            if let Some(id) = call
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
+                            {
+                                entry.id = id.to_string();
+                            }
+                            if let Some(function) = call.get("function") {
+                                if let Some(name) = function
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .filter(|name| !name.is_empty())
+                                {
+                                    entry.name = name.to_string();
+                                }
+                                if let Some(arguments) =
+                                    function.get("arguments").and_then(Value::as_str)
+                                {
+                                    entry.arguments.push_str(arguments);
+                                }
+                            }
+                        }
+                    }
+                }
+                if choice
+                    .get("finish_reason")
+                    .and_then(Value::as_str)
+                    .is_some()
+                {
+                    finished = true;
+                }
+                Ok(())
+            },
+        );
+        if let Err(error) = result {
+            if let Some(trace) = request.trace {
+                trace.response(&json!({"status": "error", "error": error.message}));
+            }
+            return Err(error);
+        }
+        if !saw_event && !done {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Other,
+                "Chat Completions stream was empty",
+            ));
+        }
+        if !finished && !done && text.is_empty() && tools.is_empty() {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Other,
+                "Chat Completions stream ended before completion",
+            ));
+        }
+        let mut items = Vec::new();
+        if !text.is_empty() {
+            items.push(assistant_message(&text));
+        }
+        for (_, tool) in tools {
+            let arguments = if !tool.arguments.is_empty()
+                && serde_json::from_str::<Value>(&tool.arguments).is_ok()
+            {
+                tool.arguments
+            } else {
+                "{}".to_string()
+            };
+            let call_id = if tool.id.is_empty() {
+                format!("call_{}", &Uuid::new_v4().simple().to_string()[..12])
+            } else {
+                tool.id
+            };
+            let name = if tool.name.is_empty() {
+                "unknown".to_string()
+            } else {
+                tool.name
+            };
+            items.push(function_call(&call_id, &name, &arguments));
+        }
+        let output = ProviderOutput { items, text, usage };
+        if let Some(trace) = request.trace {
+            trace.response(&json!({
+                "status": "completed",
+                "text": output.text,
+                "items": output.items,
+                "usage": output.usage
+            }));
+        }
+        Ok(output)
+    }
+}
+
+fn parse_chat_usage(value: &Value) -> Usage {
+    let input = value
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output = value
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cached = value
+        .pointer("/prompt_tokens_details/cached_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| value.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
+        .unwrap_or(0);
+    Usage {
+        input_tokens: input,
+        output_tokens: output,
+        cached_tokens: cached,
+    }
+}
+
+fn flush_pending(messages: &mut Vec<Value>, pending: &mut Option<(String, Vec<Value>)>) {
+    if let Some((text, calls)) = pending.take() {
+        let mut message = serde_json::Map::new();
+        message.insert("role".into(), json!("assistant"));
+        if !text.is_empty() {
+            message.insert("content".into(), json!(text));
+        } else {
+            message.insert("content".into(), Value::Null);
+        }
+        if !calls.is_empty() {
+            message.insert("tool_calls".into(), json!(calls));
+        }
+        messages.push(Value::Object(message));
+    }
+}
+
+fn to_chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
+    let mut messages = vec![json!({"role": "system", "content": instructions})];
+    let mut pending: Option<(String, Vec<Value>)> = None;
+    for item in items {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message") => match item.get("role").and_then(Value::as_str) {
+                Some("assistant") => {
+                    let entry = pending.get_or_insert_with(|| (String::new(), Vec::new()));
+                    entry.0.push_str(&item_text(item));
+                }
+                _ => {
+                    flush_pending(&mut messages, &mut pending);
+                    messages.push(json!({"role": "user", "content": item_text(item)}));
+                }
+            },
+            Some("function_call") => {
+                let entry = pending.get_or_insert_with(|| (String::new(), Vec::new()));
+                entry.1.push(json!({
+                    "id": item.get("call_id").and_then(Value::as_str).unwrap_or(""),
+                    "type": "function",
+                    "function": {
+                        "name": item.get("name").and_then(Value::as_str).unwrap_or(""),
+                        "arguments": item.get("arguments").and_then(Value::as_str).unwrap_or("{}")
+                    }
+                }));
+            }
+            Some("function_call_output") => {
+                flush_pending(&mut messages, &mut pending);
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": item.get("call_id").and_then(Value::as_str).unwrap_or(""),
+                    "content": item.get("output").and_then(Value::as_str).unwrap_or("")
+                }));
+            }
+            _ => {}
+        }
+    }
+    flush_pending(&mut messages, &mut pending);
+    messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{developer_message, function_call_output};
+
+    #[test]
+    fn canonical_items_become_chat_messages() {
+        let items = vec![
+            crate::context::user_message("fix"),
+            function_call("call_1", "bash", r#"{"command":"pwd"}"#),
+            function_call_output("call_1", "/repo"),
+            assistant_message("done"),
+        ];
+        let messages = to_chat_messages(&items, "system");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[2]["role"], "assistant");
+        assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "bash");
+        assert_eq!(messages[3]["role"], "tool");
+        assert_eq!(messages[3]["tool_call_id"], "call_1");
+        assert_eq!(messages[4]["role"], "assistant");
+        assert_eq!(messages[4]["content"], "done");
+    }
+
+    #[test]
+    fn developer_notes_become_user_messages() {
+        let messages = to_chat_messages(&[developer_message("status")], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "status");
+    }
+}

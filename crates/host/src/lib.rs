@@ -1,0 +1,22 @@
+mod auth;
+mod catalog;
+mod config;
+mod error;
+mod home;
+mod host;
+mod oauth;
+mod session;
+mod skills;
+mod trace;
+
+pub use catalog::{preset, presets, Preset};
+pub use dot_code_core::cancel::CancelToken;
+pub use dot_code_core::event::{Event, Usage};
+pub use dot_code_core::provider::{ModelInfo, ProviderKind};
+pub use error::HostError;
+pub use host::{
+    ApiLogin, Host, LoginOutcome, OAuthOptions, RunOptions, RunOutcome, RunSelection, StatusReport,
+    TraceOptions, TraceReport,
+};
+pub use session::{SessionMeta, StoredEvent};
+pub use skills::SkillInfo;

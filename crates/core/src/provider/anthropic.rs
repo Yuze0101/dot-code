@@ -1,0 +1,355 @@
+use super::http;
+use super::{
+    ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind, ProviderOutput,
+    ProviderRequest, StreamEvent,
+};
+use crate::context::{assistant_message, function_call, item_text};
+use crate::event::Usage;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use uuid::Uuid;
+
+pub struct AnthropicProvider {
+    config: ProviderConfig,
+}
+
+impl AnthropicProvider {
+    pub fn new(config: ProviderConfig) -> Self {
+        Self { config }
+    }
+}
+
+#[derive(Default)]
+struct ToolAccumulator {
+    id: String,
+    name: String,
+    arguments: String,
+    initial_arguments: Option<String>,
+}
+
+impl Provider for AnthropicProvider {
+    fn name(&self) -> &'static str {
+        "anthropic"
+    }
+
+    fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let value = http::get_json(&self.config, &http::endpoint(&self.config, "models"))?;
+        Ok(value
+            .get("data")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let id = item.get("id").and_then(Value::as_str)?.to_string();
+                        let display_name = item
+                            .get("display_name")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string);
+                        Some(ModelInfo { id, display_name })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    fn complete(
+        &self,
+        request: &ProviderRequest<'_>,
+        emit: &mut dyn FnMut(StreamEvent),
+    ) -> Result<ProviderOutput, ProviderError> {
+        let messages = to_anthropic_messages(request.items);
+        let mut body = json!({
+            "model": self.config.model,
+            "max_tokens": self.config.max_output_tokens.unwrap_or(8192),
+            "system": request.instructions,
+            "messages": messages,
+            "tools": [{
+                "name": request.tool.name,
+                "description": request.tool.description,
+                "input_schema": request.tool.parameters
+            }],
+            "stream": true
+        });
+        if let Some(Value::Object(extra)) = &self.config.extra {
+            let target = body.as_object_mut().expect("object body");
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        let url = http::endpoint(&self.config, "messages");
+        if let Some(trace) = request.trace {
+            trace.request(&json!({"provider": self.name(), "url": url, "body": body}));
+        }
+        let mut text = String::new();
+        let mut tools: BTreeMap<usize, ToolAccumulator> = BTreeMap::new();
+        let mut usage = Usage::default();
+        let mut completed = false;
+        let result = http::post_sse(
+            &self.config,
+            &url,
+            &body,
+            request.cancel,
+            &mut |event_name, data| {
+                if data.trim() == "[DONE]" {
+                    return Ok(());
+                }
+                let value = http::parse_json(data)?;
+                let kind = value
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .or(event_name)
+                    .unwrap_or("");
+                match kind {
+                    "message_start" => {
+                        if let Some(message_usage) = value.pointer("/message/usage") {
+                            merge_anthropic_usage(&mut usage, message_usage);
+                        }
+                    }
+                    "content_block_start" => {
+                        let index =
+                            value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let block = value.get("content_block").cloned().unwrap_or(Value::Null);
+                        match block.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(initial) = block.get("text").and_then(Value::as_str) {
+                                    if !initial.is_empty() {
+                                        text.push_str(initial);
+                                        emit(StreamEvent::TextDelta(initial.to_string()));
+                                    }
+                                }
+                            }
+                            Some("tool_use") => {
+                                let initial_arguments = block
+                                    .get("input")
+                                    .filter(|input| {
+                                        input.as_object().is_some_and(|object| !object.is_empty())
+                                    })
+                                    .map(Value::to_string);
+                                tools.insert(
+                                    index,
+                                    ToolAccumulator {
+                                        id: block
+                                            .get("id")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        name: block
+                                            .get("name")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("")
+                                            .to_string(),
+                                        arguments: String::new(),
+                                        initial_arguments,
+                                    },
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    "content_block_delta" => {
+                        let index =
+                            value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                        let delta = value.get("delta").cloned().unwrap_or(Value::Null);
+                        match delta.get("type").and_then(Value::as_str) {
+                            Some("text_delta") => {
+                                if let Some(part) = delta.get("text").and_then(Value::as_str) {
+                                    text.push_str(part);
+                                    if !part.is_empty() {
+                                        emit(StreamEvent::TextDelta(part.to_string()));
+                                    }
+                                }
+                            }
+                            Some("thinking_delta") => {
+                                if let Some(part) = delta.get("thinking").and_then(Value::as_str) {
+                                    if !part.is_empty() {
+                                        emit(StreamEvent::ReasoningDelta(part.to_string()));
+                                    }
+                                }
+                            }
+                            Some("input_json_delta") => {
+                                if let Some(part) =
+                                    delta.get("partial_json").and_then(Value::as_str)
+                                {
+                                    if let Some(tool) = tools.get_mut(&index) {
+                                        tool.arguments.push_str(part);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    "message_delta" => {
+                        if let Some(delta_usage) = value.get("usage") {
+                            merge_anthropic_usage(&mut usage, delta_usage);
+                        }
+                    }
+                    "message_stop" => completed = true,
+                    "error" => return Err(http::error_from_payload(&value)),
+                    _ => {}
+                }
+                Ok(())
+            },
+        );
+        if let Err(error) = result {
+            if let Some(trace) = request.trace {
+                trace.response(&json!({"status": "error", "error": error.message}));
+            }
+            return Err(error);
+        }
+        if !completed && text.is_empty() && tools.is_empty() {
+            return Err(ProviderError::new(
+                ProviderErrorKind::Other,
+                "Anthropic stream ended before completion",
+            ));
+        }
+        let mut items = Vec::new();
+        if !text.is_empty() {
+            items.push(assistant_message(&text));
+        }
+        for (_, tool) in tools {
+            let arguments = if !tool.arguments.is_empty() {
+                if serde_json::from_str::<Value>(&tool.arguments).is_ok() {
+                    tool.arguments
+                } else {
+                    tool.initial_arguments.unwrap_or_else(|| "{}".to_string())
+                }
+            } else {
+                tool.initial_arguments.unwrap_or_else(|| "{}".to_string())
+            };
+            let call_id = if tool.id.is_empty() {
+                format!("call_{}", &Uuid::new_v4().simple().to_string()[..12])
+            } else {
+                tool.id
+            };
+            let name = if tool.name.is_empty() {
+                "unknown".to_string()
+            } else {
+                tool.name
+            };
+            items.push(function_call(&call_id, &name, &arguments));
+        }
+        let output = ProviderOutput { items, text, usage };
+        if let Some(trace) = request.trace {
+            trace.response(&json!({
+                "status": "completed",
+                "text": output.text,
+                "items": output.items,
+                "usage": output.usage
+            }));
+        }
+        Ok(output)
+    }
+}
+
+fn merge_anthropic_usage(usage: &mut Usage, value: &Value) {
+    if let Some(input) = value.get("input_tokens").and_then(Value::as_u64) {
+        usage.input_tokens = input;
+    }
+    if let Some(output) = value.get("output_tokens").and_then(Value::as_u64) {
+        usage.output_tokens = output;
+    }
+    if let Some(cached) = value.get("cache_read_input_tokens").and_then(Value::as_u64) {
+        usage.cached_tokens = cached;
+    }
+}
+
+fn push_block(messages: &mut Vec<Value>, role: &str, block: Value) {
+    if let Some(last) = messages.last_mut() {
+        if last.get("role").and_then(Value::as_str) == Some(role) {
+            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
+                content.push(block);
+                return;
+            }
+        }
+    }
+    messages.push(json!({"role": role, "content": [block]}));
+}
+
+fn to_anthropic_messages(items: &[Value]) -> Vec<Value> {
+    let mut messages = Vec::new();
+    for item in items {
+        match item.get("type").and_then(Value::as_str) {
+            Some("message") => {
+                let role = if item.get("role").and_then(Value::as_str) == Some("assistant") {
+                    "assistant"
+                } else {
+                    "user"
+                };
+                let text = item_text(item);
+                if !text.is_empty() {
+                    push_block(&mut messages, role, json!({"type": "text", "text": text}));
+                }
+            }
+            Some("function_call") => {
+                let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("");
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+                let arguments = item
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or("{}");
+                let input = serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({}));
+                push_block(
+                    &mut messages,
+                    "assistant",
+                    json!({
+                        "type": "tool_use",
+                        "id": call_id,
+                        "name": name,
+                        "input": input
+                    }),
+                );
+            }
+            Some("function_call_output") => {
+                let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("");
+                let output = item.get("output").and_then(Value::as_str).unwrap_or("");
+                push_block(
+                    &mut messages,
+                    "user",
+                    json!({
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": output
+                    }),
+                );
+            }
+            _ => {}
+        }
+    }
+    if messages.is_empty() {
+        messages.push(json!({"role": "user", "content": [{"type": "text", "text": "Continue."}]}));
+    }
+    messages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::{developer_message, function_call_output, user_message};
+
+    #[test]
+    fn canonical_items_become_anthropic_messages() {
+        let items = vec![
+            user_message("fix it"),
+            function_call("call_1", "bash", r#"{"command":"pwd"}"#),
+            function_call_output("call_1", "/repo"),
+            assistant_message("done"),
+        ];
+        let messages = to_anthropic_messages(&items);
+        assert_eq!(messages.len(), 4);
+        assert_eq!(messages[0]["content"][0]["type"], "text");
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+        assert_eq!(messages[3]["role"], "assistant");
+        assert_eq!(messages[3]["content"][0]["text"], "done");
+    }
+
+    #[test]
+    fn developer_notes_become_user_messages() {
+        let messages = to_anthropic_messages(&[developer_message("status")]);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"][0]["text"], "status");
+    }
+}
