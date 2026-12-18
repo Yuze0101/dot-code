@@ -146,7 +146,7 @@ fn write_context_command(home: &Path, content: &str) -> String {
 
 #[test]
 fn responses_turn_runs_bash_and_persists_full_output() {
-    let arguments = json!({"command": "seq 1 5000"}).to_string();
+    let arguments = json!({"command": "seq 1 20000"}).to_string();
     let item = json!({
         "type": "function_call",
         "call_id": "call_1",
@@ -227,7 +227,7 @@ fn responses_turn_runs_bash_and_persists_full_output() {
         .as_str()
         .unwrap();
     assert!(tool_output.contains("omitted"));
-    assert!(tool_output.len() < 10_000);
+    assert!(tool_output.len() < 50_000);
     let output_file = fs::read_dir(session_dir.join("outputs"))
         .unwrap()
         .next()
@@ -235,7 +235,7 @@ fn responses_turn_runs_bash_and_persists_full_output() {
         .unwrap()
         .path();
     let full_output = fs::read_to_string(output_file).unwrap();
-    assert!(full_output.len() > 20_000);
+    assert!(full_output.len() > 100_000);
     assert!(full_output.starts_with("1\n"));
     assert!(events.iter().any(
         |stored| matches!(&stored.event, Event::ToolFinished { status, .. } if status == "ok")
@@ -286,6 +286,9 @@ fn model_can_edit_context_file_and_reload_before_next_call() {
     let requests = server.requests();
     let second: Value = serde_json::from_str(&requests[1].body).unwrap();
     assert!(second["input"].to_string().contains("MARKER_FROM_BASH"));
+    assert!(second["input"]
+        .to_string()
+        .contains("loaded your edited context.json"));
     let session_dir = home.path().join("sessions").join(&outcome.session_id);
     let context: Value =
         serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
@@ -337,6 +340,9 @@ fn invalid_context_edit_restores_last_valid_context() {
     assert!(second_request["input"]
         .to_string()
         .contains("function_call_output"));
+    assert!(second_request["input"]
+        .to_string()
+        .contains("context edit rejected"));
     let session_dir = home.path().join("sessions").join(&outcome.session_id);
     let context: Value =
         serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())

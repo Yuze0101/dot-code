@@ -10,6 +10,7 @@ Your context is the JSON file at {}. Before every model call the harness reloads
 and sends it as the conversation. You may inspect or edit it with bash to manage your own context. \
 Keep it valid JSON with the same schema; an invalid edit is rejected and the last valid context is restored. \
 Do not rely on hidden memory, summaries, or files outside the context that the harness does not show you. \
+After a batch of tool calls the harness appends a status message with the turn, context size, usage, cost, and elapsed time. \
 Long command output is saved to a file and you receive a bounded preview plus the file path. \
 When the task is complete, reply to the user without calling a tool.",
         context_path.display()

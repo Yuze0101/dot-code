@@ -40,6 +40,7 @@ pub struct AgentOptions {
 pub struct Agent {
     options: AgentOptions,
     current: ContextFile,
+    pending_notes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,7 +67,11 @@ impl Agent {
             .context
             .reload()
             .map_err(|error| AgentError::Context(format!("failed to load context: {error}")))?;
-        Ok(Self { options, current })
+        Ok(Self {
+            options,
+            current,
+            pending_notes: Vec::new(),
+        })
     }
 
     pub fn run_turn(
@@ -144,6 +149,7 @@ impl Agent {
             }
             self.reload_context(&session_id, emit)?;
             self.repair_unfinished_calls(&session_id, emit)?;
+            self.flush_notes(&session_id, emit)?;
             steps += 1;
             let output = match self.call_provider(&tool, cancel, emit) {
                 ProviderOutcome::Output(output) => output,
@@ -368,6 +374,9 @@ impl Agent {
                     let tokens_before = self.current.tokens_estimate();
                     let tokens_after = new_context.tokens_estimate();
                     self.current = new_context;
+                    self.pending_notes.push(format!(
+                        "[harness] loaded your edited context.json ({before_items} -> {after_items} items)."
+                    ));
                     emit(Event::ContextEdited {
                         session_id: session_id.to_string(),
                         accepted: true,
@@ -382,6 +391,10 @@ impl Agent {
             Err(error) => {
                 let items = self.current.items.len();
                 let tokens = self.current.tokens_estimate();
+                let detail: String = error.chars().take(1000).collect();
+                self.pending_notes.push(format!(
+                    "[harness] context edit rejected: {detail}; the previous context stays in use."
+                ));
                 emit(Event::ContextEdited {
                     session_id: session_id.to_string(),
                     accepted: false,
@@ -394,6 +407,19 @@ impl Agent {
             }
         }
         Ok(())
+    }
+
+    fn flush_notes(
+        &mut self,
+        session_id: &str,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<(), AgentError> {
+        if self.pending_notes.is_empty() {
+            return Ok(());
+        }
+        let note = std::mem::take(&mut self.pending_notes).join("\n");
+        self.current.items.push(developer_message(&note));
+        self.save_context(session_id, emit)
     }
 
     fn save_context(
