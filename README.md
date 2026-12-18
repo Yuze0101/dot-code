@@ -34,6 +34,14 @@ use a different directory. Each session owns a directory containing metadata,
 the model-editable context file, its last valid copy, an append-only event
 log, and complete Bash output files.
 
+Project `AGENTS.md` files and `.dot-code/skills` are loaded only after the
+repository is trusted with `dot-code trust [PATH]`. Use `dot-code untrust
+[PATH]` to remove that decision. User instructions live in
+`$DOT_CODE_HOME/AGENTS.md`, and user skills live in `$DOT_CODE_HOME/skills`.
+
+`dot-code sessions rename ID TITLE` renames a session, and
+`dot-code sessions rm ID --yes` moves it to `$DOT_CODE_HOME/trash`.
+
 ## License
 
 MIT

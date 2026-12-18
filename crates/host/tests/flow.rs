@@ -7,6 +7,8 @@ use dot_code_host::{
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
     RunOptions {
@@ -52,6 +54,54 @@ fn function_call_reply(command: &str, call_id: &str) -> String {
             }),
         ),
     ])
+}
+
+fn function_calls_reply(calls: &[(&str, &str)]) -> String {
+    let items: Vec<Value> = calls
+        .iter()
+        .map(|(command, call_id)| {
+            json!({
+                "type": "function_call",
+                "call_id": call_id,
+                "name": "bash",
+                "arguments": json!({"command": command}).to_string()
+            })
+        })
+        .collect();
+    let mut events: Vec<(&str, Value)> = items
+        .iter()
+        .map(|item| {
+            (
+                "response.output_item.done",
+                json!({"type": "response.output_item.done", "item": item.clone()}),
+            )
+        })
+        .collect();
+    events.push((
+        "response.completed",
+        json!({
+            "type": "response.completed",
+            "response": {
+                "output": items,
+                "usage": {
+                    "input_tokens": 12,
+                    "output_tokens": 4,
+                    "input_tokens_details": {"cached_tokens": 0}
+                }
+            }
+        }),
+    ));
+    sse_events(&events)
+}
+
+fn empty_reply() -> String {
+    sse_events(&[(
+        "response.completed",
+        json!({
+            "type": "response.completed",
+            "response": {"output": [], "usage": {"input_tokens": 1, "output_tokens": 0}}
+        }),
+    )])
 }
 
 fn text_reply(text: &str) -> String {
@@ -161,6 +211,9 @@ fn responses_turn_runs_bash_and_persists_full_output() {
         .to_string()
         .contains("function_call_output"));
     assert!(second_body["input"].to_string().contains("outputs/"));
+    assert!(second_body["input"]
+        .to_string()
+        .contains("[harness] turn 1"));
     let session_dir = home.path().join("sessions").join(&outcome.session_id);
     let context: Value =
         serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
@@ -190,7 +243,15 @@ fn responses_turn_runs_bash_and_persists_full_output() {
     assert!(events
         .iter()
         .any(|stored| matches!(&stored.event, Event::UsageUpdated { .. })));
-    assert!(events.iter().any(|stored| matches!(&stored.event, Event::TurnFinished { status, .. } if status == "completed")));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::TurnFinished {
+            status,
+            elapsed_ms,
+            ..
+        } if status == "completed" && *elapsed_ms > 0
+    )));
+    assert!(host.sessions().unwrap()[0].last_elapsed_ms > 0);
 }
 
 #[test]
@@ -225,6 +286,17 @@ fn model_can_edit_context_file_and_reload_before_next_call() {
     let requests = server.requests();
     let second: Value = serde_json::from_str(&requests[1].body).unwrap();
     assert!(second["input"].to_string().contains("MARKER_FROM_BASH"));
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let context: Value =
+        serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
+            .unwrap();
+    let items = context["items"].as_array().unwrap();
+    assert!(items
+        .iter()
+        .any(|item| item["type"] == "function_call" && item["call_id"] == "call_edit"));
+    assert!(items
+        .iter()
+        .any(|item| item["type"] == "function_call_output" && item["call_id"] == "call_edit"));
 }
 
 #[test]
@@ -273,6 +345,13 @@ fn invalid_context_edit_restores_last_valid_context() {
     assert!(context["items"]
         .to_string()
         .contains("function_call_output"));
+    let items = context["items"].as_array().unwrap();
+    assert!(items
+        .iter()
+        .any(|item| item["type"] == "function_call" && item["call_id"] == "call_bad"));
+    assert!(items
+        .iter()
+        .any(|item| item["type"] == "function_call_output" && item["call_id"] == "call_bad"));
 }
 
 #[test]
@@ -408,7 +487,12 @@ fn sessions_continue_fork_export_and_remove() {
     let sessions = host.sessions().unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].user_turns, 2);
+    let renamed = host
+        .rename_session(&first.session_id, "Renamed session")
+        .unwrap();
+    assert_eq!(renamed.title, "Renamed session");
     let markdown = host.export_session(&first.session_id).unwrap();
+    assert!(markdown.starts_with("# Renamed session"));
     assert!(markdown.contains("first task"));
     assert!(markdown.contains("First answer"));
     assert!(markdown.contains("second task"));
@@ -418,6 +502,7 @@ fn sessions_continue_fork_export_and_remove() {
     assert!(forked.title.ends_with("(fork)"));
     assert_eq!(host.sessions().unwrap().len(), 2);
     host.remove_session(&first.session_id).unwrap();
+    assert!(home.path().join("trash").join(&first.session_id).is_dir());
     let remaining = host.sessions().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].id, forked.id);
@@ -579,4 +664,175 @@ fn trace_can_be_inspected_and_verified() {
         .unwrap();
     assert!(!report.verified);
     assert!(report.text.contains("Trace verification failed"));
+}
+
+#[test]
+fn empty_replies_are_retried_then_reported() {
+    let server = FakeServer::start(vec![
+        Reply::sse(empty_reply()),
+        Reply::sse(empty_reply()),
+        Reply::sse(empty_reply()),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("empty replies", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "error");
+    assert!(outcome.error.unwrap().contains("3 responses"));
+    assert_eq!(server.requests().len(), 3);
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("empty reply")
+    )));
+    assert!(events
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::Error { .. })));
+}
+
+#[test]
+fn cancellation_closes_unfinished_tool_calls() {
+    let server = FakeServer::start(vec![Reply::sse(function_calls_reply(&[
+        ("sleep 10", "call_1"),
+        ("printf second", "call_2"),
+    ]))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let cancel = CancelToken::new();
+    let signal = cancel.clone();
+    let canceller = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        signal.cancel();
+    });
+    let mut options = base_options("cancel during tools", work.path(), RunSelection::New);
+    options.cancel = cancel;
+    let outcome = host.run(options, &mut |_| {}).unwrap();
+    canceller.join().unwrap();
+    assert_eq!(outcome.status, "cancelled");
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let context: Value =
+        serde_json::from_str(&fs::read_to_string(session_dir.join("context.json")).unwrap())
+            .unwrap();
+    let outputs: Vec<&Value> = context["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["type"] == "function_call_output")
+        .collect();
+    assert_eq!(outputs.len(), 2);
+    assert!(outputs.iter().any(|item| item["call_id"] == "call_2"
+        && item["output"].as_str().unwrap().contains("interrupted")));
+}
+
+#[test]
+fn resume_repairs_unanswered_calls_before_calling_the_model() {
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply("true", "call_1")),
+        Reply::sse(text_reply("done")),
+        Reply::sse(text_reply("resumed")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let first = host
+        .run(
+            base_options("first", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    let context_path = home
+        .path()
+        .join("sessions")
+        .join(&first.session_id)
+        .join("context.json");
+    let mut context: Value =
+        serde_json::from_str(&fs::read_to_string(&context_path).unwrap()).unwrap();
+    context["items"] = Value::Array(
+        context["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["type"] != "function_call_output")
+            .cloned()
+            .collect(),
+    );
+    fs::write(&context_path, serde_json::to_vec_pretty(&context).unwrap()).unwrap();
+    let outcome = host
+        .run(
+            base_options("resume", work.path(), RunSelection::Continue),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "resumed");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2]
+        .body
+        .contains("interrupted before this tool call finished"));
+    assert!(requests[2].body.contains("resume"));
+}
+
+#[test]
+fn project_instructions_follow_the_trust_decision() {
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply("untrusted")),
+        Reply::sse(text_reply("trusted")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    fs::create_dir_all(work.path().join(".git")).unwrap();
+    fs::write(work.path().join("AGENTS.md"), "PROJECT_RULE").unwrap();
+    fs::write(home.path().join("AGENTS.md"), "USER_RULE").unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    host.run(
+        base_options("before trust", work.path(), RunSelection::New),
+        &mut |_| {},
+    )
+    .unwrap();
+    host.set_trust(work.path(), true).unwrap();
+    host.run(
+        base_options("after trust", work.path(), RunSelection::New),
+        &mut |_| {},
+    )
+    .unwrap();
+    let requests = server.requests();
+    assert!(requests[0].body.contains("USER_RULE"));
+    assert!(!requests[0].body.contains("PROJECT_RULE"));
+    assert!(requests[1].body.contains("USER_RULE"));
+    assert!(requests[1].body.contains("PROJECT_RULE"));
 }

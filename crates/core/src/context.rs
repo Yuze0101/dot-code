@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 
 pub const CONTEXT_VERSION: u32 = 1;
+pub const INTERRUPTED_TOOL_OUTPUT: &str = "[interrupted before this tool call finished]";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContextFile {
@@ -66,7 +68,7 @@ pub fn validate_items(items: &[Value]) -> Result<(), String> {
         match object.get("type").and_then(Value::as_str) {
             Some("message") => {
                 let role = object.get("role").and_then(Value::as_str);
-                if !matches!(role, Some("user" | "assistant")) {
+                if !matches!(role, Some("user" | "assistant" | "developer")) {
                     return Err(format!("item {index} has an invalid message role"));
                 }
                 let content = object
@@ -144,6 +146,14 @@ pub fn assistant_message(text: &str) -> Value {
     })
 }
 
+pub fn developer_message(text: &str) -> Value {
+    json!({
+        "type": "message",
+        "role": "developer",
+        "content": [{"type": "input_text", "text": text}]
+    })
+}
+
 pub fn function_call(call_id: &str, name: &str, arguments: &str) -> Value {
     json!({
         "type": "function_call",
@@ -159,6 +169,43 @@ pub fn function_call_output(call_id: &str, output: &str) -> Value {
         "call_id": call_id,
         "output": output
     })
+}
+
+pub fn repair_open_calls(items: &mut Vec<Value>, output_text: &str) -> usize {
+    let answered: HashSet<String> = items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call_output"))
+        .filter_map(|item| item.get("call_id").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .collect();
+    let original = std::mem::take(items);
+    let mut out = Vec::with_capacity(original.len());
+    let mut pending: Vec<String> = Vec::new();
+    let mut added = 0;
+    for item in original.into_iter().chain(std::iter::once(Value::Null)) {
+        let item_type = item.get("type").and_then(Value::as_str);
+        if !pending.is_empty()
+            && !matches!(item_type, Some("function_call" | "function_call_output"))
+        {
+            for call_id in pending.drain(..) {
+                out.push(function_call_output(&call_id, output_text));
+                added += 1;
+            }
+        }
+        if item.is_null() {
+            continue;
+        }
+        if item_type == Some("function_call") {
+            if let Some(call_id) = item.get("call_id").and_then(Value::as_str) {
+                if !answered.contains(call_id) {
+                    pending.push(call_id.to_string());
+                }
+            }
+        }
+        out.push(item);
+    }
+    *items = out;
+    added
 }
 
 pub fn item_text(item: &Value) -> String {
@@ -250,5 +297,41 @@ mod tests {
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].call_id, "one");
         assert_eq!(calls[1].call_id, "two");
+    }
+
+    #[test]
+    fn developer_messages_are_valid_context() {
+        let mut context = ContextFile::empty();
+        context.items.push(developer_message("harness note"));
+        let bytes = context.to_bytes().unwrap();
+        assert_eq!(ContextFile::parse(&bytes).unwrap(), context);
+    }
+
+    #[test]
+    fn unanswered_function_calls_get_outputs_before_later_items() {
+        let mut items = vec![
+            user_message("run"),
+            function_call("one", "bash", r#"{"command":"true"}"#),
+            function_call("two", "bash", r#"{"command":"pwd"}"#),
+            user_message("after"),
+        ];
+        assert_eq!(repair_open_calls(&mut items, "interrupted"), 2);
+        let types: Vec<&str> = items
+            .iter()
+            .map(|item| item["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "message",
+                "function_call",
+                "function_call",
+                "function_call_output",
+                "function_call_output",
+                "message"
+            ]
+        );
+        assert_eq!(items[3]["call_id"], "one");
+        assert_eq!(items[4]["call_id"], "two");
     }
 }

@@ -42,6 +42,8 @@ pub struct SessionMeta {
     pub usage: Usage,
     #[serde(default)]
     pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub last_elapsed_ms: u64,
 }
 
 fn default_session_version() -> u32 {
@@ -72,6 +74,7 @@ impl SessionMeta {
             user_turns: 0,
             usage: Usage::default(),
             cost_usd: None,
+            last_elapsed_ms: 0,
         }
     }
 }
@@ -144,7 +147,12 @@ pub fn list_sessions(home: &Home) -> Result<Vec<SessionMeta>, HostError> {
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        if let Some(meta) = try_load_session(&entry.path())? {
+        if let Some(mut meta) = try_load_session(&entry.path())? {
+            if meta.status == "running" && !SessionLock::is_locked(&entry.path()) {
+                meta.status = "interrupted".to_string();
+                meta.updated_at = now_string();
+                let _ = save_session(&entry.path(), &meta);
+            }
             sessions.push(meta);
         }
     }
@@ -204,6 +212,8 @@ pub fn fork_session(
     source: &SessionMeta,
 ) -> Result<(SessionMeta, PathBuf), HostError> {
     let source_dir = home.session_dir(&source.id);
+    let _source_lock = SessionLock::acquire(&source_dir, &source.id)?;
+    let source = try_load_session(&source_dir)?.unwrap_or_else(|| source.clone());
     let (id, target_dir) = new_session_dir(home)?;
     copy_dir_contents(&source_dir, &target_dir)?;
     ensure_dir(&target_dir.join("outputs"), true)?;
@@ -255,8 +265,44 @@ pub fn remove_session(home: &Home, id: &str) -> Result<(), HostError> {
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(HostError::message("session path is not a directory"));
     }
-    fs::remove_dir_all(&dir)?;
+    let _lock = SessionLock::acquire(&dir, id)?;
+    let trash = home.trash_dir();
+    ensure_dir(&trash, true)?;
+    let mut target = trash.join(id);
+    if target.exists() {
+        target = trash.join(format!("{id}-{}", Utc::now().timestamp()));
+    }
+    if target.exists() {
+        target = trash.join(format!(
+            "{id}-{}-{}",
+            Utc::now().timestamp(),
+            &Uuid::new_v4().simple().to_string()[..8]
+        ));
+    }
+    fs::rename(&dir, target)?;
     Ok(())
+}
+
+pub fn rename_session(home: &Home, id: &str, title: &str) -> Result<SessionMeta, HostError> {
+    if id.is_empty()
+        || !id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        })
+    {
+        return Err(HostError::message("invalid session id"));
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(HostError::message("session title cannot be empty"));
+    }
+    let dir = home.session_dir(id);
+    let _lock = SessionLock::acquire(&dir, id)?;
+    let mut meta =
+        try_load_session(&dir)?.ok_or_else(|| HostError::SessionNotFound(id.to_string()))?;
+    meta.title = title.chars().take(120).collect();
+    meta.updated_at = now_string();
+    save_session(&dir, &meta)?;
+    Ok(meta)
 }
 
 pub fn outputs_dir(dir: &Path) -> PathBuf {
@@ -282,8 +328,14 @@ impl DiskContextStore {
         Ok(())
     }
 
-    pub fn reload_file(&mut self) -> Result<ContextFile, String> {
-        <Self as ContextStore>::reload(self)
+    pub fn reload_or_restore(&mut self) -> Result<(ContextFile, Option<String>), String> {
+        match <Self as ContextStore>::reload(self) {
+            Ok(context) => Ok((context, None)),
+            Err(error) => match <Self as ContextStore>::reload(self) {
+                Ok(context) => Ok((context, Some(error))),
+                Err(_) => Err(error),
+            },
+        }
     }
 }
 
@@ -341,6 +393,23 @@ impl SessionLock {
             .map_err(|_| HostError::SessionBusy(session_id.to_string()))?;
         Ok(Self { file })
     }
+
+    pub fn is_locked(dir: &Path) -> bool {
+        let path = dir.join(".lock");
+        if !path.exists() {
+            return false;
+        }
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+            return false;
+        };
+        match FileExt::try_lock_exclusive(&file) {
+            Ok(()) => {
+                let _ = FileExt::unlock(&file);
+                false
+            }
+            Err(_) => true,
+        }
+    }
 }
 
 impl Drop for SessionLock {
@@ -360,14 +429,20 @@ impl EventLog {
         ensure_dir(dir, true)?;
         let path = dir.join("events.jsonl");
         let mut seq = 0_u64;
+        let mut needs_newline = false;
         if let Ok(text) = fs::read_to_string(&path) {
+            needs_newline = !text.is_empty() && !text.ends_with('\n');
             for line in text.lines().filter(|line| !line.trim().is_empty()) {
                 if let Ok(stored) = serde_json::from_str::<StoredEvent>(line) {
                     seq = seq.max(stored.seq);
                 }
             }
         }
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        if needs_newline {
+            file.write_all(b"\n")?;
+            file.flush()?;
+        }
         Ok(Self {
             file,
             seq,
@@ -409,7 +484,9 @@ pub fn read_events(dir: &Path) -> Result<Vec<StoredEvent>, HostError> {
     };
     let mut events = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        events.push(serde_json::from_str::<StoredEvent>(line)?);
+        if let Ok(event) = serde_json::from_str::<StoredEvent>(line) {
+            events.push(event);
+        }
     }
     Ok(events)
 }
@@ -472,6 +549,19 @@ mod tests {
     }
 
     #[test]
+    fn reload_or_restore_keeps_working_after_a_bad_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut context = ContextFile::empty();
+        context.items.push(user_message("hello"));
+        DiskContextStore::initialize(dir.path(), &context).unwrap();
+        fs::write(dir.path().join("context.json"), b"not json").unwrap();
+        let mut store = DiskContextStore::new(dir.path());
+        let (restored, warning) = store.reload_or_restore().unwrap();
+        assert_eq!(restored, context);
+        assert!(warning.unwrap().contains("rejected"));
+    }
+
+    #[test]
     fn session_lock_rejects_a_second_handle() {
         let dir = tempfile::tempdir().unwrap();
         let _lock = SessionLock::acquire(dir.path(), "session").unwrap();
@@ -479,5 +569,101 @@ mod tests {
             SessionLock::acquire(dir.path(), "session"),
             Err(HostError::SessionBusy(_))
         ));
+    }
+
+    #[test]
+    fn truncated_event_tail_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let event = StoredEvent {
+            seq: 1,
+            timestamp: now_string(),
+            event: Event::Note {
+                session_id: "session".to_string(),
+                message: "kept".to_string(),
+                error: false,
+            },
+        };
+        let text = format!(
+            "{}\n{{\"seq\":2,\"timestamp\":\"unfinished",
+            serde_json::to_string(&event).unwrap()
+        );
+        fs::write(dir.path().join("events.jsonl"), text).unwrap();
+        let events = read_events(dir.path()).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].seq, 1);
+    }
+
+    #[test]
+    fn events_append_after_a_truncated_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = StoredEvent {
+            seq: 1,
+            timestamp: now_string(),
+            event: Event::Note {
+                session_id: "session".to_string(),
+                message: "first".to_string(),
+                error: false,
+            },
+        };
+        let text = format!(
+            "{}\n{{\"seq\":2,\"timestamp\":",
+            serde_json::to_string(&first).unwrap()
+        );
+        fs::write(dir.path().join("events.jsonl"), text).unwrap();
+        let mut log = EventLog::open(dir.path()).unwrap();
+        log.append(Event::Note {
+            session_id: "session".to_string(),
+            message: "second".to_string(),
+            error: false,
+        });
+        drop(log);
+        let events = read_events(dir.path()).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1].seq, 2);
+    }
+
+    #[test]
+    fn stale_running_session_is_marked_interrupted() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().to_path_buf());
+        let (id, dir) = new_session_dir(&home).unwrap();
+        let mut meta = SessionMeta::new(id.clone(), "/work".to_string());
+        meta.status = "running".to_string();
+        save_session(&dir, &meta).unwrap();
+        let sessions = list_sessions(&home).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].status, "interrupted");
+    }
+
+    #[test]
+    fn busy_session_rejects_fork_and_remove() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().to_path_buf());
+        let (id, dir) = new_session_dir(&home).unwrap();
+        let meta = SessionMeta::new(id.clone(), "/work".to_string());
+        save_session(&dir, &meta).unwrap();
+        let _lock = SessionLock::acquire(&dir, &id).unwrap();
+        assert!(SessionLock::is_locked(&dir));
+        assert!(matches!(
+            fork_session(&home, &meta),
+            Err(HostError::SessionBusy(_))
+        ));
+        assert!(matches!(
+            remove_session(&home, &id),
+            Err(HostError::SessionBusy(_))
+        ));
+    }
+
+    #[test]
+    fn removed_session_is_moved_to_trash() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().to_path_buf());
+        let (id, dir) = new_session_dir(&home).unwrap();
+        let meta = SessionMeta::new(id.clone(), "/work".to_string());
+        save_session(&dir, &meta).unwrap();
+        remove_session(&home, &id).unwrap();
+        assert!(!dir.exists());
+        assert!(home.trash_dir().join(&id).is_dir());
+        assert!(list_sessions(&home).unwrap().is_empty());
     }
 }

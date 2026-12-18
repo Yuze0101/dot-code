@@ -8,13 +8,17 @@ use crate::session::DiskContextStore;
 use crate::session::{
     canonical_string, clean_title, export_markdown, find_session, fork_session, latest_for_cwd,
     list_sessions, new_session_dir, now_string, outputs_dir, read_events, remove_session,
-    save_session, EventLog, SessionLock, SessionMeta, StoredEvent,
+    rename_session, save_session, try_load_session, EventLog, SessionLock, SessionMeta,
+    StoredEvent,
 };
-use crate::skills::{discover_skills, initial_message, SkillInfo};
+use crate::skills::{discover_skills, initial_message, project_root, SkillInfo};
 use crate::trace::{self, FileTraceSink, TraceEntry};
 use dot_code_core::agent::{Agent, AgentOptions};
 use dot_code_core::cancel::CancelToken;
-use dot_code_core::context::{user_message, ContextFile, ContextStore};
+use dot_code_core::context::{
+    developer_message, repair_open_calls, user_message, ContextFile, ContextStore,
+    INTERRUPTED_TOOL_OUTPUT,
+};
 use dot_code_core::event::{Event, Usage};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::system_prompt;
@@ -54,6 +58,7 @@ pub struct RunOutcome {
     pub reply: String,
     pub usage: Usage,
     pub cost_usd: Option<f64>,
+    pub elapsed_ms: u64,
     pub error: Option<String>,
 }
 
@@ -391,7 +396,19 @@ impl Host {
     }
 
     pub fn skills(&self, cwd: &Path) -> Vec<SkillInfo> {
-        discover_skills(&self.home, cwd)
+        let root = project_root(cwd);
+        let trusted = Config::load(&self.home)
+            .map(|config| config.project_trusted(&root))
+            .unwrap_or(false);
+        discover_skills(&self.home, cwd, trusted)
+    }
+
+    pub fn set_trust(&self, cwd: &Path, trusted: bool) -> Result<PathBuf, HostError> {
+        let root = project_root(cwd);
+        let mut config = Config::load(&self.home)?;
+        config.set_project_trusted(&root, trusted);
+        config.save(&self.home)?;
+        Ok(root)
     }
 
     pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
@@ -400,6 +417,8 @@ impl Host {
 
     pub fn export_session(&self, id: &str) -> Result<String, HostError> {
         let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let meta = try_load_session(&dir)?.unwrap_or(meta);
         let events = read_events(&dir)?;
         Ok(export_markdown(&meta, &events))
     }
@@ -415,6 +434,11 @@ impl Host {
         Ok(forked)
     }
 
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<SessionMeta, HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        rename_session(&self.home, &meta.id, title)
+    }
+
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
         let (meta, _) =
             if let Some(session) = options.session.as_deref().filter(|value| !value.is_empty()) {
@@ -428,6 +452,8 @@ impl Host {
                 let dir = self.home.session_dir(&meta.id);
                 (meta, dir)
             };
+        let session_dir = self.home.session_dir(&meta.id);
+        let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
         let dir = self.home.trace_dir().join(&meta.id);
         let entries = trace::read_index(&dir)?;
         if entries.is_empty() {
@@ -486,7 +512,7 @@ impl Host {
             .cwd
             .canonicalize()
             .unwrap_or_else(|_| options.cwd.clone());
-        let (mut meta, session_dir, fresh_context, resumed) = match &options.selection {
+        let (meta, session_dir, fresh_context, resumed) = match &options.selection {
             RunSelection::New => {
                 if options.fork {
                     return Err(HostError::message("--fork requires -c or --resume"));
@@ -524,6 +550,7 @@ impl Host {
             }
         };
         let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
+        let mut meta = try_load_session(&session_dir)?.unwrap_or(meta);
         let existing = if fresh_context { None } else { Some(&meta) };
         let resolved = self.resolve_runtime(&config, &mut auth, existing, &options)?;
         meta.connection = resolved.connection_name.clone();
@@ -538,19 +565,35 @@ impl Host {
         meta.status = "running".to_string();
         meta.updated_at = now_string();
         save_session(&session_dir, &meta)?;
+        let mut startup_notes = Vec::new();
         if fresh_context {
+            let trusted = config.project_trusted(&project_root(&cwd));
             let mut context = ContextFile::empty();
             context.items.push(user_message(&initial_message(
                 &self.home,
                 &cwd,
                 &options.task,
+                trusted,
             )));
             DiskContextStore::initialize(&session_dir, &context)?;
         } else {
             let mut store = DiskContextStore::new(&session_dir);
-            let mut context = store
-                .reload_file()
+            let (mut context, restored) = store
+                .reload_or_restore()
                 .map_err(|error| HostError::message(format!("failed to load context: {error}")))?;
+            if let Some(error) = restored {
+                startup_notes.push(error.clone());
+                context.items.push(developer_message(&format!(
+                    "[harness] {error}; the last valid context was restored."
+                )));
+            }
+            let repaired = repair_open_calls(&mut context.items, INTERRUPTED_TOOL_OUTPUT);
+            if repaired > 0 {
+                startup_notes.push(format!("closed {repaired} unfinished tool call(s)"));
+                context.items.push(developer_message(&format!(
+                    "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
+                )));
+            }
             context.items.push(user_message(&options.task));
             store
                 .save(&context)
@@ -564,6 +607,14 @@ impl Host {
             resumed,
         });
         emit(session_event);
+        for message in startup_notes {
+            let note = log.append(Event::Note {
+                session_id: meta.id.clone(),
+                message,
+                error: false,
+            });
+            emit(note);
+        }
         let user_event = log.append(Event::UserMessage {
             session_id: meta.id.clone(),
             text: options.task.clone(),
@@ -577,6 +628,7 @@ impl Host {
         let agent_options = AgentOptions {
             session_id: meta.id.clone(),
             turn_number: meta.user_turns + 1,
+            prior_usage: meta.usage,
             cwd: cwd.clone(),
             instructions,
             provider: resolved.provider,
@@ -604,6 +656,7 @@ impl Host {
                 meta.updated_at = now_string();
                 meta.user_turns += 1;
                 meta.usage.add_assign(outcome.usage);
+                meta.last_elapsed_ms = outcome.elapsed_ms;
                 if let Some(cost) = outcome.cost_usd {
                     meta.cost_usd = Some(meta.cost_usd.unwrap_or(0.0) + cost);
                 }
@@ -619,6 +672,7 @@ impl Host {
                     reply: outcome.reply,
                     usage: outcome.usage,
                     cost_usd: outcome.cost_usd,
+                    elapsed_ms: outcome.elapsed_ms,
                     error: outcome.error,
                 })
             }

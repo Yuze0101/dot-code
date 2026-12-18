@@ -55,6 +55,10 @@ impl Home {
     pub fn skills_dir(&self) -> PathBuf {
         self.root.join("skills")
     }
+
+    pub fn trash_dir(&self) -> PathBuf {
+        self.root.join("trash")
+    }
 }
 
 fn home_dir() -> PathBuf {

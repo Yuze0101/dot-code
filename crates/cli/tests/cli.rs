@@ -177,6 +177,25 @@ fn stdin_task_starts_a_session() {
     let sessions = run(home.path(), &["sessions", "list", "--json"]);
     let list: Value = serde_json::from_slice(&sessions.stdout).unwrap();
     assert_eq!(list[0]["title"], "task from standard input");
+    let id = list[0]["id"].as_str().unwrap().to_string();
+    let rename = run(home.path(), &["sessions", "rename", &id, "CLI title"]);
+    assert!(
+        rename.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rename.stderr)
+    );
+    let sessions = run(home.path(), &["sessions", "list", "--json"]);
+    let list: Value = serde_json::from_slice(&sessions.stdout).unwrap();
+    assert_eq!(list[0]["title"], "CLI title");
+    let remove = run(home.path(), &["sessions", "rm", &id, "--yes"]);
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+    assert!(String::from_utf8_lossy(&remove.stdout).contains("trash"));
+    assert!(!home.path().join("sessions").join(&id).exists());
+    assert!(home.path().join("trash").join(&id).is_dir());
     server.join();
 }
 
@@ -198,6 +217,25 @@ fn skills_lists_project_and_user_skills() {
         "# Review\n\nReview changes for regressions.\n",
     )
     .unwrap();
+    let untrusted = run(
+        home.path(),
+        &[
+            "--cwd",
+            project.path().to_str().unwrap(),
+            "skills",
+            "--json",
+        ],
+    );
+    assert!(untrusted.status.success());
+    let skills: Value = serde_json::from_slice(&untrusted.stdout).unwrap();
+    assert_eq!(skills.as_array().unwrap().len(), 1);
+    assert_eq!(skills[0]["scope"], "user");
+    let trust = run(home.path(), &["trust", project.path().to_str().unwrap()]);
+    assert!(
+        trust.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trust.stderr)
+    );
     let output = run(
         home.path(),
         &[

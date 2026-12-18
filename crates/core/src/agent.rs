@@ -1,7 +1,8 @@
 use crate::bash::{execute_bash, parse_bash_arguments, BashOptions};
 use crate::cancel::CancelToken;
 use crate::context::{
-    estimate_tokens, function_call_output, function_calls, ContextFile, ContextStore,
+    developer_message, estimate_tokens, function_call, function_call_output, function_calls,
+    repair_open_calls, ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT,
 };
 use crate::event::{Event, Usage};
 use crate::pricing::{estimate_cost, Price};
@@ -12,12 +13,16 @@ use crate::provider::{
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use thiserror::Error;
+
+const MAX_EMPTY_REPLIES: u32 = 3;
+const EMPTY_REPLY_DELAY: Duration = Duration::from_millis(250);
 
 pub struct AgentOptions {
     pub session_id: String,
     pub turn_number: u32,
+    pub prior_usage: Usage,
     pub cwd: PathBuf,
     pub instructions: String,
     pub provider: Box<dyn Provider>,
@@ -44,6 +49,7 @@ pub struct TurnOutcome {
     pub steps: u32,
     pub usage: Usage,
     pub cost_usd: Option<f64>,
+    pub elapsed_ms: u64,
     pub error: Option<String>,
 }
 
@@ -68,13 +74,43 @@ impl Agent {
         cancel: &CancelToken,
         emit: &mut dyn FnMut(Event),
     ) -> Result<TurnOutcome, AgentError> {
+        let started = Instant::now();
         let session_id = self.options.session_id.clone();
         emit(Event::TurnStarted {
             session_id: session_id.clone(),
             turn: self.options.turn_number,
         });
+        let finish = |status: &str,
+                      reply: String,
+                      steps: u32,
+                      usage: Usage,
+                      cost_usd: Option<f64>,
+                      emit: &mut dyn FnMut(Event)|
+         -> TurnOutcome {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            emit(Event::TurnFinished {
+                session_id: session_id.clone(),
+                status: status.to_string(),
+                reply: reply.clone(),
+                turns: steps,
+                usage,
+                cost_usd,
+                elapsed_ms,
+            });
+            TurnOutcome {
+                status: status.to_string(),
+                reply,
+                steps,
+                usage,
+                cost_usd,
+                elapsed_ms,
+                error: None,
+            }
+        };
         let mut usage = Usage::default();
+        let mut total_usage = self.options.prior_usage;
         let mut steps = 0_u32;
+        let mut empty_replies = 0_u32;
         let tool = ToolSpec {
             name: "bash".to_string(),
             description: "Run a shell command with bash -lc.".to_string(),
@@ -82,8 +118,7 @@ impl Agent {
         };
         loop {
             if cancel.is_cancelled() {
-                return Ok(finish_turn(
-                    &session_id,
+                return Ok(finish(
                     "cancelled",
                     String::new(),
                     steps,
@@ -98,8 +133,7 @@ impl Agent {
                     message: format!("stopped after {} model calls", self.options.max_steps),
                     error: true,
                 });
-                return Ok(finish_turn(
-                    &session_id,
+                return Ok(finish(
                     "max_turns",
                     String::new(),
                     steps,
@@ -109,12 +143,12 @@ impl Agent {
                 ));
             }
             self.reload_context(&session_id, emit)?;
+            self.repair_unfinished_calls(&session_id, emit)?;
             steps += 1;
             let output = match self.call_provider(&tool, cancel, emit) {
                 ProviderOutcome::Output(output) => output,
                 ProviderOutcome::Cancelled => {
-                    return Ok(finish_turn(
-                        &session_id,
+                    return Ok(finish(
                         "cancelled",
                         String::new(),
                         steps,
@@ -128,28 +162,63 @@ impl Agent {
                         session_id: session_id.clone(),
                         message: message.clone(),
                     });
-                    let mut outcome = finish_turn(
-                        &session_id,
-                        "error",
-                        String::new(),
-                        steps,
-                        usage,
-                        self.cost(usage),
-                        emit,
-                    );
+                    let mut outcome =
+                        finish("error", String::new(), steps, usage, self.cost(usage), emit);
                     outcome.error = Some(message);
                     return Ok(outcome);
                 }
             };
             usage.add_assign(output.usage);
+            total_usage.add_assign(output.usage);
             let cost_usd = self.cost(usage);
+            let calls = function_calls(&output.items);
+            if output.text.trim().is_empty() && calls.is_empty() {
+                empty_replies += 1;
+                emit(Event::UsageUpdated {
+                    session_id: session_id.clone(),
+                    usage,
+                    cost_usd,
+                    context_tokens: estimate_tokens(&self.current.items),
+                });
+                if empty_replies < MAX_EMPTY_REPLIES {
+                    emit(Event::Note {
+                        session_id: session_id.clone(),
+                        message: format!(
+                            "model returned an empty reply; retrying ({empty_replies}/{})",
+                            MAX_EMPTY_REPLIES - 1
+                        ),
+                        error: false,
+                    });
+                    if sleep_with_cancel(EMPTY_REPLY_DELAY, cancel) {
+                        return Ok(finish(
+                            "cancelled",
+                            String::new(),
+                            steps,
+                            usage,
+                            cost_usd,
+                            emit,
+                        ));
+                    }
+                    continue;
+                }
+                let message = format!(
+                    "model returned no assistant text or tool calls in {MAX_EMPTY_REPLIES} responses"
+                );
+                emit(Event::Error {
+                    session_id: session_id.clone(),
+                    message: message.clone(),
+                });
+                let mut outcome = finish("error", String::new(), steps, usage, cost_usd, emit);
+                outcome.error = Some(message);
+                return Ok(outcome);
+            }
+            empty_replies = 0;
             if !output.text.is_empty() {
                 emit(Event::AssistantMessage {
                     session_id: session_id.clone(),
                     text: output.text.clone(),
                 });
             }
-            let calls = function_calls(&output.items);
             self.current.items.extend(output.items);
             self.save_context(&session_id, emit)?;
             emit(Event::UsageUpdated {
@@ -159,8 +228,7 @@ impl Agent {
                 context_tokens: estimate_tokens(&self.current.items),
             });
             if calls.is_empty() {
-                return Ok(finish_turn(
-                    &session_id,
+                return Ok(finish(
                     "completed",
                     output.text,
                     steps,
@@ -171,8 +239,8 @@ impl Agent {
             }
             for (index, call) in calls.into_iter().enumerate() {
                 if cancel.is_cancelled() {
-                    return Ok(finish_turn(
-                        &session_id,
+                    self.repair_unfinished_calls(&session_id, emit)?;
+                    return Ok(finish(
                         "cancelled",
                         String::new(),
                         steps,
@@ -204,6 +272,7 @@ impl Agent {
                             output_path: String::new(),
                             output_preview: output.clone(),
                         });
+                        self.ensure_call_present(&call);
                         self.current
                             .items
                             .push(function_call_output(&call.call_id, &output));
@@ -238,6 +307,7 @@ impl Agent {
                             output_path: String::new(),
                             output_preview: output.clone(),
                         });
+                        self.ensure_call_present(&call);
                         self.current
                             .items
                             .push(function_call_output(&call.call_id, &output));
@@ -255,13 +325,14 @@ impl Agent {
                     output_preview: bash.preview_content.clone(),
                 });
                 self.reload_context(&session_id, emit)?;
+                self.ensure_call_present(&call);
                 self.current
                     .items
                     .push(function_call_output(&call.call_id, &bash.preview));
                 self.save_context(&session_id, emit)?;
                 if bash.cancelled || cancel.is_cancelled() {
-                    return Ok(finish_turn(
-                        &session_id,
+                    self.repair_unfinished_calls(&session_id, emit)?;
+                    return Ok(finish(
                         "cancelled",
                         String::new(),
                         steps,
@@ -271,6 +342,16 @@ impl Agent {
                     ));
                 }
             }
+            let context_tokens = estimate_tokens(&self.current.items);
+            let note = status_message(
+                self.options.turn_number,
+                &total_usage,
+                context_tokens,
+                self.cost(total_usage),
+                started.elapsed(),
+            );
+            self.current.items.push(developer_message(&note));
+            self.save_context(&session_id, emit)?;
         }
     }
 
@@ -328,6 +409,39 @@ impl Agent {
             return Err(AgentError::Context(error));
         }
         Ok(())
+    }
+
+    fn repair_unfinished_calls(
+        &mut self,
+        session_id: &str,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<(), AgentError> {
+        let repaired = repair_open_calls(&mut self.current.items, INTERRUPTED_TOOL_OUTPUT);
+        if repaired == 0 {
+            return Ok(());
+        }
+        self.current.items.push(developer_message(&format!(
+            "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
+        )));
+        emit(Event::Note {
+            session_id: session_id.to_string(),
+            message: format!("closed {repaired} unfinished tool call(s)"),
+            error: false,
+        });
+        self.save_context(session_id, emit)
+    }
+
+    fn ensure_call_present(&mut self, call: &ToolCall) {
+        let present = self.current.items.iter().any(|item| {
+            item.get("type").and_then(serde_json::Value::as_str) == Some("function_call")
+                && item.get("call_id").and_then(serde_json::Value::as_str)
+                    == Some(call.call_id.as_str())
+        });
+        if !present {
+            self.current
+                .items
+                .push(function_call(&call.call_id, &call.name, &call.arguments));
+        }
     }
 
     fn cost(&self, usage: Usage) -> Option<f64> {
@@ -444,29 +558,21 @@ fn sleep_with_cancel(duration: Duration, cancel: &CancelToken) -> bool {
     cancel.is_cancelled()
 }
 
-fn finish_turn(
-    session_id: &str,
-    status: &str,
-    reply: String,
-    steps: u32,
-    usage: Usage,
+fn status_message(
+    turn: u32,
+    usage: &Usage,
+    context_tokens: u64,
     cost_usd: Option<f64>,
-    emit: &mut dyn FnMut(Event),
-) -> TurnOutcome {
-    emit(Event::TurnFinished {
-        session_id: session_id.to_string(),
-        status: status.to_string(),
-        reply: reply.clone(),
-        turns: steps,
-        usage,
-        cost_usd,
-    });
-    TurnOutcome {
-        status: status.to_string(),
-        reply,
-        steps,
-        usage,
-        cost_usd,
-        error: None,
-    }
+    elapsed: Duration,
+) -> String {
+    let cost = cost_usd
+        .map(|value| format!(" | ${value:.2}"))
+        .unwrap_or_else(|| " | cost unknown".to_string());
+    format!(
+        "[harness] turn {turn} | context {context_tokens} tokens | total in {} (cached {}) out {} | {:.1}s elapsed{cost}",
+        usage.input_tokens,
+        usage.cached_tokens,
+        usage.output_tokens,
+        elapsed.as_secs_f64()
+    )
 }

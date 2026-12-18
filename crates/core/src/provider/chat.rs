@@ -321,7 +321,7 @@ fn to_chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::function_call_output;
+    use crate::context::{developer_message, function_call_output};
 
     #[test]
     fn canonical_items_become_chat_messages() {
@@ -340,5 +340,12 @@ mod tests {
         assert_eq!(messages[3]["tool_call_id"], "call_1");
         assert_eq!(messages[4]["role"], "assistant");
         assert_eq!(messages[4]["content"], "done");
+    }
+
+    #[test]
+    fn developer_notes_become_user_messages() {
+        let messages = to_chat_messages(&[developer_message("status")], "system");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "status");
     }
 }

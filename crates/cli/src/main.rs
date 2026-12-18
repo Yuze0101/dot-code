@@ -67,6 +67,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    Trust {
+        path: Option<PathBuf>,
+    },
+    Untrust {
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -112,6 +118,10 @@ enum SessionsCommand {
         id: String,
         #[arg(long)]
         yes: bool,
+    },
+    Rename {
+        id: String,
+        title: String,
     },
 }
 
@@ -212,6 +222,28 @@ fn dispatch(command: Command, cwd: Option<PathBuf>) -> i32 {
                 0
             }
         }
+        Command::Trust { path } => match current_dir(path.or(cwd)) {
+            Ok(cwd) => set_trust(&host, &cwd, true),
+            Err(error) => print_error(error),
+        },
+        Command::Untrust { path } => match current_dir(path.or(cwd)) {
+            Ok(cwd) => set_trust(&host, &cwd, false),
+            Err(error) => print_error(error),
+        },
+    }
+}
+
+fn set_trust(host: &Host, cwd: &std::path::Path, trusted: bool) -> i32 {
+    match host.set_trust(cwd, trusted) {
+        Ok(root) => {
+            println!(
+                "{} {}",
+                if trusted { "Trusted" } else { "Untrusted" },
+                root.display()
+            );
+            0
+        }
+        Err(error) => print_error(error),
     }
 }
 
@@ -361,12 +393,19 @@ fn sessions(host: &Host, args: SessionsArgs) -> i32 {
             }
             match host.remove_session(&id) {
                 Ok(()) => {
-                    println!("Removed session {id}");
+                    println!("Moved session {id} to trash");
                     0
                 }
                 Err(error) => print_error(error),
             }
         }
+        SessionsCommand::Rename { id, title } => match host.rename_session(&id, &title) {
+            Ok(meta) => {
+                println!("Renamed session {} to {}", meta.id, meta.title);
+                0
+            }
+            Err(error) => print_error(error),
+        },
     }
 }
 

@@ -120,15 +120,31 @@ impl TraceSink for FileTraceSink {
         let Ok(line) = serde_json::to_string(&entry) else {
             return;
         };
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("index.jsonl"))
-        {
-            let _ = file.write_all(line.as_bytes());
-            let _ = file.write_all(b"\n");
+        append_index_line(&self.dir.join("index.jsonl"), &line);
+    }
+}
+
+fn append_index_line(path: &Path, line: &str) {
+    let existing = fs::read(path).unwrap_or_default();
+    let valid_len = if existing.is_empty() || existing.ends_with(b"\n") {
+        existing.len()
+    } else {
+        existing
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map(|index| index + 1)
+            .unwrap_or(0)
+    };
+    if valid_len < existing.len() {
+        if let Ok(file) = OpenOptions::new().write(true).open(path) {
+            let _ = file.set_len(valid_len as u64);
         }
     }
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let _ = file.write_all(line.as_bytes());
+    let _ = file.write_all(b"\n");
 }
 
 pub fn read_index(dir: &Path) -> Result<Vec<TraceEntry>, HostError> {

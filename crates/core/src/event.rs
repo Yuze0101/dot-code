@@ -85,6 +85,8 @@ pub enum Event {
         turns: u32,
         usage: Usage,
         cost_usd: Option<f64>,
+        #[serde(default)]
+        elapsed_ms: u64,
     },
     Error {
         session_id: String,

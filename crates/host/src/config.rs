@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 
 pub const CONFIG_VERSION: u32 = 1;
 
@@ -16,6 +17,8 @@ pub struct Config {
     pub default_connection: Option<String>,
     #[serde(default)]
     pub connections: BTreeMap<String, Connection>,
+    #[serde(default)]
+    pub projects: BTreeMap<String, bool>,
 }
 
 impl Default for Config {
@@ -24,6 +27,7 @@ impl Default for Config {
             version: CONFIG_VERSION,
             default_connection: None,
             connections: BTreeMap::new(),
+            projects: BTreeMap::new(),
         }
     }
 }
@@ -108,5 +112,17 @@ impl Config {
                 .map(|(name, connection)| (name.clone(), connection.clone()));
         }
         None
+    }
+
+    pub fn project_trusted(&self, root: &Path) -> bool {
+        self.projects
+            .get(&root.to_string_lossy().into_owned())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn set_project_trusted(&mut self, root: &Path, trusted: bool) {
+        self.projects
+            .insert(root.to_string_lossy().into_owned(), trusted);
     }
 }

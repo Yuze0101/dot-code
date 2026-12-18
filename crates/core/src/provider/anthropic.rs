@@ -271,7 +271,11 @@ fn to_anthropic_messages(items: &[Value]) -> Vec<Value> {
     for item in items {
         match item.get("type").and_then(Value::as_str) {
             Some("message") => {
-                let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
+                let role = if item.get("role").and_then(Value::as_str) == Some("assistant") {
+                    "assistant"
+                } else {
+                    "user"
+                };
                 let text = item_text(item);
                 if !text.is_empty() {
                     push_block(&mut messages, role, json!({"type": "text", "text": text}));
@@ -321,7 +325,7 @@ fn to_anthropic_messages(items: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{function_call_output, user_message};
+    use crate::context::{developer_message, function_call_output, user_message};
 
     #[test]
     fn canonical_items_become_anthropic_messages() {
@@ -340,5 +344,12 @@ mod tests {
         assert_eq!(messages[2]["content"][0]["type"], "tool_result");
         assert_eq!(messages[3]["role"], "assistant");
         assert_eq!(messages[3]["content"][0]["text"], "done");
+    }
+
+    #[test]
+    fn developer_notes_become_user_messages() {
+        let messages = to_anthropic_messages(&[developer_message("status")]);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"][0]["text"], "status");
     }
 }
