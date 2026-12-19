@@ -67,17 +67,17 @@ def text_chunks(first, second, tail_output):
     ]
 
 
-def function_call_item(call_id, command):
+def function_call_item(call_id, command, description):
     return {
         "type": "function_call",
         "call_id": call_id,
         "name": "bash",
-        "arguments": json.dumps({"command": command}),
+        "arguments": json.dumps({"command": command, "description": description}),
     }
 
 
-def call_reply(lead, call_id, command):
-    item = function_call_item(call_id, command)
+def call_reply(lead, call_id, command, description):
+    item = function_call_item(call_id, command, description)
     return [
         (
             sse(
@@ -150,10 +150,16 @@ def choose_reply(body):
             "I will update notes.txt and run the check.",
             "call_check",
             command,
+            "Append notes and run the output check",
         )
     if "Run the long command" in user_text:
         if long_number == 1:
-            return call_reply("Starting the long command.", "call_long", "sleep 30")
+            return call_reply(
+                "Starting the long command.",
+                "call_long",
+                "sleep 30",
+                "Wait for a long-running command",
+            )
         return text_chunks(
             "Retry complete. ",
             "The long command was skipped.",

@@ -84,10 +84,67 @@ storage, and no FreeHand file, environment, or CLI compatibility.
   `unpaired_tool_error_repairs_and_retries_once` in
   `crates/host/tests/flow.rs`.
 
-## P1 — pending
+## P1 — done
 
-Not implemented in this change. Remaining non-P0 drift items from the
-investigation stay pending for follow-up work.
+### 5. Bash tool descriptions — done
+
+- Interactive runs (`RunOptions::interactive`, used by the NSH app) add a
+  required `description` string to the bash schema; headless CLI runs omit it.
+  The schema asks for a concise, active-voice description of what the command
+  does without echoing the command, flags, or paths.
+- A missing or blank description is rejected before execution and returned to
+  the model as a tool call rejection naming the missing argument.
+- `Event::ToolStarted` and `Event::ToolFinished` carry `description` (serde
+  default for older logs). The UI tool card renders the description as its
+  first line and shows the raw command subdued.
+- Tests: `interactive_bash_calls_require_and_report_description` in
+  `crates/host/tests/flow.rs`; schema and prompt unit tests in
+  `crates/core/src/prompt.rs`; UI and TUI coverage in
+  `crates/ui/App.test.tsx` and `crates/ui/.e2e/Acceptance.test.tsx`.
+
+### 6. Progress updates and silence reminders — done
+
+- Interactive runs default `progress_updates` to true; host config can
+  override it. The system prompt gains the progress section: state one sentence
+  before the first tool call, then give short updates at findings, direction
+  changes, and blockers.
+- Before the next model call, the harness appends a reminder after five
+  consecutive responses without visible assistant text or 60 seconds without
+  visible text. Reminders re-arm from the reminder and stop at three per
+  uninterrupted silence streak. Tool output and reasoning do not count as
+  visible updates; assistant text resets the budget.
+- Tests: `progress_reminders_follow_silent_tool_calls_and_stop_at_three` and
+  `progress_updates_are_off_by_default_in_headless_runs` and
+  `progress_updates_can_be_disabled_for_interactive_runs` in
+  `crates/host/tests/flow.rs`; reminder timing and reset unit tests in
+  `crates/core/src/progress.rs`.
+
+### 7. max_cost_usd budget — done
+
+- Top-level `max_cost_usd` in host config. Before every model request,
+  including compaction's summary request, the agent checks accumulated session
+  cost and ends the turn with `status=stopped_max_cost`, a visible note, and no
+  new request once the limit is reached.
+- Unknown model pricing cannot enforce a budget: with `max_cost_usd` set and
+  no price for the model, the turn stops with `stopped_max_cost` and explains
+  that pricing is unknown.
+- Tests: `max_cost_usd_stops_before_model_calls_once_reached` and
+  `max_cost_usd_requires_known_pricing` in `crates/host/tests/flow.rs`.
+
+### 8. Shell environment — done
+
+- Bash subprocesses always receive `DOT_CODE_SESSION` with the session id.
+  Host config accepts `shell_environment_policy` with `inherit`
+  (`all`/`core`/`none`), `ignore_default_excludes`, `exclude`, `include_only`
+  (alias `include`), and `set`, using case-insensitive `*`/`?` globs in
+  FreeHand's order.
+- By default variables matching `*KEY*`, `*SECRET*`, or `*TOKEN*` are removed
+  from the child environment; `ignore_default_excludes: true` restores them.
+- Tests: filtering unit tests in `crates/core/src/shellenv.rs`,
+  `bash_receives_session_id_and_applies_shell_environment_policy` in
+  `crates/host/tests/flow.rs`, and
+  `bash_environment_defaults_exclude_secrets_and_honor_policy` in
+  `crates/cli/tests/cli.rs`.
 
 ## P2 — out of scope for now
 
@@ -105,3 +162,11 @@ compatibility remain intentionally unsupported by the repository invariants.
   `stream_idle_timeout_ms` (`stream_timeout_s` remains the seconds fallback).
 - Turn statuses now include `refused` and `context_full`; CLI exit codes stay
   non-zero for non-completed turns.
+- `RunOptions` now has `interactive`; the NSH app sets it to true and the CLI
+  sets it to false. Consumers driving the host directly choose per run.
+- `Event::ToolStarted` and `Event::ToolFinished` now have a `description`
+  field (empty for headless/legacy events); the UI event model and tool card
+  expose it.
+- Host config accepts `max_cost_usd`, `progress_updates`, and
+  `shell_environment_policy`.
+- Turn statuses now also include `stopped_max_cost`.

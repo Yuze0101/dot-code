@@ -82,12 +82,17 @@ impl SessionData {
                 }
             }
             Event::ToolStarted {
-                call_id, command, ..
+                call_id,
+                command,
+                description,
+                ..
             } => {
-                self.events.push(UiEvent::tool(call_id, command));
+                self.events
+                    .push(UiEvent::tool(call_id, command, description));
             }
             Event::ToolFinished {
                 call_id,
+                description,
                 exit_code,
                 status,
                 duration_ms,
@@ -101,6 +106,9 @@ impl SessionData {
                     .rev()
                     .find(|event| event.kind == "tool" && event.call_id == *call_id)
                 {
+                    if !description.is_empty() {
+                        tool.description = description.clone();
+                    }
                     tool.running = false;
                     tool.exit_code = *exit_code;
                     tool.status = status.clone();
@@ -108,7 +116,7 @@ impl SessionData {
                     tool.output_path = output_path.clone();
                     tool.output_preview = output_preview.clone();
                 } else {
-                    let mut tool = UiEvent::tool(call_id, "");
+                    let mut tool = UiEvent::tool(call_id, "", description);
                     tool.running = false;
                     tool.exit_code = *exit_code;
                     tool.status = status.clone();
@@ -136,7 +144,7 @@ impl SessionData {
                     tool.patch_path = patch_path.clone();
                     tool.files.extend(changed);
                 } else {
-                    let mut tool = UiEvent::tool(call_id, "");
+                    let mut tool = UiEvent::tool(call_id, "", "");
                     tool.running = false;
                     tool.status = "changed".to_string();
                     tool.step = *step;
@@ -581,6 +589,7 @@ struct UiEvent {
     streaming: bool,
     call_id: String,
     command: String,
+    description: String,
     status: String,
     running: bool,
     exit_code: Option<i32>,
@@ -601,6 +610,7 @@ impl UiEvent {
             streaming: false,
             call_id: String::new(),
             command: String::new(),
+            description: String::new(),
             status: String::new(),
             running: false,
             exit_code: None,
@@ -627,10 +637,11 @@ impl UiEvent {
         event
     }
 
-    fn tool(call_id: &str, command: &str) -> Self {
+    fn tool(call_id: &str, command: &str, description: &str) -> Self {
         let mut event = Self::new("tool");
         event.call_id = call_id.to_string();
         event.command = command.to_string();
+        event.description = description.to_string();
         event.running = true;
         event
     }
@@ -725,6 +736,7 @@ mod tests {
                 session_id: "session".to_string(),
                 call_id: "call".to_string(),
                 command: "cargo test".to_string(),
+                description: "Run the test suite".to_string(),
             },
             true,
         );
@@ -732,6 +744,7 @@ mod tests {
             &Event::ToolFinished {
                 session_id: "session".to_string(),
                 call_id: "call".to_string(),
+                description: "Run the test suite".to_string(),
                 exit_code: Some(0),
                 status: "ok".to_string(),
                 duration_ms: 140,
@@ -771,6 +784,7 @@ mod tests {
         let tool = &data.events[0];
         assert_eq!(tool.kind, "tool");
         assert_eq!(tool.command, "cargo test");
+        assert_eq!(tool.description, "Run the test suite");
         assert!(!tool.running);
         assert_eq!(tool.exit_code, Some(0));
         assert_eq!(tool.files.len(), 1);

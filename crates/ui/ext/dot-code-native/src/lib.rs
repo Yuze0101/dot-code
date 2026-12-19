@@ -1394,6 +1394,7 @@ fn spawn_run(job: RunJob) {
             api_key_env: None,
             reasoning_effort: None,
             max_turns: None,
+            interactive: true,
             cancel,
         };
         let result = host.run(options, &mut |stored| {
@@ -2026,7 +2027,11 @@ mod tests {
                     "type": "function_call",
                     "call_id": "call_sleep",
                     "name": "bash",
-                    "arguments": json!({"command": "sleep 30"}).to_string()
+                    "arguments": json!({
+                        "command": "sleep 30",
+                        "description": "Wait for the long command"
+                    })
+                    .to_string()
                 });
                 let done = json!({"type": "response.output_item.done", "item": item});
                 let completed = json!({
@@ -2102,6 +2107,7 @@ mod tests {
             snapshot["events"].as_array().unwrap().iter().any(|event| {
                 event["kind"] == "tool"
                     && event["command"] == "sleep 30"
+                    && event["description"] == "Wait for the long command"
                     && event["running"] == true
             })
         });
