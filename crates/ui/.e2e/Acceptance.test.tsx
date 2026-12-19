@@ -46,6 +46,7 @@ test("acceptance: coding flow against fake server and isolated host", async () =
     app.screenshot(`${captures}/${prefix}-${name}.${extension}`);
 
   await app.waitFor("id:composer", { timeout: 15000 });
+  await app.waitFor("id:composer-input", { timeout: 15000 });
   await app.waitFor("label:Add or switch project", { timeout: 15000 });
 
   await app.press("label:Add or switch project");
@@ -77,7 +78,7 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   expect(contains(app, "NO SESSIONS")).toBe(true);
   await shot("01-new-chat");
 
-  await app.type("label:Message Dot Code", "Update notes and run the check");
+  await app.type("id:composer-input", "Update notes and run the check");
   await app.keyboard.press("enter");
   await app.waitUntil(() => contains(app, "STREAMING"), { timeout: 15000 });
   await shot("02-streaming");
@@ -117,7 +118,7 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   ).toBe(true);
   await shot("06-output-full");
 
-  await app.type("label:Message Dot Code", "Run the long command");
+  await app.type("id:composer-input", "Run the long command");
   await app.keyboard.press("enter");
   await app.waitFor("label:CANCEL", { timeout: 10000 });
   await app.waitUntil(() => contains(app, "sleep 30"), { timeout: 10000 });

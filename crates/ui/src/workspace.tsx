@@ -265,7 +265,8 @@ interface ToolDiffView {
   eof: boolean;
   size: number;
   tall: boolean;
-  error: string | null;
+  loadError: string | null;
+  parseError: string | null;
   openState: "idle" | "opened" | "failed";
 }
 
@@ -283,6 +284,8 @@ interface ContextView {
 const OUTPUT_CHUNK_BYTES = 65_536;
 const DIFF_FULL_CHUNK_BYTES = 65_536;
 const CONTEXT_CHUNK_BYTES = 65_536;
+const DIFF_PREVIEW_HEIGHT = 220;
+const DIFF_EXPANDED_HEIGHT = 480;
 
 const EMPTY_PROJECT: ProjectRow = {
   cwd: "",
@@ -363,7 +366,8 @@ function emptyToolDiff(): ToolDiffView {
     eof: false,
     size: 0,
     tall: false,
-    error: null,
+    loadError: null,
+    parseError: null,
     openState: "idle",
   };
 }
@@ -478,17 +482,6 @@ function formatCost(value: number | null): string {
 
 function shortId(id: string): string {
   return id.length > 10 ? id.slice(-8) : id;
-}
-
-function hasUnifiedDiffHeader(text: string): boolean {
-  const lines = text.split(/\r?\n/);
-  if (lines.some((line) => line.startsWith("diff --git "))) {
-    return true;
-  }
-  return (
-    lines.some((line) => line.startsWith("--- ")) &&
-    lines.some((line) => line.startsWith("+++ "))
-  );
 }
 
 function toolCallStatus(
@@ -970,6 +963,7 @@ function ToolBlock(props: {
   onOpen: (event: EventRow) => void;
   onToggleDiff: (event: EventRow) => void;
   onToggleDiffSize: (event: EventRow) => void;
+  onDiffParseError: (event: EventRow, message: string) => void;
   onOpenPatch: (event: EventRow) => void;
 }) {
   const view = () => props.output() ?? emptyToolOutput();
@@ -1067,33 +1061,28 @@ function ToolBlock(props: {
               <Text class="font-mono text-[10px] text-muted-foreground">LOADING DIFF...</Text>
             </View>
           </If>
-          <If when={diff().error !== null}>
-            <Alert title="DIFF UNAVAILABLE" tone="danger" class="w-full">
+          <If when={diff().loadError !== null}>
+            <Alert title="DIFF LOAD FAILED" tone="danger" class="w-full">
               <Text
                 testID="diff-error"
                 class="w-full font-mono text-[10px] text-foreground"
               >
-                {diff().error ?? ""}
+                {diff().loadError ?? ""}
               </Text>
             </Alert>
           </If>
           <If when={diff().loaded && diff().text.length > 0}>
-            <View
-              testID="diff-viewport"
-              class={`flex w-full min-w-0 flex-col overflow-hidden ${
-                diff().tall ? "h-[480px]" : "h-[220px]"
-              }`}
-            >
-              <DiffView
-                testID="diff-view"
-                patch={diff().text}
-                layout="unified"
-                inline="word"
-                indicators="classic"
-                contextLines={3}
-                class="min-h-0 w-full flex-1"
-              />
-            </View>
+            <DiffView
+              testID="diff-view"
+              patch={diff().text}
+              layout="unified"
+              inline="word"
+              indicators="classic"
+              contextLines={3}
+              maxHeight={diff().tall ? DIFF_EXPANDED_HEIGHT : DIFF_PREVIEW_HEIGHT}
+              class="w-full"
+              onParseError={(event) => props.onDiffParseError(props.event(), event.message)}
+            />
           </If>
           <If when={diff().loaded && diff().text.length === 0}>
             <Text class="p-2 font-mono text-[10px] text-muted-foreground">NO TEXT DIFF</Text>
@@ -1104,19 +1093,23 @@ function ToolBlock(props: {
                 testID="diff-full-state"
                 class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground"
               >
-                {diff().tall
-                  ? `DIFF VIEW EXPANDED · ${diff().size} BYTES`
-                  : `DIFF LOADED · ${diff().size} BYTES`}
+                {diff().parseError !== null
+                  ? `DIFF PARSE ERROR · ${diff().size} BYTES`
+                  : diff().tall
+                    ? `DIFF VIEW EXPANDED · ${diff().size} BYTES`
+                    : `DIFF LOADED · ${diff().size} BYTES`}
               </Text>
-              <Button
-                label={diff().tall ? "COLLAPSE VIEW" : "EXPAND VIEW"}
-                variant="outline"
-                size="xs"
-                accessibilityLabel={
-                  diff().tall ? "Collapse diff view" : "Expand diff view"
-                }
-                onPress={() => props.onToggleDiffSize(props.event())}
-              />
+              <If when={diff().parseError === null}>
+                <Button
+                  label={diff().tall ? "COLLAPSE VIEW" : "EXPAND VIEW"}
+                  variant="outline"
+                  size="xs"
+                  accessibilityLabel={
+                    diff().tall ? "Collapse diff view" : "Expand diff view"
+                  }
+                  onPress={() => props.onToggleDiffSize(props.event())}
+                />
+              </If>
             </View>
           </If>
           <If when={diff().openState !== "idle"}>
@@ -1187,6 +1180,7 @@ function EventView(props: {
   onOpenOutput: (event: EventRow) => void;
   onToggleDiff: (event: EventRow) => void;
   onToggleDiffSize: (event: EventRow) => void;
+  onDiffParseError: (event: EventRow, message: string) => void;
   onOpenPatch: (event: EventRow) => void;
 }) {
   return (
@@ -1235,6 +1229,7 @@ function EventView(props: {
           onOpen={props.onOpenOutput}
           onToggleDiff={props.onToggleDiff}
           onToggleDiffSize={props.onToggleDiffSize}
+          onDiffParseError={props.onDiffParseError}
           onOpenPatch={props.onOpenPatch}
         />
       </If>
@@ -1384,6 +1379,13 @@ function Transcript(props: {
     }));
   };
 
+  const setDiffParseError = (event: EventRow, message: string) => {
+    const key = diffKey(event);
+    updateDiff(key, (current) =>
+      current.parseError === message ? current : { ...current, parseError: message },
+    );
+  };
+
   const toggleDiff = (event: EventRow) => {
     const sessionId = props.activeId();
     const key = diffKey(event);
@@ -1396,7 +1398,12 @@ function Transcript(props: {
     if (!sessionId || event.step <= 0 || current.loaded) {
       return;
     }
-    updateDiff(key, (state) => ({ ...state, loading: true, error: null }));
+    updateDiff(key, (state) => ({
+      ...state,
+      loading: true,
+      loadError: null,
+      parseError: null,
+    }));
     let text = "";
     let offset = 0;
     let eof = false;
@@ -1409,7 +1416,10 @@ function Transcript(props: {
         updateDiff(key, (state) => ({
           ...state,
           loading: false,
-          error: chunk.error ?? "diff unavailable",
+          loaded: false,
+          text: "",
+          loadError: chunk.error ?? "diff unavailable",
+          parseError: null,
         }));
         return;
       }
@@ -1421,30 +1431,21 @@ function Transcript(props: {
         updateDiff(key, (state) => ({
           ...state,
           loading: false,
-          error: "diff load made no progress",
+          loaded: false,
+          text: "",
+          loadError: "diff load made no progress",
+          parseError: null,
         }));
         return;
       }
       offset = nextOffset;
     }
-    if (!hasUnifiedDiffHeader(text)) {
-      updateDiff(key, (state) => ({
-        ...state,
-        loading: false,
-        loaded: false,
-        error: "patch is not a valid unified diff",
-        text: "",
-        eof: true,
-        size,
-        tall: false,
-      }));
-      return;
-    }
     updateDiff(key, (state) => ({
       ...state,
       loading: false,
       loaded: true,
-      error: null,
+      loadError: null,
+      parseError: null,
       text,
       eof: true,
       size,
@@ -1591,6 +1592,7 @@ function Transcript(props: {
             onOpenOutput={openOutput}
             onToggleDiff={toggleDiff}
             onToggleDiffSize={toggleDiffSize}
+            onDiffParseError={setDiffParseError}
             onOpenPatch={openPatch}
           />
         ))}
@@ -1643,7 +1645,7 @@ function ComposerPane(props: {
     return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
   };
   const composerDisabled = () =>
-    props.snapshot().cancelling || props.snapshot().currentProject.cwd === "";
+    props.snapshot().currentProject.cwd === "";
   return (
     <View
       testID="composer"
@@ -1664,11 +1666,13 @@ function ComposerPane(props: {
         />
       </View>
       <Composer
+        fieldTestID="composer-input"
         value={props.draft()}
         placeholder="Describe the next coding task..."
         submitLabel="SEND"
         stopLabel={props.snapshot().cancelling ? "CANCELLING" : "CANCEL"}
         running={props.snapshot().running}
+        cancelling={props.snapshot().cancelling}
         disabled={composerDisabled()}
         hint=""
         accessibilityLabel="Message Dot Code"

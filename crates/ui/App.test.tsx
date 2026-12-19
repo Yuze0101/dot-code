@@ -268,6 +268,7 @@ test("shell shows real session, transcript, and composer structure", async () =>
   expect(app.shows("id:transcript")).toBe(true);
   expect(app.shows("id:composer")).toBe(true);
   expect(app.shows("label:Message Dot Code")).toBe(true);
+  expect(app.shows("id:composer-input")).toBe(true);
   expect(app.shows("id:shortcut-hints")).toBe(true);
   const composer = app.layout("id:composer");
   const hints = app.layout("id:shortcut-hints");
@@ -310,12 +311,12 @@ test("selecting a session and sending a message updates the shared workspace", a
   await app.waitFor("Session B selected");
   expect(app.texts()).toContain("Session B selected");
 
-  await app.type("label:Message Dot Code", "ship the slice");
+  await app.type("id:composer-input", "ship the slice");
   await app.press("SEND");
   await app.waitFor("ECHO ship the slice");
   expect(app.texts()).toContain("ship the slice");
   expect(app.texts()).toContain("ECHO ship the slice");
-  expect(app.value("label:Message Dot Code")).toBe("");
+  expect(app.value("id:composer-input")).toBe("");
 });
 
 test("tool output expands lazily in chunks and opens the full output file", async () => {
@@ -466,14 +467,14 @@ test("enter sends and shift+enter inserts a newline", async () => {
     }),
   });
 
-  await app.type("label:Message Dot Code", "first line");
+  await app.type("id:composer-input", "first line");
   await app.keyboard.press("shift+enter");
-  await app.type("label:Message Dot Code", "second line");
-  expect(app.value("label:Message Dot Code")).toBe("first line\nsecond line");
+  await app.type("id:composer-input", "second line");
+  expect(app.value("id:composer-input")).toBe("first line\nsecond line");
   expect(app.texts()).not.toContain("ECHO first line");
 
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
   expect(app.texts().join("\n")).toContain("ECHO first line\nsecond line");
 });
 
@@ -512,6 +513,9 @@ test("running turns show cancel and finish as cancelled instead of error", async
   expect(app.shows("label:CANCEL")).toBe(false);
   expect(app.texts()).not.toContain("HOST ERROR");
   expect(app.texts()).not.toContain("ERR");
+  await app.type("id:composer-input", "after cancel");
+  expect(app.value("id:composer-input")).toBe("after cancel");
+  expect(app.enabled("role:button[SEND]")).toBe(true);
 });
 
 test("escape cancels an active run", async () => {
@@ -529,14 +533,15 @@ test("escape cancels an active run", async () => {
   });
 
   await app.waitFor("label:CANCEL");
-  await app.type("label:Message Dot Code", "still typing");
+  await app.type("id:composer-input", "still typing");
   await app.keyboard.press("escape");
   await app.waitUntil(() => app.texts().includes("CANCELLED"));
+  expect(app.value("id:composer-input")).toBe("still typing");
   expect(app.shows("label:CANCEL")).toBe(false);
   expect(app.texts()).not.toContain("HOST ERROR");
 });
 
-test("cancelling a run shows progress and disables cancel", async () => {
+test("cancelling a run keeps the composer editable and disables cancel", async () => {
   const running = session("running-session", "Working", true, "test-model", "running");
   const app = await openHarness({
     snapshot: snapshot({
@@ -554,6 +559,13 @@ test("cancelling a run shows progress and disables cancel", async () => {
   await app.waitFor("CANCELLING");
   expect(app.texts()).not.toContain("CANCEL");
   expect(app.accessibility("role:button[CANCELLING]")?.disabled).toBe(true);
+  expect(containsText(app, "Cancelling. Stop is unavailable.")).toBe(true);
+  expect(app.enabled("id:composer-input")).toBe(true);
+  await app.type("id:composer-input", "draft while cancelling");
+  expect(app.value("id:composer-input")).toBe("draft while cancelling");
+  await app.keyboard.press("enter");
+  expect(app.value("id:composer-input")).toBe("draft while cancelling");
+  expect(app.texts().join("\n")).not.toContain("ECHO draft while cancelling");
 });
 
 test("streaming follows the end, pauses when scrolled up, and resumes at the bottom", async () => {
@@ -1089,7 +1101,7 @@ test("projects add from directories, trust from headers, and create chats on fir
   expect(containsText(app, "NEW CHAT · other · /work/other")).toBe(true);
   expect(app.texts()).toContain("SEND");
 
-  await app.type("label:Message Dot Code", "Plan the release");
+  await app.type("id:composer-input", "Plan the release");
   await app.press("SEND");
   await app.waitFor("id:session-row-session-new-1");
   expect(app.texts()).toContain("Plan the release");
@@ -1232,7 +1244,7 @@ test("deleting a session clears its cached tool output", async () => {
   await app.press("label:New chat in /work/current");
   await app.waitFor("New chat in current");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
-  await app.type("label:Message Dot Code", "Run cache again");
+  await app.type("id:composer-input", "Run cache again");
   await app.press("SEND");
   await app.waitFor("id:tool-call");
   expect(app.shows("id:session-row-session-new-1")).toBe(true);
@@ -1342,16 +1354,17 @@ test("bash changes open a bounded diff and expand on demand", async () => {
     expect(addedRow).toContain("+");
     expect(removedRow).toContain("−");
   }
-  const preview = app.layout("id:diff-viewport");
+  const preview = app.layout("id:diff-view");
   expect(preview).not.toBeNull();
   expect(preview!.height).toBeLessThanOrEqual(240);
 
   await app.press("label:Expand diff view");
   await app.waitUntil(() => containsText(app, "DIFF VIEW EXPANDED"));
   expect(app.shows("label:Collapse diff view")).toBe(true);
-  const full = app.layout("id:diff-viewport");
+  const full = app.layout("id:diff-view");
   expect(full).not.toBeNull();
   expect(full!.height).toBeGreaterThan(preview!.height);
+  expect(full!.height).toBeLessThanOrEqual(500);
   expect(containsText(app, "export const two = 2;")).toBe(true);
 
   await app.press("label:Open patch file");
@@ -1386,8 +1399,42 @@ test("invalid recorded patches report DIFF UNAVAILABLE", async () => {
 
   await app.waitFor("id:tool-call");
   await app.press("label:Show diff");
-  await app.waitFor("DIFF UNAVAILABLE");
-  expect(containsText(app, "patch is not a valid unified diff")).toBe(true);
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF UNAVAILABLE"));
+  expect(containsText(app, "Could not parse this unified diff:")).toBe(true);
+  await app.waitUntil(() => containsText(app, "DIFF PARSE ERROR ·"));
+  expect(app.shows("label:Expand diff view")).toBe(false);
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("unavailable recorded patches report a load failure", async () => {
+  const missingTool = event("tool", {
+    callId: "call-missing-patch",
+    command: "edit file",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 4,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/app.ts", status: "modified", added: 1, removed: 1, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit the file" }), missingTool],
+    }),
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Show diff");
+  await app.waitFor("DIFF LOAD FAILED");
+  expect(containsText(app, "step 1 has no recorded changes")).toBe(true);
   expect(app.shows("id:diff-view")).toBe(false);
   await app.press("label:Hide diff");
   await app.waitFor("id:diff-section", { state: "gone" });
@@ -1682,7 +1729,7 @@ test("tui: shared shell stays navigable and sendable", async () => {
 
   await app.press("label:New chat in /work/current");
   await app.waitFor("New chat in current");
-  await app.type("label:Message Dot Code", "Terminal first message");
+  await app.type("id:composer-input", "Terminal first message");
   await app.keyboard.press("enter");
   await app.waitFor("id:session-row-session-new-1");
   expect(app.texts()).toContain("Terminal first message");
@@ -1766,8 +1813,8 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
 
   await app.keyboard.press("escape");
   await app.keyboard.press("q");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "q");
-  await app.clear("label:Message Dot Code");
+  await app.waitUntil(() => app.value("id:composer-input") === "q");
+  await app.clear("id:composer-input");
 
   await app.keyboard.press("mod+f");
   await app.keyboard.press("r");
@@ -1779,8 +1826,8 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   await app.waitFor("New chat in alpha");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   await app.keyboard.press("n");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "n");
-  await app.clear("label:Message Dot Code");
+  await app.waitUntil(() => app.value("id:composer-input") === "n");
+  await app.clear("id:composer-input");
 
   await app.keyboard.press("mod+2");
   await app.waitUntil(() => containsText(app, "beta · /work/beta"));
@@ -1840,7 +1887,7 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   expect(transcriptFocused).toBe(true);
   await app.keyboard.press("tab");
   await app.keyboard.press("z");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "z");
+  await app.waitUntil(() => app.value("id:composer-input") === "z");
 });
 
 test("new chat empty state uses monospace typography", async () => {
@@ -1923,8 +1970,8 @@ test("project dialog offers a native folder picker on desktop and path entry in 
   await app.keyboard.press("escape");
   await app.waitFor("id:project-path", { state: "gone" });
   await app.keyboard.press("e");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "e");
-  await app.clear("label:Message Dot Code");
+  await app.waitUntil(() => app.value("id:composer-input") === "e");
+  await app.clear("id:composer-input");
   await app.press("label:Add or switch project");
   await app.waitFor("id:project-path");
   if (app.shows("id:terminal-shell")) {
@@ -2128,7 +2175,7 @@ test("mod+comma opens model settings and escape returns to the composer", async 
   await app.keyboard.press("escape");
   await app.waitFor("Model and connections", { state: "gone" });
   await app.keyboard.press("m");
-  await app.waitUntil(() => app.value("label:Message Dot Code") === "m");
+  await app.waitUntil(() => app.value("id:composer-input") === "m");
 });
 
 test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {
@@ -2137,7 +2184,7 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
     "index 1111111..2222222 100644",
     "--- a/src/app.ts",
     "+++ b/src/app.ts",
-    "@@ -1,3 +1,6 @@",
+    "@@ -1,3 +1,5 @@",
     " export function run() {",
     "-  return false;",
     "+  return true;",
