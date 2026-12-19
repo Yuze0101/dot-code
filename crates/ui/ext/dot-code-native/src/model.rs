@@ -1,5 +1,6 @@
 use dot_code_host::{
-    ChangeStatus, Event, FileChange, ModelInfo, ProfileInfo, ProjectInfo, SessionMeta, StoredEvent,
+    ChangeStatus, Event, FileChange, ImageSummary, ModelInfo, ProfileInfo, ProjectInfo,
+    SessionMeta, StoredEvent,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -52,8 +53,10 @@ impl SessionData {
             | Event::TurnStarted { .. }
             | Event::ReasoningDelta { .. }
             | Event::ContextEdited { .. } => {}
-            Event::UserMessage { text, .. } => {
-                self.events.push(UiEvent::user(text));
+            Event::UserMessage { text, images, .. } => {
+                let mut event = UiEvent::user(text);
+                event.images = images.iter().map(UiImage::from).collect();
+                self.events.push(event);
             }
             Event::TextDelta { delta, .. } => {
                 if let Some(last) = self
@@ -578,6 +581,7 @@ impl ProjectRow {
 struct UiEvent {
     kind: &'static str,
     text: String,
+    images: Vec<UiImage>,
     streaming: bool,
     call_id: String,
     command: String,
@@ -598,6 +602,7 @@ impl UiEvent {
         Self {
             kind,
             text: String::new(),
+            images: Vec::new(),
             streaming: false,
             call_id: String::new(),
             command: String::new(),
@@ -646,6 +651,28 @@ impl UiEvent {
         let mut event = Self::new("cancelled");
         event.text = "Turn cancelled".to_string();
         event
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiImage {
+    name: String,
+    mime: String,
+    bytes: u64,
+    original_bytes: u64,
+    resized: bool,
+}
+
+impl From<&ImageSummary> for UiImage {
+    fn from(image: &ImageSummary) -> Self {
+        Self {
+            name: image.name.clone(),
+            mime: image.mime.clone(),
+            bytes: image.bytes,
+            original_bytes: image.original_bytes,
+            resized: image.resized,
+        }
     }
 }
 
@@ -855,6 +882,7 @@ mod tests {
             &Event::UserMessage {
                 session_id: "session".to_string(),
                 text: "Retry this turn".to_string(),
+                images: Vec::new(),
             },
             true,
         );
