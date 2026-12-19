@@ -20,18 +20,23 @@ use dot_code_core::context::{
     developer_message, repair_open_calls, user_message, ContextFile, ContextStore,
     INTERRUPTED_TOOL_OUTPUT,
 };
-use dot_code_core::event::{Event, Usage};
+use dot_code_core::event::{
+    ApprovalRequest, ApprovalResolution, Checkpoint, CheckpointFile, CheckpointStep, Event, Plan,
+    QuestionRequest, QuestionResponse, TaskList, Usage,
+};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub enum RunSelection {
@@ -873,6 +878,198 @@ impl Host {
         read_events(&dir)
     }
 
+    pub fn request_approval(
+        &self,
+        id: &str,
+        request: ApprovalRequest,
+    ) -> Result<StoredEvent, HostError> {
+        request.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::ApprovalRequested { request: existing, .. }
+                        if existing.id == request.id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "duplicate approval request: {}",
+                    request.id
+                )));
+            }
+            Ok(Event::ApprovalRequested {
+                session_id: meta.id.clone(),
+                request,
+            })
+        })
+    }
+
+    pub fn resolve_approval(
+        &self,
+        id: &str,
+        resolution: ApprovalResolution,
+    ) -> Result<StoredEvent, HostError> {
+        self.append_session_event(id, |meta, events| {
+            let request = events
+                .iter()
+                .find_map(|stored| match &stored.event {
+                    Event::ApprovalRequested { request, .. }
+                        if request.id == resolution.request_id =>
+                    {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    HostError::message(format!(
+                        "unknown approval request: {}",
+                        resolution.request_id
+                    ))
+                })?;
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::ApprovalResolved { resolution: existing, .. }
+                        if existing.request_id == resolution.request_id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "approval request {} is already resolved",
+                    resolution.request_id
+                )));
+            }
+            request
+                .validate_resolution(&resolution)
+                .map_err(HostError::message)?;
+            Ok(Event::ApprovalResolved {
+                session_id: meta.id.clone(),
+                resolution,
+            })
+        })
+    }
+
+    pub fn request_question(
+        &self,
+        id: &str,
+        request: QuestionRequest,
+    ) -> Result<StoredEvent, HostError> {
+        request.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::QuestionRequested { request: existing, .. }
+                        if existing.id == request.id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "duplicate question request: {}",
+                    request.id
+                )));
+            }
+            Ok(Event::QuestionRequested {
+                session_id: meta.id.clone(),
+                request,
+            })
+        })
+    }
+
+    pub fn resolve_question(
+        &self,
+        id: &str,
+        response: QuestionResponse,
+    ) -> Result<StoredEvent, HostError> {
+        self.append_session_event(id, |meta, events| {
+            let request = events
+                .iter()
+                .find_map(|stored| match &stored.event {
+                    Event::QuestionRequested { request, .. }
+                        if request.id == response.request_id =>
+                    {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    HostError::message(format!("unknown question request: {}", response.request_id))
+                })?;
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::QuestionResolved { response: existing, .. }
+                        if existing.request_id == response.request_id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "question request {} is already resolved",
+                    response.request_id
+                )));
+            }
+            request
+                .validate_response(&response)
+                .map_err(HostError::message)?;
+            Ok(Event::QuestionResolved {
+                session_id: meta.id.clone(),
+                response,
+            })
+        })
+    }
+
+    pub fn update_tasks(&self, id: &str, tasks: TaskList) -> Result<StoredEvent, HostError> {
+        tasks.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, _| {
+            Ok(Event::TasksUpdated {
+                session_id: meta.id.clone(),
+                tasks,
+            })
+        })
+    }
+
+    pub fn update_plan(&self, id: &str, plan: Plan) -> Result<StoredEvent, HostError> {
+        plan.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            let previous = events.iter().rev().find_map(|stored| match &stored.event {
+                Event::PlanUpdated { plan: existing, .. } if existing.id == plan.id => {
+                    Some(existing)
+                }
+                _ => None,
+            });
+            if let Some(previous) = previous {
+                if plan.revision.number <= previous.revision.number {
+                    return Err(HostError::message(format!(
+                        "plan {} revision {} must be greater than revision {}",
+                        plan.id, plan.revision.number, previous.revision.number
+                    )));
+                }
+            }
+            Ok(Event::PlanUpdated {
+                session_id: meta.id.clone(),
+                plan,
+            })
+        })
+    }
+
+    fn append_session_event(
+        &self,
+        id: &str,
+        build: impl FnOnce(&SessionMeta, &[StoredEvent]) -> Result<Event, HostError>,
+    ) -> Result<StoredEvent, HostError> {
+        let (mut meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let events = read_events(&dir)?;
+        let event = build(&meta, &events)?;
+        let mut log = EventLog::open(&dir)?;
+        let stored = log.append(event);
+        if let Some(error) = log.write_error() {
+            return Err(HostError::message(format!(
+                "failed to write the session event log: {error}"
+            )));
+        }
+        meta.updated_at = now_string();
+        save_session(&dir, &meta)?;
+        Ok(stored)
+    }
+
     pub fn read_output(
         &self,
         path: &Path,
@@ -1187,9 +1384,10 @@ impl Host {
         let progress_updates = config.progress_updates.unwrap_or(options.interactive);
         let instructions =
             system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
+        let turn_number = meta.user_turns + 1;
         let agent_options = AgentOptions {
             session_id: meta.id.clone(),
-            turn_number: meta.user_turns + 1,
+            turn_number,
             prior_usage: meta.usage,
             cwd: cwd.clone(),
             instructions,
@@ -1216,6 +1414,9 @@ impl Host {
         };
         let mut agent = Agent::new(agent_options)?;
         let mut tracker = ChangeTracker::start(&cwd, &session_dir, self.home.root());
+        let checkpoint_tracking = tracker.is_some();
+        let mut checkpoint_steps = Vec::new();
+        let mut checkpoint_files = Vec::new();
         let result = {
             let mut callback = |event: Event| {
                 let observed = match &event {
@@ -1230,6 +1431,28 @@ impl Host {
                 emit(stored);
                 if let (Some(call_id), Some(tracker)) = (observed, tracker.as_mut()) {
                     if let Some(changes) = tracker.observe(&meta.id, &call_id) {
+                        if let Event::Changes {
+                            step,
+                            call_id,
+                            patch_path,
+                            files,
+                            ..
+                        } = &changes
+                        {
+                            checkpoint_steps.push(CheckpointStep {
+                                step: *step,
+                                call_id: call_id.clone(),
+                                patch_path: patch_path.clone(),
+                            });
+                            checkpoint_files.extend(files.iter().map(|file| CheckpointFile {
+                                step: *step,
+                                path: file.path.clone(),
+                                status: file.status,
+                                added: file.added,
+                                removed: file.removed,
+                                binary: file.binary,
+                            }));
+                        }
                         let stored = log.append(changes);
                         emit(stored);
                     }
@@ -1237,6 +1460,31 @@ impl Host {
             };
             agent.run_turn(&options.cancel, &mut callback)
         };
+        if checkpoint_tracking && (result.is_ok() || !checkpoint_steps.is_empty()) {
+            let file_count = checkpoint_files
+                .iter()
+                .map(|file| file.path.as_str())
+                .collect::<BTreeSet<_>>()
+                .len() as u32;
+            let turn_status = match &result {
+                Ok(outcome) => outcome.status.clone(),
+                Err(_) => "error".to_string(),
+            };
+            let checkpoint = Checkpoint {
+                id: format!("checkpoint-{}", Uuid::new_v4().simple()),
+                turn: turn_number,
+                created_at: now_string(),
+                turn_status,
+                steps: checkpoint_steps,
+                files: checkpoint_files,
+                file_count,
+            };
+            let stored = log.append(Event::CheckpointCreated {
+                session_id: meta.id.clone(),
+                checkpoint,
+            });
+            emit(stored);
+        }
         match result {
             Ok(outcome) => {
                 meta.status = outcome.status.clone();

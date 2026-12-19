@@ -68,7 +68,7 @@ The command covers:
 
 The temporary project, fake server, isolated host data, and screenshots are
 removed when the command exits. Pass `--captures <dir>` to copy the desktop
-PNG captures and TUI cell JSON captures to `<dir>`.
+PNG captures and 120×40 TUI cell JSON captures to `<dir>`.
 
 When `nsh` drives stock Cargo, point `CARGO_TARGET_DIR` at a larger disk
 outside the repository so build artifacts do not accumulate in the workspace:
@@ -93,6 +93,10 @@ Project `AGENTS.md` files and `.dot-code/skills` are loaded only after the
 repository is trusted with `dot-code trust [PATH]`. Use `dot-code untrust
 [PATH]` to remove that decision. User instructions live in
 `$DOT_CODE_HOME/AGENTS.md`, and user skills live in `$DOT_CODE_HOME/skills`.
+
+The UI-facing event contract for approvals, questions, tasks and plans,
+context usage, reconnect state, and checkpoints is documented in
+`docs/host-events.md`.
 
 `dot-code sessions rename ID TITLE` renames a session, and
 `dot-code sessions rm ID --yes` moves it to `$DOT_CODE_HOME/trash`.

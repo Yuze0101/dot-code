@@ -51,7 +51,15 @@ impl SessionData {
             Event::Session { .. }
             | Event::TurnStarted { .. }
             | Event::ReasoningDelta { .. }
-            | Event::ContextEdited { .. } => {}
+            | Event::ContextEdited { .. }
+            | Event::ApprovalRequested { .. }
+            | Event::ApprovalResolved { .. }
+            | Event::QuestionRequested { .. }
+            | Event::QuestionResolved { .. }
+            | Event::TasksUpdated { .. }
+            | Event::PlanUpdated { .. }
+            | Event::ReconnectChanged { .. }
+            | Event::CheckpointCreated { .. } => {}
             Event::UserMessage { text, .. } => {
                 self.events.push(UiEvent::user(text));
             }
@@ -776,6 +784,7 @@ mod tests {
                 cost_usd: Some(0.1),
                 context_tokens: 42,
                 context_window: Some(128_000),
+                context: None,
             },
             true,
         );

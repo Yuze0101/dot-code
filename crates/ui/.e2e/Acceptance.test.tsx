@@ -35,8 +35,8 @@ function findLabel(node: AccessibilityNode | null, prefix: string): string {
 
 test("acceptance: coding flow against fake server and isolated host", async () => {
   const app = await open("../App.tsx", {
-    width: 1440,
-    height: 900,
+    width: 960,
+    height: 640,
     platform: "macos",
   });
   const terminal = app.shows("id:terminal-shell");

@@ -259,6 +259,29 @@ pub fn estimate_tokens(items: &[Value]) -> u64 {
     (bytes as u64).div_ceil(4)
 }
 
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    (text.len() as u64).div_ceil(4)
+}
+
+pub fn classify_item_tokens(items: &[Value]) -> (u64, u64) {
+    let mut tool_bytes = 0_u64;
+    let mut message_bytes = 0_u64;
+    for item in items {
+        let bytes = serde_json::to_vec(item)
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(0);
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call" | "function_call_output")
+        ) {
+            tool_bytes += bytes;
+        } else {
+            message_bytes += bytes;
+        }
+    }
+    (tool_bytes.div_ceil(4), message_bytes.div_ceil(4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,5 +356,19 @@ mod tests {
         );
         assert_eq!(items[3]["call_id"], "one");
         assert_eq!(items[4]["call_id"], "two");
+    }
+
+    #[test]
+    fn context_token_estimates_separate_tool_and_message_items() {
+        let items = vec![
+            user_message("hello"),
+            function_call("one", "bash", r#"{"command":"pwd"}"#),
+            function_call_output("one", "work"),
+        ];
+        let (tools, messages) = classify_item_tokens(&items);
+        assert!(tools > 0);
+        assert!(messages > 0);
+        assert_eq!(estimate_text_tokens("abcdefgh"), 2);
+        assert_eq!(estimate_text_tokens("abcdefghi"), 3);
     }
 }
