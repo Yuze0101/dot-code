@@ -45,8 +45,8 @@ against a local fake Responses server and an isolated `DOT_CODE_HOME` under
 `/tmp/dot-code-ui-e2e`. It needs `nsh`, a Rust toolchain (`cargo` and `rustc`),
 `python3`, and `git` on `PATH`, requires no network access or real credentials,
 and is not part of the default `cargo test` or `nsh test` runs. The desktop
-flow uses `nsh test --target macos --headless`, so it does not need a visible
-display.
+flow uses the native headless desktop target (`--target macos` on macOS,
+`--target linux` on Linux), so it does not need a visible display.
 
 ```sh
 ./scripts/e2e/run.sh

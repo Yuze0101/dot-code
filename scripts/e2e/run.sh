@@ -144,7 +144,11 @@ run_target() {
   CURRENT_STAGE="$target acceptance"
   local -a args=("$TEST_FILE")
   if [[ "$target" == "desktop" ]]; then
-    args+=(--target macos --headless)
+    if [[ "$(uname -s)" == "Darwin" ]]; then
+      args+=(--target macos --headless)
+    else
+      args+=(--target linux --headless)
+    fi
   else
     args+=(--target tui)
   fi

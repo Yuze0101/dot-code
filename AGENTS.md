@@ -53,7 +53,8 @@ iterating.
   temporary directory.
 - Prerequisites: `nsh`, a Rust toolchain (`cargo` and `rustc`), `python3`, and
   `git` on `PATH`. The desktop run uses `nsh test --target macos --headless`
-  and needs no visible display.
+  on macOS and `nsh test --target linux --headless` on Linux, and needs no
+  visible display.
 - The fixture uses no network access or real credentials and cleans up its
   temporary project, fake server, isolated host data, and captures when it
   exits. Failures report the failing stage and include the fake server log.
