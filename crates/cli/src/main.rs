@@ -42,6 +42,8 @@ struct Cli {
     cwd: Option<PathBuf>,
     #[arg(long)]
     max_turns: Option<u32>,
+    #[arg(long = "image", value_name = "PATH")]
+    images: Vec<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -479,6 +481,7 @@ fn run_task(cli: Cli) -> i32 {
     }
     let options = RunOptions {
         task,
+        images: cli.images,
         cwd,
         selection,
         fork: cli.fork,

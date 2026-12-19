@@ -1,3 +1,4 @@
+use crate::images::ImageSummary;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,8 @@ pub enum Event {
     UserMessage {
         session_id: String,
         text: String,
+        #[serde(default)]
+        images: Vec<ImageSummary>,
     },
     TurnStarted {
         session_id: String,

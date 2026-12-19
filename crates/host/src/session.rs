@@ -505,8 +505,20 @@ pub fn export_markdown(meta: &SessionMeta, events: &[StoredEvent]) -> String {
     );
     for stored in events {
         match &stored.event {
-            Event::UserMessage { text, .. } => {
+            Event::UserMessage { text, images, .. } => {
                 output.push_str(&format!("\n## User\n\n{text}\n"));
+                if !images.is_empty() {
+                    output.push_str("\nAttached images:\n");
+                    for image in images {
+                        output.push_str(&format!(
+                            "- {} ({} · {} bytes{})\n",
+                            image.name,
+                            image.mime,
+                            image.bytes,
+                            if image.resized { " · resized" } else { "" }
+                        ));
+                    }
+                }
             }
             Event::AssistantMessage { text, .. } => {
                 output.push_str(&format!("\n## Assistant\n\n{text}\n"));

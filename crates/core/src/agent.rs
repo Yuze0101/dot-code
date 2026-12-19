@@ -3,7 +3,8 @@ use crate::cancel::CancelToken;
 use crate::compaction;
 use crate::context::{
     developer_message, estimate_tokens, function_call, function_call_output, function_calls,
-    repair_open_calls, user_message, ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT,
+    image_count, remove_image_parts, repair_open_calls, replace_image_parts, user_message,
+    ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
 };
 use crate::event::{Event, Usage};
 use crate::pricing::{estimate_cost, Price};
@@ -51,6 +52,7 @@ pub struct AgentOptions {
 pub struct Agent {
     options: AgentOptions,
     current: ContextFile,
+    turn_user_message: Option<Value>,
     pending_notes: Vec<String>,
     last_context: Option<u64>,
     compaction_attempted: bool,
@@ -81,9 +83,19 @@ impl Agent {
             .context
             .reload()
             .map_err(|error| AgentError::Context(format!("failed to load context: {error}")))?;
+        let turn_user_message = current
+            .items
+            .iter()
+            .rev()
+            .find(|item| {
+                item.get("type").and_then(Value::as_str) == Some("message")
+                    && item.get("role").and_then(Value::as_str) == Some("user")
+            })
+            .cloned();
         Ok(Self {
             options,
             current,
+            turn_user_message,
             pending_notes: Vec::new(),
             last_context: None,
             compaction_attempted: false,
@@ -305,6 +317,17 @@ impl Agent {
             }
             let cost_usd = self.cost(usage);
             if output.refused.is_some() {
+                let removed = self.strip_refused_turn_images();
+                if removed > 0 {
+                    self.save_context(&session_id, emit)?;
+                    emit(Event::Note {
+                        session_id: session_id.clone(),
+                        message: format!(
+                            "removed {removed} attached image(s) from the refused turn"
+                        ),
+                        error: false,
+                    });
+                }
                 let context_tokens = self.context_tokens();
                 emit(Event::UsageUpdated {
                     session_id: session_id.clone(),
@@ -982,6 +1005,24 @@ impl Agent {
                 Err(error) if error.is_context_overflow() => {
                     return ProviderOutcome::Overflow(error.message);
                 }
+                Err(error) if error.is_image_rejection() => {
+                    let removed = replace_image_parts(&mut self.current.items, REJECTED_IMAGE_NOTE);
+                    if removed == 0 {
+                        return ProviderOutcome::Error(error.message);
+                    }
+                    let session_id = self.options.session_id.clone();
+                    emit(Event::Note {
+                        session_id: session_id.clone(),
+                        message: format!(
+                            "the API rejected an attached image; removed {removed} image(s) from the context"
+                        ),
+                        error: false,
+                    });
+                    if let Err(save_error) = self.save_context(&session_id, emit) {
+                        return ProviderOutcome::Error(save_error.to_string());
+                    }
+                    continue;
+                }
                 Err(error) if error.is_unpaired_tool_error() && !repaired_unpaired => {
                     repaired_unpaired = true;
                     let session_id = self.options.session_id.clone();
@@ -1007,6 +1048,25 @@ impl Agent {
                 .items
                 .push(function_call(&call.call_id, &call.name, &call.arguments));
         }
+    }
+
+    fn strip_refused_turn_images(&mut self) -> usize {
+        let Some(snapshot) = self.turn_user_message.as_ref() else {
+            return 0;
+        };
+        if image_count(std::slice::from_ref(snapshot)) == 0 {
+            return 0;
+        }
+        let Some(index) = self.current.items.iter().rposition(|item| {
+            item.get("type").and_then(Value::as_str) == Some("message")
+                && item.get("role").and_then(Value::as_str) == Some("user")
+        }) else {
+            return 0;
+        };
+        if self.current.items[index] != *snapshot {
+            return 0;
+        }
+        remove_image_parts(&mut self.current.items[index])
     }
 
     fn cost(&self, usage: Usage) -> Option<f64> {

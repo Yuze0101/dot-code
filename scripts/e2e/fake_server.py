@@ -124,9 +124,28 @@ def last_user_turn(body):
     return last_text, has_tool_output
 
 
+def last_user_images(body):
+    inputs = body.get("input")
+    if not isinstance(inputs, list):
+        return 0
+    for item in reversed(inputs):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        content = item.get("content")
+        if not isinstance(content, list):
+            return 0
+        return sum(
+            1
+            for part in content
+            if isinstance(part, dict) and part.get("type") == "input_image"
+        )
+    return 0
+
+
 def choose_reply(body):
     global LONG_COMMANDS, REQUESTS
     user_text, tool_after_user = last_user_turn(body)
+    images = last_user_images(body)
     with LOCK:
         REQUESTS += 1
         request_number = REQUESTS
@@ -136,7 +155,8 @@ def choose_reply(body):
         else:
             long_number = 0
     log(
-        f"request={request_number} user={user_text!r} tool_after_user={tool_after_user} long={long_number}"
+        f"request={request_number} user={user_text!r} tool_after_user={tool_after_user} "
+        f"images={images} long={long_number}"
     )
     if "Update notes and run the check" in user_text:
         if tool_after_user:
@@ -164,6 +184,18 @@ def choose_reply(body):
             "Retry complete. ",
             "The long command was skipped.",
             [message_item("Retry complete. The long command was skipped.")],
+        )
+    if "Inspect the attached image" in user_text:
+        if images == 1:
+            return text_chunks(
+                "Image received. ",
+                "One attached image was included.",
+                [message_item("Image received. One attached image was included.")],
+            )
+        return text_chunks(
+            "Image missing. ",
+            "No attached image was included.",
+            [message_item("Image missing. No attached image was included.")],
         )
     return text_chunks(
         "Unexpected request. ",

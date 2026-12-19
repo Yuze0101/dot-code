@@ -2,6 +2,7 @@ import { expect, open, test } from "nsh/test";
 import type {
   EventRow,
   ModelInfo,
+  PreparedImage,
   ProfileInfo,
   ProjectRow,
   SessionRow,
@@ -42,12 +43,15 @@ interface Fixture {
   oauthStartError?: string;
   testUnmount?: boolean;
   pickedFolder?: string;
+  pickedImages?: string[];
+  images?: Record<string, Partial<PreparedImage> & { error?: string }>;
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
   return {
     kind,
     text: "",
+    images: [],
     streaming: false,
     callId: "",
     command: "",
@@ -3036,4 +3040,124 @@ test("context load failures can be retried in place", async () => {
   await app.waitFor("id:context-text");
   expect(containsText(app, '"items"')).toBe(true);
   await app.waitFor("label:Retry context load", { state: "gone" });
+});
+
+test("attached images can be added, removed, sent, and shown in the transcript", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 1,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+    pickedImages: ["/work/current/shot.png", "/work/current/photo.jpg"],
+    images: {
+      "/work/current/shot.png": {
+        name: "shot.png",
+        mime: "image/png",
+        bytes: 2048,
+        originalBytes: 2048,
+      },
+      "/work/current/photo.jpg": {
+        name: "photo.jpg",
+        mime: "image/jpeg",
+        bytes: 120000,
+        originalBytes: 2400000,
+        resized: true,
+      },
+    },
+  });
+  await app.waitFor("id:composer");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:Attach image");
+  await app.waitFor("id:attach-path");
+  expect(app.shows("label:Choose images with system picker")).toBe(!terminal);
+  if (terminal) {
+    await app.type("id:attach-path", "/work/current/shot.png");
+    await app.press("label:Add image path");
+    await app.waitUntil(() => containsText(app, "1 / 8 ATTACHED"));
+    await app.clear("id:attach-path");
+    await app.type("id:attach-path", "/work/current/photo.jpg");
+    await app.press("label:Add image path");
+  } else {
+    await app.press("label:Choose images with system picker");
+  }
+  await app.waitUntil(() => containsText(app, "2 / 8 ATTACHED"));
+  await app.clear("id:attach-path");
+  await app.type("id:attach-path", "/work/current/notes.txt");
+  await app.press("label:Add image path");
+  await app.waitUntil(() => containsText(app, "not a supported"));
+  await app.clear("id:attach-path");
+  await app.type("id:attach-path", "/work/current/shot.png");
+  await app.press("label:Add image path");
+  await app.waitUntil(() => containsText(app, "already attached"));
+  await app.press("label:Done attaching images");
+  await app.waitFor("id:attach-path", { state: "gone" });
+  expect(containsText(app, "shot.png")).toBe(true);
+  expect(containsText(app, "photo.jpg")).toBe(true);
+  expect(containsText(app, "resized")).toBe(true);
+  await app.press("label:Remove image shot.png");
+  await app.waitUntil(() => !containsText(app, "shot.png"));
+  await app.press("label:Attach image");
+  await app.waitFor("id:attach-path");
+  await app.type("id:attach-path", "/work/current/shot.png");
+  await app.press("label:Add image path");
+  await app.waitUntil(() => containsText(app, "2 / 8 ATTACHED"));
+  await app.press("label:Done attaching images");
+  await app.waitFor("id:attach-path", { state: "gone" });
+  await app.type("id:composer-input", "describe these");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => containsText(app, "ECHO describe these"));
+  await app.waitFor("id:user-images");
+  const texts = app.texts().join("\n");
+  expect(texts).toContain("describe these");
+  expect(texts).toContain("shot.png");
+  expect(texts).toContain("photo.jpg");
+  expect(texts).toContain("attached");
+  expect(texts).toContain("resized");
+  expect(app.value("id:composer-input")).toBe("");
+  expect(app.shows("id:composer-images")).toBe(false);
+});
+
+test("transcript shows recorded image attachment status", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 1,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      events: [
+        event("user", {
+          text: "inspect the screenshots",
+          images: [
+            {
+              name: "diagram.png",
+              mime: "image/png",
+              bytes: 12345,
+              originalBytes: 12345,
+              resized: false,
+            },
+            {
+              name: "photo.jpg",
+              mime: "image/jpeg",
+              bytes: 120000,
+              originalBytes: 2400000,
+              resized: true,
+            },
+          ],
+        }),
+        event("assistant", { text: "I see both images." }),
+      ],
+    }),
+  });
+  await app.waitFor("id:user-images");
+  const texts = app.texts().join("\n");
+  expect(texts).toContain("diagram.png");
+  expect(texts).toContain("12 KB");
+  expect(texts).toContain("2.4 MB -> 120 KB");
+  expect(texts).toContain("resized");
+  expect(texts).toContain("attached");
 });

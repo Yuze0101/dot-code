@@ -17,10 +17,11 @@ use crate::trace::{self, FileTraceSink, TraceEntry};
 use dot_code_core::agent::{Agent, AgentOptions};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
-    developer_message, repair_open_calls, user_message, ContextFile, ContextStore,
-    INTERRUPTED_TOOL_OUTPUT,
+    developer_message, image_count, repair_open_calls, user_message_with_images, ContextFile,
+    ContextStore, INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{Event, Usage};
+use dot_code_core::images::{self, ImageSummary};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
@@ -43,6 +44,7 @@ pub enum RunSelection {
 #[derive(Clone, Debug)]
 pub struct RunOptions {
     pub task: String,
+    pub images: Vec<PathBuf>,
     pub cwd: PathBuf,
     pub selection: RunSelection,
     pub fork: bool,
@@ -166,6 +168,82 @@ pub struct ProjectInfo {
     pub branch: Option<String>,
     pub trusted: bool,
     pub exists: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageInfo {
+    pub name: String,
+    pub path: String,
+    pub mime: String,
+    pub bytes: u64,
+    pub original_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub resized: bool,
+}
+
+struct PreparedAttachment {
+    data_url: String,
+    summary: ImageSummary,
+    info: ImageInfo,
+}
+
+fn prepare_attachment(path: &Path) -> Result<PreparedAttachment, HostError> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("image")
+        .to_string();
+    let mut file = File::open(path).map_err(|error| {
+        HostError::message(format!("could not read image {}: {error}", path.display()))
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HostError::message(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    if metadata.len() > images::MAX_INPUT_BYTES as u64 {
+        return Err(HostError::message(format!(
+            "{name} is too large; limit {} MB",
+            images::MAX_INPUT_BYTES / 1_000_000
+        )));
+    }
+    let mut data = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut data)?;
+    if data.len() > images::MAX_INPUT_BYTES {
+        return Err(HostError::message(format!(
+            "{name} is too large; limit {} MB",
+            images::MAX_INPUT_BYTES / 1_000_000
+        )));
+    }
+    let prepared = images::prepare(&data, images::MAX_OUTPUT_BYTES)
+        .map_err(|reason| HostError::message(format!("{name}: {reason}")))?;
+    let summary = prepared.summary(&name);
+    let info = ImageInfo {
+        name,
+        path: path.display().to_string(),
+        mime: prepared.mime.to_string(),
+        bytes: prepared.bytes.len() as u64,
+        original_bytes: prepared.original_bytes as u64,
+        width: prepared.width,
+        height: prepared.height,
+        resized: prepared.resized,
+    };
+    Ok(PreparedAttachment {
+        data_url: prepared.data_url(),
+        summary,
+        info,
+    })
+}
+
+fn context_image_count(session_dir: &Path) -> Option<usize> {
+    let bytes = std::fs::read(session_dir.join("context.json")).ok()?;
+    let context = ContextFile::parse(&bytes).ok()?;
+    Some(image_count(&context.items))
 }
 
 #[derive(Clone, Debug)]
@@ -949,6 +1027,10 @@ impl Host {
         })
     }
 
+    pub fn inspect_image(&self, path: &Path) -> Result<ImageInfo, HostError> {
+        Ok(prepare_attachment(path)?.info)
+    }
+
     fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
         let root = self.home.sessions_dir().canonicalize()?;
         let real = path
@@ -1058,8 +1140,33 @@ impl Host {
         options: RunOptions,
         emit: &mut dyn FnMut(StoredEvent),
     ) -> Result<RunOutcome, HostError> {
-        if options.task.trim().is_empty() {
+        let image_inputs = options.images.len();
+        if options.task.trim().is_empty() && image_inputs == 0 {
             return Err(HostError::message("task is empty"));
+        }
+        let task = if options.task.trim().is_empty() {
+            if image_inputs == 1 {
+                "(see the image)".to_string()
+            } else {
+                "(see the images)".to_string()
+            }
+        } else {
+            options.task.clone()
+        };
+        let title_source = if options.task.trim().is_empty() {
+            if image_inputs == 1 {
+                "Image attachment"
+            } else {
+                "Image attachments"
+            }
+        } else {
+            options.task.as_str()
+        };
+        if image_inputs > images::MAX_IMAGES {
+            return Err(HostError::message(format!(
+                "at most {} images can be attached to a session",
+                images::MAX_IMAGES
+            )));
         }
         let config = Config::load(&self.home)?;
         let mut auth = AuthStore::load(&self.home)?;
@@ -1067,6 +1174,15 @@ impl Host {
             .cwd
             .canonicalize()
             .unwrap_or_else(|_| options.cwd.clone());
+        let mut attachments = Vec::with_capacity(image_inputs);
+        for raw in &options.images {
+            let path = if raw.is_absolute() {
+                raw.clone()
+            } else {
+                cwd.join(raw)
+            };
+            attachments.push(prepare_attachment(&path)?);
+        }
         let (meta, session_dir, fresh_context, resumed) = match &options.selection {
             RunSelection::New => {
                 if options.fork {
@@ -1106,6 +1222,18 @@ impl Host {
         };
         let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
         let mut meta = try_load_session(&session_dir)?.unwrap_or(meta);
+        if !fresh_context && !attachments.is_empty() {
+            if let Some(existing_images) = context_image_count(&session_dir) {
+                if existing_images + attachments.len() > images::MAX_IMAGES {
+                    return Err(HostError::message(format!(
+                        "a session can contain at most {} images (existing {}, attached {})",
+                        images::MAX_IMAGES,
+                        existing_images,
+                        attachments.len()
+                    )));
+                }
+            }
+        }
         let existing = if fresh_context { None } else { Some(&meta) };
         let resolved = self.resolve_runtime(&config, &mut auth, existing, &options)?;
         meta.connection = resolved.connection_name.clone();
@@ -1120,21 +1248,23 @@ impl Host {
             .or_else(|| catalog_context_window(&resolved.connection.model));
         meta.context_window = context_window;
         if fresh_context || (meta.user_turns == 0 && meta.title == "New chat") {
-            meta.title = clean_title(&options.task);
+            meta.title = clean_title(title_source);
         }
         meta.status = "running".to_string();
         meta.updated_at = now_string();
         save_session(&session_dir, &meta)?;
         let mut startup_notes = Vec::new();
+        let image_urls: Vec<String> = attachments
+            .iter()
+            .map(|attachment| attachment.data_url.clone())
+            .collect();
         if fresh_context {
             let trusted = config.project_trusted(&project_root(&cwd));
             let mut context = ContextFile::empty();
-            context.items.push(user_message(&initial_message(
-                &self.home,
-                &cwd,
-                &options.task,
-                trusted,
-            )));
+            context.items.push(user_message_with_images(
+                &initial_message(&self.home, &cwd, &task, trusted),
+                &image_urls,
+            ));
             DiskContextStore::initialize(&session_dir, &context)?;
         } else {
             let mut store = DiskContextStore::new(&session_dir);
@@ -1154,7 +1284,18 @@ impl Host {
                     "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
                 )));
             }
-            context.items.push(user_message(&options.task));
+            let existing_images = image_count(&context.items);
+            if existing_images + attachments.len() > images::MAX_IMAGES {
+                return Err(HostError::message(format!(
+                    "a session can contain at most {} images (existing {}, attached {})",
+                    images::MAX_IMAGES,
+                    existing_images,
+                    attachments.len()
+                )));
+            }
+            context
+                .items
+                .push(user_message_with_images(&task, &image_urls));
             store
                 .save(&context)
                 .map_err(|error| HostError::message(format!("failed to save context: {error}")))?;
@@ -1177,7 +1318,11 @@ impl Host {
         }
         let user_event = log.append(Event::UserMessage {
             session_id: meta.id.clone(),
-            text: options.task.clone(),
+            text: task.clone(),
+            images: attachments
+                .iter()
+                .map(|attachment| attachment.summary.clone())
+                .collect(),
         });
         emit(user_event);
         let trace_sink = Arc::new(FileTraceSink::new(self.home.trace_dir().join(&meta.id))?);

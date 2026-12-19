@@ -5,6 +5,7 @@ use super::{
 };
 use crate::context::{assistant_message, function_call, item_text};
 use crate::event::Usage;
+use crate::images;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -304,9 +305,15 @@ fn to_anthropic_messages(items: &[Value]) -> Vec<Value> {
                 } else {
                     "user"
                 };
-                let text = item_text(item);
-                if !text.is_empty() {
-                    push_block(&mut messages, role, json!({"type": "text", "text": text}));
+                if role == "assistant" {
+                    let text = item_text(item);
+                    if !text.is_empty() {
+                        push_block(&mut messages, role, json!({"type": "text", "text": text}));
+                    }
+                } else {
+                    for block in anthropic_content_blocks(item) {
+                        push_block(&mut messages, role, block);
+                    }
                 }
             }
             Some("function_call") => {
@@ -350,10 +357,80 @@ fn to_anthropic_messages(items: &[Value]) -> Vec<Value> {
     messages
 }
 
+fn anthropic_content_blocks(item: &Value) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    match item.get("content") {
+        Some(Value::String(text)) if !text.is_empty() => {
+            blocks.push(json!({"type": "text", "text": text}));
+        }
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("input_text" | "output_text" | "text") => {
+                        if let Some(text) = part
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .filter(|text| !text.is_empty())
+                        {
+                            blocks.push(json!({"type": "text", "text": text}));
+                        }
+                    }
+                    Some("input_image") => {
+                        let raw = part.get("image_url");
+                        let url = match raw {
+                            Some(Value::String(url)) => Some(url.as_str()),
+                            Some(Value::Object(source)) => {
+                                source.get("url").and_then(Value::as_str)
+                            }
+                            _ => None,
+                        };
+                        let Some(url) = url else {
+                            blocks.push(json!({
+                                "type": "text",
+                                "text": "[harness] image not sent: missing or invalid image URL."
+                            }));
+                            continue;
+                        };
+                        match images::parse_image_url(url) {
+                            Ok(images::ImageUrl::Data { mime, payload, .. }) => {
+                                blocks.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": mime,
+                                        "data": payload
+                                    }
+                                }));
+                            }
+                            Ok(images::ImageUrl::Remote(url)) => {
+                                blocks.push(json!({
+                                    "type": "image",
+                                    "source": {"type": "url", "url": url}
+                                }));
+                            }
+                            Err(reason) => {
+                                blocks.push(json!({
+                                    "type": "text",
+                                    "text": format!("[harness] image not sent: {reason}")
+                                }));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{developer_message, function_call_output, user_message};
+    use crate::context::{
+        developer_message, function_call_output, user_message, user_message_with_images,
+    };
 
     #[test]
     fn canonical_items_become_anthropic_messages() {
@@ -379,5 +456,32 @@ mod tests {
         let messages = to_anthropic_messages(&[developer_message("status")]);
         assert_eq!(messages[0]["role"], "user");
         assert_eq!(messages[0]["content"][0]["text"], "status");
+    }
+
+    #[test]
+    fn canonical_images_become_anthropic_image_blocks() {
+        let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let messages =
+            to_anthropic_messages(&[user_message_with_images("look", &[url.to_string()])]);
+        assert_eq!(messages[0]["content"][0]["type"], "text");
+        assert_eq!(messages[0]["content"][1]["type"], "image");
+        assert_eq!(messages[0]["content"][1]["source"]["type"], "base64");
+        assert_eq!(
+            messages[0]["content"][1]["source"]["media_type"],
+            "image/png"
+        );
+        assert!(!messages[0]["content"][1]["source"]["data"]
+            .as_str()
+            .unwrap()
+            .is_empty());
+
+        let remote =
+            user_message_with_images("remote", &["https://example.test/a.png".to_string()]);
+        let messages = to_anthropic_messages(&[remote]);
+        assert_eq!(messages[0]["content"][1]["source"]["type"], "url");
+        assert_eq!(
+            messages[0]["content"][1]["source"]["url"],
+            "https://example.test/a.png"
+        );
     }
 }

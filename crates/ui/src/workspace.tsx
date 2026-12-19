@@ -23,6 +23,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
   AsciiRule,
+  Attachment,
   Badge,
   Button,
   CodeText,
@@ -64,9 +65,29 @@ export interface FileChangeRow {
   binary: boolean;
 }
 
+export interface ImageAttachmentRow {
+  name: string;
+  mime: string;
+  bytes: number;
+  originalBytes: number;
+  resized: boolean;
+}
+
+export interface PreparedImage {
+  name: string;
+  path: string;
+  mime: string;
+  bytes: number;
+  originalBytes: number;
+  width: number;
+  height: number;
+  resized: boolean;
+}
+
 export interface EventRow {
   kind: "user" | "assistant" | "tool" | "note" | "cancelled";
   text: string;
+  images: ImageAttachmentRow[];
   streaming: boolean;
   callId: string;
   command: string;
@@ -200,6 +221,8 @@ export interface ActionResult {
   trusted?: boolean;
   exists?: boolean;
   branch?: string | null;
+  paths?: string[];
+  image?: PreparedImage;
 }
 
 export interface DirInfo {
@@ -223,7 +246,9 @@ export interface WorkbenchClient {
   setArchivedView(enabled: boolean): boolean;
   inspectDir(path: string): string;
   trustProject(path: string): string;
-  send(text: string): boolean;
+  send(text: string, images: string[]): boolean;
+  inspectImage(path: string): string;
+  chooseImages(initial: string): string | Promise<string>;
   retry(): boolean;
   cancel(): boolean;
   shutdown(): boolean;
@@ -424,6 +449,7 @@ export function parseSnapshot(raw: string): Snapshot {
       })),
       events: value.events.map((event) => ({
         ...event,
+        images: Array.isArray(event.images) ? event.images : [],
         step: event.step ?? 0,
         patchPath: event.patchPath ?? "",
         files: Array.isArray(event.files) ? event.files : [],
@@ -481,6 +507,29 @@ function formatTokens(value: number): string {
 
 function formatCost(value: number | null): string {
   return value === null ? "$--" : `$${value.toFixed(4)}`;
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1)} MB`;
+  }
+  if (value >= 1_000) {
+    return `${Math.round(value / 1_000)} KB`;
+  }
+  return `${value} B`;
+}
+
+function imageAttachmentMeta(image: {
+  mime: string;
+  bytes: number;
+  originalBytes?: number;
+  resized?: boolean;
+}): string {
+  const size =
+    image.resized && image.originalBytes && image.originalBytes > image.bytes
+      ? `${formatBytes(image.originalBytes)} -> ${formatBytes(image.bytes)}`
+      : formatBytes(image.bytes);
+  return `${image.mime} · ${size}${image.resized ? " · resized" : ""}`;
 }
 
 function shortId(id: string): string {
@@ -1258,6 +1307,23 @@ function EventView(props: {
           class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-primary py-1 pl-3"
         >
           <Text class="font-mono text-[11px] font-bold text-foreground">YOU</Text>
+          <If when={props.event().images.length > 0}>
+            <View
+              testID="user-images"
+              class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2"
+            >
+              {props.event().images.map((image) => (
+                <Attachment
+                  name={image.name}
+                  meta={`${imageAttachmentMeta(image)} · attached`}
+                  glyph="IMG"
+                  status="ready"
+                  size="xs"
+                  accessibilityLabel={`Attached image ${image.name}`}
+                />
+              ))}
+            </View>
+          </If>
           <Text class="w-full font-mono text-sm leading-relaxed text-foreground">
             {props.event().text}
           </Text>
@@ -1713,7 +1779,10 @@ function Transcript(props: {
 function ComposerPane(props: {
   snapshot: () => Snapshot;
   draft: () => string;
+  images: () => PreparedImage[];
   onDraft: (value: string) => void;
+  onAttach: () => void;
+  onRemoveImage: (path: string) => void;
   onSend: () => void;
   onCancel: () => void;
   onRetry: () => void;
@@ -1778,6 +1847,31 @@ function ComposerPane(props: {
           dot={props.snapshot().running}
         />
       </View>
+      <If when={props.images().length > 0}>
+        <View
+          testID="composer-images"
+          class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2"
+        >
+          {props.images().map((image) => (
+            <Attachment
+              name={image.name}
+              meta={imageAttachmentMeta(image)}
+              glyph="IMG"
+              status="ready"
+              size="xs"
+              accessibilityLabel={`Pending image ${image.name}`}
+            >
+              <Button
+                label="REMOVE"
+                variant="ghost"
+                size="xs"
+                accessibilityLabel={`Remove image ${image.name}`}
+                onPress={() => props.onRemoveImage(image.path)}
+              />
+            </Attachment>
+          ))}
+        </View>
+      </If>
       <Composer
         fieldTestID="composer-input"
         value={props.draft()}
@@ -1791,16 +1885,31 @@ function ComposerPane(props: {
         accessibilityLabel="Message Dot Code"
         ref={(node) => props.onComposerRef(node)}
         trailing={
-          <If when={canRetry()}>
+          <View class="flex flex-row items-center gap-2">
             <Button
-              label="RETRY"
+              label="ATTACH"
               variant="outline"
               size="sm"
-              accessibilityLabel="Retry cancelled turn"
-              disabled={props.snapshot().busy}
-              onPress={props.onRetry}
+              icon="attachment"
+              accessibilityLabel="Attach image"
+              disabled={
+                composerDisabled() ||
+                props.snapshot().running ||
+                props.images().length >= 8
+              }
+              onPress={props.onAttach}
             />
-          </If>
+            <If when={canRetry()}>
+              <Button
+                label="RETRY"
+                variant="outline"
+                size="sm"
+                accessibilityLabel="Retry cancelled turn"
+                disabled={props.snapshot().busy}
+                onPress={props.onRetry}
+              />
+            </If>
+          </View>
         }
         footer={
           <Text
@@ -2933,11 +3042,110 @@ function ProjectDialog(props: {
   );
 }
 
+function AttachDialog(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  path: () => string;
+  onPath: (value: string) => void;
+  error: () => string | null;
+  images: () => PreparedImage[];
+  onAdd: (raw: string) => void;
+  onChoose: () => void;
+}) {
+  const terminal = platform.idiom === "terminal";
+  const canAdd = () =>
+    props.path().trim().length > 0 && props.images().length < 8;
+  return (
+    <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
+      <DialogContent showCloseButton={false} class="max-w-[640px]">
+        <DialogHeader>
+          <DialogTitle text="Attach images" />
+          <DialogDescription text="PNG, JPEG, GIF, or WEBP. Up to 8 images per session, 20 MB each; larger images are resized locally before sending." />
+        </DialogHeader>
+        <DialogBody
+          testID="attach-panel"
+          size="sm"
+          accessibilityLabel="Attach images"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-3">
+            <View class="flex w-full min-w-0 flex-col gap-1">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                IMAGE FILE
+              </Text>
+              <View class="flex w-full flex-row items-center gap-2">
+                <Input
+                  testID="attach-path"
+                  value={props.path()}
+                  placeholder="/path/to/image.png"
+                  accessibilityLabel="Image path"
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  submitBehavior="submit"
+                  class="min-w-0 flex-1"
+                  onChange={(event) => props.onPath(event.value)}
+                  onSubmit={() => props.onAdd(props.path())}
+                />
+                <Button
+                  label="ADD"
+                  variant="outline"
+                  size="sm"
+                  accessibilityLabel="Add image path"
+                  disabled={!canAdd()}
+                  onPress={() => props.onAdd(props.path())}
+                />
+                <If when={!terminal}>
+                  <Button
+                    label="CHOOSE FILES"
+                    variant="outline"
+                    size="sm"
+                    accessibilityLabel="Choose images with system picker"
+                    disabled={props.images().length >= 8}
+                    onPress={props.onChoose}
+                  />
+                </If>
+              </View>
+            </View>
+            <Text
+              testID="attach-count"
+              class="w-full font-mono text-[11px] text-muted-foreground"
+            >
+              {`${props.images().length} / 8 ATTACHED`}
+            </Text>
+            <If when={props.error() !== null}>
+              <Alert title="IMAGE ERROR" tone="danger" class="w-full">
+                <Text
+                  testID="attach-error"
+                  class="w-full font-mono text-[11px] text-foreground"
+                >
+                  {props.error() ?? ""}
+                </Text>
+              </Alert>
+            </If>
+          </View>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            label="DONE"
+            variant="ghost"
+            size="sm"
+            accessibilityLabel="Done attaching images"
+            onPress={() => props.onOpenChange(false)}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function WorkspaceView(props: { client: WorkbenchClient }) {
   const state = signal<Snapshot>(parseSnapshot(props.client.refresh()));
   const activeId = signal<string | null>(state().activeId);
   let seen = state().revision;
   const draft = signal("");
+  const pendingImages = signal<PreparedImage[]>([]);
+  const attachOpen = signal(false);
+  const attachPath = signal("");
+  const attachError = signal<string | null>(null);
   const query = signal(state().query);
   const renaming = signal<string | null>(null);
   const renameDraft = signal("");
@@ -3041,6 +3249,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     projectError.set(null);
     projectOpen.set(false);
     draft.set("");
+    pendingImages.set([]);
     refresh();
     focusComposer(true);
   };
@@ -3102,6 +3311,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (props.client.newChat(cwd)) {
       actionError.set(null);
       draft.set("");
+      pendingImages.set([]);
       refresh();
       focusComposer();
     } else {
@@ -3147,14 +3357,84 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     query.set(value);
     props.client.setQuery(value);
   };
-  const send = () => {
-    const text = draft().trim();
-    if (!text) {
+  const openAttachDialog = () => {
+    if (pendingImages().length >= 8) {
+      actionError.set("Eight images at most.");
       return;
     }
-    if (props.client.send(text)) {
+    attachPath.set("");
+    attachError.set(null);
+    attachOpen.set(true);
+  };
+  const addImagePath = (raw: string) => {
+    const target = raw.trim();
+    if (!target) {
+      attachError.set("Image path is required.");
+      return;
+    }
+    if (pendingImages().length >= 8) {
+      attachError.set("Eight images at most.");
+      return;
+    }
+    const result = parseActionResult(props.client.inspectImage(target));
+    const image = result.image;
+    if (!result.ok || !image) {
+      attachError.set(result.error ?? "Could not attach this image.");
+      return;
+    }
+    if (pendingImages().some((existing) => existing.path === image.path)) {
+      attachError.set("This image is already attached.");
+      return;
+    }
+    if (pendingImages().length >= 8) {
+      attachError.set("Eight images at most.");
+      return;
+    }
+    pendingImages.update((current) => [...current, image]);
+    attachError.set(null);
+    attachPath.set("");
+  };
+  const removePendingImage = (path: string) => {
+    pendingImages.update((current) => current.filter((image) => image.path !== path));
+  };
+  const chooseImages = () => {
+    const initial = state().cwd || state().currentProject.cwd || "";
+    Promise.resolve(props.client.chooseImages(initial))
+      .then((raw) => {
+        if (!attachOpen()) {
+          return;
+        }
+        const result = parseActionResult(raw);
+        if (!result.ok) {
+          attachError.set(result.error ?? "Could not open the image picker.");
+          return;
+        }
+        if (result.cancelled || !result.paths) {
+          return;
+        }
+        for (const path of result.paths) {
+          addImagePath(path);
+          if (attachError() !== null) {
+            break;
+          }
+        }
+      })
+      .catch((error) => {
+        if (attachOpen()) {
+          attachError.set(error instanceof Error ? error.message : String(error));
+        }
+      });
+  };
+  const send = () => {
+    const text = draft().trim();
+    const images = pendingImages();
+    if (!text && images.length === 0) {
+      return;
+    }
+    if (props.client.send(text, images.map((image) => image.path))) {
       actionError.set(null);
       draft.set("");
+      pendingImages.set([]);
       followTick.update((tick) => tick + 1);
     }
   };
@@ -3272,10 +3552,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       pendingDelete() !== null ||
       modelOpen() ||
       sessionInfoOpen() ||
-      projectOpen(),
+      projectOpen() ||
+      attachOpen(),
   );
 
   const closeModal = () => {
+    if (attachOpen()) {
+      attachOpen.set(false);
+      attachError.set(null);
+      return true;
+    }
     if (projectOpen()) {
       projectOpen.set(false);
       return true;
@@ -3443,7 +3729,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           <ComposerPane
             snapshot={state}
             draft={draft}
+            images={() => pendingImages()}
             onDraft={(value) => draft.set(value)}
+            onAttach={openAttachDialog}
+            onRemoveImage={removePendingImage}
             onSend={send}
             onCancel={cancelRun}
             onRetry={retryRun}
@@ -3492,6 +3781,26 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         onInspect={inspectProjectPath}
         onAdd={addProject}
         onChooseFolder={chooseProjectFolder}
+      />
+
+      <AttachDialog
+        open={attachOpen}
+        onOpenChange={(open) => {
+          attachOpen.set(open);
+          if (!open) {
+            attachError.set(null);
+            focusComposer(true);
+          }
+        }}
+        path={attachPath}
+        onPath={(value) => {
+          attachPath.set(value);
+          attachError.set(null);
+        }}
+        error={attachError}
+        images={() => pendingImages()}
+        onAdd={addImagePath}
+        onChoose={chooseImages}
       />
 
       <Dialog

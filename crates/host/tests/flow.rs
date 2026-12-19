@@ -8,7 +8,7 @@ use dot_code_host::{
 };
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 use std::time::Duration;
@@ -16,6 +16,7 @@ use std::time::Duration;
 fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
     RunOptions {
         task: task.to_string(),
+        images: Vec::new(),
         cwd: cwd.to_path_buf(),
         selection,
         fork: false,
@@ -28,6 +29,32 @@ fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
         interactive: false,
         cancel: CancelToken::new(),
     }
+}
+
+const PNG_BYTES: [u8; 68] = [
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4, 0,
+    0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 96, 0, 0, 0, 6, 0, 2, 48,
+    129, 208, 47, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+];
+const PNG_BASE64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+const PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+fn write_png(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, PNG_BYTES).unwrap();
+    path
+}
+
+fn options_with_images(
+    task: &str,
+    cwd: &Path,
+    selection: RunSelection,
+    images: Vec<PathBuf>,
+) -> RunOptions {
+    let mut options = base_options(task, cwd, selection);
+    options.images = images;
+    options
 }
 
 fn function_call_reply(command: &str, call_id: &str) -> String {
@@ -3052,4 +3079,409 @@ fn bash_receives_session_id_and_applies_shell_environment_policy() {
         .unwrap();
     assert!(output.contains(&format!("session={}", outcome.session_id)));
     assert!(output.contains("policy=from-policy"));
+}
+
+#[test]
+fn providers_translate_attached_images() {
+    let work = tempfile::tempdir().unwrap();
+    let image = write_png(work.path(), "shot.png");
+
+    let responses_server = FakeServer::start(vec![Reply::sse(text_reply("responses saw it"))]);
+    let responses_home = tempfile::tempdir().unwrap();
+    let responses_host = Host::at(responses_home.path().to_path_buf()).unwrap();
+    login_local(
+        &responses_host,
+        "local",
+        ProviderKind::Responses,
+        &responses_server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = responses_host
+        .run(
+            options_with_images(
+                "describe",
+                work.path(),
+                RunSelection::New,
+                vec![image.clone()],
+            ),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let body: Value = serde_json::from_str(&responses_server.requests()[0].body).unwrap();
+    let parts = body["input"][0]["content"].as_array().unwrap();
+    let image_part = parts
+        .iter()
+        .find(|part| part["type"] == "input_image")
+        .expect("Responses input_image");
+    assert_eq!(image_part["image_url"], PNG_DATA_URL);
+    assert_eq!(image_part["detail"], "auto");
+    let attachments = events
+        .iter()
+        .find_map(|stored| match &stored.event {
+            Event::UserMessage { images, .. } => Some(images.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(attachments.len(), 1);
+    assert_eq!(attachments[0].name, "shot.png");
+    assert_eq!(attachments[0].mime, "image/png");
+    assert_eq!(attachments[0].bytes, PNG_BYTES.len() as u64);
+    assert!(!attachments[0].resized);
+    let context = read_context(responses_home.path(), &outcome.session_id);
+    assert_eq!(context.to_string().matches("\"input_image\"").count(), 1);
+
+    let anthropic_server = FakeServer::start(vec![Reply::sse(anthropic_reply(
+        "anthropic saw it",
+        "end_turn",
+    ))]);
+    let anthropic_home = tempfile::tempdir().unwrap();
+    let anthropic_host = Host::at(anthropic_home.path().to_path_buf()).unwrap();
+    login_local(
+        &anthropic_host,
+        "local",
+        ProviderKind::Anthropic,
+        &anthropic_server.v1(),
+        "claude-test",
+    );
+    let outcome = anthropic_host
+        .run(
+            options_with_images(
+                "describe",
+                work.path(),
+                RunSelection::New,
+                vec![image.clone()],
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let body: Value = serde_json::from_str(&anthropic_server.requests()[0].body).unwrap();
+    let content = body["messages"][0]["content"].as_array().unwrap();
+    let image_block = content
+        .iter()
+        .find(|block| block["type"] == "image")
+        .expect("Anthropic image block");
+    assert_eq!(image_block["source"]["type"], "base64");
+    assert_eq!(image_block["source"]["media_type"], "image/png");
+    assert_eq!(image_block["source"]["data"], PNG_BASE64);
+
+    let chat_server = FakeServer::start(vec![Reply::sse(chat_reply("chat saw it", "stop"))]);
+    let chat_home = tempfile::tempdir().unwrap();
+    let chat_host = Host::at(chat_home.path().to_path_buf()).unwrap();
+    login_local(
+        &chat_host,
+        "local",
+        ProviderKind::Chat,
+        &chat_server.v1(),
+        "chat-test",
+    );
+    let outcome = chat_host
+        .run(
+            options_with_images("describe", work.path(), RunSelection::New, vec![image]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let body: Value = serde_json::from_str(&chat_server.requests()[0].body).unwrap();
+    let content = body["messages"][1]["content"].as_array().unwrap();
+    let image_part = content
+        .iter()
+        .find(|part| part["type"] == "image_url")
+        .expect("Chat image_url part");
+    assert_eq!(image_part["image_url"]["url"], PNG_DATA_URL);
+    assert_eq!(image_part["image_url"]["detail"], "auto");
+}
+
+#[test]
+fn image_only_turn_uses_a_placeholder_prompt_and_title() {
+    let server = FakeServer::start(vec![Reply::sse(text_reply("An image."))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let image = write_png(work.path(), "shot.png");
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let outcome = host
+        .run(
+            options_with_images("", work.path(), RunSelection::New, vec![image]),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let meta = host.sessions().unwrap().into_iter().next().unwrap();
+    assert_eq!(meta.title, "Image attachment");
+    let context = read_context(home.path(), &outcome.session_id);
+    assert!(context.to_string().contains("(see the image)"));
+}
+
+#[test]
+fn oversized_excess_and_invalid_images_are_rejected() {
+    let work = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let _server = FakeServer::start(Vec::new());
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &_server.v1(),
+        "gpt-4o",
+    );
+
+    let nine: Vec<PathBuf> = (0..9)
+        .map(|index| write_png(work.path(), &format!("image-{index}.png")))
+        .collect();
+    let error = host
+        .run(
+            options_with_images("too many", work.path(), RunSelection::New, nine),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("at most 8 images"));
+    assert!(host.sessions().unwrap().is_empty());
+
+    let huge = work.path().join("huge.png");
+    let file = fs::File::create(&huge).unwrap();
+    file.set_len(20_000_001).unwrap();
+    let error = host
+        .run(
+            options_with_images("too big", work.path(), RunSelection::New, vec![huge]),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("too large"));
+    assert!(host.sessions().unwrap().is_empty());
+
+    let invalid = work.path().join("invalid.png");
+    fs::write(&invalid, b"not really an image").unwrap();
+    let error = host
+        .run(
+            options_with_images("bad image", work.path(), RunSelection::New, vec![invalid]),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a supported"));
+    assert!(host.sessions().unwrap().is_empty());
+}
+
+#[test]
+fn a_session_accepts_at_most_eight_images_across_turns() {
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply("First turn.")),
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let five: Vec<PathBuf> = (0..5)
+        .map(|index| write_png(work.path(), &format!("first-{index}.png")))
+        .collect();
+    let first = host
+        .run(
+            options_with_images("five images", work.path(), RunSelection::New, five),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.status, "completed");
+    let four: Vec<PathBuf> = (0..4)
+        .map(|index| write_png(work.path(), &format!("second-{index}.png")))
+        .collect();
+    let error = host
+        .run(
+            options_with_images(
+                "four more",
+                work.path(),
+                RunSelection::Resume(Some(first.session_id.clone())),
+                four,
+            ),
+            &mut |_| {},
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("at most 8 images"));
+    assert!(error.contains("existing 5"));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn refusal_strips_the_turns_attached_images() {
+    let server = FakeServer::start(vec![
+        Reply::sse(responses_refusal_reply("I cannot help with that.")),
+        Reply::sse(text_reply("Second try accepted.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let image = write_png(work.path(), "shot.png");
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let refused = host
+        .run(
+            options_with_images("look", work.path(), RunSelection::New, vec![image.clone()]),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(refused.status, "refused");
+    let context = read_context(home.path(), &refused.session_id);
+    assert!(!context.to_string().contains("input_image"));
+    assert!(!context.to_string().contains(PNG_BASE64));
+    assert!(context.to_string().contains("look"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::UserMessage { images, .. } if images.len() == 1
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("removed 1 attached image")
+    )));
+
+    let retried = host
+        .run(
+            options_with_images(
+                "look again",
+                work.path(),
+                RunSelection::Resume(Some(refused.session_id.clone())),
+                vec![image],
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(retried.status, "completed");
+    let context = read_context(home.path(), &refused.session_id);
+    assert_eq!(context.to_string().matches("\"input_image\"").count(), 1);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn rejected_image_parts_are_stripped_and_the_turn_continues() {
+    let server = FakeServer::start(vec![
+        Reply {
+            status: 400,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: r#"{"error":{"message":"Invalid image data","type":"invalid_request_error","code":"invalid_image"}}"#
+                .to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Continued without the image.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let image = write_png(work.path(), "shot.png");
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            options_with_images("look", work.path(), RunSelection::New, vec![image]),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Continued without the image.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].body.contains("input_image"));
+    assert!(!requests[1].body.contains("input_image"));
+    assert!(requests[1]
+        .body
+        .contains("rejected it as invalid image data"));
+    let context = read_context(home.path(), &outcome.session_id);
+    assert!(!context.to_string().contains("input_image"));
+    assert!(context
+        .to_string()
+        .contains("rejected it as invalid image data"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("the API rejected an attached image")
+    )));
+}
+
+#[test]
+fn invalid_image_context_edits_restore_the_last_good_context() {
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply("First reply.")),
+        Reply::sse(text_reply("Second reply.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let first = host
+        .run(
+            base_options("first", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    let context_path = home
+        .path()
+        .join("sessions")
+        .join(&first.session_id)
+        .join("context.json");
+    let overflow = json!({
+        "version": 1,
+        "items": [{
+            "type": "message",
+            "role": "user",
+            "content": (0..9)
+                .map(|_| json!({"type": "input_image", "image_url": PNG_DATA_URL}))
+                .collect::<Vec<_>>()
+        }]
+    });
+    fs::write(&context_path, serde_json::to_vec(&overflow).unwrap()).unwrap();
+    let mut events = Vec::new();
+    let second = host
+        .run(
+            base_options(
+                "second",
+                work.path(),
+                RunSelection::Resume(Some(first.session_id.clone())),
+            ),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(second.status, "completed");
+    assert_eq!(second.reply, "Second reply.");
+    let context = read_context(home.path(), &first.session_id);
+    assert!(!context.to_string().contains("input_image"));
+    assert!(context.to_string().contains("first"));
+    assert!(!server.requests()[1].body.contains("input_image"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("context edit rejected")
+    )));
 }

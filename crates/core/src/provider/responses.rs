@@ -41,7 +41,7 @@ impl Provider for ResponsesProvider {
         let mut body = json!({
             "model": self.config.model,
             "instructions": request.instructions,
-            "input": request.items,
+            "input": to_responses_input(request.items),
             "tools": [{
                 "type": "function",
                 "name": request.tool.name,
@@ -312,5 +312,81 @@ fn parse_usage(value: Option<&Value>) -> Usage {
         input_tokens: input,
         output_tokens: output,
         cached_tokens: cached,
+    }
+}
+
+fn to_responses_input(items: &[Value]) -> Vec<Value> {
+    items
+        .iter()
+        .map(|item| {
+            let Some(parts) = item.get("content").and_then(Value::as_array) else {
+                return item.clone();
+            };
+            let content: Vec<Value> = parts
+                .iter()
+                .map(|part| {
+                    if part.get("type").and_then(Value::as_str) != Some("input_image") {
+                        return part.clone();
+                    }
+                    let raw = part.get("image_url");
+                    let url = match raw {
+                        Some(Value::String(url)) => Some(url.as_str()),
+                        Some(Value::Object(source)) => source.get("url").and_then(Value::as_str),
+                        _ => None,
+                    };
+                    let Some(url) = url else {
+                        return part.clone();
+                    };
+                    let detail = part
+                        .get("detail")
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            raw.and_then(|value| value.get("detail"))
+                                .and_then(Value::as_str)
+                        })
+                        .filter(|detail| matches!(*detail, "auto" | "low" | "high"));
+                    let mut normalized = json!({
+                        "type": "input_image",
+                        "image_url": url
+                    });
+                    if let Some(detail) = detail {
+                        normalized["detail"] = json!(detail);
+                    }
+                    normalized
+                })
+                .collect();
+            let mut normalized = item.clone();
+            normalized["content"] = Value::Array(content);
+            normalized
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::user_message_with_images;
+
+    #[test]
+    fn responses_keep_canonical_image_parts_and_normalize_object_urls() {
+        let url = "data:image/png;base64,AAAA";
+        let canonical = user_message_with_images("see", &[url.to_string()]);
+        let input = to_responses_input(std::slice::from_ref(&canonical));
+        assert_eq!(input[0], canonical);
+        assert_eq!(input[0]["content"][1]["type"], "input_image");
+        assert_eq!(input[0]["content"][1]["image_url"], url);
+        assert_eq!(input[0]["content"][1]["detail"], "auto");
+
+        let object_form = json!({
+            "type": "message",
+            "role": "user",
+            "content": [{
+                "type": "input_image",
+                "image_url": {"url": url, "detail": "high"}
+            }]
+        });
+        let normalized = to_responses_input(&[object_form]);
+        assert_eq!(normalized[0]["content"][0]["image_url"], url);
+        assert_eq!(normalized[0]["content"][0]["detail"], "high");
     }
 }
