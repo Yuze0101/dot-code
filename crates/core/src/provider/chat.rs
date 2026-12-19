@@ -5,6 +5,7 @@ use super::{
 };
 use crate::context::{assistant_message, function_call, item_text};
 use crate::event::Usage;
+use crate::images;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -311,7 +312,7 @@ fn to_chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
                 }
                 _ => {
                     flush_pending(&mut messages, &mut pending);
-                    messages.push(json!({"role": "user", "content": item_text(item)}));
+                    messages.push(json!({"role": "user", "content": chat_user_content(item)}));
                 }
             },
             Some("function_call") => {
@@ -340,10 +341,79 @@ fn to_chat_messages(items: &[Value], instructions: &str) -> Vec<Value> {
     messages
 }
 
+fn chat_user_content(item: &Value) -> Value {
+    let Some(parts) = item.get("content").and_then(Value::as_array) else {
+        return json!(item_text(item));
+    };
+    if !parts
+        .iter()
+        .any(|part| part.get("type").and_then(Value::as_str) == Some("input_image"))
+    {
+        return json!(item_text(item));
+    }
+    let mut content = Vec::new();
+    for part in parts {
+        match part.get("type").and_then(Value::as_str) {
+            Some("input_text" | "output_text" | "text") => {
+                if let Some(text) = part
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.is_empty())
+                {
+                    content.push(json!({"type": "text", "text": text}));
+                }
+            }
+            Some("input_image") => {
+                let raw = part.get("image_url");
+                let url = match raw {
+                    Some(Value::String(url)) => Some(url.as_str()),
+                    Some(Value::Object(source)) => source.get("url").and_then(Value::as_str),
+                    _ => None,
+                };
+                let Some(url) = url else {
+                    content.push(json!({
+                        "type": "text",
+                        "text": "[harness] image not sent: missing or invalid image URL."
+                    }));
+                    continue;
+                };
+                match images::parse_image_url(url) {
+                    Ok(images::ImageUrl::Data { .. } | images::ImageUrl::Remote(_)) => {
+                        let detail = part
+                            .get("detail")
+                            .and_then(Value::as_str)
+                            .or_else(|| {
+                                raw.and_then(|value| value.get("detail"))
+                                    .and_then(Value::as_str)
+                            })
+                            .filter(|detail| matches!(*detail, "auto" | "low" | "high"));
+                        let mut image_url = json!({"url": url});
+                        if let Some(detail) = detail {
+                            image_url["detail"] = json!(detail);
+                        }
+                        content.push(json!({
+                            "type": "image_url",
+                            "image_url": image_url
+                        }));
+                    }
+                    Err(reason) => {
+                        content.push(json!({
+                            "type": "text",
+                            "text": format!("[harness] image not sent: {reason}")
+                        }));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Value::Array(content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::{developer_message, function_call_output};
+    use crate::context::{developer_message, function_call_output, user_message_with_images};
 
     #[test]
     fn canonical_items_become_chat_messages() {
@@ -369,5 +439,20 @@ mod tests {
         let messages = to_chat_messages(&[developer_message("status")], "system");
         assert_eq!(messages[1]["role"], "user");
         assert_eq!(messages[1]["content"], "status");
+    }
+
+    #[test]
+    fn canonical_images_become_chat_image_url_parts() {
+        let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let messages = to_chat_messages(
+            &[user_message_with_images("look", &[url.to_string()])],
+            "system",
+        );
+        let content = messages[1]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "look");
+        assert_eq!(content[1]["type"], "image_url");
+        assert_eq!(content[1]["image_url"]["url"], url);
+        assert_eq!(content[1]["image_url"]["detail"], "auto");
     }
 }
