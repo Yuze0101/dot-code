@@ -13,10 +13,11 @@ mod trace;
 pub use catalog::{preset, presets, Preset};
 pub use dot_code_core::cancel::CancelToken;
 pub use dot_code_core::event::{ChangeStatus, Event, FileChange, Usage};
+pub use dot_code_core::images::ImageSummary;
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
 pub use host::{
-    ApiLogin, ContextChunk, Host, LoginOutcome, OAuthOptions, OutputChunk, ProfileInfo,
+    ApiLogin, ContextChunk, Host, ImageInfo, LoginOutcome, OAuthOptions, OutputChunk, ProfileInfo,
     ProjectInfo, RunOptions, RunOutcome, RunSelection, StatusReport, TraceOptions, TraceReport,
 };
 pub use session::{clean_title, SessionMeta, StoredEvent};
