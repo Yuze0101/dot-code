@@ -2,7 +2,7 @@ mod model;
 
 use dot_code_host::{
     CancelToken, Host, HostError, OAuthOptions, ProfileInfo, ProjectInfo, RunOptions, RunSelection,
-    SessionMeta,
+    SessionMeta, clean_title,
 };
 use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
 use nsh_core::prelude::*;
@@ -18,7 +18,6 @@ fn native(registry: &mut Registry) {
 #[class]
 pub struct Workbench {
     host: Result<Host, String>,
-    cwd: PathBuf,
     state: Arc<Mutex<State>>,
     active_run: Arc<Mutex<Option<ActiveRun>>>,
     next_run: u64,
@@ -34,14 +33,20 @@ struct ActiveRun {
 #[class]
 impl Workbench {
     pub fn new() -> Self {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        Self::with_host(Host::open().map_err(|error| error.to_string()), cwd)
+        let host = Host::open().map_err(|error| error.to_string());
+        if let Ok(host) = &host
+            && host.sessions().is_ok_and(|sessions| sessions.is_empty())
+            && host.recent_dirs().is_ok_and(|dirs| dirs.is_empty())
+            && let Ok(cwd) = std::env::current_dir()
+        {
+            let _ = host.remember_dir(&cwd);
+        }
+        Self::with_host(host)
     }
 
-    fn with_host(host: Result<Host, String>, cwd: PathBuf) -> Self {
+    fn with_host(host: Result<Host, String>) -> Self {
         Self {
             host,
-            cwd,
             state: Arc::new(Mutex::new(State::default())),
             active_run: Arc::new(Mutex::new(None)),
             next_run: 0,
@@ -164,16 +169,23 @@ impl Workbench {
             state.cache.remove(&id);
             if state.active.as_deref() == Some(id.as_str()) {
                 state.active = None;
-                state.sessions.first().map(|meta| meta.id.clone())
+                let project = state.current_project.clone();
+                state
+                    .sessions
+                    .iter()
+                    .find(|meta| meta.cwd == project && !meta.archived)
+                    .or_else(|| state.sessions.iter().find(|meta| !meta.archived))
+                    .cloned()
             } else {
                 None
             }
         };
-        let loaded = next.map(|next_id| read_session(&host, &next_id));
+        let loaded = next.as_ref().map(|meta| read_session(&host, &meta.id));
         let mut state = lock_state(&self.state);
         match loaded {
             Some(Ok((meta, data))) => {
                 state.active = Some(meta.id.clone());
+                state.current_project = meta.cwd.clone();
                 state.cache.insert(meta.id.clone(), data);
                 state.error = None;
             }
@@ -279,8 +291,13 @@ impl Workbench {
             let project = project_for(&self.host, &cwd);
             let mut state = lock_state(&self.state);
             state.active = Some(id);
+            state.current_project = cwd;
             state.loading = false;
+            state.initialized = true;
             if let Some(project) = project {
+                state
+                    .project_meta
+                    .insert(project.cwd.clone(), project.clone());
                 apply_project(&mut state, project);
             }
             state.revision = state.revision.wrapping_add(1);
@@ -298,6 +315,8 @@ impl Workbench {
         match result {
             Ok((meta, data)) => {
                 state.active = Some(meta.id.clone());
+                state.current_project = meta.cwd.clone();
+                state.initialized = true;
                 state.cache.insert(meta.id.clone(), data);
                 if let Some(existing) = state
                     .sessions
@@ -309,6 +328,9 @@ impl Workbench {
                     state.sessions.insert(0, meta);
                 }
                 if let Some(project) = project {
+                    state
+                        .project_meta
+                        .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
                 }
                 state.error = None;
@@ -324,21 +346,179 @@ impl Workbench {
         }
     }
 
-    pub fn create_session(&mut self, cwd: String) -> String {
+    pub fn set_all_sessions(&mut self, enabled: bool) -> bool {
+        let mut state = lock_state(&self.state);
+        state.all_sessions = enabled;
+        state.revision = state.revision.wrapping_add(1);
+        true
+    }
+
+    pub fn set_archived_view(&mut self, enabled: bool) -> bool {
+        let mut state = lock_state(&self.state);
+        state.archived_view = enabled;
+        state.revision = state.revision.wrapping_add(1);
+        true
+    }
+
+    pub fn new_chat(&mut self, cwd: String) -> bool {
         if lock_state(&self.state).running.is_some() {
-            return error_json("a run is active; wait for it to finish or cancel it");
+            return false;
         }
         let cwd = cwd.trim();
         if cwd.is_empty() {
-            return error_json("working directory is required");
+            return false;
         }
         let host = match &self.host {
             Ok(host) => host,
+            Err(_) => return false,
+        };
+        let project = match host.remember_dir(Path::new(cwd)) {
+            Ok(project) if project.exists => project,
+            _ => return false,
+        };
+        let (default_connection, default_model, profiles) = host_metadata(host);
+        let mut state = lock_state(&self.state);
+        state.current_project = project.cwd.clone();
+        state.active = None;
+        state.archived_view = false;
+        state.initialized = true;
+        state.loading = false;
+        state.cancelling = false;
+        state.cwd = project.cwd.clone();
+        state.project_root = project.root.clone();
+        state.trusted = project.trusted;
+        state.default_connection = default_connection;
+        state.default_model = default_model;
+        state.profiles = profiles;
+        state.project_meta.insert(project.cwd.clone(), project);
+        refresh_projects(host, &mut state);
+        state.error = None;
+        state.revision = state.revision.wrapping_add(1);
+        true
+    }
+
+    pub fn add_project(&mut self, path: String) -> String {
+        let path = path.trim();
+        if path.is_empty() {
+            return error_json("project directory is required");
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
             Err(error) => return error_json(error.clone()),
         };
-        match open_session(host, &self.state, Path::new(cwd)) {
-            Ok(meta) => json!({"ok": true, "cwd": meta.cwd}).to_string(),
-            Err(error) => error_json(error),
+        let project = match host.remember_dir(Path::new(path)) {
+            Ok(project) => project,
+            Err(error) => return error_json(error.to_string()),
+        };
+        let (active_in_project, next_active) = {
+            let state = lock_state(&self.state);
+            let active_in_project = state.active.as_deref().is_some_and(|id| {
+                state
+                    .sessions
+                    .iter()
+                    .any(|meta| meta.id == id && meta.cwd == project.cwd)
+            });
+            let next_active = if active_in_project {
+                state.active.clone()
+            } else {
+                state
+                    .sessions
+                    .iter()
+                    .find(|meta| meta.cwd == project.cwd && !meta.archived)
+                    .map(|meta| meta.id.clone())
+            };
+            (active_in_project, next_active)
+        };
+        let loaded = if active_in_project {
+            None
+        } else {
+            next_active.as_deref().map(|id| read_session(&host, id))
+        };
+        let (default_connection, default_model, profiles) = host_metadata(&host);
+        let mut state = lock_state(&self.state);
+        state.current_project = project.cwd.clone();
+        state.archived_view = false;
+        state.initialized = true;
+        state.default_connection = default_connection;
+        state.default_model = default_model;
+        state.profiles = profiles;
+        state
+            .project_meta
+            .insert(project.cwd.clone(), project.clone());
+        refresh_projects(&host, &mut state);
+        if !active_in_project {
+            match loaded {
+                Some(Ok((meta, data))) => {
+                    state.active = Some(meta.id.clone());
+                    state.cache.insert(meta.id.clone(), data);
+                }
+                Some(Err(error)) => {
+                    state.active = None;
+                    state.error = Some(error);
+                }
+                None => {
+                    state.active = None;
+                }
+            }
+        }
+        state.cwd = project.cwd.clone();
+        state.project_root = project.root.clone();
+        state.trusted = project.trusted;
+        state.revision = state.revision.wrapping_add(1);
+        json!({"ok": true, "cwd": project.cwd}).to_string()
+    }
+
+    pub fn archive_session(&mut self, id: String) -> bool {
+        self.set_session_archived(&id, true)
+    }
+
+    pub fn restore_session(&mut self, id: String) -> bool {
+        self.set_session_archived(&id, false)
+    }
+
+    fn set_session_archived(&mut self, id: &str, archived: bool) -> bool {
+        if lock_state(&self.state).running.as_deref() == Some(id) {
+            return false;
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.error = Some(error.clone());
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        let result = if archived {
+            host.archive_session(id)
+        } else {
+            host.restore_session(id)
+        };
+        let mut state = lock_state(&self.state);
+        match result {
+            Ok(meta) => {
+                if let Some(existing) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|existing| existing.id == meta.id)
+                {
+                    *existing = meta.clone();
+                }
+                if archived && state.active.as_deref() == Some(meta.id.as_str()) {
+                    state.active = None;
+                }
+                if !archived {
+                    state.archived_view = false;
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                true
+            }
+            Err(error) => {
+                state.error = Some(error.to_string());
+                state.revision = state.revision.wrapping_add(1);
+                false
+            }
         }
     }
 
@@ -353,6 +533,7 @@ impl Workbench {
                     "ok": true,
                     "cwd": project.cwd,
                     "root": project.root,
+                    "branch": project.branch,
                     "trusted": project.trusted,
                     "exists": project.exists,
                 })
@@ -374,18 +555,32 @@ impl Workbench {
         };
         match host.set_trust(Path::new(path), true) {
             Ok(root) => {
-                let active_cwd = {
+                let current_cwd = {
                     let state = lock_state(&self.state);
                     state
                         .active
                         .as_deref()
                         .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
                         .map(|meta| meta.cwd.clone())
-                        .unwrap_or_else(|| state.cwd.clone())
+                        .filter(|cwd| !cwd.is_empty())
+                        .unwrap_or_else(|| state.current_project.clone())
                 };
-                let project = host.inspect_project(Path::new(&active_cwd)).ok();
+                let root_text = root.display().to_string();
+                let target = host.inspect_project(Path::new(path)).ok();
+                let current = host.inspect_project(Path::new(&current_cwd)).ok();
                 let mut state = lock_state(&self.state);
-                if let Some(project) = project {
+                for project in state.project_meta.values_mut() {
+                    if project.root == root_text {
+                        project.trusted = true;
+                    }
+                }
+                if let Some(project) = target {
+                    state.project_meta.insert(project.cwd.clone(), project);
+                }
+                if let Some(project) = current {
+                    state
+                        .project_meta
+                        .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
                 }
                 state.error = None;
@@ -487,7 +682,7 @@ impl Workbench {
             Ok(host) => host.clone(),
             Err(error) => return error_json(error.clone()),
         };
-        match host.logout(Some(&service)) {
+        match host.sign_out(&service) {
             Ok(message) => {
                 let mut state = lock_state(&self.state);
                 refresh_metadata(&host, &mut state);
@@ -528,6 +723,22 @@ impl Workbench {
                     *existing = updated_meta;
                 }
                 state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_default_model(&mut self, connection: String, model: String) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.set_default_model(&connection, &model) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
                 state.revision = state.revision.wrapping_add(1);
                 json!({"ok": true, "message": message}).to_string()
             }
@@ -610,13 +821,20 @@ impl Workbench {
                 return false;
             }
         };
-        if lock_state(&self.state).active.is_none()
-            && let Err(error) = open_session(&host, &self.state, &self.cwd)
-        {
-            let mut state = lock_state(&self.state);
-            state.error = Some(error);
-            state.revision = state.revision.wrapping_add(1);
-            return false;
+        if lock_state(&self.state).active.is_none() {
+            let project = lock_state(&self.state).current_project.clone();
+            if project.is_empty() {
+                let mut state = lock_state(&self.state);
+                state.error = Some("add or select a project before starting a chat".to_string());
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+            if let Err(error) = open_session(&host, &self.state, Path::new(&project), Some(&text)) {
+                let mut state = lock_state(&self.state);
+                state.error = Some(error);
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
         }
         let (session_id, meta) = {
             let state = lock_state(&self.state);
@@ -633,11 +851,7 @@ impl Workbench {
             };
             (session_id, meta)
         };
-        let cwd = if meta.cwd.is_empty() {
-            self.cwd.clone()
-        } else {
-            PathBuf::from(&meta.cwd)
-        };
+        let cwd = PathBuf::from(&meta.cwd);
         let token = CancelToken::new();
         {
             let mut state = lock_state(&self.state);
@@ -685,47 +899,83 @@ impl Workbench {
     }
 
     fn load(&self, host: &Host) -> Result<(), String> {
-        let sessions = host.sessions().map_err(|error| error.to_string())?;
-        let (default_connection, default_model, profiles, recent_dirs) = host_metadata(host);
-        let active = {
-            let state = lock_state(&self.state);
-            state
-                .active
-                .clone()
-                .filter(|id| sessions.iter().any(|meta| meta.id == *id))
-                .or_else(|| sessions.first().map(|meta| meta.id.clone()))
-        };
-        let loaded = if let Some(id) = active.as_deref() {
-            if let Some(meta) = sessions.iter().find(|meta| meta.id == id) {
-                let events = host.events(id).map_err(|error| error.to_string())?;
-                Some((id.to_string(), SessionData::from_events(meta, &events)))
-            } else {
-                None
+        let mut sessions = host.sessions().map_err(|error| error.to_string())?;
+        let (default_connection, default_model, profiles) = host_metadata(host);
+        for meta in &mut sessions {
+            if let Ok(project) = host.inspect_project(Path::new(&meta.cwd))
+                && project.exists
+            {
+                meta.cwd = project.cwd;
             }
+        }
+        let (previous_active, previous_project, initialized) = {
+            let state = lock_state(&self.state);
+            (
+                state.active.clone(),
+                state.current_project.clone(),
+                state.initialized,
+            )
+        };
+        let active = if initialized {
+            previous_active.filter(|id| sessions.iter().any(|meta| meta.id == *id))
+        } else {
+            sessions
+                .iter()
+                .find(|meta| !meta.archived)
+                .map(|meta| meta.id.clone())
+        };
+        let mut current_project = if initialized {
+            previous_project
+        } else {
+            String::new()
+        };
+        if current_project.is_empty() {
+            current_project = active
+                .as_deref()
+                .and_then(|id| sessions.iter().find(|meta| meta.id == id))
+                .map(|meta| meta.cwd.clone())
+                .unwrap_or_default();
+        }
+        if current_project.is_empty() {
+            current_project = host
+                .recent_dirs()
+                .unwrap_or_default()
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+        }
+        if current_project.is_empty() {
+            current_project = sessions
+                .first()
+                .map(|meta| meta.cwd.clone())
+                .unwrap_or_default();
+        }
+        let loaded = if let Some(id) = active.as_deref() {
+            let meta = sessions
+                .iter()
+                .find(|meta| meta.id == id)
+                .expect("active session is present");
+            let events = host.events(id).map_err(|error| error.to_string())?;
+            Some((id.to_string(), SessionData::from_events(meta, &events)))
         } else {
             None
         };
-        let active_cwd = active
-            .as_deref()
-            .and_then(|id| sessions.iter().find(|meta| meta.id == id))
-            .map(|meta| meta.cwd.clone())
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or_else(|| self.cwd.display().to_string());
-        let project = host.inspect_project(Path::new(&active_cwd)).ok();
         let mut state = lock_state(&self.state);
         state.sessions = sessions;
         state.default_model = default_model;
         state.default_connection = default_connection;
         state.profiles = profiles;
-        state.recent_dirs = recent_dirs;
         state.active = active;
+        state.current_project = current_project;
+        state.initialized = true;
         if let Some((id, data)) = loaded {
             state.cache.insert(id, data);
         }
-        if let Some(project) = project {
+        refresh_projects(host, &mut state);
+        if let Some(project) = state.project_meta.get(&state.current_project).cloned() {
             apply_project(&mut state, project);
         } else {
-            state.cwd = active_cwd;
+            state.cwd = state.current_project.clone();
             state.project_root.clear();
             state.trusted = false;
         }
@@ -762,7 +1012,7 @@ fn apply_project(state: &mut State, project: ProjectInfo) {
     state.trusted = project.trusted;
 }
 
-fn host_metadata(host: &Host) -> (Option<String>, String, Vec<ProfileInfo>, Vec<String>) {
+fn host_metadata(host: &Host) -> (Option<String>, String, Vec<ProfileInfo>) {
     let status = host.status().ok();
     let default_connection = status
         .as_ref()
@@ -782,24 +1032,67 @@ fn host_metadata(host: &Host) -> (Option<String>, String, Vec<ProfileInfo>, Vec<
         default_connection,
         default_model,
         host.profiles().unwrap_or_default(),
-        host.recent_dirs().unwrap_or_default(),
     )
 }
 
 fn refresh_metadata(host: &Host, state: &mut State) {
-    let (default_connection, default_model, profiles, recent_dirs) = host_metadata(host);
+    let (default_connection, default_model, profiles) = host_metadata(host);
     state.default_connection = default_connection;
     state.default_model = default_model;
     state.profiles = profiles;
-    state.recent_dirs = recent_dirs;
+    refresh_projects(host, state);
 }
 
-fn open_session(host: &Host, state: &Mutex<State>, cwd: &Path) -> Result<SessionMeta, String> {
-    let meta = host
+fn refresh_projects(host: &Host, state: &mut State) {
+    let mut projects = std::collections::BTreeMap::new();
+    let mut recent_dirs = Vec::new();
+    for dir in host.recent_dirs().unwrap_or_default() {
+        let info = host.inspect_project(Path::new(&dir)).ok();
+        let key = info
+            .as_ref()
+            .filter(|project| project.exists)
+            .map(|project| project.cwd.clone())
+            .unwrap_or(dir);
+        if !key.is_empty() && !recent_dirs.contains(&key) {
+            recent_dirs.push(key);
+        }
+        if let Some(info) = info {
+            projects.insert(info.cwd.clone(), info);
+        }
+    }
+    for session in &state.sessions {
+        if let Ok(info) = host.inspect_project(Path::new(&session.cwd)) {
+            projects.insert(info.cwd.clone(), info);
+        }
+    }
+    if !state.current_project.is_empty()
+        && let Ok(info) = host.inspect_project(Path::new(&state.current_project))
+    {
+        let key = if info.exists {
+            info.cwd.clone()
+        } else {
+            state.current_project.clone()
+        };
+        state.current_project = key.clone();
+        projects.insert(key, info);
+    }
+    state.recent_dirs = recent_dirs;
+    state.project_meta = projects;
+}
+
+fn open_session(
+    host: &Host,
+    state: &Mutex<State>,
+    cwd: &Path,
+    title: Option<&str>,
+) -> Result<SessionMeta, String> {
+    let mut meta = host
         .create_session(cwd)
         .map_err(|error| error.to_string())?;
-    let project = host.inspect_project(Path::new(&meta.cwd)).ok();
-    let (default_connection, default_model, profiles, recent_dirs) = host_metadata(host);
+    if let Some(title) = title {
+        meta.title = clean_title(title);
+    }
+    let (default_connection, default_model, profiles) = host_metadata(host);
     let mut state = lock_state(state);
     let id = meta.id.clone();
     state
@@ -807,16 +1100,19 @@ fn open_session(host: &Host, state: &Mutex<State>, cwd: &Path) -> Result<Session
         .insert(id.clone(), SessionData::from_meta(&meta));
     state.sessions.insert(0, meta.clone());
     state.active = Some(id);
+    state.current_project = meta.cwd.clone();
+    state.archived_view = false;
     state.cwd = meta.cwd.clone();
     state.default_connection = default_connection;
     state.default_model = default_model;
     state.profiles = profiles;
-    state.recent_dirs = recent_dirs;
-    if let Some(project) = project {
+    refresh_projects(host, &mut state);
+    if let Some(project) = state.project_meta.get(&meta.cwd).cloned() {
         apply_project(&mut state, project);
     }
     state.error = None;
     state.loading = false;
+    state.initialized = true;
     state.revision = state.revision.wrapping_add(1);
     Ok(meta)
 }
@@ -866,11 +1162,10 @@ fn spawn_oauth(host: Host, state: Arc<Mutex<State>>, no_browser: bool, auth_base
                 state.oauth.url = None;
                 state.oauth.error = None;
                 state.oauth.message = Some(outcome.message);
-                if let Some((default_connection, default_model, profiles, recent_dirs)) = metadata {
+                if let Some((default_connection, default_model, profiles)) = metadata {
                     state.default_connection = default_connection;
                     state.default_model = default_model;
                     state.profiles = profiles;
-                    state.recent_dirs = recent_dirs;
                 }
             }
             Err(error) => {
@@ -1066,7 +1361,7 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         fs::create_dir_all(work.path().join(".git")).unwrap();
         let host = Host::at(home.path().to_path_buf()).unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
 
         workbench.refresh();
         let initial_meta = read_snapshot(&workbench);
@@ -1078,21 +1373,35 @@ mod tests {
                 .any(|profile| profile["name"] == "openai" && profile["builtIn"] == true)
         );
         assert_eq!(initial_meta["trusted"], false);
-        assert_eq!(
-            initial_meta["cwd"],
-            work.path().canonicalize().unwrap().display().to_string()
-        );
+        assert_eq!(initial_meta["currentProject"]["cwd"], "");
+        assert!(initial_meta["sessions"].as_array().unwrap().is_empty());
 
         let inspected: Value =
             serde_json::from_str(&workbench.inspect_dir(work.path().display().to_string()))
                 .unwrap();
         assert_eq!(inspected["ok"], true);
         assert_eq!(inspected["exists"], true);
+        assert!(inspected["branch"].is_null());
         assert_eq!(inspected["trusted"], false);
+        let cwd = work.path().canonicalize().unwrap().display().to_string();
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(added["ok"], true);
+        assert_eq!(added["cwd"], cwd);
+        let project_snapshot = read_snapshot(&workbench);
+        assert_eq!(project_snapshot["currentProject"]["cwd"], cwd);
+        assert_eq!(project_snapshot["trusted"], false);
+        assert_eq!(project_snapshot["projects"].as_array().unwrap().len(), 1);
+        assert!(project_snapshot["sessions"].as_array().unwrap().is_empty());
+
         let trusted: Value =
             serde_json::from_str(&workbench.trust_project(work.path().display().to_string()))
                 .unwrap();
         assert_eq!(trusted["ok"], true);
+        let trusted_snapshot = read_snapshot(&workbench);
+        assert_eq!(trusted_snapshot["trusted"], true);
+        assert_eq!(trusted_snapshot["projects"][0]["trusted"], true);
         let inspected: Value =
             serde_json::from_str(&workbench.inspect_dir(work.path().display().to_string()))
                 .unwrap();
@@ -1127,15 +1436,29 @@ mod tests {
             true
         );
 
-        let created: Value =
-            serde_json::from_str(&workbench.create_session(work.path().display().to_string()))
-                .unwrap();
-        assert_eq!(created["ok"], true);
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let empty_chat = read_snapshot(&workbench);
+        assert!(empty_chat["activeId"].is_null());
+        assert!(empty_chat["sessions"].as_array().unwrap().is_empty());
+        assert_eq!(empty_chat["title"], "NEW CHAT");
+        assert_eq!(empty_chat["currentProject"]["cwd"], cwd);
+        assert_eq!(empty_chat["recentDirs"][0], cwd);
+
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(Path::new(&cwd))
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id.clone()));
         let initial = read_snapshot(&workbench);
+        assert_eq!(initial["activeId"], created.id);
         assert_eq!(initial["trusted"], true);
         assert_eq!(initial["model"], "gpt-6.1-sol");
         assert_eq!(initial["connection"], "openai");
-        assert_eq!(initial["recentDirs"][0], created["cwd"]);
+        assert_eq!(initial["recentDirs"][0], cwd);
+        assert_eq!(initial["sessions"][0]["cwd"], cwd);
         let id = initial["activeId"].as_str().unwrap().to_string();
         let switched: Value = serde_json::from_str(
             &workbench.select_model("openai".to_string(), "gpt-test-model".to_string()),
@@ -1194,6 +1517,151 @@ mod tests {
         let deleted = read_snapshot(&workbench);
         assert!(deleted["activeId"].is_null());
         assert!(deleted["sessions"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn projects_group_chats_by_cwd_show_branches_and_archive_sessions() {
+        let (api_base, server) = start_text_server();
+        let home = tempfile::tempdir().unwrap();
+        let alpha = tempfile::tempdir().unwrap();
+        let beta = tempfile::tempdir().unwrap();
+        for (dir, branch) in [
+            (alpha.path(), "feature/alpha"),
+            (beta.path(), "release/beta"),
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["init", "-q"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let target = format!("refs/heads/{branch}");
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["symbolic-ref", "HEAD", &target])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-test-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+
+        let alpha_cwd = alpha.path().canonicalize().unwrap().display().to_string();
+        let beta_cwd = beta.path().canonicalize().unwrap().display().to_string();
+        let added: Value = serde_json::from_str(&workbench.add_project(alpha_cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        let project = read_snapshot(&workbench);
+        assert_eq!(project["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(project["projects"][0]["cwd"], alpha_cwd);
+        assert_eq!(project["projects"][0]["branch"], "feature/alpha");
+        assert!(project["sessions"].as_array().unwrap().is_empty());
+
+        assert!(workbench.new_chat(alpha_cwd.clone()));
+        assert!(
+            workbench
+                .host
+                .as_ref()
+                .unwrap()
+                .sessions()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(workbench.send("First project task".to_string()));
+        let sent = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false && snapshot["sessions"].as_array().unwrap().len() == 1
+        });
+        server.join().unwrap();
+        assert_eq!(sent["title"], "First project task");
+        assert_eq!(sent["sessions"][0]["cwd"], alpha_cwd);
+        assert_eq!(sent["sessions"][0]["branch"], "feature/alpha");
+        assert_eq!(sent["projects"][0]["branch"], "feature/alpha");
+        assert_eq!(sent["projects"][0]["sessions"].as_array().unwrap().len(), 1);
+        let id = sent["activeId"].as_str().unwrap().to_string();
+
+        let added: Value = serde_json::from_str(&workbench.add_project(beta_cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        let switched = read_snapshot(&workbench);
+        assert_eq!(switched["currentProject"]["cwd"], beta_cwd);
+        assert_eq!(switched["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(switched["projects"][0]["branch"], "release/beta");
+        assert!(switched["sessions"].as_array().unwrap().is_empty());
+
+        assert!(workbench.set_all_sessions(true));
+        let all = read_snapshot(&workbench);
+        let projects = all["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 2);
+        let alpha_project = projects
+            .iter()
+            .find(|project| project["cwd"] == alpha_cwd)
+            .unwrap();
+        assert_eq!(alpha_project["sessions"][0]["id"], id);
+
+        assert!(workbench.set_query("first project".to_string()));
+        let filtered = read_snapshot(&workbench);
+        assert_eq!(filtered["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["projects"][0]["cwd"], alpha_cwd);
+        assert!(workbench.set_query(String::new()));
+
+        assert!(workbench.select(id.clone()));
+        assert!(workbench.archive_session(id.clone()));
+        let archived = read_snapshot(&workbench);
+        assert!(archived["activeId"].is_null());
+        assert!(
+            archived["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|session| session["id"] != id)
+        );
+        assert!(workbench.host.as_ref().unwrap().sessions().unwrap()[0].archived);
+
+        assert!(workbench.set_archived_view(true));
+        let archived_view = read_snapshot(&workbench);
+        assert_eq!(archived_view["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(archived_view["projects"][0]["cwd"], alpha_cwd);
+        assert_eq!(archived_view["sessions"][0]["archived"], true);
+        assert!(workbench.select(id.clone()));
+        assert_eq!(read_snapshot(&workbench)["activeArchived"], true);
+        assert!(workbench.restore_session(id.clone()));
+        let restored = read_snapshot(&workbench);
+        assert_eq!(restored["archivedView"], false);
+        assert_eq!(restored["activeArchived"], false);
+        assert_eq!(restored["activeId"], id);
+        assert!(
+            restored["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == id && session["archived"] == false)
+        );
+
+        assert!(workbench.set_all_sessions(false));
+        assert_eq!(read_snapshot(&workbench)["projects"][0]["cwd"], alpha_cwd);
+        assert!(workbench.delete_session(id.clone()));
+        assert!(home.path().join("trash").join(&id).is_dir());
+        assert!(
+            read_snapshot(&workbench)["sessions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     fn read_request(stream: &mut std::net::TcpStream) {
@@ -1272,6 +1740,28 @@ mod tests {
         (format!("http://{address}/v1"), handle)
     }
 
+    fn start_text_server() -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let body = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{address}/v1"), handle)
+    }
+
     #[test]
     fn cancellation_stops_the_host_run_and_reports_cancelled() {
         let (api_base, server) = start_sleep_server(1);
@@ -1288,8 +1778,9 @@ mod tests {
             api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
         })
         .unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
         assert!(workbench.send("run a long command".to_string()));
 
         let started = wait_for(&workbench, |snapshot| {
@@ -1350,12 +1841,21 @@ mod tests {
             api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
         })
         .unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
-        let created: Value =
-            serde_json::from_str(&workbench.create_session(work.path().display().to_string()))
-                .unwrap();
-        assert_eq!(created["ok"], true);
+        assert!(
+            workbench
+                .add_project(work.path().display().to_string())
+                .contains("\"ok\":true")
+        );
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id));
         assert!(workbench.load_models("local".to_string()));
         let loaded = wait_for(&workbench, |snapshot| {
             snapshot["models"]["loading"] == false
@@ -1384,7 +1884,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let host = Host::at(home.path().to_path_buf()).unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
         let added: Value = serde_json::from_str(&workbench.save_custom_connection(
             "alpha".to_string(),
@@ -1403,10 +1903,19 @@ mod tests {
         let defaulted: Value =
             serde_json::from_str(&workbench.set_default_connection("alpha".to_string())).unwrap();
         assert_eq!(defaulted["ok"], true);
-        let created: Value =
-            serde_json::from_str(&workbench.create_session(work.path().display().to_string()))
-                .unwrap();
-        assert_eq!(created["ok"], true);
+        assert!(
+            workbench
+                .add_project(work.path().display().to_string())
+                .contains("\"ok\":true")
+        );
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id));
         assert_eq!(read_snapshot(&workbench)["connection"], "alpha");
 
         let selected: Value = serde_json::from_str(
@@ -1425,6 +1934,34 @@ mod tests {
                 .find(|profile| profile["name"] == "alpha")
                 .unwrap()["default"],
             true
+        );
+        assert_eq!(
+            workbench
+                .host
+                .as_ref()
+                .unwrap()
+                .status()
+                .unwrap()
+                .default_connection
+                .as_deref(),
+            Some("alpha")
+        );
+
+        let default_model: Value = serde_json::from_str(
+            &workbench.set_default_model("beta".to_string(), "beta-default".to_string()),
+        )
+        .unwrap();
+        assert_eq!(default_model["ok"], true);
+        let after_model = read_snapshot(&workbench);
+        assert_eq!(after_model["model"], "beta-model");
+        assert_eq!(
+            after_model["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|profile| profile["name"] == "beta")
+                .unwrap()["model"],
+            "beta-default"
         );
         assert_eq!(
             workbench
@@ -1460,13 +1997,16 @@ mod tests {
         let signed_out: Value =
             serde_json::from_str(&workbench.sign_out("beta".to_string())).unwrap();
         assert_eq!(signed_out["ok"], true);
-        assert!(
-            read_snapshot(&workbench)["profiles"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|profile| profile["name"] != "beta")
-        );
+        let after_sign_out = read_snapshot(&workbench);
+        let beta = after_sign_out["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["name"] == "beta")
+            .unwrap();
+        assert_eq!(beta["credentialReady"], false);
+        assert_eq!(beta["credentialKind"], "missing");
+        assert_eq!(beta["model"], "beta-default");
         assert!(
             !fs::read_to_string(home.path().join("auth.json"))
                 .unwrap()
@@ -1489,7 +2029,7 @@ mod tests {
         let context = "{\n  \"items\": [\n    {\n      \"role\": \"user\"\n    }\n  ]\n}\n";
         fs::write(session_dir.join("context.json"), context).unwrap();
 
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
         assert!(workbench.select(meta.id.clone()));
 
@@ -1528,9 +2068,8 @@ mod tests {
     }
 
     #[test]
-    fn oauth_sign_out_disconnects_the_account_and_removes_the_profile() {
+    fn oauth_sign_out_disconnects_the_account_and_keeps_the_profile() {
         let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
         let host = Host::at(home.path().to_path_buf()).unwrap();
         fs::write(
             home.path().join("config.json"),
@@ -1568,7 +2107,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
         let before = read_snapshot(&workbench);
         let chatgpt = before["profiles"]
@@ -1581,12 +2120,20 @@ mod tests {
         let result: Value =
             serde_json::from_str(&workbench.sign_out("chatgpt".to_string())).unwrap();
         assert_eq!(result["ok"], true);
+        let after = read_snapshot(&workbench);
+        let chatgpt = after["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["name"] == "chatgpt")
+            .unwrap();
+        assert_eq!(chatgpt["oauth"], true);
+        assert_eq!(chatgpt["credentialReady"], false);
+        assert!(chatgpt["oauthAccount"].is_null());
         assert!(
-            read_snapshot(&workbench)["profiles"]
-                .as_array()
+            fs::read_to_string(home.path().join("config.json"))
                 .unwrap()
-                .iter()
-                .all(|profile| profile["name"] != "chatgpt")
+                .contains("chatgpt")
         );
         assert!(
             !fs::read_to_string(home.path().join("auth.json"))
@@ -1611,8 +2158,9 @@ mod tests {
             api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
         })
         .unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
         assert!(workbench.send("first task".to_string()));
         wait_for(&workbench, |snapshot| {
             snapshot["running"] == true
@@ -1659,7 +2207,6 @@ mod tests {
     #[test]
     fn oauth_login_runs_against_the_configured_auth_base() {
         let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let token_server = thread::spawn(move || {
@@ -1680,7 +2227,7 @@ mod tests {
             let _ = stream.flush();
         });
         let host = Host::at(home.path().to_path_buf()).unwrap();
-        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        let mut workbench = Workbench::with_host(Ok(host));
         workbench.oauth_base = Some(format!("http://{address}"));
         assert!(workbench.refresh().starts_with('{'));
         assert!(workbench.start_oauth(true));

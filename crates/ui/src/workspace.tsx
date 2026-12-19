@@ -44,6 +44,7 @@ import {
   Input,
   Spinner,
   Theme,
+  Toggle,
 } from "nsh-glyph";
 
 export interface FileChangeRow {
@@ -79,6 +80,19 @@ export interface SessionRow {
   status: string;
   updatedAt: string;
   running: boolean;
+  cwd: string;
+  branch: string;
+  archived: boolean;
+}
+
+export interface ProjectRow {
+  cwd: string;
+  name: string;
+  root: string;
+  branch: string;
+  trusted: boolean;
+  exists: boolean;
+  sessions: SessionRow[];
 }
 
 export interface ProfileInfo {
@@ -131,11 +145,16 @@ export interface Snapshot {
   totalSessions: number;
   query: string;
   activeId: string | null;
+  activeArchived: boolean;
   connection: string;
   cwd: string;
   projectRoot: string;
   trusted: boolean;
   recentDirs: string[];
+  currentProject: ProjectRow;
+  projects: ProjectRow[];
+  allSessions: boolean;
+  archivedView: boolean;
   profiles: ProfileInfo[];
   models: ModelCatalog;
   oauth: OAuthState;
@@ -166,11 +185,13 @@ export interface ActionResult {
   root?: string;
   trusted?: boolean;
   exists?: boolean;
+  branch?: string | null;
 }
 
 export interface DirInfo {
   cwd: string;
   root: string;
+  branch: string;
   trusted: boolean;
   exists: boolean;
 }
@@ -179,7 +200,10 @@ export interface WorkbenchClient {
   refresh(): string;
   poll(since: number): string | null;
   select(id: string): boolean;
-  createSession(cwd: string): string;
+  newChat(cwd: string): boolean;
+  addProject(path: string): string;
+  setAllSessions(enabled: boolean): boolean;
+  setArchivedView(enabled: boolean): boolean;
   inspectDir(path: string): string;
   trustProject(path: string): string;
   send(text: string): boolean;
@@ -189,6 +213,8 @@ export interface WorkbenchClient {
   setQuery(query: string): boolean;
   renameSession(id: string, title: string): boolean;
   deleteSession(id: string): boolean;
+  archiveSession(id: string): boolean;
+  restoreSession(id: string): boolean;
   loadOutput(path: string, offset: number, limit: number): string;
   openOutput(path: string): boolean;
   loadPatch(sessionId: string, step: number, offset: number, limit: number): string;
@@ -200,6 +226,7 @@ export interface WorkbenchClient {
   saveCustomConnection(name: string, apiBase: string, apiKeyEnv: string): string;
   signOut(service: string): string;
   selectModel(connection: string, model: string): string;
+  setDefaultModel(connection: string, model: string): string;
   startOauth(noBrowser: boolean): boolean;
 }
 
@@ -242,6 +269,16 @@ const OUTPUT_CHUNK_BYTES = 65_536;
 const DIFF_FULL_CHUNK_BYTES = 65_536;
 const CONTEXT_CHUNK_BYTES = 65_536;
 
+const EMPTY_PROJECT: ProjectRow = {
+  cwd: "",
+  name: "",
+  root: "",
+  branch: "",
+  trusted: false,
+  exists: false,
+  sessions: [],
+};
+
 const EMPTY_SNAPSHOT: Snapshot = {
   revision: 0,
   loading: true,
@@ -253,11 +290,16 @@ const EMPTY_SNAPSHOT: Snapshot = {
   totalSessions: 0,
   query: "",
   activeId: null,
+  activeArchived: false,
   connection: "",
   cwd: "",
   projectRoot: "",
   trusted: false,
   recentDirs: [],
+  currentProject: EMPTY_PROJECT,
+  projects: [],
+  allSessions: false,
+  archivedView: false,
   profiles: [],
   models: {
     connection: "",
@@ -335,17 +377,27 @@ export function parseSnapshot(raw: string): Snapshot {
       totalSessions: value.totalSessions ?? value.sessions.length,
       query: value.query ?? "",
       cancelling: value.cancelling ?? false,
+      activeArchived: value.activeArchived ?? false,
+      allSessions: value.allSessions ?? false,
+      archivedView: value.archivedView ?? false,
       status: value.status ?? "idle",
       connection: value.connection ?? "",
       cwd: value.cwd ?? "",
       projectRoot: value.projectRoot ?? "",
       trusted: value.trusted ?? false,
       recentDirs: Array.isArray(value.recentDirs) ? value.recentDirs : [],
+      currentProject: value.currentProject ?? EMPTY_PROJECT,
+      projects: Array.isArray(value.projects) ? value.projects : [],
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
       models: value.models ?? EMPTY_SNAPSHOT.models,
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
       retryText: value.retryText ?? null,
-      sessions: value.sessions,
+      sessions: value.sessions.map((session) => ({
+        ...session,
+        cwd: session.cwd ?? value.cwd ?? "",
+        branch: session.branch ?? "",
+        archived: session.archived ?? false,
+      })),
       events: value.events.map((event) => ({
         ...event,
         step: event.step ?? 0,
@@ -438,6 +490,17 @@ function boundedPreview(raw: string): string {
     return `${text}\n... PREVIEW TRUNCATED`;
   }
   return text;
+}
+
+function hasUnifiedDiffHeader(text: string): boolean {
+  const lines = text.split(/\r?\n/);
+  if (lines.some((line) => line.startsWith("diff --git "))) {
+    return true;
+  }
+  return (
+    lines.some((line) => line.startsWith("--- ")) &&
+    lines.some((line) => line.startsWith("+++ "))
+  );
 }
 
 function preserveIndent(raw: string): string {
@@ -558,26 +621,62 @@ function SessionRail(props: {
   query: () => string;
   onQuery: (value: string) => void;
   onSelect: (id: string) => void;
-  onNew: () => void;
+  onNewChat: (cwd: string) => void;
+  onAddProject: () => void;
+  onAllSessions: (enabled: boolean) => void;
+  onArchived: (enabled: boolean) => void;
+  onTrustProject: (cwd: string) => void;
   onInfo: () => void;
   onRename: () => void;
+  onArchive: () => void;
+  onRestore: () => void;
   onDelete: () => void;
 }) {
   const terminal = platform.idiom === "terminal";
+  const emptyLabel = () => {
+    if (props.snapshot().archivedView) {
+      return "NO ARCHIVED SESSIONS";
+    }
+    if (props.snapshot().query.trim().length > 0) {
+      return "NO MATCHES";
+    }
+    if (props.snapshot().currentProject.cwd === "" && props.snapshot().totalSessions === 0) {
+      return "NO PROJECTS";
+    }
+    return "NO SESSIONS";
+  };
   return (
     <View
       testID="session-rail"
-      class={`flex ${terminal ? "w-44" : "w-56"} min-h-0 shrink-0 flex-col border-r border-border bg-card`}
+      class={`flex ${terminal ? "w-48" : "w-64"} min-h-0 shrink-0 flex-col border-r border-border bg-card`}
     >
       <View class="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-3 py-2">
-        <Text class="font-mono text-xs font-bold text-muted-foreground">SESSIONS</Text>
+        <Text class="font-mono text-xs font-bold text-muted-foreground">PROJECTS</Text>
         <Button
-          label="NEW"
+          label="ADD"
           variant="ascii"
           size="xs"
-          accessibilityLabel="New session"
+          accessibilityLabel="Add or switch project"
           disabled={props.snapshot().busy}
-          onPress={props.onNew}
+          onPress={props.onAddProject}
+        />
+      </View>
+      <View class="flex shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border px-2 py-2">
+        <Toggle
+          label="ALL SESSIONS"
+          variant="outline"
+          size="xs"
+          pressed={props.snapshot().allSessions}
+          accessibilityLabel="Show all sessions"
+          onPressedChange={(event) => props.onAllSessions(event.pressed)}
+        />
+        <Toggle
+          label="ARCHIVED"
+          variant="outline"
+          size="xs"
+          pressed={props.snapshot().archivedView}
+          accessibilityLabel="Show archived sessions"
+          onPressedChange={(event) => props.onArchived(event.pressed)}
         />
       </View>
       <View class="shrink-0 border-b border-border px-2 py-2">
@@ -593,37 +692,112 @@ function SessionRail(props: {
         />
       </View>
       <Scroll testID="session-list" class="min-h-0 flex-1">
-        <View class="flex w-full min-w-0 flex-col gap-1 p-2">
-          {props.snapshot().sessions.length === 0 ? (
+        <View class="flex w-full min-w-0 flex-col gap-2 p-2">
+          {props.snapshot().projects.length === 0 ? (
             <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
-              {props.snapshot().totalSessions === 0 ? "NO SESSIONS" : "NO MATCHES"}
+              {emptyLabel()}
             </Text>
           ) : (
-            props.snapshot().sessions.map((session) => (
-              <View
-                testID={`session-row-${session.id}`}
-                role="button"
-                accessibilityLabel={session.title}
-                onPress={() => props.onSelect(session.id)}
-                class={`flex w-full min-w-0 flex-row items-center gap-2 py-1.5 pl-2 pr-4 ${
-                  session.id === props.snapshot().activeId
-                    ? "bg-secondary"
-                    : "bg-transparent"
-                }`}
-              >
-                <View class="flex w-4 shrink-0 items-center justify-center">
-                  {session.running ? (
-                    <Spinner variant="matrix" size="sm" label="Running" />
-                  ) : (
-                    <Text class="font-mono text-xs text-muted-foreground">●</Text>
-                  )}
-                </View>
-                <Text
-                  testID={`session-title-${session.id}`}
-                  class="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+            props.snapshot().projects.map((project, projectIndex) => (
+              <View class="flex w-full min-w-0 flex-col gap-1">
+                <View
+                  testID={`project-header-${projectIndex}`}
+                  class="flex w-full min-w-0 flex-col gap-1 border border-border bg-background p-2"
                 >
-                  {session.title}
-                </Text>
+                  <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                    <Text
+                      testID={`project-name-${projectIndex}`}
+                      class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+                    >
+                      {project.name || project.cwd}
+                    </Text>
+                    <Button
+                      label="NEW"
+                      variant="ascii"
+                      size="xs"
+                      accessibilityLabel={`New chat in ${project.cwd}`}
+                      disabled={props.snapshot().busy || !project.exists}
+                      onPress={() => props.onNewChat(project.cwd)}
+                    />
+                  </View>
+                  <Text
+                    testID={`project-path-${projectIndex}`}
+                    class="w-full truncate font-mono text-[10px] text-muted-foreground"
+                  >
+                    {project.cwd}
+                  </Text>
+                  <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1 pt-1">
+                    <If when={project.branch.length > 0}>
+                      <Text
+                        testID={`project-branch-${projectIndex}`}
+                        class="min-w-0 max-w-full truncate font-mono text-[10px] text-muted-foreground"
+                      >
+                        {`BRANCH ${project.branch}`}
+                      </Text>
+                    </If>
+                    <View class="flex-1" />
+                    <If when={project.trusted}>
+                      <Badge label="TRUSTED" variant="outline" />
+                    </If>
+                    <If when={!project.trusted}>
+                      <Badge label="UNTRUSTED" variant="outline" dot />
+                      <Button
+                        label="TRUST"
+                        variant="outline"
+                        size="xs"
+                        accessibilityLabel={`Trust project ${project.cwd}`}
+                        disabled={props.snapshot().busy || !project.exists}
+                        onPress={() => props.onTrustProject(project.cwd)}
+                      />
+                    </If>
+                  </View>
+                </View>
+                {project.sessions.length === 0 ? (
+                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                    {emptyLabel()}
+                  </Text>
+                ) : (
+                  project.sessions.map((session) => (
+                    <View
+                      testID={`session-row-${session.id}`}
+                      role="button"
+                      accessibilityLabel={session.title}
+                      onPress={() => props.onSelect(session.id)}
+                      class={`flex w-full min-w-0 flex-col gap-1 py-1.5 pl-2 pr-4 ${
+                        session.id === props.snapshot().activeId
+                          ? "bg-secondary"
+                          : "bg-transparent"
+                      }`}
+                    >
+                      <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                        <View class="flex w-4 shrink-0 items-center justify-center">
+                          {session.running ? (
+                            <Spinner variant="matrix" size="sm" label="Running" />
+                          ) : (
+                            <Text class="font-mono text-xs text-muted-foreground">●</Text>
+                          )}
+                        </View>
+                        <Text
+                          testID={`session-title-${session.id}`}
+                          class="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+                        >
+                          {session.title}
+                        </Text>
+                        <If when={session.archived}>
+                          <Badge label="ARCHIVED" variant="outline" />
+                        </If>
+                      </View>
+                      <If when={session.branch.length > 0}>
+                        <Text
+                          testID={`session-branch-${session.id}`}
+                          class="w-full min-w-0 truncate pl-6 font-mono text-[10px] text-muted-foreground"
+                        >
+                          {`BRANCH ${session.branch}`}
+                        </Text>
+                      </If>
+                    </View>
+                  ))
+                )}
               </View>
             ))
           )}
@@ -647,6 +821,15 @@ function SessionRail(props: {
           accessibilityLabel="Rename session"
           disabled={props.snapshot().activeId === null || props.snapshot().busy}
           onPress={props.onRename}
+        />
+        <Button
+          label={props.snapshot().activeArchived ? "RESTORE" : "ARCHIVE"}
+          variant="ghost"
+          size="xs"
+          class="w-full"
+          accessibilityLabel={props.snapshot().activeArchived ? "Restore session" : "Archive session"}
+          disabled={props.snapshot().activeId === null || props.snapshot().busy}
+          onPress={props.snapshot().activeArchived ? props.onRestore : props.onArchive}
         />
         <Button
           label="DELETE"
@@ -1164,6 +1347,19 @@ function Transcript(props: {
       }
       offset = nextOffset;
     }
+    if (!hasUnifiedDiffHeader(text)) {
+      updateDiff(key, (state) => ({
+        ...state,
+        loading: false,
+        loaded: false,
+        error: "patch is not a valid unified diff",
+        text: "",
+        eof: true,
+        size,
+        tall: false,
+      }));
+      return;
+    }
     updateDiff(key, (state) => ({
       ...state,
       loading: false,
@@ -1216,24 +1412,24 @@ function Transcript(props: {
         </View>
       );
     }
+    const project = props.snapshot().currentProject;
+    const newChat = props.snapshot().activeId === null;
+    const title = newChat
+      ? project.cwd
+        ? `New chat in ${project.name || project.cwd}`
+        : "Add a project"
+      : "No messages yet";
+    const description = newChat
+      ? project.cwd
+        ? `Write the first message to create a session in ${project.cwd}.`
+        : "Add or select a project to start a chat."
+      : "Write a message below to continue this session.";
     return (
       <Empty testID="empty-state" class="w-full">
         <EmptyHeader>
           <EmptyMedia variant="icon" icon="terminal" />
-          <EmptyTitle
-            title={
-              props.snapshot().totalSessions === 0
-                ? "Start a session"
-                : "No messages yet"
-            }
-          />
-          <EmptyDescription
-            description={
-              props.snapshot().totalSessions === 0
-                ? "Create a session, then describe the task for Dot Code."
-                : "Write a message below to continue this session."
-            }
-          />
+          <EmptyTitle title={title} />
+          <EmptyDescription description={description} />
         </EmptyHeader>
       </Empty>
     );
@@ -1320,7 +1516,6 @@ function Composer(props: {
   onSend: () => void;
   onCancel: () => void;
   onRetry: () => void;
-  onTrust: () => void;
 }) {
   const statusLabel = () => {
     if (props.snapshot().running) {
@@ -1339,11 +1534,19 @@ function Composer(props: {
   };
   const sessionLabel = () =>
     props.snapshot().activeId === null
-      ? "NEW SESSION"
+      ? "NEW CHAT"
       : `SESSION ${shortId(props.snapshot().activeId ?? "")}`;
-  const currentDir = () => props.snapshot().cwd || "NO DIRECTORY";
-  const canRetry = () => !props.snapshot().running && props.snapshot().retryText !== null;
-  const showTrust = () => props.snapshot().activeId !== null && !props.snapshot().trusted;
+  const projectLabel = () => {
+    const project = props.snapshot().currentProject;
+    if (!project.cwd) {
+      return "NO PROJECT";
+    }
+    return `${project.name || project.cwd} · ${project.cwd}`;
+  };
+  const canRetry = () =>
+    props.snapshot().activeId !== null &&
+    !props.snapshot().running &&
+    props.snapshot().retryText !== null;
   return (
     <View
       testID="composer"
@@ -1355,19 +1558,8 @@ function Composer(props: {
           testID="composer-cwd"
           class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
         >
-          {`${sessionLabel()} · ${currentDir()}`}
+          {`${sessionLabel()} · ${projectLabel()}`}
         </Text>
-        <If when={showTrust()}>
-          <Badge testID="composer-untrusted" label="UNTRUSTED" variant="outline" />
-          <Button
-            label="TRUST"
-            variant="outline"
-            size="xs"
-            accessibilityLabel="Trust current project"
-            disabled={props.snapshot().busy}
-            onPress={props.onTrust}
-          />
-        </If>
         <Badge
           testID="composer-status"
           label={statusLabel()}
@@ -1404,7 +1596,11 @@ function Composer(props: {
             <Button
               label="SEND"
               size="sm"
-              disabled={props.snapshot().busy || props.draft().trim().length === 0}
+              disabled={
+                props.snapshot().busy ||
+                props.draft().trim().length === 0 ||
+                props.snapshot().currentProject.cwd === ""
+              }
               onPress={props.onSend}
             />
           }
@@ -1540,6 +1736,22 @@ function ModelDialog(props: {
     }
     error.set(null);
     message.set(result.message ?? `Model set to ${modelId} for this session on ${connection}.`);
+  };
+
+  const connectionNeedsDefaultModel = () => {
+    const current = profile();
+    return current !== null && current.defaultModel === null && current.model === "";
+  };
+
+  const setConnectionDefaultModel = (connection: string, modelId: string) => {
+    const result = parseActionResult(props.client.setDefaultModel(connection, modelId));
+    if (!result.ok) {
+      message.set(null);
+      error.set(result.error ?? `Could not set the default model for ${connection}.`);
+      return;
+    }
+    error.set(null);
+    message.set(result.message ?? `Default model set to ${modelId} for ${connection}.`);
   };
 
   const setDefault = (connection: string) => {
@@ -1742,6 +1954,14 @@ function ModelDialog(props: {
                 <Text class="w-full font-mono text-[10px] text-muted-foreground">
                   {`CONNECTION MODEL ${profile()?.model || "(none)"}`}
                 </Text>
+                <If when={connectionNeedsDefaultModel()}>
+                  <Text
+                    testID="connection-no-default-model"
+                    class="w-full font-mono text-[10px] text-muted-foreground"
+                  >
+                    NO DEFAULT MODEL FOR NEW SESSIONS
+                  </Text>
+                </If>
                 <Text testID="profile-credential" class="w-full font-mono text-[10px] font-bold text-foreground">
                   {`CREDENTIAL ${profile()?.credential ?? ""}`}
                 </Text>
@@ -1826,20 +2046,33 @@ function ModelDialog(props: {
               {modelsForSelected().map((model) => (
                 <View
                   testID={`model-${selectedName()}-${model.id}`}
-                  role="button"
-                  accessibilityLabel={`Select model ${model.id}`}
-                  onPress={() => chooseModel(selectedName(), model.id)}
-                  class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 border px-2 py-1.5 ${
+                  class={`flex w-full min-w-0 flex-row items-center gap-2 border px-2 py-1.5 ${
                     sessionModelCurrent(model.id)
                       ? "border-primary bg-secondary"
                       : "border-border bg-card"
                   }`}
                 >
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    {model.display_name ? `${model.id} · ${model.display_name}` : model.id}
-                  </Text>
-                  <If when={sessionModelCurrent(model.id)}>
-                    <Badge label="CURRENT" variant="accent" />
+                  <View
+                    role="button"
+                    accessibilityLabel={`Select model ${model.id}`}
+                    onPress={() => chooseModel(selectedName(), model.id)}
+                    class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2"
+                  >
+                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      {model.display_name ? `${model.id} · ${model.display_name}` : model.id}
+                    </Text>
+                    <If when={sessionModelCurrent(model.id)}>
+                      <Badge label="CURRENT" variant="accent" />
+                    </If>
+                  </View>
+                  <If when={connectionNeedsDefaultModel()}>
+                    <Button
+                      label="SET DEFAULT MODEL"
+                      variant="outline"
+                      size="xs"
+                      accessibilityLabel={`Set ${model.id} as default model for ${selectedName()}`}
+                      onPress={() => setConnectionDefaultModel(selectedName(), model.id)}
+                    />
                   </If>
                 </View>
               ))}
@@ -2256,55 +2489,51 @@ function SessionInfoDialog(props: {
   );
 }
 
-function NewSessionDialog(props: {
+function ProjectDialog(props: {
   open: () => boolean;
   onOpenChange: (open: boolean) => void;
   snapshot: () => Snapshot;
   path: Signal<string>;
   info: Signal<DirInfo | null>;
   error: Signal<string | null>;
-  notice: Signal<string | null>;
   onInspect: (raw: string) => void;
-  onTrust: (target: string) => void;
-  onCreate: (target: string) => void;
+  onAdd: (target: string) => void;
 }) {
   const choosePath = (value: string) => {
     props.path.set(value);
     props.info.set(null);
     props.error.set(null);
-    props.notice.set(null);
   };
 
   const chooseRecent = (dir: string) => {
     props.path.set(dir);
-    props.notice.set(null);
     props.onInspect(dir);
   };
 
-  const canCreate = () =>
+  const canAdd = () =>
     props.path().trim().length > 0 &&
-    props.info()?.exists !== false &&
+    props.info()?.exists === true &&
     !props.snapshot().busy;
 
   return (
     <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
       <DialogContent showCloseButton={false} class="max-w-[720px]">
         <DialogHeader>
-          <DialogTitle text="New session" />
-          <DialogDescription text="Choose the working directory for this coding session." />
+          <DialogTitle text="Add or switch project" />
+          <DialogDescription text="Choose a directory to add to the project list and make current." />
         </DialogHeader>
-        <Scroll testID="new-session-panel" class="max-h-[360px] min-h-0 w-full">
+        <Scroll testID="project-panel" class="max-h-[360px] min-h-0 w-full">
           <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[10px] font-bold text-muted-foreground">
-                WORKING DIRECTORY
+                PROJECT DIRECTORY
               </Text>
               <View class="flex w-full flex-row items-center gap-2">
                 <Input
-                  testID="new-session-path"
+                  testID="project-path"
                   value={props.path()}
                   placeholder="/path/to/project"
-                  accessibilityLabel="Working directory"
+                  accessibilityLabel="Project directory"
                   autoCorrect={false}
                   autoCapitalize="none"
                   submitBehavior="submit"
@@ -2346,10 +2575,10 @@ function NewSessionDialog(props: {
 
             <If when={props.info() !== null}>
               <View
-                testID="new-session-info"
+                testID="project-info"
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3"
               >
-                <Text testID="new-session-cwd" class="w-full font-mono text-[10px] text-foreground">
+                <Text testID="project-cwd" class="w-full font-mono text-[10px] text-foreground">
                   {`DIR ${props.info()?.cwd ?? ""}`}
                 </Text>
                 <If when={(props.info()?.root ?? "") !== (props.info()?.cwd ?? "")}>
@@ -2357,48 +2586,37 @@ function NewSessionDialog(props: {
                     {`ROOT ${props.info()?.root ?? ""}`}
                   </Text>
                 </If>
+                <If when={(props.info()?.branch ?? "").length > 0}>
+                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                    {`BRANCH ${props.info()?.branch ?? ""}`}
+                  </Text>
+                </If>
                 <If when={props.info()?.exists === false}>
                   <Alert title="DIRECTORY NOT FOUND" tone="danger" class="w-full">
-                    <Text testID="new-session-missing" class="w-full font-mono text-[10px] text-foreground">
+                    <Text testID="project-missing" class="w-full font-mono text-[10px] text-foreground">
                       {`No directory exists at ${props.info()?.cwd ?? ""}.`}
                     </Text>
                   </Alert>
                 </If>
                 <If when={props.info()?.exists === true}>
                   <If when={props.info()?.trusted === true}>
-                    <Badge testID="new-session-trusted" label="TRUSTED PROJECT" variant="accent" />
+                    <Badge testID="project-trusted" label="TRUSTED PROJECT" variant="accent" />
                   </If>
                   <If when={props.info()?.trusted === false}>
                     <Alert title="PROJECT NOT TRUSTED" tone="warning" class="w-full">
                       <Text class="w-full font-mono text-[10px] text-foreground">
-                        Project instructions and skills stay disabled until this directory is trusted.
+                        Trust this project from its header after adding it; instructions and skills
+                        stay disabled until then.
                       </Text>
-                      <View class="flex w-full flex-row gap-2 pt-2">
-                        <Button
-                          label="TRUST PROJECT"
-                          variant="outline"
-                          size="xs"
-                          accessibilityLabel="Trust project"
-                          disabled={props.snapshot().busy}
-                          onPress={() =>
-                            props.onTrust(props.info()?.cwd ?? props.path().trim())
-                          }
-                        />
-                      </View>
                     </Alert>
                   </If>
                 </If>
               </View>
             </If>
 
-            <If when={props.notice() !== null}>
-              <Text testID="new-session-notice" class="w-full font-mono text-[10px] text-primary">
-                {props.notice() ?? ""}
-              </Text>
-            </If>
             <If when={props.error() !== null}>
-              <Alert title="SESSION ERROR" tone="danger" class="w-full">
-                <Text testID="new-session-error" class="w-full font-mono text-[10px] text-foreground">
+              <Alert title="PROJECT ERROR" tone="danger" class="w-full">
+                <Text testID="project-error" class="w-full font-mono text-[10px] text-foreground">
                   {props.error() ?? ""}
                 </Text>
               </Alert>
@@ -2410,15 +2628,15 @@ function NewSessionDialog(props: {
             label="CANCEL"
             variant="ghost"
             size="sm"
-            accessibilityLabel="Cancel new session"
+            accessibilityLabel="Cancel project dialog"
             onPress={() => props.onOpenChange(false)}
           />
           <Button
-            label="CREATE SESSION"
+            label="ADD PROJECT"
             size="sm"
-            accessibilityLabel="Create session"
-            disabled={!canCreate()}
-            onPress={() => props.onCreate(props.path().trim())}
+            accessibilityLabel="Add or switch to project"
+            disabled={!canAdd()}
+            onPress={() => props.onAdd(props.info()?.cwd ?? props.path().trim())}
           />
         </DialogFooter>
       </DialogContent>
@@ -2437,11 +2655,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const pendingDelete = signal<string | null>(null);
   const modelOpen = signal(false);
   const sessionInfoOpen = signal(false);
-  const newOpen = signal(false);
-  const newPath = signal("");
-  const newInfo = signal<DirInfo | null>(null);
-  const newError = signal<string | null>(null);
-  const newNotice = signal<string | null>(null);
+  const projectOpen = signal(false);
+  const projectPath = signal("");
+  const projectInfo = signal<DirInfo | null>(null);
+  const projectError = signal<string | null>(null);
   const outputs = signal<Record<string, ToolOutputView>>({});
   const diffs = signal<Record<string, ToolDiffView>>({});
 
@@ -2469,72 +2686,79 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const select = (id: string) => {
     props.client.select(id);
   };
-  const inspectNewPath = (raw: string) => {
+  const inspectProjectPath = (raw: string) => {
     const target = raw.trim();
     if (!target) {
-      newInfo.set(null);
-      newNotice.set(null);
-      newError.set("Working directory is required.");
+      projectInfo.set(null);
+      projectError.set("Project directory is required.");
       return;
     }
     const result = parseDirInfo(props.client.inspectDir(target));
     if (!result.ok) {
-      newInfo.set(null);
-      newError.set(result.error ?? "Could not inspect directory.");
+      projectInfo.set(null);
+      projectError.set(result.error ?? "Could not inspect directory.");
       return;
     }
-    newError.set(null);
-    newInfo.set({
+    projectError.set(null);
+    projectInfo.set({
       cwd: result.cwd ?? target,
       root: result.root ?? result.cwd ?? target,
+      branch: result.branch ?? "",
       trusted: result.trusted ?? false,
       exists: result.exists ?? true,
     });
   };
-  const newSession = () => {
+  const openProjectDialog = () => {
     if (state().busy) {
       return;
     }
-    const initial = state().cwd || "";
-    newPath.set(initial);
-    newInfo.set(null);
-    newError.set(null);
-    newNotice.set(null);
+    const initial = state().currentProject.cwd || state().cwd || "";
+    projectPath.set(initial);
+    projectInfo.set(null);
+    projectError.set(null);
     if (initial) {
-      inspectNewPath(initial);
+      inspectProjectPath(initial);
     }
-    newOpen.set(true);
+    projectOpen.set(true);
   };
-  const trustNewProject = (target: string) => {
-    if (!target) {
+  const addProject = (target: string) => {
+    if (!target || state().busy) {
       return;
     }
-    const result = parseActionResult(props.client.trustProject(target));
+    const result = parseActionResult(props.client.addProject(target));
     if (!result.ok) {
-      newNotice.set(null);
-      newError.set(result.error ?? "Could not trust project.");
+      projectError.set(result.error ?? "Could not add project.");
       return;
     }
-    newNotice.set(null);
-    inspectNewPath(target);
-    newNotice.set(`Trusted ${result.root ?? target}.`);
-  };
-  const createNewSession = (target: string) => {
-    if (!target) {
-      newError.set("Working directory is required.");
-      return;
-    }
-    const result = parseActionResult(props.client.createSession(target));
-    if (!result.ok) {
-      newNotice.set(null);
-      newError.set(result.error ?? "Could not create session.");
-      return;
-    }
-    newError.set(null);
-    newNotice.set(null);
-    newOpen.set(false);
+    projectError.set(null);
+    projectOpen.set(false);
     draft.set("");
     refresh();
+  };
+  const newChat = (cwd: string) => {
+    if (state().busy) {
+      return;
+    }
+    if (props.client.newChat(cwd)) {
+      draft.set("");
+      refresh();
+    }
+  };
+  const setAllSessions = (enabled: boolean) => {
+    props.client.setAllSessions(enabled);
+    refresh();
+  };
+  const setArchivedView = (enabled: boolean) => {
+    props.client.setArchivedView(enabled);
+    refresh();
+  };
+  const trustProject = (cwd: string) => {
+    if (!cwd) {
+      return;
+    }
+    if (parseActionResult(props.client.trustProject(cwd)).ok) {
+      refresh();
+    }
   };
   const openModelDialog = () => {
     const snapshot = state();
@@ -2570,12 +2794,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       props.client.retry();
     }
   };
-  const trustCurrent = () => {
-    const dir = state().cwd;
-    if (!dir) {
+  const archiveActive = () => {
+    const id = state().activeId;
+    if (!id || state().busy) {
       return;
     }
-    if (parseActionResult(props.client.trustProject(dir)).ok) {
+    if (props.client.archiveSession(id)) {
+      draft.set("");
+      refresh();
+    }
+  };
+  const restoreActive = () => {
+    const id = state().activeId;
+    if (!id || state().busy) {
+      return;
+    }
+    if (props.client.restoreSession(id)) {
       refresh();
     }
   };
@@ -2639,7 +2873,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   const pendingDeleteTitle = () => {
     const id = pendingDelete();
-    return state().sessions.find((session) => session.id === id)?.title ?? "this session";
+    return state().sessions.find((session) => session.id === id)?.title ?? state().title;
   };
   const canCancelWithEscape = computed(
     () =>
@@ -2649,7 +2883,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       pendingDelete() === null &&
       !modelOpen() &&
       !sessionInfoOpen() &&
-      !newOpen(),
+      !projectOpen(),
   );
 
   effect(() => {
@@ -2671,9 +2905,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           query={query}
           onQuery={changeQuery}
           onSelect={select}
-          onNew={newSession}
+          onNewChat={newChat}
+          onAddProject={openProjectDialog}
+          onAllSessions={setAllSessions}
+          onArchived={setArchivedView}
+          onTrustProject={trustProject}
           onInfo={() => sessionInfoOpen.set(true)}
           onRename={startRename}
+          onArchive={archiveActive}
+          onRestore={restoreActive}
           onDelete={requestDelete}
         />
         <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -2692,7 +2932,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             onSend={send}
             onCancel={cancelRun}
             onRetry={retryRun}
-            onTrust={trustCurrent}
           />
         </View>
       </View>
@@ -2711,17 +2950,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         client={props.client}
       />
 
-      <NewSessionDialog
-        open={newOpen}
-        onOpenChange={(open) => newOpen.set(open)}
+      <ProjectDialog
+        open={projectOpen}
+        onOpenChange={(open) => projectOpen.set(open)}
         snapshot={state}
-        path={newPath}
-        info={newInfo}
-        error={newError}
-        notice={newNotice}
-        onInspect={inspectNewPath}
-        onTrust={trustNewProject}
-        onCreate={createNewSession}
+        path={projectPath}
+        info={projectInfo}
+        error={projectError}
+        onInspect={inspectProjectPath}
+        onAdd={addProject}
       />
 
       <Dialog

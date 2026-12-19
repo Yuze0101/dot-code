@@ -3,6 +3,7 @@ import type {
   EventRow,
   ModelInfo,
   ProfileInfo,
+  ProjectRow,
   SessionRow,
   Snapshot,
 } from "./src/workspace";
@@ -25,7 +26,10 @@ interface Fixture {
   contextChunkSize?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
-  directories?: Record<string, { exists?: boolean; trusted?: boolean; root?: string }>;
+  directories?: Record<
+    string,
+    { exists?: boolean; trusted?: boolean; root?: string; branch?: string }
+  >;
   modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
   newSessionEvents?: EventRow[];
   oauthStartError?: string;
@@ -59,6 +63,7 @@ function session(
   running = false,
   model = "test-model",
   status?: string,
+  values: Partial<SessionRow> = {},
 ): SessionRow {
   return {
     id,
@@ -67,6 +72,10 @@ function session(
     status: status ?? (running ? "running" : "idle"),
     updatedAt: "2026-12-19T10:00:00Z",
     running,
+    cwd: "/work/current",
+    branch: "",
+    archived: false,
+    ...values,
   };
 }
 
@@ -99,6 +108,16 @@ function profile(
 }
 
 function snapshot(values: Partial<Snapshot>): Snapshot {
+  const cwd = values.cwd ?? values.currentProject?.cwd ?? values.sessions?.[0]?.cwd ?? "";
+  const currentProject: ProjectRow = values.currentProject ?? {
+    cwd,
+    name: cwd.split("/").filter(Boolean).pop() ?? cwd,
+    root: values.projectRoot ?? cwd,
+    branch: values.sessions?.[0]?.branch ?? "",
+    trusted: values.trusted ?? false,
+    exists: cwd.length > 0,
+    sessions: [],
+  };
   return {
     revision: 1,
     loading: false,
@@ -110,11 +129,16 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     totalSessions: 0,
     query: "",
     activeId: null,
+    activeArchived: false,
     connection: "",
     cwd: "",
     projectRoot: "",
     trusted: false,
     recentDirs: [],
+    currentProject,
+    projects: [],
+    allSessions: false,
+    archivedView: false,
     profiles: [],
     models: {
       connection: "",
@@ -586,6 +610,78 @@ test("session search filters the rail and clears back to all sessions", async ()
   expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
 });
 
+test("projects group sessions, scope search, and toggle to all sessions", async () => {
+  const alpha = session("session-alpha", "Alpha work", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const beta = session("session-beta", "Beta work", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alpha],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [beta],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alpha, beta],
+      totalSessions: 2,
+      activeId: alpha.id,
+      title: alpha.title,
+      cwd: alpha.cwd,
+      projectRoot: alpha.cwd,
+      trusted: true,
+      recentDirs: [alpha.cwd, beta.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+    }),
+  });
+
+  await app.waitFor("id:project-name-0");
+  expect(app.texts()).toContain("alpha");
+  expect(containsText(app, "BRANCH feature/alpha")).toBe(true);
+  expect(app.shows(`id:session-row-${alpha.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitUntil(() => app.shows(`id:session-row-${beta.id}`));
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  expect(app.shows(`id:session-branch-${beta.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${alpha.id}`)).toBe(true);
+
+  await app.type("id:session-filter", "release/beta");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alpha.id}`));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(true);
+  await app.clear("id:session-filter");
+
+  await app.press("Beta work");
+  await app.waitUntil(() => containsText(app, "SESSION "));
+  expect(containsText(app, "beta · /work/beta")).toBe(true);
+  await app.press("label:Show all sessions");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alpha.id}`));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(true);
+
+  await app.type("id:session-filter", "Alpha");
+  await app.waitUntil(() => containsText(app, "NO MATCHES"));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(false);
+});
+
 test("sessions can be renamed from the rail", async () => {
   const app = await openHarness({
     snapshot: snapshot({
@@ -632,11 +728,43 @@ test("session deletion asks once and removes the session after confirmation", as
   expect(app.texts()).not.toContain("Delete session?");
 });
 
+test("archived sessions hide by default, appear in the archive view, and restore", async () => {
+  const archivedSession = session("archived-session", "Archivable chat");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [archivedSession],
+      totalSessions: 1,
+      activeId: archivedSession.id,
+      title: archivedSession.title,
+      cwd: archivedSession.cwd,
+      trusted: true,
+    }),
+  });
+
+  await app.waitFor(`id:session-row-${archivedSession.id}`);
+  await app.press("label:Archive session");
+  await app.waitFor(`id:session-row-${archivedSession.id}`, { state: "gone" });
+  expect(app.texts()).toContain("NO ACTIVE SESSION");
+  expect(app.texts()).toContain("NO SESSIONS");
+
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${archivedSession.id}`);
+  expect(app.texts()).toContain("ARCHIVED");
+  await app.press("Archivable chat");
+  await app.waitFor("label:Restore session");
+  expect(app.texts().filter((text) => text === "ARCHIVED").length).toBeGreaterThanOrEqual(2);
+
+  await app.press("label:Restore session");
+  await app.waitUntil(() => app.shows("label:Archive session"));
+  expect(app.shows(`id:session-row-${archivedSession.id}`)).toBe(true);
+  expect(app.shows("label:Restore session")).toBe(false);
+});
+
 test("loading, empty, and host error states are explicit", async () => {
   const empty = await openHarness({ snapshot: snapshot({}) });
-  await empty.waitFor("Start a session");
-  expect(empty.texts()).toContain("Start a session");
-  expect(empty.texts()).toContain("Create a session, then describe the task for Dot Code.");
+  await empty.waitFor("Add a project");
+  expect(empty.texts()).toContain("Add a project");
+  expect(empty.texts()).toContain("Add or select a project to start a chat.");
 
   const loadingSession = session("20261219-110000-cccc3333", "Starting", true);
   const loading = await openHarness({
@@ -854,7 +982,7 @@ test("oauth sign-in starts from the model panel and failures are explicit", asyn
   expect(containsText(failed, "SIGN-IN FAILED")).toBe(true);
 });
 
-test("new session chooses a directory, remembers recents, and trusts projects", async () => {
+test("projects add from directories, trust from headers, and create chats on first send", async () => {
   const app = await openHarness({
     snapshot: snapshot({
       sessions,
@@ -867,45 +995,65 @@ test("new session chooses a directory, remembers recents, and trusts projects", 
       recentDirs: ["/work/current", "/work/other"],
     }),
     directories: {
-      "/work/current": { exists: true, trusted: false, root: "/work/current" },
-      "/work/other": { exists: true, trusted: true, root: "/work/other" },
+      "/work/current": {
+        exists: true,
+        trusted: false,
+        root: "/work/current",
+        branch: "feature/current",
+      },
+      "/work/other": {
+        exists: true,
+        trusted: true,
+        root: "/work/other",
+        branch: "release/other",
+      },
       "/work/missing": { exists: false },
     },
   });
-  await app.waitFor("id:composer-cwd");
+  await app.waitFor("id:project-header-0");
   expect(containsText(app, "/work/current")).toBe(true);
+  expect(containsText(app, "BRANCH feature/current")).toBe(true);
   expect(app.texts()).toContain("UNTRUSTED");
-  expect(app.shows("label:Trust current project")).toBe(true);
-
-  await app.press("New session");
-  await app.waitFor("id:new-session-path");
-  expect(app.value("id:new-session-path")).toBe("/work/current");
-  await app.waitFor("PROJECT NOT TRUSTED");
-  expect(app.texts()).toContain("RECENT DIRECTORIES");
-  await app.press("label:Trust project");
-  await app.waitUntil(() => containsText(app, "TRUSTED PROJECT"));
-  expect(containsText(app, "Trusted /work/current")).toBe(true);
-  await app.press("label:Use recent directory /work/other");
-  await app.waitUntil(() => app.value("id:new-session-path") === "/work/other");
-  await app.waitFor("TRUSTED PROJECT");
-  await app.press("label:Cancel new session");
-  await app.waitFor("id:new-session-path", { state: "gone" });
+  expect(app.shows("label:Trust project /work/current")).toBe(true);
+  expect(app.shows("label:Trust current project")).toBe(false);
+  await app.press("label:Trust project /work/current");
+  await app.waitUntil(() => app.texts().includes("TRUSTED"));
   expect(app.texts()).not.toContain("UNTRUSTED");
 
-  await app.press("New session");
-  await app.waitFor("id:new-session-path");
-  await app.clear("id:new-session-path");
-  await app.type("id:new-session-path", "/work/missing");
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  expect(app.value("id:project-path")).toBe("/work/current");
+  expect(app.texts()).toContain("RECENT DIRECTORIES");
+
+  await app.clear("id:project-path");
+  await app.type("id:project-path", "/work/missing");
   await app.press("label:Check directory");
   await app.waitFor("DIRECTORY NOT FOUND");
-  expect(app.enabled("label:Create session")).toBe(false);
+  expect(app.enabled("label:Add or switch to project")).toBe(false);
 
-  await app.clear("id:new-session-path");
-  await app.type("id:new-session-path", "/work/other");
-  await app.press("label:Create session");
-  await app.waitUntil(() => containsText(app, "New chat"));
-  await app.waitUntil(() => containsText(app, "/work/other"));
-  expect(app.shows("id:new-session-path")).toBe(false);
+  await app.press("label:Use recent directory /work/other");
+  await app.waitUntil(() => app.value("id:project-path") === "/work/other");
+  await app.waitFor("TRUSTED PROJECT");
+  expect(containsText(app, "BRANCH release/other")).toBe(true);
+  await app.press("label:Add or switch to project");
+  await app.waitFor("id:project-path", { state: "gone" });
+
+  await app.waitUntil(() => containsText(app, "other · /work/other"));
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
+  expect(app.texts()).toContain("NO SESSIONS");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+
+  await app.press("label:New chat in /work/other");
+  await app.waitFor("New chat in other");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  expect(containsText(app, "NEW CHAT · other · /work/other")).toBe(true);
+  expect(app.texts()).toContain("SEND");
+
+  await app.type("id:composer-input", "Plan the release");
+  await app.press("SEND");
+  await app.waitFor("id:session-row-session-new-1");
+  expect(app.texts()).toContain("Plan the release");
+  expect(containsText(app, "SESSION on-new-1")).toBe(true);
 });
 
 test("cancelled turns insert a divider and retry resends the original message", async () => {
@@ -1024,10 +1172,14 @@ test("deleting a session clears its cached tool output", async () => {
   await app.press("label:Confirm delete session");
   await app.waitFor(`id:session-row-${cachedSession.id}`, { state: "gone" });
 
-  await app.press("New session");
-  await app.waitFor("id:new-session-path");
-  await app.press("label:Create session");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.press("label:New chat in /work/current");
+  await app.waitFor("New chat in current");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.type("id:composer-input", "Run cache again");
+  await app.press("SEND");
   await app.waitFor("id:tool-call");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
   expect(app.texts()).toContain("EXPAND");
   expect(app.texts()).not.toContain("COLLAPSE");
   expect(containsText(app, "CACHED END")).toBe(false);
@@ -1123,6 +1275,17 @@ test("bash changes open a bounded diff and expand on demand", async () => {
   expect(app.shows("label:Expand diff view")).toBe(true);
   expect(containsText(app, "src/app.ts")).toBe(true);
   expect(containsText(app, "return true")).toBe(true);
+  expect(app.texts().join("\n")).toContain("−");
+  expect(app.texts().join("\n")).toContain("+");
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const addedRow = rows.find((row) => row.includes("return true"));
+    const removedRow = rows.find((row) => row.includes("return false"));
+    expect(addedRow).toBeDefined();
+    expect(removedRow).toBeDefined();
+    expect(addedRow).toContain("+");
+    expect(removedRow).toContain("−");
+  }
   const preview = app.layout("id:diff-viewport");
   expect(preview).not.toBeNull();
   expect(preview!.height).toBeLessThanOrEqual(240);
@@ -1137,6 +1300,39 @@ test("bash changes open a bounded diff and expand on demand", async () => {
 
   await app.press("label:Open patch file");
   await app.waitFor("OPENED PATCH FILE");
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("invalid recorded patches report DIFF UNAVAILABLE", async () => {
+  const invalidTool = event("tool", {
+    callId: "call-invalid-diff",
+    command: "edit file",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 4,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/app.ts", status: "modified", added: 1, removed: 1, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit the file" }), invalidTool],
+    }),
+    patches: { [`${sessions[0].id}:1`]: "not a unified diff\n" },
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Show diff");
+  await app.waitFor("DIFF UNAVAILABLE");
+  expect(containsText(app, "patch is not a valid unified diff")).toBe(true);
+  expect(app.shows("id:diff-view")).toBe(false);
   await app.press("label:Hide diff");
   await app.waitFor("id:diff-section", { state: "gone" });
 });
@@ -1263,6 +1459,71 @@ test("model selection is session-local and SET DEFAULT is explicit", async () =>
   expect(containsText(app, "SESSION beta · beta-model")).toBe(true);
 });
 
+test("custom connections require an explicit default model for new sessions", async () => {
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-model",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("gateway", "Gateway", {
+      builtIn: false,
+      saved: true,
+      default: false,
+      provider: "openai-chat",
+      apiBase: "http://127.0.0.1:9000/v1",
+      model: "",
+      defaultModel: null,
+      apiKeyEnv: "GATEWAY_API_KEY",
+      credential: "saved GATEWAY_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "alpha-model",
+      connection: "alpha",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: {
+      alpha: [{ id: "alpha-model" }],
+      gateway: [{ id: "gpt-x" }, { id: "gpt-y" }],
+    },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  await app.press("label:Select connection Gateway");
+  await app.waitFor("label:Select model gpt-x");
+  expect(containsText(app, "NO DEFAULT MODEL FOR NEW SESSIONS")).toBe(true);
+  expect(app.shows("label:Set gpt-x as default model for gateway")).toBe(true);
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+
+  await app.press("label:Set gpt-x as default model for gateway");
+  await app.waitUntil(() =>
+    containsText(app, "Default model set to gpt-x for new sessions on gateway."),
+  );
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  expect(containsText(app, "SESSION alpha · alpha-model")).toBe(true);
+  await app.waitUntil(() => !containsText(app, "NO DEFAULT MODEL FOR NEW SESSIONS"));
+  expect(app.shows("label:Set gpt-x as default model for gateway")).toBe(false);
+  expect(containsText(app, "gateway · openai-chat · gpt-x")).toBe(true);
+});
+
 test("oauth account state can be signed out and custom connections use the host store", async () => {
   const profiles = [
     profile("local", "Local", {
@@ -1313,6 +1574,8 @@ test("oauth account state can be signed out and custom connections use the host 
   await app.waitUntil(() => containsText(app, "ACCOUNT NONE · NOT SIGNED IN"));
   expect(containsText(app, "Removed saved credentials for chatgpt.")).toBe(true);
   expect(app.shows("label:Sign out of ChatGPT")).toBe(false);
+  expect(app.shows("id:profile-chatgpt")).toBe(true);
+  expect(containsText(app, "missing")).toBe(true);
 
   await app.press("label:Add custom connection");
   await app.waitFor("id:custom-connection-form");
@@ -1356,13 +1619,15 @@ test("tui: shared shell stays navigable and sendable", async () => {
   }
 
   expect(app.texts()).toContain("DOT CODE");
-  expect(app.texts()).toContain("SESSIONS");
+  expect(app.texts()).toContain("PROJECTS");
+  expect(app.texts()).toContain("ALL SESSIONS");
   expect(app.texts()).toContain("TRANSCRIPT");
   expect(app.texts()).toContain("Terminal session ready");
 
-  await app.press("New session");
-  await app.waitFor("id:new-session-path");
-  await app.press("label:Create session");
-  await app.waitFor("New chat");
-  expect(app.texts()).toContain("New chat");
+  await app.press("label:New chat in /work/current");
+  await app.waitFor("New chat in current");
+  await app.type("id:composer-input", "Terminal first message");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:session-row-session-new-1");
+  expect(app.texts()).toContain("Terminal first message");
 });

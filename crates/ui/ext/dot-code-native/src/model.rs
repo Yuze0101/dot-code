@@ -1,8 +1,9 @@
 use dot_code_host::{
-    ChangeStatus, Event, FileChange, ModelInfo, ProfileInfo, SessionMeta, StoredEvent,
+    ChangeStatus, Event, FileChange, ModelInfo, ProfileInfo, ProjectInfo, SessionMeta, StoredEvent,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SessionData {
@@ -231,9 +232,14 @@ pub(crate) struct State {
     pub(crate) query: String,
     pub(crate) profiles: Vec<ProfileInfo>,
     pub(crate) recent_dirs: Vec<String>,
+    pub(crate) project_meta: BTreeMap<String, ProjectInfo>,
     pub(crate) cwd: String,
     pub(crate) project_root: String,
     pub(crate) trusted: bool,
+    pub(crate) current_project: String,
+    pub(crate) all_sessions: bool,
+    pub(crate) archived_view: bool,
+    pub(crate) initialized: bool,
     pub(crate) models: ModelCatalog,
     pub(crate) oauth: OAuthState,
 }
@@ -287,6 +293,75 @@ impl State {
         } else {
             active_data.and_then(|data| data.retry_text(status))
         };
+        let branch_for = |cwd: &str| {
+            self.project_meta
+                .get(cwd)
+                .and_then(|info| info.branch.clone())
+                .unwrap_or_default()
+        };
+        let session_row = |meta: &SessionMeta| SessionRow {
+            id: meta.id.clone(),
+            title: meta.title.clone(),
+            model: if meta.model.is_empty() {
+                self.default_model.clone()
+            } else {
+                meta.model.clone()
+            },
+            status: meta.status.clone(),
+            updated_at: meta.updated_at.clone(),
+            running: self.running.as_deref() == Some(meta.id.as_str()),
+            cwd: meta.cwd.clone(),
+            branch: branch_for(&meta.cwd),
+            archived: meta.archived,
+        };
+        let mut scope_cwds = Vec::new();
+        let mut push_cwd = |value: &str| {
+            if !value.is_empty() && !scope_cwds.iter().any(|existing| existing == value) {
+                scope_cwds.push(value.to_string());
+            }
+        };
+        if self.all_sessions {
+            for dir in &self.recent_dirs {
+                push_cwd(dir);
+            }
+            for meta in &self.sessions {
+                if meta.archived == self.archived_view {
+                    push_cwd(&meta.cwd);
+                }
+            }
+            push_cwd(&self.current_project);
+        } else if !self.current_project.is_empty() {
+            scope_cwds.push(self.current_project.clone());
+        }
+        let mut projects = Vec::new();
+        for cwd in scope_cwds {
+            let sessions = self
+                .sessions
+                .iter()
+                .filter(|meta| meta.cwd == cwd && meta.archived == self.archived_view)
+                .filter(|meta| {
+                    session_matches(meta, &self.default_model, &query, &branch_for(&meta.cwd))
+                })
+                .map(&session_row)
+                .collect::<Vec<_>>();
+            if (query.is_empty() && !self.archived_view) || !sessions.is_empty() {
+                projects.push(self.project_row(&cwd, sessions));
+            }
+        }
+        let sessions = projects
+            .iter()
+            .flat_map(|project| project.sessions.iter().cloned())
+            .collect::<Vec<_>>();
+        let current_project = if self.current_project.is_empty() {
+            ProjectRow::empty()
+        } else {
+            let mut row = self.project_row(&self.current_project, Vec::new());
+            if !self.project_meta.contains_key(&self.current_project) {
+                row.root = self.project_root.clone();
+                row.trusted = self.trusted;
+            }
+            row
+        };
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -296,26 +371,11 @@ impl State {
             busy: self.running.is_some(),
             running: active_running,
             cancelling: self.cancelling,
-            sessions: self
-                .sessions
-                .iter()
-                .filter(|meta| session_matches(meta, &self.default_model, &query))
-                .map(|meta| SessionRow {
-                    id: meta.id.clone(),
-                    title: meta.title.clone(),
-                    model: if meta.model.is_empty() {
-                        self.default_model.clone()
-                    } else {
-                        meta.model.clone()
-                    },
-                    status: meta.status.clone(),
-                    updated_at: meta.updated_at.clone(),
-                    running: self.running.as_deref() == Some(meta.id.as_str()),
-                })
-                .collect(),
+            sessions,
             total_sessions: self.sessions.len(),
             query: self.query.clone(),
             active_id: self.active.clone(),
+            active_archived: active_meta.is_some_and(|meta| meta.archived),
             connection: active_meta
                 .and_then(|meta| meta.connection.clone())
                 .or_else(|| self.default_connection.clone())
@@ -323,17 +383,21 @@ impl State {
             cwd: active_meta
                 .map(|meta| meta.cwd.clone())
                 .filter(|cwd| !cwd.is_empty())
-                .unwrap_or_else(|| self.cwd.clone()),
-            project_root: self.project_root.clone(),
-            trusted: self.trusted,
+                .unwrap_or_else(|| current_project.cwd.clone()),
+            project_root: current_project.root.clone(),
+            trusted: current_project.trusted,
             recent_dirs: self.recent_dirs.clone(),
+            current_project,
+            projects,
+            all_sessions: self.all_sessions,
+            archived_view: self.archived_view,
             profiles: self.profiles.clone(),
             models: self.models.clone(),
             oauth: self.oauth.clone(),
             retry_text,
             title: active_meta
                 .map(|meta| meta.title.clone())
-                .unwrap_or_else(|| "NO SESSION".to_string()),
+                .unwrap_or_else(|| "NEW CHAT".to_string()),
             model: active_meta
                 .map(|meta| {
                     if meta.model.is_empty() {
@@ -362,9 +426,35 @@ impl State {
         let meta = self.sessions.iter().find(|meta| meta.id == active)?;
         self.cache.get(active)?.retry_text(&meta.status)
     }
+
+    fn project_row(&self, cwd: &str, sessions: Vec<SessionRow>) -> ProjectRow {
+        let info = self.project_meta.get(cwd);
+        ProjectRow {
+            cwd: cwd.to_string(),
+            name: project_name(cwd),
+            root: info
+                .map(|project| project.root.clone())
+                .unwrap_or_else(|| cwd.to_string()),
+            branch: info
+                .and_then(|project| project.branch.clone())
+                .unwrap_or_default(),
+            trusted: info.is_some_and(|project| project.trusted),
+            exists: info.is_none_or(|project| project.exists),
+            sessions,
+        }
+    }
 }
 
-fn session_matches(meta: &SessionMeta, default_model: &str, query: &str) -> bool {
+fn project_name(cwd: &str) -> String {
+    let path = Path::new(cwd);
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(cwd)
+        .to_string()
+}
+
+fn session_matches(meta: &SessionMeta, default_model: &str, query: &str, branch: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -378,6 +468,8 @@ fn session_matches(meta: &SessionMeta, default_model: &str, query: &str) -> bool
         model,
         meta.status.as_str(),
         meta.id.as_str(),
+        meta.cwd.as_str(),
+        branch,
     ]
     .iter()
     .any(|value| value.to_lowercase().contains(query))
@@ -396,11 +488,16 @@ struct Snapshot {
     total_sessions: usize,
     query: String,
     active_id: Option<String>,
+    active_archived: bool,
     connection: String,
     cwd: String,
     project_root: String,
     trusted: bool,
     recent_dirs: Vec<String>,
+    current_project: ProjectRow,
+    projects: Vec<ProjectRow>,
+    all_sessions: bool,
+    archived_view: bool,
     profiles: Vec<ProfileInfo>,
     models: ModelCatalog,
     oauth: OAuthState,
@@ -413,7 +510,7 @@ struct Snapshot {
     events: Vec<UiEvent>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionRow {
     id: String,
@@ -422,6 +519,30 @@ struct SessionRow {
     status: String,
     updated_at: String,
     running: bool,
+    cwd: String,
+    branch: String,
+    archived: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectRow {
+    cwd: String,
+    name: String,
+    root: String,
+    branch: String,
+    trusted: bool,
+    exists: bool,
+    sessions: Vec<SessionRow>,
+}
+
+impl ProjectRow {
+    fn empty() -> Self {
+        Self {
+            exists: false,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -743,6 +864,7 @@ mod tests {
         second.model = "claude-two".to_string();
         second.status = "cancelled".to_string();
         state.sessions = vec![first, second];
+        state.current_project = "/tmp".to_string();
 
         state.query = "login".to_string();
         let snapshot = state.snapshot();
