@@ -138,4 +138,8 @@ impl Config {
         self.recent_dirs.insert(0, dir.to_string());
         self.recent_dirs.truncate(8);
     }
+
+    pub fn forget_dir(&mut self, dir: &str) {
+        self.recent_dirs.retain(|existing| existing != dir);
+    }
 }

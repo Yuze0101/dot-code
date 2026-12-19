@@ -525,6 +525,19 @@ impl Host {
         Ok(Config::load(&self.home)?.recent_dirs)
     }
 
+    pub fn forget_dir(&self, cwd: &Path) -> Result<(), HostError> {
+        let raw = cwd.display().to_string();
+        let resolved = cwd
+            .canonicalize()
+            .unwrap_or_else(|_| cwd.to_path_buf())
+            .display()
+            .to_string();
+        let mut config = Config::load(&self.home)?;
+        config.forget_dir(&raw);
+        config.forget_dir(&resolved);
+        config.save(&self.home)
+    }
+
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>, HostError> {
         let config = Config::load(&self.home)?;
         let auth = AuthStore::load(&self.home)?;

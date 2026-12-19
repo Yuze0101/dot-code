@@ -1084,6 +1084,33 @@ fn inspect_project_reports_trust_and_root() {
 }
 
 #[test]
+fn forgetting_a_recent_directory_keeps_its_sessions_and_config_shape() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let remembered = host.remember_dir(other.path()).unwrap();
+    assert_eq!(
+        host.recent_dirs().unwrap(),
+        [remembered.cwd.clone(), session.cwd.clone()]
+    );
+
+    host.forget_dir(other.path()).unwrap();
+    assert_eq!(host.recent_dirs().unwrap(), vec![session.cwd.clone()]);
+    assert_eq!(host.sessions().unwrap().len(), 1);
+
+    host.forget_dir(work.path()).unwrap();
+    assert!(host.recent_dirs().unwrap().is_empty());
+    assert_eq!(host.sessions().unwrap()[0].id, session.id);
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(stored["version"], 1);
+    assert_eq!(stored["recent_dirs"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn session_archive_round_trips_and_reads_legacy_metadata() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
