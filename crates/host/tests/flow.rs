@@ -1399,3 +1399,202 @@ fn sessions_outside_a_git_repository_report_no_changes() {
     assert!(work.path().join("file.txt").exists());
     assert!(changes_of(&events).is_empty());
 }
+
+#[test]
+fn recorded_patch_and_context_file_are_available_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'two\\n\\nthree\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (step, _, _, _) = &changes[0];
+
+    let mut patch = String::new();
+    let mut offset = 0;
+    loop {
+        let chunk = host
+            .read_patch(&outcome.session_id, *step, offset, 17)
+            .unwrap();
+        assert!(chunk.text.len() <= 17);
+        patch.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            break;
+        }
+    }
+    assert!(patch.starts_with("diff --git a/main.rs b/main.rs\n"));
+    assert!(patch.contains("-one"), "{patch}");
+    assert!(patch.contains("+two"), "{patch}");
+    assert!(patch.contains("+three"), "{patch}");
+    assert!(host
+        .read_patch(&outcome.session_id, *step + 1, 0, 64)
+        .is_err());
+
+    let mut context_text = String::new();
+    let mut offset = 0;
+    let context_path = loop {
+        let chunk = host.read_context(&outcome.session_id, offset, 13).unwrap();
+        context_text.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            break chunk.path;
+        }
+    };
+    assert!(Path::new(&context_path).is_file());
+    assert!(Path::new(&context_path).ends_with("context.json"));
+    let context: Value = serde_json::from_str(&context_text).unwrap();
+    assert!(context["items"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+    assert!(host.read_context("missing-session", 0, 64).is_err());
+}
+
+#[test]
+fn custom_connections_defaults_and_oauth_sign_out_use_host_store() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+
+    assert!(host
+        .save_custom_connection("gateway", "not-a-url", "GATEWAY_API_KEY")
+        .is_err());
+    assert!(host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "1BAD")
+        .is_err());
+    assert!(host
+        .save_custom_connection("openai", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .is_err());
+    let message = host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .unwrap();
+    assert!(message.contains("openai-chat"));
+    host.save_custom_connection("backup", "http://127.0.0.1:9001/v1", "BACKUP_API_KEY")
+        .unwrap();
+    assert!(host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .is_err());
+
+    let profiles = host.profiles().unwrap();
+    let gateway = profiles
+        .iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert!(!gateway.built_in);
+    assert!(gateway.saved);
+    assert!(!gateway.default);
+    assert_eq!(gateway.provider, ProviderKind::Chat);
+    assert_eq!(gateway.api_key_env.as_deref(), Some("GATEWAY_API_KEY"));
+    assert!(!gateway.credential_ready);
+
+    host.set_default_connection("gateway").unwrap();
+    assert_eq!(
+        host.status().unwrap().default_connection.as_deref(),
+        Some("gateway")
+    );
+    let session = host.create_session(work.path()).unwrap();
+    assert_eq!(session.connection.as_deref(), Some("gateway"));
+    assert!(session.model.is_empty());
+
+    host.save_api_key("gateway", "offline-gateway-secret")
+        .unwrap();
+    let profiles = host.profiles().unwrap();
+    let gateway = profiles
+        .iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert!(gateway.credential_ready);
+    assert_eq!(gateway.credential, "saved GATEWAY_API_KEY");
+    assert!(!fs::read_to_string(home.path().join("config.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+
+    host.set_default_connection("openai").unwrap();
+    host.select_model("gateway", "model-x", false).unwrap();
+    assert_eq!(
+        host.status().unwrap().default_connection.as_deref(),
+        Some("openai")
+    );
+    host.logout(Some("gateway")).unwrap();
+    assert!(host
+        .profiles()
+        .unwrap()
+        .iter()
+        .all(|profile| profile.name != "gateway"));
+    assert!(!fs::read_to_string(home.path().join("auth.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+
+    let oauth_home = tempfile::tempdir().unwrap();
+    let oauth_host = Host::at(oauth_home.path().to_path_buf()).unwrap();
+    fs::write(
+        oauth_home.path().join("config.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "default_connection": "chatgpt",
+            "connections": {
+                "chatgpt": {
+                    "provider": "openai-responses",
+                    "api_base": "https://api.openai.com/v1",
+                    "model": "gpt-chat",
+                    "oauth": "chatgpt"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        oauth_home.path().join("auth.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "oauth": {
+                "chatgpt": {
+                    "access_token": "offline-access",
+                    "refresh_token": "offline-refresh",
+                    "expires_at": 4_000_000_000_i64,
+                    "client_id": "offline-client",
+                    "account_id": "offline-account",
+                    "email": "dev@example.com"
+                }
+            },
+            "active_oauth": "chatgpt"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let profiles = oauth_host.profiles().unwrap();
+    let chatgpt = profiles
+        .iter()
+        .find(|profile| profile.name == "chatgpt")
+        .unwrap();
+    assert!(chatgpt.credential_ready);
+    assert_eq!(chatgpt.oauth_account.as_deref(), Some("dev@example.com"));
+    assert_eq!(
+        oauth_host.status().unwrap().oauth[0].email.as_deref(),
+        Some("dev@example.com")
+    );
+    let message = oauth_host.logout(Some("chatgpt")).unwrap();
+    assert!(message.contains("Removed saved credentials"));
+    assert!(oauth_host
+        .profiles()
+        .unwrap()
+        .iter()
+        .all(|profile| profile.name != "chatgpt"));
+    assert!(oauth_host.status().unwrap().oauth.is_empty());
+    assert!(!fs::read_to_string(oauth_home.path().join("auth.json"))
+        .unwrap()
+        .contains("dev@example.com"));
+}

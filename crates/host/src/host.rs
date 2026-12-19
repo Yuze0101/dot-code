@@ -74,6 +74,16 @@ pub struct OutputChunk {
     pub size: u64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextChunk {
+    pub path: String,
+    pub text: String,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ApiLogin {
     pub service: String,
@@ -576,6 +586,87 @@ impl Host {
         Ok(format!("Saved API key for {service} ({env_name})."))
     }
 
+    pub fn set_default_connection(&self, connection_name: &str) -> Result<String, HostError> {
+        let connection_name = connection_name.trim();
+        if connection_name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let connection = resolve_connection(&config, connection_name)?;
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        config.default_connection = Some(connection_name.to_string());
+        config.save(&self.home)?;
+        Ok(format!("Default connection set to {connection_name}."))
+    }
+
+    pub fn save_custom_connection(
+        &self,
+        name: &str,
+        api_base: &str,
+        api_key_env: &str,
+    ) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        if !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        }) {
+            return Err(HostError::message(
+                "connection name may contain only letters, digits, '-' and '_'",
+            ));
+        }
+        if preset(name).is_some() {
+            return Err(HostError::message(format!(
+                "{name} is reserved for a built-in profile"
+            )));
+        }
+        let api_base = api_base.trim();
+        if api_base.is_empty() {
+            return Err(HostError::message("base URL is required"));
+        }
+        let parsed = url::Url::parse(api_base)
+            .map_err(|_| HostError::message("base URL must be a valid http:// or https:// URL"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(HostError::message(
+                "base URL must be a valid http:// or https:// URL",
+            ));
+        }
+        let api_key_env = api_key_env.trim();
+        if api_key_env.is_empty() {
+            return Err(HostError::message(
+                "API key environment variable is required",
+            ));
+        }
+        if api_key_env
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit())
+            || !api_key_env
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            return Err(HostError::message(
+                "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+            ));
+        }
+        let mut config = Config::load(&self.home)?;
+        if config.connections.contains_key(name) {
+            return Err(HostError::message(format!(
+                "connection {name} already exists"
+            )));
+        }
+        let mut connection = Connection::new(ProviderKind::Chat, api_base, "");
+        connection.api_key_env = Some(api_key_env.to_string());
+        config.connections.insert(name.to_string(), connection);
+        config.save(&self.home)?;
+        Ok(format!(
+            "Added custom connection {name} (openai-chat, {api_key_env})."
+        ))
+    }
+
     pub fn select_model(
         &self,
         connection_name: &str,
@@ -592,7 +683,7 @@ impl Host {
         config
             .connections
             .insert(connection_name.to_string(), connection);
-        if make_default || config.default_connection.is_none() {
+        if make_default {
             config.default_connection = Some(connection_name.to_string());
         }
         config.save(&self.home)?;
@@ -691,24 +782,7 @@ impl Host {
         limit: usize,
     ) -> Result<OutputChunk, HostError> {
         let path = self.session_output_path(path)?;
-        let size = std::fs::metadata(&path)?.len();
-        let start = offset.min(size);
-        let limit = limit.clamp(1, 256 * 1024);
-        let mut file = File::open(&path)?;
-        file.seek(SeekFrom::Start(start))?;
-        let mut bytes = vec![0_u8; limit + 4];
-        let read = file.read(&mut bytes)?;
-        bytes.truncate(read);
-        let max = bytes.len().min(limit);
-        let end = text_boundary(&bytes, max);
-        let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
-        let next_offset = start + end as u64;
-        Ok(OutputChunk {
-            text,
-            next_offset,
-            eof: next_offset >= size,
-            size,
-        })
+        read_chunk(&path, offset, limit, false)
     }
 
     pub fn open_output(&self, path: &Path) -> Result<(), HostError> {
@@ -722,6 +796,59 @@ impl Host {
         } else {
             Err(HostError::message("failed to open output file"))
         }
+    }
+
+    pub fn read_patch(
+        &self,
+        id: &str,
+        step: u32,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = session_patch_path(&dir, step)?;
+        read_chunk(&path, offset, limit, true)
+    }
+
+    pub fn open_patch(&self, id: &str, step: u32) -> Result<(), HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = session_patch_path(&dir, step)?;
+        let mut command = open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open patch file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open patch file"))
+        }
+    }
+
+    pub fn read_context(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<ContextChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let root = dir.canonicalize().map_err(|error| {
+            HostError::message(format!("session directory is unavailable: {error}"))
+        })?;
+        let real = root
+            .join("context.json")
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("context file is unavailable: {error}")))?;
+        if real.parent() != Some(root.as_path()) || !real.is_file() {
+            return Err(HostError::message("invalid context file path"));
+        }
+        let chunk = read_chunk(&real, offset, limit, false)?;
+        Ok(ContextChunk {
+            path: real.display().to_string(),
+            text: chunk.text,
+            next_offset: chunk.next_offset,
+            eof: chunk.eof,
+            size: chunk.size,
+        })
     }
 
     fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
@@ -1294,6 +1421,60 @@ fn service_env_name(service: &str) -> String {
             })
             .collect::<String>()
     )
+}
+
+fn session_patch_path(dir: &Path, step: u32) -> Result<PathBuf, HostError> {
+    if step == 0 {
+        return Err(HostError::message("step 0 has no recorded changes"));
+    }
+    let changes_dir = dir.join("changes");
+    let patch = changes::patch_file(&changes_dir, step);
+    if !patch.is_file() {
+        return Err(HostError::message(format!(
+            "step {step} has no recorded changes"
+        )));
+    }
+    let real = patch.canonicalize()?;
+    let root = changes_dir.canonicalize()?;
+    if real.parent() != Some(root.as_path()) {
+        return Err(HostError::message("invalid patch path"));
+    }
+    Ok(real)
+}
+
+fn read_chunk(
+    path: &Path,
+    offset: u64,
+    limit: usize,
+    stop_at_newline: bool,
+) -> Result<OutputChunk, HostError> {
+    let size = std::fs::metadata(path)?.len();
+    let start = offset.min(size);
+    let limit = limit.clamp(1, 256 * 1024);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0_u8; limit + 4];
+    let read = file.read(&mut bytes)?;
+    bytes.truncate(read);
+    let max = bytes.len().min(limit);
+    let mut end = text_boundary(&bytes, max);
+    if stop_at_newline
+        && end > 0
+        && start + (end as u64) < size
+        && bytes[..end].last() != Some(&b'\n')
+    {
+        if let Some(position) = bytes[..end].iter().rposition(|byte| *byte == b'\n') {
+            end = position + 1;
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let next_offset = start + end as u64;
+    Ok(OutputChunk {
+        text,
+        next_offset,
+        eof: next_offset >= size,
+        size,
+    })
 }
 
 fn text_boundary(bytes: &[u8], limit: usize) -> usize {
