@@ -274,7 +274,7 @@ test("shell shows real session, transcript, and composer structure", async () =>
   expect(app.texts()).toContain("$0.0123");
   expect(app.texts()).toContain("YOU");
   expect(app.texts()).toContain("ASSISTANT");
-  expect(app.texts()).toContain("BASH");
+  expect(app.texts()).toContain("bash");
   expect(app.texts()).toContain("src/app.ts");
   expect(app.texts()).toContain("+12 -4");
   expect(app.texts()).toContain(outputPath);
@@ -327,11 +327,12 @@ test("tool output expands lazily in chunks and opens the full output file", asyn
   expect(collapsed).toContain("line 4");
   expect(collapsed).not.toContain("line 20");
   expect(collapsed).not.toContain("FULL OUTPUT END");
-  expect(collapsed).toContain("... PREVIEW TRUNCATED");
+  expect(collapsed).toContain("… 19 more lines");
   expect(collapsed).toContain(outputPath);
 
-  await app.press("label:Expand output");
+  await app.press("label:Show full output");
   await app.waitFor("label:Load more output");
+  await app.waitUntil(() => containsText(app, "180 B /"));
   const firstChunk = app.texts().join("\n");
   expect(firstChunk).toContain("FULL OUTPUT LINE 4");
   expect(firstChunk).not.toContain("FULL OUTPUT END");
@@ -341,9 +342,9 @@ test("tool output expands lazily in chunks and opens the full output file", asyn
   }
   await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
   expect(app.shows("label:Load more output")).toBe(false);
-  expect(app.texts()).toContain("COLLAPSE");
+  expect(app.texts()).toContain("Collapse output");
 
-  await app.press("label:Open output file");
+  await app.press("label:Open file");
   await app.waitFor("OPENED OUTPUT FILE");
   expect(app.texts()).toContain(outputPath);
 });
@@ -488,6 +489,10 @@ test("running turns show cancel and finish as cancelled instead of error", async
 
   await app.waitFor("label:Cancel run");
   expect(app.texts()).toContain("CANCEL");
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    expect(rows.some((row) => row.includes("■") && row.includes("RUNNING"))).toBe(true);
+  }
   await app.press("label:Cancel run");
   await app.waitUntil(() => app.texts().includes("CANCELLED"));
   expect(app.shows("label:Cancel run")).toBe(false);
@@ -1156,6 +1161,16 @@ test("switching sessions resets following and scrolls to the new bottom", async 
 
 test("deleting a session clears its cached tool output", async () => {
   const cacheOutputPath = "/tmp/dot-code/session/outputs/bash-cache.txt";
+  const cachePreview = [
+    "CACHED LINE 1",
+    "CACHED LINE 2",
+    "CACHED LINE 3",
+    "CACHED LINE 4",
+    "CACHED LINE 5",
+    "CACHED LINE 6",
+    "CACHED PRESS",
+  ].join("\n");
+  const cacheFull = `${cachePreview}\nCACHED END`;
   const cachedTool = event("tool", {
     callId: "call-cache",
     command: "echo cache",
@@ -1163,7 +1178,7 @@ test("deleting a session clears its cached tool output", async () => {
     exitCode: 0,
     durationMs: 5,
     outputPath: cacheOutputPath,
-    outputPreview: "CACHED LINE 1",
+    outputPreview: cachePreview,
   });
   const cachedSession = session("session-new-1", "Cache test");
   const app = await openHarness({
@@ -1177,14 +1192,14 @@ test("deleting a session clears its cached tool output", async () => {
       trusted: true,
       events: [event("user", { text: "Run cache" }), cachedTool],
     }),
-    outputs: { [cacheOutputPath]: "CACHED LINE 1\nCACHED LINE 2\nCACHED END" },
+    outputs: { [cacheOutputPath]: cacheFull },
     newSessionEvents: [cachedTool],
   });
 
   await app.waitFor("id:tool-call");
-  await app.press("label:Expand output");
+  await app.press("label:Show full output");
   await app.waitUntil(() => containsText(app, "CACHED END"));
-  expect(app.texts()).toContain("COLLAPSE");
+  expect(app.texts()).toContain("Collapse output");
 
   await app.press("label:Delete session");
   await app.waitFor("text:Delete session?");
@@ -1199,8 +1214,8 @@ test("deleting a session clears its cached tool output", async () => {
   await app.press("SEND");
   await app.waitFor("id:tool-call");
   expect(app.shows("id:session-row-session-new-1")).toBe(true);
-  expect(app.texts()).toContain("EXPAND");
-  expect(app.texts()).not.toContain("COLLAPSE");
+  expect(app.shows("label:Show full output")).toBe(true);
+  expect(app.shows("label:Collapse output")).toBe(false);
   expect(containsText(app, "CACHED END")).toBe(false);
 });
 
@@ -2092,4 +2107,538 @@ test("mod+comma opens model settings and escape returns to the composer", async 
   await app.waitFor("Model and connections", { state: "gone" });
   await app.keyboard.press("m");
   await app.waitUntil(() => app.value("id:composer-input") === "m");
+});
+
+test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,3 +1,6 @@",
+    " export function run() {",
+    "-  return false;",
+    "+  return true;",
+    "+  const ready = true;",
+    "+  return ready;",
+    " }",
+    "",
+  ].join("\n");
+  const files: EventRow["files"] = Array.from({ length: 10 }, (_, index) => ({
+    path: `src/module-${index + 1}.ts`,
+    status: (index % 3 === 0 ? "added" : index % 3 === 1 ? "modified" : "deleted") as
+      | "added"
+      | "modified"
+      | "deleted",
+    added: index + 1,
+    removed: index,
+    binary: false,
+  }));
+  const preview = [
+    "    four spaces",
+    "\ttabbed line",
+    "flat line",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+  ].join("\n");
+  const full = `${preview}\nFULL OUTPUT END`;
+  const toolOutputPath = "/tmp/dot-code/session/outputs/tool-glyph.txt";
+  const okTool = event("tool", {
+    callId: "call-ok",
+    command: "cargo test --workspace",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 1240,
+    outputPath: toolOutputPath,
+    outputPreview: preview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files,
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [
+        event("user", { text: "Run everything" }),
+        event("tool", {
+          callId: "call-error",
+          command: "false",
+          status: "error",
+          exitCode: 2,
+          durationMs: 2100,
+          outputPreview: "command failed",
+        }),
+        event("tool", {
+          callId: "call-cancelled",
+          command: "sleep 99",
+          status: "cancelled",
+          exitCode: null,
+          durationMs: 840,
+          outputPreview: "partial",
+        }),
+        event("tool", {
+          callId: "call-running",
+          command: "cargo build",
+          running: true,
+        }),
+        okTool,
+      ],
+    }),
+    outputs: { [toolOutputPath]: full },
+    patches: { [`${sessions[0].id}:1`]: patch },
+  });
+
+  await app.waitFor("id:tool-call");
+  expect(app.shows("id:tool-header")).toBe(true);
+  expect(app.shows("id:tool-command")).toBe(true);
+  expect(app.shows("id:tool-changes")).toBe(true);
+  expect(app.shows("id:tool-output")).toBe(true);
+  expect(app.texts()).toContain("[OK] OK");
+  expect(app.texts()).toContain("[ERR] ERROR");
+  expect(app.texts()).toContain("[-] CANCELLED");
+  expect(app.texts()).toContain("[~] RUNNING");
+  expect(containsText(app, "1.2s")).toBe(true);
+  expect(containsText(app, "exit 0")).toBe(true);
+  expect(containsText(app, "cargo test --workspace")).toBe(true);
+  expect(containsText(app, "… 2 more lines")).toBe(true);
+  expect(containsText(app, "    tabbed line")).toBe(true);
+  expect(containsText(app, "    four spaces")).toBe(true);
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const tabbed = rows.find((row) => row.includes("tabbed line"));
+    const flat = rows.find((row) => row.includes("flat line"));
+    expect(tabbed).toBeDefined();
+    expect(flat).toBeDefined();
+    expect(tabbed!.indexOf("tabbed line")).toBeGreaterThanOrEqual(
+      flat!.indexOf("flat line") + 4,
+    );
+  }
+
+  expect(containsText(app, "src/module-8.ts")).toBe(true);
+  expect(containsText(app, "src/module-9.ts")).toBe(false);
+  await app.press("label:Show all 10 files");
+  await app.waitUntil(() => containsText(app, "src/module-10.ts"));
+  expect(app.shows("label:Show fewer files")).toBe(true);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF LOADED ·"));
+  expect(app.shows("id:diff-section")).toBe(true);
+
+  await app.press("label:Show full output");
+  await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
+  expect(app.shows("label:Collapse output")).toBe(true);
+  expect(app.shows("label:Load more output")).toBe(false);
+  await app.press("label:Open file");
+  await app.waitFor("OPENED OUTPUT FILE");
+});
+
+test("glyph code text preserves context indentation in the dialog viewer", async () => {
+  const contextText = JSON.stringify(
+    {
+      items: [{ role: "user", content: "hello from context" }],
+    },
+    null,
+    2,
+  );
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("assistant", { text: "Context ready" })],
+    }),
+    contexts: { [sessions[0].id]: contextText },
+  });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  const panel = app.layout("id:session-info-panel");
+  expect(panel).not.toBeNull();
+  expect(panel!.height).toBeGreaterThan(0);
+  expect(panel!.height).toBeLessThanOrEqual(480);
+
+  await app.press("label:View context file");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, '  "items": [')).toBe(true);
+  expect(containsText(app, '      "role": "user"')).toBe(true);
+  expect(app.shows("label:Save context")).toBe(false);
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const items = rows.find((row) => row.includes('"items"'));
+    const role = rows.find((row) => row.includes('"role"'));
+    expect(items).toBeDefined();
+    expect(role).toBeDefined();
+    expect(role!.indexOf('"role"')).toBeGreaterThanOrEqual(items!.indexOf('"items"') + 4);
+  }
+});
+
+test("glyph items and buttons drive project, session, connection, and model selection", async () => {
+  const alphaA = session("alpha-a", "Alpha A", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaB = session("alpha-b", "Alpha B", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const betaA = session("beta-a", "Beta A", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "a-very-long-project-name-that-truncates-in-the-rail",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaA, alphaB],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaA],
+  };
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-a",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("beta", "Beta", {
+      builtIn: false,
+      saved: true,
+      default: false,
+      model: "beta-a",
+      defaultModel: null,
+      credential: "saved BETA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const eventsBySession = {
+    [alphaA.id]: [event("assistant", { text: "ALPHA A EVENT" })],
+    [alphaB.id]: [event("assistant", { text: "ALPHA B EVENT" })],
+    [betaA.id]: [event("assistant", { text: "BETA A EVENT" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alphaA, alphaB, betaA],
+      totalSessions: 3,
+      activeId: alphaA.id,
+      title: alphaA.title,
+      model: "alpha-a",
+      connection: "alpha",
+      cwd: alphaA.cwd,
+      projectRoot: alphaA.cwd,
+      trusted: true,
+      recentDirs: [alphaA.cwd, betaA.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      profiles,
+      events: eventsBySession[alphaA.id],
+    }),
+    eventsBySession,
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "release/beta" },
+    },
+    modelCatalog: {
+      alpha: [{ id: "alpha-a" }, { id: "alpha-b" }],
+      beta: [{ id: "beta-a" }, { id: "beta-b" }],
+    },
+  });
+
+  await app.waitFor("ALPHA A EVENT");
+  expect(app.accessibility("id:project-header-0")?.selected).toBe(true);
+  expect(app.accessibility("id:project-header-1")?.selected).toBeFalsy();
+  expect(app.accessibility(`id:session-row-${alphaA.id}`)?.selected).toBe(true);
+  const rail = app.layout("id:session-rail");
+  const projectName = app.layout("id:project-name-0");
+  expect(rail).not.toBeNull();
+  expect(projectName).not.toBeNull();
+  expect(projectName!.width).toBeLessThan(rail!.width);
+  expect(projectName!.clipped).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor("id:project-name-1");
+  await app.press(`id:session-row-${alphaB.id}`);
+  await app.waitFor("ALPHA B EVENT");
+  expect(app.accessibility(`id:session-row-${alphaB.id}`)?.selected).toBe(true);
+  expect(app.accessibility(`id:session-row-${alphaA.id}`)?.selected).toBeFalsy();
+
+  await app.press("id:project-name-1");
+  await app.waitUntil(() => containsText(app, "beta · /work/beta"));
+  await app.waitFor("BETA A EVENT");
+  expect(app.accessibility("id:project-header-0")?.selected).toBe(true);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor("id:project-name-1");
+  expect(app.accessibility("id:project-header-1")?.selected).toBe(true);
+  expect(app.accessibility("id:project-header-0")?.selected).toBeFalsy();
+  await app.press("label:Switch to project /work/alpha");
+  await app.waitUntil(() => containsText(app, "a-very-long-project-name-that-truncates-in-the-rail · /work/alpha"));
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(app.accessibility("id:profile-alpha")?.selected).toBe(true);
+  await app.press("label:Select connection Beta");
+  await app.waitUntil(() => app.accessibility("id:profile-beta")?.selected === true);
+  expect(app.accessibility("id:profile-alpha")?.selected).toBeFalsy();
+  await app.waitFor("id:model-beta-beta-a");
+  await app.press("label:Select model beta-a");
+  await app.waitUntil(() =>
+    containsText(app, "Model set to beta-a for this session on beta."),
+  );
+  expect(app.accessibility("id:model-beta-beta-a")?.selected).toBe(true);
+  expect(app.accessibility("id:model-beta-beta-b")?.selected).toBeFalsy();
+  await app.press("label:Set Beta as default connection");
+  await app.waitUntil(() => containsText(app, "Default connection set to beta."));
+  expect(app.shows("label:Set Alpha as default connection")).toBe(true);
+  expect(app.accessibility("id:profile-beta")?.selected).toBe(true);
+  expect(app.accessibility("id:profile-alpha")?.selected).toBeFalsy();
+  expect(app.accessibility("id:model-beta-beta-a")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+
+  await app.press("label:Rename session");
+  await app.waitFor("id:rename-panel");
+  expect(app.layout("id:rename-panel")!.height).toBeGreaterThan(0);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  expect(app.layout("id:delete-panel")!.height).toBeGreaterThan(0);
+  await app.press("label:Cancel delete");
+  await app.waitFor("id:delete-panel", { state: "gone" });
+});
+
+test("glyph dialogs, alerts, rules, and badge dots stay usable", async () => {
+  const profiles = [
+    profile("chatgpt", "ChatGPT", {
+      oauth: true,
+      oauthAccount: null,
+      oauthExpiresAt: null,
+      credential: "oauth (missing)",
+      credentialKind: "missing",
+      credentialReady: false,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      defaultModel: null,
+      guidance: "Sign in with ChatGPT to connect chatgpt.",
+    }),
+    profile("local", "Local", {
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: "Missing LOCAL_API_KEY. Export LOCAL_API_KEY or save a key for local.",
+    }),
+  ];
+  const untrustedProject: ProjectRow = {
+    cwd: "/work/untrusted",
+    name: "untrusted",
+    root: "/work/untrusted",
+    branch: "",
+    trusted: false,
+    exists: true,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      recentDirs: ["/work/current", "/work/untrusted"],
+      projects: [untrustedProject],
+      projectCatalog: [untrustedProject],
+      profiles,
+      events: [event("cancelled", { text: "" })],
+    }),
+    directories: {
+      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "" },
+      "/work/untrusted": { exists: true, trusted: false, root: "/work/untrusted", branch: "" },
+    },
+    modelCatalog: { local: [{ id: "local-a" }], chatgpt: [{ id: "gpt-chat" }] },
+  });
+
+  await app.waitFor("id:cancelled-divider");
+  await app.press("label:Show all sessions");
+  await app.waitFor("label:Trust project /work/untrusted");
+  expect(containsText(app, "[ TURN CANCELLED ]")).toBe(true);
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const divider = rows.find((row) => row.includes("TURN CANCELLED"));
+    expect(divider).toBeDefined();
+    const label = divider!.indexOf("TURN CANCELLED");
+    expect(divider!.indexOf("─")).toBeGreaterThanOrEqual(0);
+    expect(divider!.indexOf("─")).toBeLessThan(label);
+    expect(divider!.lastIndexOf("─")).toBeGreaterThan(label);
+    expect(rows.some((row) => row.includes("■") && row.includes("UNTRUSTED"))).toBe(true);
+  }
+
+  await app.press("id:status-model");
+  await app.waitFor("id:model-panel");
+  expect(app.layout("id:model-panel")!.height).toBeGreaterThan(0);
+  expect(app.layout("id:model-panel")!.height).toBeLessThanOrEqual(480);
+  expect(app.shows("label:Refresh credential status")).toBe(true);
+  await app.press("label:Refresh credential status");
+  expect(app.shows("id:model-panel")).toBe(true);
+
+  await app.press("label:Select connection Local");
+  await app.waitFor("id:model-local-local-a");
+  await app.press("label:Select connection ChatGPT");
+  await app.waitFor("label:Sign in from credential alert");
+  await app.press("label:Sign in from credential alert");
+  await app.waitFor("id:oauth-url");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-panel", { state: "gone" });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  expect(app.layout("id:session-info-panel")!.height).toBeGreaterThan(0);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-info-panel", { state: "gone" });
+
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-panel");
+  expect(app.layout("id:project-panel")!.height).toBeGreaterThan(0);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  expect(containsText(app, "Moves the session directory to host trash.")).toBe(true);
+  await app.press("label:Cancel delete");
+});
+
+test("glyph message scroller stays following while tool output and diff expand", async () => {
+  const history: EventRow[] = [];
+  for (let index = 1; index <= 10; index += 1) {
+    history.push(
+      event("user", { text: `Question ${index}\n${"context ".repeat(10)}` }),
+      event("assistant", { text: `Answer ${index}\n${"details ".repeat(12)}` }),
+    );
+  }
+  const deepOutputPath = "/tmp/dot-code/session/outputs/bash-scroll.txt";
+  const deepPreview = [
+    "    indented line",
+    "flat line",
+    ...Array.from({ length: 12 }, (_, index) => `preview ${index + 4}`),
+  ].join("\n");
+  const deepFull = [
+    deepPreview,
+    ...Array.from({ length: 40 }, (_, index) => `chunk line ${index + 1}`),
+    "FULL OUTPUT END",
+  ].join("\n");
+  const patch = [
+    "diff --git a/src/scroll.ts b/src/scroll.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/scroll.ts",
+    "+++ b/src/scroll.ts",
+    "@@ -1,2 +1,3 @@",
+    " export const scroll = true;",
+    "+export const follow = true;",
+    " ",
+  ].join("\n");
+  const scrollTool = event("tool", {
+    callId: "call-scroll",
+    command: "cargo test --workspace",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 640,
+    outputPath: deepOutputPath,
+    outputPreview: deepPreview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/scroll.ts", status: "modified", added: 1, removed: 0, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [...history, scrollTool],
+    }),
+    outputs: { [deepOutputPath]: deepFull },
+    outputChunkSize: 180,
+    patches: { [`${sessions[0].id}:1`]: patch },
+  });
+
+  const lastEventVisible = () => {
+    const list = app.layout("id:transcript-list");
+    const row = app.layout("id:last-event");
+    if (!list || !row) {
+      return false;
+    }
+    const bottom = row.y + row.height;
+    return bottom > list.y && bottom <= list.y + list.height + 1;
+  };
+
+  await app.waitFor("id:tool-call");
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF LOADED ·"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(app.texts()).not.toContain("PAUSED");
+
+  await app.press("label:Show full output");
+  await app.waitFor("label:Load more output");
+  for (let index = 0; index < 20 && app.shows("label:Load more output"); index += 1) {
+    await app.press("label:Load more output");
+  }
+  await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.scroll("label:Conversation", -500);
+  await app.waitFor("PAUSED");
+  await app.waitFor("label:Scroll to latest");
+  await app.press("label:Scroll to latest");
+  await app.waitFor("FOLLOWING");
+  await app.waitFor("label:Scroll to latest", { state: "gone" });
+  expect(lastEventVisible()).toBe(true);
 });

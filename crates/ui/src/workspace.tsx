@@ -4,22 +4,17 @@ import {
   effect,
   keymap,
   linkedSignal,
-  List,
   platform,
   Scroll,
   signal,
   Text,
   View,
-  type InputRef,
-  type ListRef,
-  type ScrollRef,
-  type ScrollEvent,
   type Signal,
   type ViewRef,
 } from "nsh";
-import { Input as BaseInput } from "nsh/base";
 import {
   Alert,
+  AlertAction,
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -31,7 +26,9 @@ import {
   AsciiRule,
   Badge,
   Button,
+  CodeText,
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -42,9 +39,21 @@ import {
   EmptyHeader,
   EmptyMedia,
   Input,
+  Item,
+  ItemContent,
+  ItemDescription,
+  ItemTitle,
+  MessageScroller,
   Spinner,
+  Textarea,
   Theme,
   Toggle,
+  ToolCall,
+  ToolCallChanges,
+  ToolCallCommand,
+  ToolCallHeader,
+  ToolCallOutput,
+  type MessageScrollerRef,
 } from "nsh-glyph";
 
 export interface FileChangeRow {
@@ -466,37 +475,8 @@ function formatCost(value: number | null): string {
   return value === null ? "$--" : `$${value.toFixed(4)}`;
 }
 
-function formatDuration(value: number): string {
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}s`;
-  }
-  return `${value}ms`;
-}
-
 function shortId(id: string): string {
   return id.length > 10 ? id.slice(-8) : id;
-}
-
-function boundedPreview(raw: string): string {
-  if (!raw) {
-    return "(no output)";
-  }
-  const normalized = raw.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  const lineLimit = 6;
-  const charLimit = 900;
-  const lineWidth = 220;
-  const kept = lines
-    .slice(0, lineLimit)
-    .map((line) => (line.length > lineWidth ? `${line.slice(0, lineWidth - 3)}...` : line));
-  let text = kept.join("\n");
-  if (text.length > charLimit) {
-    text = text.slice(0, charLimit);
-  }
-  if (lines.length > lineLimit || normalized.length > charLimit) {
-    return `${text}\n... PREVIEW TRUNCATED`;
-  }
-  return text;
 }
 
 function hasUnifiedDiffHeader(text: string): boolean {
@@ -510,63 +490,23 @@ function hasUnifiedDiffHeader(text: string): boolean {
   );
 }
 
-function preserveIndent(raw: string): string {
-  if (platform.idiom !== "terminal") {
-    return raw;
+function toolCallStatus(
+  status: string,
+  running: boolean,
+): "queued" | "running" | "ok" | "error" | "cancelled" {
+  if (running) {
+    return "running";
   }
-  return raw
-    .replace(/\r\n/g, "\n")
-    .split("\n")
-    .map((line) => {
-      let index = 0;
-      let columns = 0;
-      while (index < line.length) {
-        if (line[index] === " ") {
-          columns += 1;
-          index += 1;
-        } else if (line[index] === "\t") {
-          columns = Math.ceil((columns + 1) / 8) * 8;
-          index += 1;
-        } else {
-          break;
-        }
-      }
-      return columns === 0 ? line : `${"\u00A0".repeat(columns)}${line.slice(index)}`;
-    })
-    .join("\n");
-}
-
-function changeMark(status: string): string {
-  if (status === "added") {
-    return "A";
-  }
-  if (status === "deleted") {
-    return "D";
-  }
-  return "M";
-}
-
-function toolStatusLabel(status: string): string {
-  if (status === "ok") {
-    return "OK";
-  }
-  if (status === "cancelled") {
-    return "CANCELLED";
-  }
-  if (status === "stopped") {
-    return "STOPPED";
-  }
-  return status ? status.toUpperCase() : "STOPPED";
-}
-
-function toolStatusVariant(status: string): "accent" | "outline" | "destructive" {
-  if (status === "ok") {
-    return "accent";
+  if (status === "ok" || status === "changed") {
+    return "ok";
   }
   if (status === "cancelled" || status === "stopped") {
-    return "outline";
+    return "cancelled";
   }
-  return "destructive";
+  if (status === "" || status === "queued") {
+    return "queued";
+  }
+  return "error";
 }
 
 function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
@@ -641,7 +581,7 @@ function SessionRail(props: {
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
-  onSearchRef: (node: InputRef | undefined) => void;
+  onSearchRef: (node: ViewRef | undefined) => void;
 }) {
   const terminal = platform.idiom === "terminal";
   const collapsed = signal<Record<string, boolean>>({});
@@ -748,14 +688,14 @@ function SessionRail(props: {
       class={`flex ${terminal ? "w-48" : "w-64"} min-h-0 shrink-0 flex-col border-r border-border bg-card`}
     >
       <View class="flex shrink-0 flex-col gap-2 border-b border-border px-2 py-2">
-        <BaseInput
+        <Input
           testID="session-filter"
           value={props.query()}
           placeholder="Filter sessions"
           accessibilityLabel="Filter sessions"
           autoCorrect={false}
           autoCapitalize="none"
-          class="h-9 w-full min-w-0 shrink rounded-none border border-input bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring"
+          class="w-full min-w-0"
           ref={(node) => props.onSearchRef(node)}
           onFocus={() => focusedKey.set(null)}
           onChange={(event) => props.onQuery(event.value)}
@@ -799,9 +739,12 @@ function SessionRail(props: {
           ) : (
             props.snapshot().projects.map((project, projectIndex) => (
               <View class="flex w-full min-w-0 flex-col gap-1">
-                <View
+                <Item
                   testID={`project-header-${projectIndex}`}
-                  class="flex w-full min-w-0 flex-col gap-1 border border-border bg-background p-2"
+                  variant="card"
+                  density="compact"
+                  selected={project.cwd === props.snapshot().currentProject.cwd}
+                  class="w-full min-w-0 flex-col items-stretch gap-1"
                 >
                   <View class="flex w-full min-w-0 flex-row items-center gap-1">
                     <View
@@ -833,24 +776,16 @@ function SessionRail(props: {
                     >
                       {catalogNumber(project.cwd)}
                     </Text>
-                    <View
-                      testID={`project-select-${projectIndex}`}
-                      role="button"
+                    <Button
+                      testID={`project-name-${projectIndex}`}
+                      label={project.name || project.cwd}
+                      variant="ghost"
+                      size="xs"
+                      truncate
                       accessibilityLabel={`Switch to project ${project.cwd}`}
-                      accessibilityState={{
-                        selected: project.cwd === props.snapshot().currentProject.cwd,
-                      }}
                       onPress={() => props.onSelectProject(project.cwd)}
-                      onFocus={() => focusedKey.set(projectKey(project.cwd))}
-                      class={`min-w-0 flex-1 cursor-pointer ${focusItemClass}`}
-                    >
-                      <Text
-                        testID={`project-name-${projectIndex}`}
-                        class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
-                      >
-                        {project.name || project.cwd}
-                      </Text>
-                    </View>
+                      class="min-w-0 flex-1 justify-start border-0 bg-transparent px-0 py-0 text-xs font-bold"
+                    />
                     <Button
                       label="NEW"
                       variant="ascii"
@@ -860,12 +795,12 @@ function SessionRail(props: {
                       onPress={() => props.onNewChat(project.cwd)}
                     />
                   </View>
-                  <Text
+                  <ItemDescription
                     testID={`project-path-${projectIndex}`}
-                    class="w-full truncate font-mono text-[10px] text-muted-foreground"
-                  >
-                    {project.cwd}
-                  </Text>
+                    text={project.cwd}
+                    truncate
+                    class="w-full text-[10px]"
+                  />
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1 pt-1">
                     <If when={project.branch.length > 0}>
                       <Text
@@ -901,61 +836,59 @@ function SessionRail(props: {
                       />
                     </If>
                   </View>
-                </View>
+                </Item>
                 <If when={!isCollapsed(project.cwd)}>
                   {project.sessions.length === 0 ? (
                     <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
                       {emptyLabel()}
                     </Text>
                   ) : (
-                    project.sessions.map((session) => (
-                      <View
-                        testID={`session-row-${session.id}`}
-                        role="button"
-                        accessibilityLabel={session.title}
-                        accessibilityState={{ selected: session.id === props.snapshot().activeId }}
-                        onPress={() => props.onSelect(session.id)}
-                        onFocus={() => focusedKey.set(sessionKey(session.id))}
-                        onBlur={() => {
-                          if (focusedKey() === sessionKey(session.id)) {
-                            focusedKey.set(null);
-                          }
-                        }}
-                        ref={(node) => setItemRef(sessionKey(session.id), node)}
-                        class={`flex w-full min-w-0 cursor-pointer flex-col gap-1 py-1.5 pl-2 pr-4 ${focusItemClass} ${
-                          session.id === props.snapshot().activeId
-                            ? "bg-secondary"
-                            : "bg-transparent"
-                        }`}
-                      >
-                        <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                    <View class="flex w-full min-w-0 flex-col">
+                      {project.sessions.map((session) => (
+                        <Item
+                          testID={`session-row-${session.id}`}
+                          variant="row"
+                          density="compact"
+                          pressable
+                          selected={session.id === props.snapshot().activeId}
+                          accessibilityLabel={session.title}
+                          onPress={() => props.onSelect(session.id)}
+                          onFocusIn={() => focusedKey.set(sessionKey(session.id))}
+                          onFocusOut={() => {
+                            if (focusedKey() === sessionKey(session.id)) {
+                              focusedKey.set(null);
+                            }
+                          }}
+                          ref={(node) => setItemRef(sessionKey(session.id), node)}
+                        >
                           <View class="flex w-4 shrink-0 items-center justify-center">
                             {session.running ? (
-                              <Spinner variant="matrix" size="sm" label="Running" />
+                              <Spinner variant="matrix" size="sm" />
                             ) : (
                               <Text class="font-mono text-xs text-muted-foreground">●</Text>
                             )}
                           </View>
-                          <Text
-                            testID={`session-title-${session.id}`}
-                            class="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
-                          >
-                            {session.title}
-                          </Text>
+                          <ItemContent>
+                            <ItemTitle
+                              testID={`session-title-${session.id}`}
+                              text={session.title}
+                              truncate
+                            />
+                            <If when={session.branch.length > 0}>
+                              <ItemDescription
+                                testID={`session-branch-${session.id}`}
+                                text={`BRANCH ${session.branch}`}
+                                truncate
+                                class="text-[10px]"
+                              />
+                            </If>
+                          </ItemContent>
                           <If when={session.archived}>
                             <Badge label="ARCHIVED" variant="outline" />
                           </If>
-                        </View>
-                        <If when={session.branch.length > 0}>
-                          <Text
-                            testID={`session-branch-${session.id}`}
-                            class="w-full min-w-0 truncate pl-6 font-mono text-[10px] text-muted-foreground"
-                          >
-                            {`BRANCH ${session.branch}`}
-                          </Text>
-                        </If>
-                      </View>
-                    ))
+                        </Item>
+                      ))}
+                    </View>
                   )}
                 </If>
               </View>
@@ -1046,243 +979,192 @@ function ToolBlock(props: {
       }),
       { added: 0, removed: 0, binary: false },
     );
-  const displayedOutput = () => {
+  const outputText = () => {
     const state = view();
     if (!state.expanded) {
-      return preserveIndent(boundedPreview(props.event().outputPreview));
+      return props.event().outputPreview;
     }
     if (state.error !== null) {
-      return `OUTPUT ERROR: ${state.error}`;
+      return null;
     }
     if (!state.loaded) {
-      return state.loading ? "LOADING OUTPUT..." : "(no output)";
+      return "";
     }
-    return preserveIndent(state.text);
+    return state.text;
   };
   return (
-    <View
+    <ToolCall
       testID="tool-call"
-      class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+      accessibilityLabel={`bash: ${props.event().command || "command"}`}
     >
-      <View class="flex w-full flex-row flex-wrap items-center gap-2">
-        <Text class="font-mono text-[11px] font-bold text-primary">BASH</Text>
-        {props.event().running ? (
-          <Spinner variant="matrix" size="sm" label="Running" />
-        ) : (
-          <Badge
-            label={toolStatusLabel(props.event().status)}
-            variant={toolStatusVariant(props.event().status)}
-          />
-        )}
-        {!props.event().running && props.event().exitCode !== null ? (
-          <Text class="font-mono text-[10px] text-muted-foreground">
-            {`EXIT ${props.event().exitCode}`}
-          </Text>
-        ) : null}
-        {!props.event().running ? (
-          <Text class="font-mono text-[10px] text-muted-foreground">
-            {formatDuration(props.event().durationMs)}
-          </Text>
-        ) : null}
-      </View>
-
-      <Text testID="tool-command" class="min-w-0 font-mono text-xs font-bold text-foreground">
-        {props.event().command ? `$ ${props.event().command}` : "$ command unavailable"}
-      </Text>
-
+      <ToolCallHeader
+        testID="tool-header"
+        name="bash"
+        status={toolCallStatus(props.event().status, props.event().running)}
+        durationMs={props.event().running ? null : props.event().durationMs}
+        exitCode={props.event().running ? null : props.event().exitCode}
+      />
+      <ToolCallCommand
+        testID="tool-command"
+        command={props.event().command || "command unavailable"}
+      />
       {props.event().files.length > 0 ? (
-        <View class="flex w-full flex-col gap-1 border-t border-border pt-2">
-          {props.event().files.map((file) => (
-            <View class="flex w-full flex-row items-center gap-2">
-              <Text class="w-4 shrink-0 text-center font-mono text-[11px] font-bold text-primary">
-                {changeMark(file.status)}
-              </Text>
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                {file.path}
-              </Text>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {file.binary ? "BIN" : `+${file.added} -${file.removed}`}
-              </Text>
-            </View>
-          ))}
-          <If when={canDiff()}>
-            <View class="flex w-full flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
-              <Text
-                testID="diff-summary"
-                class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground"
-              >
-                {`DIFF · ${props.event().files.length} FILE${
-                  props.event().files.length === 1 ? "" : "S"
-                } · ${
-                  diffTotals().binary
-                    ? "BINARY"
-                    : `+${diffTotals().added} -${diffTotals().removed}`
-                }`}
-              </Text>
-              <Button
-                label="OPEN PATCH"
-                variant="ghost"
-                size="xs"
-                accessibilityLabel="Open patch file"
-                onPress={() => props.onOpenPatch(props.event())}
-              />
-              <Button
-                label={diff().expanded ? "HIDE DIFF" : "SHOW DIFF"}
-                variant="outline"
-                size="xs"
-                accessibilityLabel={diff().expanded ? "Hide diff" : "Show diff"}
-                onPress={() => props.onToggleDiff(props.event())}
-              />
-            </View>
-          </If>
-          <If when={diff().expanded}>
-            <View testID="diff-section" class="flex w-full min-w-0 flex-col gap-2">
-              <If when={diff().loading && !diff().loaded}>
-                <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                  <Spinner variant="matrix" size="sm" label="Loading diff" />
-                  <Text class="font-mono text-[10px] text-muted-foreground">LOADING DIFF...</Text>
-                </View>
-              </If>
-              <If when={diff().error !== null}>
-                <Alert title="DIFF UNAVAILABLE" tone="danger" class="w-full">
-                  <Text
-                    testID="diff-error"
-                    class="w-full font-mono text-[10px] text-foreground"
-                  >
-                    {diff().error ?? ""}
-                  </Text>
-                </Alert>
-              </If>
-              <If when={diff().loaded && diff().text.length > 0}>
-                <View
-                  testID="diff-viewport"
-                  class={`flex w-full min-w-0 flex-col overflow-hidden ${
-                    diff().tall ? "h-[480px]" : "h-[220px]"
-                  }`}
-                >
-                  <DiffView
-                    testID="diff-view"
-                    patch={diff().text}
-                    layout="unified"
-                    inline="word"
-                    indicators="classic"
-                    contextLines={3}
-                    class="min-h-0 w-full flex-1"
-                  />
-                </View>
-              </If>
-              <If when={diff().loaded && diff().text.length === 0}>
-                <Text class="p-2 font-mono text-[10px] text-muted-foreground">NO TEXT DIFF</Text>
-              </If>
-              <If when={diff().loaded && diff().text.length > 0}>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text
-                    testID="diff-full-state"
-                    class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground"
-                  >
-                    {diff().tall
-                      ? `DIFF VIEW EXPANDED · ${diff().size} BYTES`
-                      : `DIFF LOADED · ${diff().size} BYTES`}
-                  </Text>
-                  <Button
-                    label={diff().tall ? "COLLAPSE VIEW" : "EXPAND VIEW"}
-                    variant="outline"
-                    size="xs"
-                    accessibilityLabel={
-                      diff().tall ? "Collapse diff view" : "Expand diff view"
-                    }
-                    onPress={() => props.onToggleDiffSize(props.event())}
-                  />
-                </View>
-              </If>
-              <If when={diff().openState !== "idle"}>
-                <Text
-                  testID="open-patch-state"
-                  class={`font-mono text-[10px] font-bold ${
-                    diff().openState === "opened"
-                      ? "text-muted-foreground"
-                      : "text-destructive"
-                  }`}
-                >
-                  {diff().openState === "opened"
-                    ? "OPENED PATCH FILE"
-                    : "COULD NOT OPEN PATCH FILE"}
-                </Text>
-              </If>
-            </View>
-          </If>
-        </View>
+        <ToolCallChanges testID="tool-changes" files={props.event().files} maxFiles={8} />
       ) : null}
 
-      <View class="flex w-full flex-row items-center gap-2 border-t border-border pt-2">
-        <Text class="font-mono text-[10px] font-bold text-muted-foreground">OUTPUT</Text>
-        <View class="flex-1" />
-        <Button
-          label="OPEN FILE"
-          variant="ghost"
-          size="xs"
-          accessibilityLabel="Open output file"
-          disabled={!props.event().outputPath}
-          onPress={() => props.onOpen(props.event())}
-        />
-        <Button
-          label={view().expanded ? "COLLAPSE" : "EXPAND"}
-          variant="ghost"
-          size="xs"
-          accessibilityLabel={view().expanded ? "Collapse output" : "Expand output"}
-          onPress={() => props.onToggle(props.event())}
-        />
-      </View>
-
-      <Scroll
-        class={`w-full border border-border bg-background p-2 ${
-          view().expanded ? "max-h-[320px]" : "max-h-[112px]"
-        }`}
-      >
-        <Text
-          testID="tool-output"
-          class="w-full font-mono text-[11px] leading-relaxed text-foreground"
+      <If when={props.event().files.length > 0 && canDiff()}>
+        <View
+          class={`flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-3 py-2 ${
+            diff().expanded ? "" : "border-b border-border"
+          }`}
         >
-          {displayedOutput()}
-        </Text>
-      </Scroll>
-
-      <If when={view().expanded && view().loaded && !view().eof}>
-        <View class="flex w-full flex-row items-center gap-2">
           <Text
-            testID="output-progress"
-            class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground"
+            testID="diff-summary"
+            class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground"
           >
-            {`${view().nextOffset} / ${view().size} BYTES`}
+            {`DIFF · ${props.event().files.length} FILE${
+              props.event().files.length === 1 ? "" : "S"
+            } · ${
+              diffTotals().binary
+                ? "BINARY"
+                : `+${diffTotals().added} -${diffTotals().removed}`
+            }`}
           </Text>
           <Button
-            label="LOAD MORE"
+            label="OPEN PATCH"
+            variant="ghost"
+            size="xs"
+            accessibilityLabel="Open patch file"
+            onPress={() => props.onOpenPatch(props.event())}
+          />
+          <Button
+            label={diff().expanded ? "HIDE DIFF" : "SHOW DIFF"}
             variant="outline"
             size="xs"
-            accessibilityLabel="Load more output"
-            onPress={() => props.onLoadMore(props.event())}
+            accessibilityLabel={diff().expanded ? "Hide diff" : "Show diff"}
+            onPress={() => props.onToggleDiff(props.event())}
           />
         </View>
       </If>
 
-      <If when={view().openState !== "idle"}>
-        <Text
-          testID="open-output-state"
-          class={`font-mono text-[10px] font-bold ${
-            view().openState === "opened" ? "text-muted-foreground" : "text-destructive"
-          }`}
+      <If when={diff().expanded}>
+        <View
+          testID="diff-section"
+          class="flex w-full min-w-0 flex-col gap-2 border-b border-border bg-card px-3 py-2"
         >
-          {view().openState === "opened" ? "OPENED OUTPUT FILE" : "COULD NOT OPEN OUTPUT FILE"}
-        </Text>
+          <If when={diff().loading && !diff().loaded}>
+            <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
+              <Spinner variant="matrix" size="sm" />
+              <Text class="font-mono text-[10px] text-muted-foreground">LOADING DIFF...</Text>
+            </View>
+          </If>
+          <If when={diff().error !== null}>
+            <Alert title="DIFF UNAVAILABLE" tone="danger" class="w-full">
+              <Text
+                testID="diff-error"
+                class="w-full font-mono text-[10px] text-foreground"
+              >
+                {diff().error ?? ""}
+              </Text>
+            </Alert>
+          </If>
+          <If when={diff().loaded && diff().text.length > 0}>
+            <View
+              testID="diff-viewport"
+              class={`flex w-full min-w-0 flex-col overflow-hidden ${
+                diff().tall ? "h-[480px]" : "h-[220px]"
+              }`}
+            >
+              <DiffView
+                testID="diff-view"
+                patch={diff().text}
+                layout="unified"
+                inline="word"
+                indicators="classic"
+                contextLines={3}
+                class="min-h-0 w-full flex-1"
+              />
+            </View>
+          </If>
+          <If when={diff().loaded && diff().text.length === 0}>
+            <Text class="p-2 font-mono text-[10px] text-muted-foreground">NO TEXT DIFF</Text>
+          </If>
+          <If when={diff().loaded && diff().text.length > 0}>
+            <View class="flex w-full flex-row items-center gap-2">
+              <Text
+                testID="diff-full-state"
+                class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground"
+              >
+                {diff().tall
+                  ? `DIFF VIEW EXPANDED · ${diff().size} BYTES`
+                  : `DIFF LOADED · ${diff().size} BYTES`}
+              </Text>
+              <Button
+                label={diff().tall ? "COLLAPSE VIEW" : "EXPAND VIEW"}
+                variant="outline"
+                size="xs"
+                accessibilityLabel={
+                  diff().tall ? "Collapse diff view" : "Expand diff view"
+                }
+                onPress={() => props.onToggleDiffSize(props.event())}
+              />
+            </View>
+          </If>
+          <If when={diff().openState !== "idle"}>
+            <Text
+              testID="open-patch-state"
+              class={`font-mono text-[10px] font-bold ${
+                diff().openState === "opened"
+                  ? "text-muted-foreground"
+                  : "text-destructive"
+              }`}
+            >
+              {diff().openState === "opened"
+                ? "OPENED PATCH FILE"
+                : "COULD NOT OPEN PATCH FILE"}
+            </Text>
+          </If>
+        </View>
       </If>
 
-      <Text
-        testID="tool-output-path"
-        class="w-full font-mono text-[10px] text-muted-foreground"
-      >
-        {props.event().outputPath || "NO OUTPUT FILE"}
-      </Text>
-    </View>
+      <ToolCallOutput
+        testID="tool-output"
+        output={outputText()}
+        path={props.event().outputPath || null}
+        expanded={view().expanded}
+        loading={view().expanded && view().loading}
+        eof={
+          view().expanded
+            ? view().loading && !view().loaded
+              ? true
+              : view().loaded && view().eof
+            : true
+        }
+        loadedBytes={view().expanded && view().loaded ? view().nextOffset : null}
+        totalBytes={view().expanded && view().loaded ? view().size : null}
+        error={view().expanded ? view().error : null}
+        onOpenChange={(event) => {
+          if (event.open !== view().expanded) {
+            props.onToggle(props.event());
+          }
+        }}
+        onLoadMore={() => props.onLoadMore(props.event())}
+        onOpenFile={() => props.onOpen(props.event())}
+      />
+
+      <If when={view().openState !== "idle"}>
+        <View class="border-t border-border px-3 py-2">
+          <Text
+            testID="open-output-state"
+            class={`font-mono text-[10px] font-bold ${
+              view().openState === "opened" ? "text-muted-foreground" : "text-destructive"
+            }`}
+          >
+            {view().openState === "opened" ? "OPENED OUTPUT FILE" : "COULD NOT OPEN OUTPUT FILE"}
+          </Text>
+        </View>
+      </If>
+    </ToolCall>
   );
 }
 
@@ -1320,7 +1202,7 @@ function EventView(props: {
             <Text class="font-mono text-[11px] font-bold text-primary">ASSISTANT</Text>
             <If when={props.event().streaming}>
               <View class="flex flex-row items-center gap-2">
-                <Spinner variant="matrix" size="sm" label="Streaming" />
+                <Spinner variant="matrix" size="sm" />
                 <Badge label="STREAMING" variant="outline" />
               </View>
             </If>
@@ -1364,7 +1246,7 @@ function EventView(props: {
       </If>
       <If when={props.event().kind === "cancelled"}>
         <View testID="cancelled-divider" class="flex w-full min-w-0 items-center py-2">
-          <AsciiRule label="TURN CANCELLED" length={16} class="w-full justify-center" />
+          <AsciiRule label="TURN CANCELLED" stretch />
         </View>
       </If>
     </View>
@@ -1387,7 +1269,7 @@ function Transcript(props: {
     return true;
   });
   const focused = signal(false);
-  const list = signal<ListRef | undefined>(undefined);
+  const scroller = signal<MessageScrollerRef | undefined>(undefined);
   const outputKey = (event: EventRow) =>
     `${props.activeId() ?? ""}:${event.callId || event.outputPath || event.command}`;
   const diffKey = (event: EventRow) =>
@@ -1400,9 +1282,9 @@ function Transcript(props: {
       return;
     }
     lastActive = active;
-    list()?.scrollToEnd({ animated: false });
+    scroller()?.scrollToEnd(false);
     const timer = setTimeout(() => {
-      list()?.scrollToEnd({ animated: false });
+      scroller()?.scrollToEnd(false);
     }, 0);
     return () => clearTimeout(timer);
   });
@@ -1442,6 +1324,20 @@ function Transcript(props: {
     const current = outputs()[key] ?? emptyToolOutput();
     if (current.expanded) {
       updateOutput(key, (state) => ({ ...state, expanded: false }));
+      return;
+    }
+    if (!event.outputPath) {
+      updateOutput(key, (state) => ({
+        ...state,
+        expanded: true,
+        loaded: true,
+        loading: false,
+        error: null,
+        text: event.outputPreview,
+        nextOffset: event.outputPreview.length,
+        size: event.outputPreview.length,
+        eof: true,
+      }));
       return;
     }
     updateOutput(key, (state) => ({ ...state, expanded: true }));
@@ -1561,12 +1457,7 @@ function Transcript(props: {
 
   const scrollToEnd = () => {
     following.set(true);
-    list()?.scrollToEnd({ animated: false });
-  };
-
-  const onScroll = (event: ScrollEvent) => {
-    const remaining = event.contentSize.height - event.offset.y - event.size.height;
-    following.set(remaining <= 32);
+    scroller()?.scrollToEnd(false);
   };
 
   const emptyState = () => {
@@ -1576,7 +1467,7 @@ function Transcript(props: {
           testID="loading-state"
           class="flex w-full flex-row items-center gap-2 border border-border bg-card p-3"
         >
-          <Spinner variant="matrix" size="sm" label="Loading" />
+          <Spinner variant="matrix" size="sm" />
           <Text class="font-mono text-xs text-muted-foreground">
             WAITING FOR HOST EVENTS
           </Text>
@@ -1652,42 +1543,36 @@ function Transcript(props: {
         </If>
       </View>
 
-      <List
+      <MessageScroller
         testID="transcript-list"
         accessibilityLabel="Conversation"
         class="min-h-0 flex-1"
-        contentClass="gap-3 p-4"
-        each={events()}
-        keyExtractor={(event, index) => `${index}:${event.kind}:${event.callId}`}
+        ref={(node) => scroller.set(node)}
+        follow={following()}
+        threshold={32}
         initialScrollAtEnd
-        maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 32 }}
-        ref={(node) => list.set(node)}
-        onScroll={onScroll}
-        header={() => {
-          if (props.snapshot().error !== null) {
-            return (
-              <View class="w-full pb-3">
-                <Alert title="HOST ERROR" tone="danger" class="w-full">
-                  <Text class="font-mono text-xs text-foreground">
-                    {props.snapshot().error ?? ""}
-                  </Text>
-                  <View class="flex w-full flex-row gap-2 pt-1">
-                    <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
-                  </View>
-                </Alert>
-              </View>
-            );
-          }
-          return null;
-        }}
-        empty={() => <View class="w-full">{emptyState()}</View>}
+        showScrollToBottom={false}
+        onFollowChange={(event) => following.set(event.follow)}
       >
-        {(event, index) => (
+        <If when={props.snapshot().error !== null}>
+          <Alert title="HOST ERROR" tone="danger" class="w-full">
+            <Text class="font-mono text-xs text-foreground">
+              {props.snapshot().error ?? ""}
+            </Text>
+            <View class="flex w-full flex-row gap-2 pt-1">
+              <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
+            </View>
+          </Alert>
+        </If>
+        <If when={events().length === 0}>
+          <View class="w-full">{emptyState()}</View>
+        </If>
+        {events().map((event, index) => (
           <EventView
-            event={event}
-            last={() => index() === events().length - 1}
-            output={() => outputs()[outputKey(event())]}
-            diff={() => diffs()[diffKey(event())]}
+            event={() => event}
+            last={() => index === events().length - 1}
+            output={() => outputs()[outputKey(event)]}
+            diff={() => diffs()[diffKey(event)]}
             onToggleOutput={toggleOutput}
             onLoadMoreOutput={loadMoreOutput}
             onOpenOutput={openOutput}
@@ -1695,8 +1580,8 @@ function Transcript(props: {
             onToggleDiffSize={toggleDiffSize}
             onOpenPatch={openPatch}
           />
-        )}
-      </List>
+        ))}
+      </MessageScroller>
     </View>
   );
 }
@@ -1708,7 +1593,7 @@ function Composer(props: {
   onSend: () => void;
   onCancel: () => void;
   onRetry: () => void;
-  onInputRef: (node: InputRef | undefined) => void;
+  onInputRef: (node: ViewRef | undefined) => void;
 }) {
   const statusLabel = () => {
     if (props.snapshot().running) {
@@ -1765,15 +1650,15 @@ function Composer(props: {
         />
       </View>
       <View class="flex w-full flex-row items-end gap-2">
-        <BaseInput
+        <Textarea
           testID="composer-input"
           value={props.draft()}
-          multiline
-          submitBehavior="submit"
           autoCorrect={false}
           placeholder="Describe the next coding task..."
           accessibilityLabel="Message Dot Code"
-          class="min-h-16 min-w-0 flex-1 border border-input bg-card p-3 font-mono text-sm leading-relaxed text-foreground outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring"
+          submitBehavior="submit"
+          returnKeyType="send"
+          class="min-w-0 flex-1"
           ref={(node) => props.onInputRef(node)}
           onChange={(event) => props.onDraft(event.value)}
           onSubmit={() => props.onSend()}
@@ -1828,6 +1713,7 @@ function ModelDialog(props: {
   onOpenChange: (open: boolean) => void;
   snapshot: () => Snapshot;
   client: WorkbenchClient;
+  onRefresh: () => void;
 }) {
   const terminal = platform.idiom === "terminal";
   const chosen = linkedSignal(() => {
@@ -1862,7 +1748,6 @@ function ModelDialog(props: {
     props.open();
     return null;
   });
-  const scroll = signal<ScrollRef | undefined>(undefined);
 
   const selectedName = () =>
     chosen() ||
@@ -1926,7 +1811,6 @@ function ModelDialog(props: {
     message.set(null);
     error.set(null);
     props.client.loadModels(name);
-    scroll()?.scrollTo({ y: 0, animated: false });
   };
 
   const reloadModels = () => {
@@ -2055,30 +1939,32 @@ function ModelDialog(props: {
           <DialogTitle text="Model and connections" />
           <DialogDescription text="Choose this session's model and manage connections, credentials, and defaults." />
         </DialogHeader>
-        <Scroll
+        <DialogBody
           testID="model-panel"
+          size="lg"
           accessibilityLabel="Model and connection settings"
-          class="max-h-[500px] min-h-0 w-full"
-          ref={(node) => scroll.set(node)}
+          class="h-[384px] flex-none"
         >
-          <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
-            <View
+          <View class="flex w-full min-w-0 flex-col gap-3">
+            <Item
               testID="connection-summary"
-              class="flex w-full flex-col gap-1 border border-border bg-background px-3 py-2"
+              variant="card"
+              density="compact"
+              class="w-full flex-col items-stretch gap-1"
             >
-              <Text
+              <ItemTitle
                 testID="session-model-summary"
-                class="w-full truncate font-mono text-[10px] font-bold text-muted-foreground"
-              >
-                {`SESSION ${props.snapshot().connection || "none"} · ${props.snapshot().model}`}
-              </Text>
-              <Text
+                text={`SESSION ${props.snapshot().connection || "none"} · ${props.snapshot().model}`}
+                truncate
+                class="text-[10px] text-muted-foreground"
+              />
+              <ItemDescription
                 testID="default-connection-summary"
-                class="w-full truncate font-mono text-[10px] text-muted-foreground"
-              >
-                {`DEFAULT ${defaultName() || "none"} · NEW SESSIONS ONLY`}
-              </Text>
-            </View>
+                text={`DEFAULT ${defaultName() || "none"} · NEW SESSIONS ONLY`}
+                truncate
+                class="text-[10px]"
+              />
+            </Item>
 
             <If when={props.snapshot().activeId === null}>
               <Alert title="NO ACTIVE SESSION" tone="warning" class="w-full">
@@ -2104,9 +1990,11 @@ function ModelDialog(props: {
               </Alert>
             </If>
 
-            <View
+            <Item
               testID="oauth-section"
-              class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+              variant="card"
+              density="compact"
+              class="w-full min-w-0 flex-col items-stretch gap-2 p-3"
             >
               <Text class="font-mono text-[10px] font-bold text-muted-foreground">
                 CHATGPT OAUTH
@@ -2154,12 +2042,14 @@ function ModelDialog(props: {
                   </Text>
                 </Alert>
               </If>
-            </View>
+            </Item>
 
             <If when={profile() !== null}>
-              <View
+              <Item
                 testID="profile-detail"
-                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+                variant="card"
+                density="compact"
+                class="w-full min-w-0 flex-col items-stretch gap-2 p-3"
               >
                 <Text class="font-mono text-xs font-bold text-foreground">
                   {profile()?.label === profile()?.name
@@ -2188,6 +2078,30 @@ function ModelDialog(props: {
                     <Text testID="credential-guidance" class="w-full font-mono text-[10px] text-foreground">
                       {profile()?.guidance ?? ""}
                     </Text>
+                    <AlertAction accessibilityLabel="Credential actions">
+                      <If when={profile()?.oauth === true}>
+                        <Button
+                          label="SIGN IN"
+                          variant="outline"
+                          size="xs"
+                          accessibilityLabel="Sign in from credential alert"
+                          disabled={props.snapshot().oauth.pending}
+                          onPress={startOAuth}
+                        />
+                      </If>
+                      <If when={profile()?.oauth !== true}>
+                        <Button
+                          label="REFRESH"
+                          variant="outline"
+                          size="xs"
+                          accessibilityLabel="Refresh credential status"
+                          onPress={() => {
+                            props.onRefresh();
+                            reloadModels();
+                          }}
+                        />
+                      </If>
+                    </AlertAction>
                   </Alert>
                 </If>
                 <If when={profile()?.oauth !== true}>
@@ -2221,7 +2135,7 @@ function ModelDialog(props: {
                     {`OAUTH ${profile()?.oauthAccount ?? "not signed in"}`}
                   </Text>
                 </If>
-              </View>
+              </Item>
             </If>
 
             <View testID="model-catalog" class="flex w-full min-w-0 flex-col gap-1">
@@ -2245,7 +2159,7 @@ function ModelDialog(props: {
                 }
               >
                 <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                  <Spinner variant="matrix" size="sm" label="Loading models" />
+                  <Spinner variant="matrix" size="sm" />
                   <Text class="font-mono text-[10px] text-muted-foreground">LOADING MODELS...</Text>
                 </View>
               </If>
@@ -2262,27 +2176,24 @@ function ModelDialog(props: {
                 </Alert>
               </If>
               {modelsForSelected().map((model) => (
-                <View
+                <Item
                   testID={`model-${selectedName()}-${model.id}`}
-                  class={`flex w-full min-w-0 flex-row items-center gap-2 border px-2 py-1.5 ${
-                    sessionModelCurrent(model.id)
-                      ? "border-primary bg-secondary"
-                      : "border-border bg-card"
-                  }`}
+                  variant="row"
+                  density="compact"
+                  pressable
+                  selected={sessionModelCurrent(model.id)}
+                  accessibilityLabel={`Select model ${model.id}`}
+                  onPress={() => chooseModel(selectedName(), model.id)}
                 >
-                  <View
-                    role="button"
-                    accessibilityLabel={`Select model ${model.id}`}
-                    onPress={() => chooseModel(selectedName(), model.id)}
-                    class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2"
-                  >
-                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                      {model.display_name ? `${model.id} · ${model.display_name}` : model.id}
-                    </Text>
-                    <If when={sessionModelCurrent(model.id)}>
-                      <Badge label="CURRENT" variant="accent" />
-                    </If>
-                  </View>
+                  <ItemContent>
+                    <ItemTitle
+                      text={model.display_name ? `${model.id} · ${model.display_name}` : model.id}
+                      truncate
+                    />
+                  </ItemContent>
+                  <If when={sessionModelCurrent(model.id)}>
+                    <Badge label="CURRENT" variant="accent" />
+                  </If>
                   <If when={connectionNeedsDefaultModel()}>
                     <Button
                       label="SET DEFAULT MODEL"
@@ -2292,7 +2203,7 @@ function ModelDialog(props: {
                       onPress={() => setConnectionDefaultModel(selectedName(), model.id)}
                     />
                   </If>
-                </View>
+                </Item>
               ))}
               <If
                 when={
@@ -2386,39 +2297,34 @@ function ModelDialog(props: {
                 </View>
               </If>
               {props.snapshot().profiles.map((item) => (
-                <View
+                <Item
                   testID={`profile-${item.name}`}
-                  class={`flex w-full min-w-0 flex-col gap-1 border p-2 ${
-                    item.name === selectedName()
-                      ? "border-primary bg-secondary"
-                      : "border-border bg-card"
-                  }`}
+                  variant="card"
+                  density="compact"
+                  pressable
+                  selected={item.name === selectedName()}
+                  accessibilityLabel={`Select connection ${item.label}`}
+                  onPress={() => chooseProfile(item.name)}
+                  class="w-full min-w-0 flex-col items-stretch gap-1"
                 >
-                  <View
-                    role="button"
-                    accessibilityLabel={`Select connection ${item.label}`}
-                    onPress={() => chooseProfile(item.name)}
-                    class="flex w-full min-w-0 cursor-pointer flex-col gap-1"
-                  >
-                    <View class="flex w-full flex-row flex-wrap items-center gap-1">
-                      <Text class="font-mono text-xs font-bold text-foreground">{item.label}</Text>
-                      {item.default ? <Badge label="DEFAULT" variant="accent" /> : null}
-                      <Badge label={item.builtIn ? "BUILT-IN" : "SAVED"} variant="outline" />
-                      {item.oauth ? <Badge label="OAUTH" variant="outline" /> : null}
-                      <Badge
-                        testID={`profile-credential-badge-${item.name}`}
-                        label={item.credentialReady ? "READY" : "MISSING"}
-                        variant={item.credentialReady ? "accent" : "outline"}
-                        dot={!item.credentialReady}
-                      />
-                    </View>
-                    <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
-                      {`${item.name} · ${item.provider} · ${item.model || "(no default model)"}`}
-                    </Text>
-                    <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
-                      {item.credential}
-                    </Text>
+                  <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
+                    <ItemTitle text={item.label} truncate class="min-w-0 flex-1" />
+                    {item.default ? <Badge label="DEFAULT" variant="accent" /> : null}
+                    <Badge label={item.builtIn ? "BUILT-IN" : "SAVED"} variant="outline" />
+                    {item.oauth ? <Badge label="OAUTH" variant="outline" /> : null}
+                    <Badge
+                      testID={`profile-credential-badge-${item.name}`}
+                      label={item.credentialReady ? "READY" : "MISSING"}
+                      variant={item.credentialReady ? "accent" : "outline"}
+                      dot={!item.credentialReady}
+                    />
                   </View>
+                  <ItemDescription
+                    text={`${item.name} · ${item.provider} · ${item.model || "(no default model)"}`}
+                    truncate
+                    class="text-[10px]"
+                  />
+                  <ItemDescription text={item.credential} truncate class="text-[10px]" />
                   <View class="flex w-full flex-row items-center gap-2 border-t border-border pt-1">
                     <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
                       {item.default
@@ -2435,11 +2341,11 @@ function ModelDialog(props: {
                       />
                     </If>
                   </View>
-                </View>
+                </Item>
               ))}
             </View>
           </View>
-        </Scroll>
+        </DialogBody>
         <DialogFooter>
           <Button
             label="CLOSE"
@@ -2549,8 +2455,13 @@ function SessionInfoDialog(props: {
             }
           />
         </DialogHeader>
-        <Scroll testID="session-info-panel" class="max-h-[500px] min-h-0 w-full">
-          <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
+        <DialogBody
+          testID="session-info-panel"
+          size="lg"
+          accessibilityLabel="Session information"
+          class="h-[384px] flex-none"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-3">
             <If when={!viewingContext()}>
               <View
                 testID="session-info-card"
@@ -2636,7 +2547,7 @@ function SessionInfoDialog(props: {
                 </Text>
                 <If when={context().loading && !context().loaded}>
                   <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                    <Spinner variant="matrix" size="sm" label="Loading context" />
+                    <Spinner variant="matrix" size="sm" />
                     <Text class="font-mono text-[10px] text-muted-foreground">
                       LOADING CONTEXT...
                     </Text>
@@ -2657,12 +2568,12 @@ function SessionInfoDialog(props: {
                     testID="context-scroll"
                     class="max-h-[340px] w-full border border-border bg-background p-3"
                   >
-                    <Text
+                    <CodeText
                       testID="context-text"
-                      class="w-full font-mono text-[11px] leading-relaxed text-foreground"
-                    >
-                      {preserveIndent(context().text)}
-                    </Text>
+                      text={context().text}
+                      selectable
+                      class="w-full text-[11px]"
+                    />
                   </Scroll>
                 </If>
                 <If when={context().loaded && !context().eof}>
@@ -2683,7 +2594,7 @@ function SessionInfoDialog(props: {
               </View>
             </If>
           </View>
-        </Scroll>
+        </DialogBody>
         <DialogFooter>
           <If when={viewingContext()}>
             <Button
@@ -2742,8 +2653,13 @@ function ProjectDialog(props: {
           <DialogTitle text="Add or switch project" />
           <DialogDescription text="Choose a directory to add to the project list and make current." />
         </DialogHeader>
-        <Scroll testID="project-panel" class="max-h-[360px] min-h-0 w-full">
-          <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
+        <DialogBody
+          testID="project-panel"
+          size="md"
+          accessibilityLabel="Add or switch project"
+          class="h-[320px] flex-none"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-3">
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[10px] font-bold text-muted-foreground">
                 PROJECT DIRECTORY
@@ -2788,17 +2704,18 @@ function ProjectDialog(props: {
                   RECENT DIRECTORIES
                 </Text>
                 {props.snapshot().recentDirs.map((dir, index) => (
-                  <View
+                  <Item
                     testID={`recent-dir-${index}`}
-                    role="button"
+                    variant="row"
+                    density="compact"
+                    pressable
                     accessibilityLabel={`Use recent directory ${dir}`}
                     onPress={() => chooseRecent(dir)}
-                    class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 border border-border bg-card px-2 py-1.5"
                   >
-                    <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground">
-                      {dir}
-                    </Text>
-                  </View>
+                    <ItemContent>
+                      <ItemTitle text={dir} truncate class="text-[10px]" />
+                    </ItemContent>
+                  </Item>
                 ))}
               </View>
             </If>
@@ -2852,7 +2769,7 @@ function ProjectDialog(props: {
               </Alert>
             </If>
           </View>
-        </Scroll>
+        </DialogBody>
         <DialogFooter>
           <Button
             label="CANCEL"
@@ -2891,8 +2808,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const projectError = signal<string | null>(null);
   const outputs = signal<Record<string, ToolOutputView>>({});
   const diffs = signal<Record<string, ToolDiffView>>({});
-  const searchRef = signal<InputRef | undefined>(undefined);
-  const composerRef = signal<InputRef | undefined>(undefined);
+  const searchRef = signal<ViewRef | undefined>(undefined);
+  const composerRef = signal<ViewRef | undefined>(undefined);
 
   const focusComposer = (defer = false) => {
     if (!defer) {
@@ -3351,6 +3268,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }}
         snapshot={state}
         client={props.client}
+        onRefresh={refresh}
       />
 
       <SessionInfoDialog
@@ -3396,7 +3314,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           <DialogHeader>
             <DialogTitle text="Rename session" />
           </DialogHeader>
-          <View class="w-full py-2">
+          <DialogBody
+            testID="rename-panel"
+            size="sm"
+            gutter={false}
+            accessibilityLabel="Session title"
+            class="h-[48px] flex-none"
+          >
             <Input
               testID="rename-input"
               value={renameDraft()}
@@ -3409,7 +3333,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               onChange={(event) => renameDraft.set(event.value)}
               onSubmit={() => finishRename()}
             />
-          </View>
+          </DialogBody>
           <DialogFooter>
             <Button
               label="CANCEL"
@@ -3447,6 +3371,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             <AlertDialogTitle text="Delete session?" />
             <AlertDialogDescription text={`Move "${pendingDeleteTitle()}" to trash?`} />
           </AlertDialogHeader>
+          <DialogBody
+            testID="delete-panel"
+            size="sm"
+            gutter={false}
+            accessibilityLabel="Delete confirmation"
+            class="h-[64px] flex-none"
+          >
+            <Text class="w-full font-mono text-[10px] text-muted-foreground">
+              Moves the session directory to host trash. Project files stay untouched.
+            </Text>
+          </DialogBody>
           <AlertDialogFooter>
             <AlertDialogCancel
               label="CANCEL"
