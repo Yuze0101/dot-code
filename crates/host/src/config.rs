@@ -1,6 +1,7 @@
 use crate::error::HostError;
 use crate::home::{write_atomic, Home};
 use dot_code_core::provider::ProviderKind;
+use dot_code_core::shellenv::ShellEnvironmentPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -21,6 +22,12 @@ pub struct Config {
     pub projects: BTreeMap<String, bool>,
     #[serde(default)]
     pub recent_dirs: Vec<String>,
+    #[serde(default)]
+    pub max_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub progress_updates: Option<bool>,
+    #[serde(default)]
+    pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
 }
 
 impl Default for Config {
@@ -31,6 +38,9 @@ impl Default for Config {
             connections: BTreeMap::new(),
             projects: BTreeMap::new(),
             recent_dirs: Vec::new(),
+            max_cost_usd: None,
+            progress_updates: None,
+            shell_environment_policy: None,
         }
     }
 }

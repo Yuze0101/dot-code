@@ -17,6 +17,15 @@ fn run(home: &std::path::Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn run_with_env(home: &std::path::Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(binary());
+    command.args(args).env("DOT_CODE_HOME", home);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
 fn run_with_input(home: &std::path::Path, args: &[&str], input: &str) -> Output {
     let mut child = Command::new(binary())
         .args(args)
@@ -76,23 +85,30 @@ fn read_request(stream: &mut std::net::TcpStream) {
 
 impl TestServer {
     fn start() -> Self {
+        let body = concat!(
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from CLI\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+        )
+        .to_string();
+        Self::start_with(vec![body])
+    }
+
+    fn start_with(bodies: Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            let body = concat!(
-                "event: response.output_text.delta\n",
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from CLI\"}\n\n",
-                "event: response.completed\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
         });
         Self {
             base: format!("http://{address}/v1"),
@@ -103,6 +119,57 @@ impl TestServer {
     fn join(self) {
         self.handle.join().unwrap();
     }
+}
+
+fn cli_text_reply(text: &str) -> String {
+    let delta = serde_json::json!({"type": "response.output_text.delta", "delta": text});
+    let completed = serde_json::json!({
+        "type": "response.completed",
+        "response": {
+            "output": [],
+            "usage": {"input_tokens": 5, "output_tokens": 2}
+        }
+    });
+    format!(
+        "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
+    )
+}
+
+fn cli_bash_call_reply(command: &str, call_id: &str) -> String {
+    let item = serde_json::json!({
+        "type": "function_call",
+        "call_id": call_id,
+        "name": "bash",
+        "arguments": serde_json::json!({"command": command}).to_string()
+    });
+    let done = serde_json::json!({"type": "response.output_item.done", "item": item});
+    let completed = serde_json::json!({
+        "type": "response.completed",
+        "response": {
+            "output": [item],
+            "usage": {
+                "input_tokens": 12,
+                "output_tokens": 4,
+                "input_tokens_details": {"cached_tokens": 0}
+            }
+        }
+    });
+    format!(
+        "event: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {completed}\n\n"
+    )
+}
+
+fn tool_output_preview(stdout: &[u8]) -> String {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["event"]["type"] == "tool_finished")
+        .and_then(|line| {
+            line["event"]["output_preview"]
+                .as_str()
+                .map(ToString::to_string)
+        })
+        .unwrap_or_default()
 }
 
 #[test]
@@ -291,4 +358,111 @@ fn skills_lists_project_and_user_skills() {
     assert_eq!(skills[0]["name"], "verify");
     assert_eq!(skills[1]["scope"], "user");
     assert_eq!(skills[1]["name"], "review");
+}
+
+#[test]
+fn bash_environment_defaults_exclude_secrets_and_honor_policy() {
+    let home = tempfile::tempdir().unwrap();
+    let command = r#"printf 'visible=%s secret=%s token=%s custom=%s session=%s policy=%s' "${DOT_CODE_VISIBLE:-missing}" "${DOT_CODE_SECRET:-missing}" "${DOT_CODE_TOKEN:-missing}" "${DOT_CODE_CUSTOM:-missing}" "${DOT_CODE_SESSION:-missing}" "${POLICY_SET:-missing}""#;
+    let server = TestServer::start_with(vec![
+        cli_bash_call_reply(command, "call_env"),
+        cli_text_reply("Environment checked."),
+        cli_bash_call_reply(command, "call_env"),
+        cli_text_reply("Environment checked."),
+    ]);
+    let login = run(
+        home.path(),
+        &[
+            "login",
+            "local",
+            "--api-key",
+            "cli-secret",
+            "--provider",
+            "openai-responses",
+            "--api-base",
+            &server.base,
+            "--model",
+            "test-model",
+            "--default",
+        ],
+    );
+    assert!(
+        login.status.success(),
+        "{}",
+        String::from_utf8_lossy(&login.stderr)
+    );
+    let envs = [
+        ("DOT_CODE_VISIBLE", "kept"),
+        ("DOT_CODE_SECRET", "leaked2."),
+        ("DOT_CODE_TOKEN", "token-leak"),
+        ("DOT_CODE_CUSTOM", "custom-leak"),
+    ];
+    let default_run = run_with_env(home.path(), &["-p", "show environment", "--json"], &envs);
+    assert!(
+        default_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&default_run.stderr)
+    );
+    let default_preview = tool_output_preview(&default_run.stdout);
+    assert!(
+        default_preview.contains("visible=kept"),
+        "{default_preview}"
+    );
+    assert!(
+        default_preview.contains("secret=missing"),
+        "{default_preview}"
+    );
+    assert!(
+        default_preview.contains("token=missing"),
+        "{default_preview}"
+    );
+    assert!(
+        default_preview.contains("custom=custom-leak"),
+        "{default_preview}"
+    );
+    assert!(
+        !default_preview.contains("session=missing"),
+        "{default_preview}"
+    );
+    assert!(
+        default_preview.contains("policy=missing"),
+        "{default_preview}"
+    );
+
+    let config_path = home.path().join("config.json");
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    config["shell_environment_policy"] = serde_json::json!({
+        "include_only": ["DOT_CODE_VISIBLE", "DOT_CODE_CUSTOM"],
+        "exclude": ["DOT_CODE_CUSTOM"],
+        "set": {"POLICY_SET": "yes"}
+    });
+    std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let policy_run = run_with_env(
+        home.path(),
+        &["-p", "show environment again", "--json"],
+        &envs,
+    );
+    assert!(
+        policy_run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&policy_run.stderr)
+    );
+    let policy_preview = tool_output_preview(&policy_run.stdout);
+    assert!(policy_preview.contains("visible=kept"), "{policy_preview}");
+    assert!(
+        policy_preview.contains("secret=missing"),
+        "{policy_preview}"
+    );
+    assert!(policy_preview.contains("token=missing"), "{policy_preview}");
+    assert!(
+        policy_preview.contains("custom=missing"),
+        "{policy_preview}"
+    );
+    assert!(
+        !policy_preview.contains("session=missing"),
+        "{policy_preview}"
+    );
+    assert!(policy_preview.contains("policy=yes"), "{policy_preview}");
+    server.join();
 }
