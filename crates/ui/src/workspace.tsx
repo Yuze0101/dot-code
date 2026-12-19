@@ -91,6 +91,7 @@ export interface EventRow {
   streaming: boolean;
   callId: string;
   command: string;
+  description: string;
   status: string;
   running: boolean;
   exitCode: number | null;
@@ -1056,6 +1057,7 @@ function ToolBlock(props: {
 }) {
   const view = () => props.output() ?? emptyToolOutput();
   const diff = () => props.diff() ?? emptyToolDiff();
+  const description = () => props.event().description?.trim() ?? "";
   const canDiff = () => props.event().files.length > 0 && props.event().step > 0;
   const diffTotals = () =>
     props.event().files.reduce(
@@ -1082,8 +1084,18 @@ function ToolBlock(props: {
   return (
     <ToolCall
       testID="tool-call"
-      accessibilityLabel={`bash: ${props.event().command || "command"}`}
+      accessibilityLabel={`bash: ${description() || props.event().command || "command"}`}
     >
+      <If when={description().length > 0}>
+        <View
+          testID="tool-description"
+          class="flex w-full min-w-0 flex-row items-center border-b border-border bg-background px-3 py-2"
+        >
+          <Text class="min-w-0 flex-1 font-mono text-xs font-bold text-foreground">
+            {description()}
+          </Text>
+        </View>
+      </If>
       <ToolCallHeader
         testID="tool-header"
         name="bash"
@@ -1091,10 +1103,26 @@ function ToolBlock(props: {
         durationMs={props.event().running ? null : props.event().durationMs}
         exitCode={props.event().running ? null : props.event().exitCode}
       />
-      <ToolCallCommand
-        testID="tool-command"
-        command={props.event().command || "command unavailable"}
-      />
+      <If when={description().length > 0}>
+        <View
+          testID="tool-command"
+          class="flex w-full min-w-0 flex-row items-start gap-2 border-b border-border bg-card px-3 py-2"
+        >
+          <Text class="shrink-0 select-none font-mono text-xs font-bold text-muted-foreground">
+            $
+          </Text>
+          <CodeText
+            class="min-w-0 flex-1 text-muted-foreground"
+            text={props.event().command || "command unavailable"}
+          />
+        </View>
+      </If>
+      <If when={description().length === 0}>
+        <ToolCallCommand
+          testID="tool-command"
+          command={props.event().command || "command unavailable"}
+        />
+      </If>
       {props.event().files.length > 0 ? (
         <ToolCallChanges testID="tool-changes" files={props.event().files} maxFiles={8} />
       ) : null}

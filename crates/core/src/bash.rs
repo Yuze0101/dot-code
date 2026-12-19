@@ -1,5 +1,7 @@
 use crate::cancel::CancelToken;
+use crate::shellenv::{filter_env, ShellEnvironmentPolicy};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -17,6 +19,8 @@ pub struct BashOptions {
     pub default_timeout: Duration,
     pub max_timeout: Duration,
     pub preview_bytes: usize,
+    pub session_id: String,
+    pub env_policy: Option<ShellEnvironmentPolicy>,
 }
 
 #[derive(Clone, Debug)]
@@ -42,10 +46,19 @@ pub enum BashError {
 }
 
 #[derive(Debug, Deserialize)]
-struct BashArgs {
+struct RawBashArgs {
     command: String,
     #[serde(default)]
     timeout_s: Option<u64>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BashCall {
+    pub command: String,
+    pub timeout_s: Option<u64>,
+    pub description: String,
 }
 
 struct Capture {
@@ -127,10 +140,18 @@ pub fn execute_bash(
     let timeout = requested.min(options.max_timeout);
     let started = Instant::now();
     let mut command_builder = Command::new("bash");
+    let mut env = filter_env(
+        std::env::vars_os()
+            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))),
+        options.env_policy.as_ref(),
+    );
+    env.insert("DOT_CODE_SESSION".to_string(), options.session_id.clone());
     command_builder
         .arg("-lc")
         .arg(command)
         .current_dir(&options.cwd)
+        .env_clear()
+        .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -250,8 +271,8 @@ fn kill_process_tree(child: &mut Child) {
     let _ = child.kill();
 }
 
-pub fn parse_bash_arguments(arguments: &str) -> Result<(String, Option<u64>), String> {
-    let args: BashArgs = serde_json::from_str(arguments)
+pub fn parse_bash_arguments(arguments: &str, interactive: bool) -> Result<BashCall, String> {
+    let args: RawBashArgs = serde_json::from_str(arguments)
         .map_err(|error| format!("invalid bash arguments: {error}"))?;
     if args.command.trim().is_empty() {
         return Err("bash command is empty".to_string());
@@ -261,7 +282,32 @@ pub fn parse_bash_arguments(arguments: &str) -> Result<(String, Option<u64>), St
             return Err("bash timeout_s must be between 1 and 86400".to_string());
         }
     }
-    Ok((args.command, args.timeout_s))
+    let description = args.description.unwrap_or_default().trim().to_string();
+    if interactive && description.is_empty() {
+        return Err(
+            "bash description is required; give a short sentence describing what the command does"
+                .to_string(),
+        );
+    }
+    Ok(BashCall {
+        command: args.command,
+        timeout_s: args.timeout_s,
+        description,
+    })
+}
+
+pub fn bash_description(arguments: &str) -> String {
+    serde_json::from_str::<Value>(arguments)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("description")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 #[cfg(test)]
@@ -275,6 +321,8 @@ mod tests {
             default_timeout: Duration::from_secs(10),
             max_timeout: Duration::from_secs(60),
             preview_bytes,
+            session_id: "session-test".to_string(),
+            env_policy: None,
         }
     }
 
@@ -310,8 +358,42 @@ mod tests {
 
     #[test]
     fn bash_arguments_are_validated() {
-        assert!(parse_bash_arguments(r#"{"command":"pwd"}"#).is_ok());
-        assert!(parse_bash_arguments(r#"{"command":""}"#).is_err());
-        assert!(parse_bash_arguments(r#"{"command":"pwd","timeout_s":0}"#).is_err());
+        assert!(parse_bash_arguments(r#"{"command":"pwd"}"#, false).is_ok());
+        assert!(parse_bash_arguments(r#"{"command":""}"#, false).is_err());
+        assert!(parse_bash_arguments(r#"{"command":"pwd","timeout_s":0}"#, false).is_err());
+        assert!(parse_bash_arguments(r#"{"command":"pwd"}"#, true).is_err());
+        let parsed = parse_bash_arguments(
+            r#"{"command":"pwd","description":"Show current directory"}"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(parsed.description, "Show current directory");
+    }
+
+    #[test]
+    fn bash_receives_session_id_and_policy_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = ShellEnvironmentPolicy {
+            inherit: Some("none".to_string()),
+            set: std::collections::BTreeMap::from([
+                ("VISIBLE_VALUE".to_string(), Some("kept".to_string())),
+                ("SET_VALUE".to_string(), Some("from-policy".to_string())),
+            ]),
+            ..ShellEnvironmentPolicy::default()
+        };
+        let mut opts = options(dir.path(), 512);
+        opts.session_id = "session-42".to_string();
+        opts.env_policy = Some(policy);
+        let result = execute_bash(
+            r#"printf 'session=%s visible=%s set=%s' "$DOT_CODE_SESSION" "${VISIBLE_VALUE:-missing}" "${SET_VALUE:-missing}""#,
+            None,
+            &opts,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        assert!(result
+            .preview_content
+            .contains("session=session-42 visible=kept set=from-policy"));
     }
 }

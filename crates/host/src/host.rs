@@ -54,6 +54,7 @@ pub struct RunOptions {
     pub api_key_env: Option<String>,
     pub reasoning_effort: Option<String>,
     pub max_turns: Option<u32>,
+    pub interactive: bool,
     pub cancel: CancelToken,
 }
 
@@ -1328,7 +1329,9 @@ impl Host {
         let absolute_session_dir = session_dir
             .canonicalize()
             .unwrap_or_else(|_| session_dir.clone());
-        let instructions = system_prompt(&absolute_session_dir.join("context.json"));
+        let progress_updates = config.progress_updates.unwrap_or(options.interactive);
+        let instructions =
+            system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
         let agent_options = AgentOptions {
             session_id: meta.id.clone(),
             turn_number: meta.user_turns + 1,
@@ -1349,6 +1352,10 @@ impl Host {
             preview_bytes: 40_000,
             bash_default_timeout_s: 120,
             bash_max_timeout_s: 86_400,
+            interactive: options.interactive,
+            progress_updates,
+            max_cost_usd: config.max_cost_usd,
+            shell_environment_policy: config.shell_environment_policy.clone(),
             price: price_for(&resolved.connection.model),
             trace: Some(trace_sink),
         };

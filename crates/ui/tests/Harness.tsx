@@ -138,6 +138,7 @@ function blankEvent(kind: EventRow["kind"]): EventRow {
     streaming: false,
     callId: "",
     command: "",
+    description: "",
     status: "",
     running: false,
     exitCode: null,

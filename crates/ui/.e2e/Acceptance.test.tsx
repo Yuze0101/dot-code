@@ -88,6 +88,7 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   await app.waitUntil(() => app.texts().includes("COMPLETED"), { timeout: 10000 });
   await app.waitFor("id:tool-call", { timeout: 10000 });
   expect(contains(app, "I will update notes.txt and run the check.")).toBe(true);
+  expect(contains(app, "Append notes and run the output check")).toBe(true);
   expect(contains(app, "notes.txt")).toBe(true);
   expect(contains(app, "+2 -0")).toBe(true);
   expect(contains(app, "dot-code-ui-e2e/project")).toBe(true);
@@ -121,6 +122,9 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   await app.type("id:composer-input", "Run the long command");
   await app.keyboard.press("enter");
   await app.waitFor("label:CANCEL", { timeout: 10000 });
+  await app.waitUntil(() => contains(app, "Wait for a long-running command"), {
+    timeout: 10000,
+  });
   await app.waitUntil(() => contains(app, "sleep 30"), { timeout: 10000 });
   await shot("07-running-long");
   await app.press("label:CANCEL");

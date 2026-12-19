@@ -68,10 +68,14 @@ pub enum Event {
         session_id: String,
         call_id: String,
         command: String,
+        #[serde(default)]
+        description: String,
     },
     ToolFinished {
         session_id: String,
         call_id: String,
+        #[serde(default)]
+        description: String,
         exit_code: Option<i32>,
         status: String,
         duration_ms: u64,

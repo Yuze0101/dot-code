@@ -491,6 +491,7 @@ fn run_task(cli: Cli) -> i32 {
         api_key_env: cli.api_key_env,
         reasoning_effort: cli.reasoning_effort,
         max_turns: cli.max_turns,
+        interactive: false,
         cancel,
     };
     let json = cli.json;

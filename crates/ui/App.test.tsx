@@ -55,6 +55,7 @@ function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
     streaming: false,
     callId: "",
     command: "",
+    description: "",
     status: "",
     running: false,
     exitCode: null,
@@ -2267,6 +2268,7 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
   const okTool = event("tool", {
     callId: "call-ok",
     command: "cargo test --workspace",
+    description: "Run the workspace test suite",
     status: "ok",
     exitCode: 0,
     durationMs: 1240,
@@ -2325,13 +2327,23 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
   expect(app.texts()).toContain("[~] RUNNING");
   expect(containsText(app, "1.2s")).toBe(true);
   expect(containsText(app, "exit 0")).toBe(true);
+  expect(containsText(app, "Run the workspace test suite")).toBe(true);
   expect(containsText(app, "cargo test --workspace")).toBe(true);
+  expect(app.spanStyle("text:cargo test --workspace").color).not.toBe(
+    app.spanStyle("text:Run the workspace test suite").color,
+  );
   expect(containsText(app, "… 2 more lines")).toBe(true);
   expect(containsText(app, "    tabbed line")).toBe(true);
   expect(containsText(app, "    four spaces")).toBe(true);
 
   if (app.shows("id:terminal-shell")) {
     const rows = await tuiRows(app);
+    const descriptionRow = rows.findIndex((row) =>
+      row.includes("Run the workspace test suite"),
+    );
+    const commandRow = rows.findIndex((row) => row.includes("$ cargo test --workspace"));
+    expect(descriptionRow).toBeGreaterThanOrEqual(0);
+    expect(commandRow).toBeGreaterThan(descriptionRow);
     const tabbed = rows.find((row) => row.includes("tabbed line"));
     const flat = rows.find((row) => row.includes("flat line"));
     expect(tabbed).toBeDefined();

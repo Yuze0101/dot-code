@@ -1,6 +1,7 @@
 mod common;
 
 use common::{login_local, sse_data, sse_events, FakeServer, Reply};
+use dot_code_core::progress::REMINDER;
 use dot_code_host::{
     CancelToken, ChangeStatus, Event, Host, ProviderKind, RunOptions, RunOutcome, RunSelection,
     StoredEvent, TraceOptions,
@@ -25,6 +26,7 @@ fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
         api_key_env: None,
         reasoning_effort: None,
         max_turns: None,
+        interactive: false,
         cancel: CancelToken::new(),
     }
 }
@@ -56,7 +58,11 @@ fn options_with_images(
 }
 
 fn function_call_reply(command: &str, call_id: &str) -> String {
-    let arguments = json!({"command": command}).to_string();
+    bash_call_reply(json!({"command": command}), call_id)
+}
+
+fn bash_call_reply(arguments: Value, call_id: &str) -> String {
+    let arguments = arguments.to_string();
     let item = json!({
         "type": "function_call",
         "call_id": call_id,
@@ -235,6 +241,9 @@ fn responses_turn_runs_bash_and_persists_full_output() {
     );
     let first_body: Value = serde_json::from_str(&requests[0].body).unwrap();
     assert_eq!(first_body["tools"][0]["name"], "bash");
+    assert!(first_body["tools"][0]["parameters"]["properties"]
+        .get("description")
+        .is_none());
     let second_body: Value = serde_json::from_str(&requests[1].body).unwrap();
     assert!(second_body["input"]
         .to_string()
@@ -1750,6 +1759,16 @@ fn update_connection(home: &Path, service: &str, patch: Value) {
     fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
 }
 
+fn update_config(home: &Path, patch: Value) {
+    let path = home.join("config.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let object = config.as_object_mut().unwrap();
+    for (key, value) in patch.as_object().unwrap() {
+        object.insert(key.clone(), value.clone());
+    }
+    fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
 fn read_context(home: &Path, session_id: &str) -> Value {
     serde_json::from_str(
         &fs::read_to_string(home.join("sessions").join(session_id).join("context.json")).unwrap(),
@@ -2704,6 +2723,362 @@ fn unpaired_tool_error_repairs_and_retries_once() {
         &stored.event,
         Event::Note { message, .. } if message.contains("closed 1 unfinished tool call")
     )));
+}
+
+#[test]
+fn interactive_bash_calls_require_and_report_description() {
+    let server = FakeServer::start(vec![
+        Reply::sse(bash_call_reply(json!({"command": "true"}), "call_missing")),
+        Reply::sse(bash_call_reply(
+            json!({"command": "printf described", "description": "Print a test word"}),
+            "call_described",
+        )),
+        Reply::sse(text_reply("Described.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut options = base_options("describe commands", work.path(), RunSelection::New);
+    options.interactive = true;
+    let mut events = Vec::new();
+    let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Described.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    let first: Value = serde_json::from_str(&requests[0].body).unwrap();
+    let schema = &first["tools"][0]["parameters"];
+    assert_eq!(schema["properties"]["description"]["type"], "string");
+    assert!(schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value == "description"));
+    let second: Value = serde_json::from_str(&requests[1].body).unwrap();
+    let second_input = second["input"].to_string();
+    assert!(second_input.contains("tool call rejected"));
+    assert!(second_input.contains("description is required"));
+    let third: Value = serde_json::from_str(&requests[2].body).unwrap();
+    assert!(third["input"].to_string().contains("Print a test word"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ToolStarted {
+            call_id,
+            command,
+            description,
+            ..
+        } if call_id == "call_described"
+            && command == "printf described"
+            && description == "Print a test word"
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ToolFinished {
+            call_id,
+            description,
+            status,
+            ..
+        } if call_id == "call_described"
+            && description == "Print a test word"
+            && status == "ok"
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ToolFinished { call_id, status, .. }
+            if call_id == "call_missing" && status == "rejected"
+    )));
+}
+
+#[test]
+fn progress_reminders_follow_silent_tool_calls_and_stop_at_three() {
+    let mut replies: Vec<Reply> = (0..20)
+        .map(|index| {
+            Reply::sse(bash_call_reply(
+                json!({
+                    "command": "printf tool-output",
+                    "description": "Run a quiet command"
+                }),
+                &format!("call_{index}"),
+            ))
+        })
+        .collect();
+    replies.push(Reply::sse(text_reply("Updated.")));
+    let server = FakeServer::start(replies);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut options = base_options("stay quiet", work.path(), RunSelection::New);
+    options.interactive = true;
+    let outcome = host.run(options, &mut |_| {}).unwrap();
+    assert_eq!(outcome.status, "completed");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 21);
+    let first: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert!(first["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("## Progress updates"));
+    let counts: Vec<usize> = requests
+        .iter()
+        .map(|request| request.body.matches(REMINDER).count())
+        .collect();
+    assert_eq!(counts[4], 0);
+    assert_eq!(counts[5], 1);
+    assert_eq!(counts[14], 2);
+    assert_eq!(counts[15], 3);
+    assert_eq!(counts[20], 3);
+    let context = read_context(home.path(), &outcome.session_id);
+    assert_eq!(
+        serde_json::to_string(&context)
+            .unwrap()
+            .matches(REMINDER)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn progress_updates_are_off_by_default_in_headless_runs() {
+    let mut replies: Vec<Reply> = (0..5)
+        .map(|index| Reply::sse(function_call_reply("true", &format!("call_{index}"))))
+        .collect();
+    replies.push(Reply::sse(text_reply("Done.")));
+    let server = FakeServer::start(replies);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let outcome = host
+        .run(
+            base_options("stay quiet headless", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 6);
+    let first: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert!(!first["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("## Progress updates"));
+    assert!(!requests[5].body.contains(REMINDER));
+    let context = read_context(home.path(), &outcome.session_id);
+    assert!(!serde_json::to_string(&context).unwrap().contains(REMINDER));
+}
+
+#[test]
+fn progress_updates_can_be_disabled_for_interactive_runs() {
+    let mut replies: Vec<Reply> = (0..5)
+        .map(|index| {
+            Reply::sse(bash_call_reply(
+                json!({
+                    "command": "true",
+                    "description": "Run a quiet command"
+                }),
+                &format!("call_{index}"),
+            ))
+        })
+        .collect();
+    replies.push(Reply::sse(text_reply("Done.")));
+    let server = FakeServer::start(replies);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    update_config(home.path(), json!({"progress_updates": false}));
+    let mut options = base_options("quiet interactive", work.path(), RunSelection::New);
+    options.interactive = true;
+    let outcome = host.run(options, &mut |_| {}).unwrap();
+    assert_eq!(outcome.status, "completed");
+    let requests = server.requests();
+    let first: Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert!(!first["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("## Progress updates"));
+    assert!(!requests[5].body.contains(REMINDER));
+}
+
+#[test]
+fn max_cost_usd_stops_before_model_calls_once_reached() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let zero_server = FakeServer::start(vec![]);
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &zero_server.v1(),
+        "gpt-4o",
+    );
+    update_config(home.path(), json!({"max_cost_usd": 0.0}));
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("already over budget", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "stopped_max_cost");
+    assert!(outcome.reply.contains("max_cost_usd=0 reached"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::TurnFinished { status, .. } if status == "stopped_max_cost"
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("max_cost_usd")
+    )));
+
+    let after_call_home = tempfile::tempdir().unwrap();
+    let after_call_host = Host::at(after_call_home.path().to_path_buf()).unwrap();
+    let call_server = FakeServer::start(vec![Reply::sse(function_call_reply(
+        "printf cost",
+        "call_cost",
+    ))]);
+    login_local(
+        &after_call_host,
+        "local",
+        ProviderKind::Responses,
+        &call_server.v1(),
+        "gpt-4o",
+    );
+    update_config(after_call_home.path(), json!({"max_cost_usd": 0.00006}));
+    let outcome = after_call_host
+        .run(
+            base_options("stop after one call", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "stopped_max_cost");
+    assert!(outcome.reply.contains("max_cost_usd=0.00006 reached"));
+    assert_eq!(call_server.requests().len(), 1);
+
+    let accumulated_home = tempfile::tempdir().unwrap();
+    let accumulated_host = Host::at(accumulated_home.path().to_path_buf()).unwrap();
+    let turn_server = FakeServer::start(vec![Reply::sse(text_reply("First done."))]);
+    login_local(
+        &accumulated_host,
+        "local",
+        ProviderKind::Responses,
+        &turn_server.v1(),
+        "gpt-4o",
+    );
+    let first = accumulated_host
+        .run(
+            base_options("first turn", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.status, "completed");
+    update_config(accumulated_home.path(), json!({"max_cost_usd": 0.00005}));
+    let second = accumulated_host
+        .run(
+            base_options("second turn", work.path(), RunSelection::Continue),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.status, "stopped_max_cost");
+    assert_eq!(turn_server.requests().len(), 1);
+}
+
+#[test]
+fn max_cost_usd_requires_known_pricing() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let server = FakeServer::start(vec![]);
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    update_config(home.path(), json!({"max_cost_usd": 1.0}));
+    let outcome = host
+        .run(
+            base_options("unknown pricing", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "stopped_max_cost");
+    assert!(outcome.reply.contains("pricing is unknown"));
+}
+
+#[test]
+fn bash_receives_session_id_and_applies_shell_environment_policy() {
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply(
+            r#"printf 'session=%s policy=%s' "$DOT_CODE_SESSION" "${POLICY_VALUE:-missing}""#,
+            "call_env",
+        )),
+        Reply::sse(text_reply("Environment checked.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    update_config(
+        home.path(),
+        json!({
+            "shell_environment_policy": {
+                "set": {"POLICY_VALUE": "from-policy"}
+            }
+        }),
+    );
+    let outcome = host
+        .run(
+            base_options("check environment", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let context = read_context(home.path(), &outcome.session_id);
+    let output = context["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == "call_env")
+        .unwrap()["output"]
+        .as_str()
+        .unwrap();
+    assert!(output.contains(&format!("session={}", outcome.session_id)));
+    assert!(output.contains("policy=from-policy"));
 }
 
 #[test]

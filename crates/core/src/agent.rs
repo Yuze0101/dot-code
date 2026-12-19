@@ -1,4 +1,4 @@
-use crate::bash::{execute_bash, parse_bash_arguments, BashOptions};
+use crate::bash::{bash_description, execute_bash, parse_bash_arguments, BashOptions};
 use crate::cancel::CancelToken;
 use crate::compaction;
 use crate::context::{
@@ -8,11 +8,13 @@ use crate::context::{
 };
 use crate::event::{Event, Usage};
 use crate::pricing::{estimate_cost, Price};
+use crate::progress::Reminder;
 use crate::prompt::bash_tool_schema;
 use crate::provider::{
     ErrorStage, Provider, ProviderError, ProviderErrorKind, ProviderOutput, ProviderRequest,
     StreamEvent, ToolSpec, TraceSink,
 };
+use crate::shellenv::ShellEnvironmentPolicy;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,6 +41,10 @@ pub struct AgentOptions {
     pub preview_bytes: usize,
     pub bash_default_timeout_s: u64,
     pub bash_max_timeout_s: u64,
+    pub interactive: bool,
+    pub progress_updates: bool,
+    pub max_cost_usd: Option<f64>,
+    pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
     pub price: Option<Price>,
     pub trace: Option<Arc<dyn TraceSink>>,
 }
@@ -139,10 +145,11 @@ impl Agent {
         let mut total_usage = self.options.prior_usage;
         let mut steps = 0_u32;
         let mut empty_replies = 0_u32;
+        let mut progress = self.options.progress_updates.then(|| Reminder::new(0.0));
         let tool = ToolSpec {
             name: "bash".to_string(),
             description: "Run a shell command with bash -lc.".to_string(),
-            parameters: bash_tool_schema(),
+            parameters: bash_tool_schema(self.options.interactive),
         };
         loop {
             if cancel.is_cancelled() {
@@ -170,9 +177,20 @@ impl Agent {
                     emit,
                 ));
             }
+            if let Some(reason) = self.budget_reason(total_usage) {
+                return Ok(self.finish_max_cost(
+                    &session_id,
+                    reason,
+                    steps,
+                    usage,
+                    started.elapsed(),
+                    emit,
+                ));
+            }
             self.reload_context(&session_id, emit)?;
             self.flush_notes(&session_id, emit)?;
             steps += 1;
+            let mut progress_noted = false;
             let output = loop {
                 if cancel.is_cancelled() {
                     return Ok(finish(
@@ -211,6 +229,25 @@ impl Agent {
                         ));
                     }
                 }
+                if let Some(reason) = self.budget_reason(total_usage) {
+                    return Ok(self.finish_max_cost(
+                        &session_id,
+                        reason,
+                        steps,
+                        usage,
+                        started.elapsed(),
+                        emit,
+                    ));
+                }
+                if !progress_noted {
+                    if let Some(reminder) = progress.as_mut() {
+                        if let Some(note) = reminder.note(started.elapsed().as_secs_f64()) {
+                            self.current.items.push(developer_message(note));
+                            self.save_context(&session_id, emit)?;
+                        }
+                    }
+                    progress_noted = true;
+                }
                 match self.call_provider(&tool, cancel, emit) {
                     ProviderOutcome::Output(output) => break output,
                     ProviderOutcome::Cancelled => {
@@ -224,10 +261,30 @@ impl Agent {
                         ));
                     }
                     ProviderOutcome::Overflow(detail) => {
+                        if let Some(reason) = self.budget_reason(total_usage) {
+                            return Ok(self.finish_max_cost(
+                                &session_id,
+                                reason,
+                                steps,
+                                usage,
+                                started.elapsed(),
+                                emit,
+                            ));
+                        }
                         let compaction = self.compact_context(&tool, cancel, emit)?;
                         if let Some(summary_usage) = compaction.usage {
                             usage.add_assign(summary_usage);
                             total_usage.add_assign(summary_usage);
+                        }
+                        if let Some(reason) = self.budget_reason(total_usage) {
+                            return Ok(self.finish_max_cost(
+                                &session_id,
+                                reason,
+                                steps,
+                                usage,
+                                started.elapsed(),
+                                emit,
+                            ));
                         }
                         if compaction.applied && !self.over_window() && !cancel.is_cancelled() {
                             continue;
@@ -338,6 +395,9 @@ impl Agent {
                 return Ok(outcome);
             }
             empty_replies = 0;
+            if let Some(reminder) = progress.as_mut() {
+                reminder.observe(&output.text, started.elapsed().as_secs_f64());
+            }
             if !output.text.is_empty() {
                 emit(Event::AssistantMessage {
                     session_id: session_id.clone(),
@@ -388,23 +448,30 @@ impl Agent {
                         emit,
                     ));
                 }
+                let fallback_description = if call.name == "bash" {
+                    bash_description(&call.arguments)
+                } else {
+                    String::new()
+                };
                 let parsed = if call.name == "bash" {
-                    parse_bash_arguments(&call.arguments)
+                    parse_bash_arguments(&call.arguments, self.options.interactive)
                 } else {
                     Err(format!("unknown tool {}", call.name))
                 };
-                let (command, timeout_s) = match parsed {
-                    Ok(parsed) => parsed,
+                let (command, timeout_s, description) = match parsed {
+                    Ok(parsed) => (parsed.command, parsed.timeout_s, parsed.description),
                     Err(error) => {
                         emit(Event::ToolStarted {
                             session_id: session_id.clone(),
                             call_id: call.call_id.clone(),
                             command: call.arguments.clone(),
+                            description: fallback_description.clone(),
                         });
                         let output = format!("tool call rejected: {error}");
                         emit(Event::ToolFinished {
                             session_id: session_id.clone(),
                             call_id: call.call_id.clone(),
+                            description: fallback_description,
                             exit_code: None,
                             status: "rejected".to_string(),
                             duration_ms: 0,
@@ -423,6 +490,7 @@ impl Agent {
                     session_id: session_id.clone(),
                     call_id: call.call_id.clone(),
                     command: command.clone(),
+                    description: description.clone(),
                 });
                 let output_path = self.output_path(steps, index, &call.call_id);
                 let bash_options = BashOptions {
@@ -431,6 +499,8 @@ impl Agent {
                     default_timeout: Duration::from_secs(self.options.bash_default_timeout_s),
                     max_timeout: Duration::from_secs(self.options.bash_max_timeout_s),
                     preview_bytes: self.options.preview_bytes,
+                    session_id: session_id.clone(),
+                    env_policy: self.options.shell_environment_policy.clone(),
                 };
                 let result = execute_bash(&command, timeout_s, &bash_options, cancel);
                 let bash = match result {
@@ -440,6 +510,7 @@ impl Agent {
                         emit(Event::ToolFinished {
                             session_id: session_id.clone(),
                             call_id: call.call_id.clone(),
+                            description: description.clone(),
                             exit_code: None,
                             status: "error".to_string(),
                             duration_ms: 0,
@@ -457,6 +528,7 @@ impl Agent {
                 emit(Event::ToolFinished {
                     session_id: session_id.clone(),
                     call_id: call.call_id.clone(),
+                    description,
                     exit_code: bash.exit_code,
                     status: bash_status(&bash).to_string(),
                     duration_ms: bash.duration_ms,
@@ -557,6 +629,42 @@ impl Agent {
             elapsed_ms,
             error: Some(message),
         })
+    }
+
+    fn finish_max_cost(
+        &self,
+        session_id: &str,
+        reason: String,
+        steps: u32,
+        usage: Usage,
+        elapsed: Duration,
+        emit: &mut dyn FnMut(Event),
+    ) -> TurnOutcome {
+        emit(Event::Note {
+            session_id: session_id.to_string(),
+            message: reason.clone(),
+            error: false,
+        });
+        let cost_usd = self.cost(usage);
+        let elapsed_ms = elapsed.as_millis() as u64;
+        emit(Event::TurnFinished {
+            session_id: session_id.to_string(),
+            status: "stopped_max_cost".to_string(),
+            reply: reason.clone(),
+            turns: steps,
+            usage,
+            cost_usd,
+            elapsed_ms,
+        });
+        TurnOutcome {
+            status: "stopped_max_cost".to_string(),
+            reply: reason,
+            steps,
+            usage,
+            cost_usd,
+            elapsed_ms,
+            error: None,
+        }
     }
 
     fn reload_context(
@@ -963,6 +1071,17 @@ impl Agent {
 
     fn cost(&self, usage: Usage) -> Option<f64> {
         self.options.price.map(|price| estimate_cost(price, usage))
+    }
+
+    fn budget_reason(&self, total_usage: Usage) -> Option<String> {
+        let limit = self.options.max_cost_usd?;
+        match self.cost(total_usage) {
+            Some(cost) if cost >= limit => Some(format!("max_cost_usd={limit} reached")),
+            Some(_) => None,
+            None => Some(format!(
+                "cannot enforce max_cost_usd={limit}: pricing is unknown for this model"
+            )),
+        }
     }
 
     fn output_path(&self, steps: u32, index: usize, call_id: &str) -> PathBuf {
