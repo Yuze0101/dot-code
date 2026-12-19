@@ -40,10 +40,17 @@ interface Fixture {
   patchChunkSize?: number;
   contexts?: Record<string, string>;
   contextChunkSize?: number;
+  contextFailures?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
   directories?: Record<string, DirectoryState>;
   modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors?: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
   newSessionEvents?: EventRow[];
   sessionMeta?: Record<string, SessionMetaFixture>;
   oauthStartError?: string;
@@ -216,6 +223,7 @@ class FakeWorkbench implements WorkbenchClient {
   patchChunkSize?: number;
   contexts: Record<string, string>;
   contextChunkSize?: number;
+  contextFailuresLeft: number;
   holdRun: boolean;
   stream: StreamChunk[];
   streamIndex = 0;
@@ -224,6 +232,12 @@ class FakeWorkbench implements WorkbenchClient {
   revision: number;
   directories: Record<string, DirectoryState>;
   modelCatalog: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
   newSessionEvents: EventRow[];
   sessionMeta: Record<string, SessionMetaFixture>;
   oauthStartError?: string;
@@ -393,12 +407,14 @@ class FakeWorkbench implements WorkbenchClient {
     this.patchChunkSize = fixture.patchChunkSize;
     this.contexts = fixture.contexts ?? {};
     this.contextChunkSize = fixture.contextChunkSize;
+    this.contextFailuresLeft = fixture.contextFailures ?? 0;
     this.holdRun = fixture.holdRun ?? false;
     this.stream = fixture.stream ?? [];
     this.revision = fixture.snapshot.revision;
     this.runningSession =
       fixture.snapshot.busy && fixture.snapshot.activeId ? fixture.snapshot.activeId : null;
     this.modelCatalog = fixture.modelCatalog ?? {};
+    this.actionErrors = fixture.actionErrors ?? {};
     this.newSessionEvents = (fixture.newSessionEvents ?? []).map(copyEvent);
     this.sessionMeta = fixture.sessionMeta ?? {};
     this.oauthStartError = fixture.oauthStartError;
@@ -540,6 +556,9 @@ class FakeWorkbench implements WorkbenchClient {
     const target = path.trim();
     if (!target) {
       return JSON.stringify({ ok: false, error: "working directory is required" });
+    }
+    if (this.actionErrors.trustProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.trustProject });
     }
     const info = this.resolveDir(target);
     if (!info.exists) {
@@ -727,6 +746,9 @@ class FakeWorkbench implements WorkbenchClient {
     if (!target) {
       return JSON.stringify({ ok: false, error: "project directory is required" });
     }
+    if (this.actionErrors.selectProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.selectProject });
+    }
     const info = this.resolveDir(target);
     if (!info.exists) {
       return JSON.stringify({
@@ -798,6 +820,9 @@ class FakeWorkbench implements WorkbenchClient {
     const target = cwd.trim();
     if (!target) {
       return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    if (this.actionErrors.forgetProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.forgetProject });
     }
     const info = this.resolveDir(target);
     const key = info.exists ? info.cwd : target;
@@ -1298,6 +1323,9 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   renameSession(id: string, title: string): boolean {
+    if (this.actionErrors.renameSession) {
+      return false;
+    }
     const trimmed = title.trim();
     if (!trimmed || this.runningSession === id) {
       return false;
@@ -1311,6 +1339,9 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   deleteSession(id: string): boolean {
+    if (this.actionErrors.deleteSession) {
+      return false;
+    }
     if (this.runningSession === id) {
       return false;
     }
@@ -1421,6 +1452,10 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   loadContext(sessionId: string, offset: number, limit: number): string {
+    if (this.contextFailuresLeft > 0) {
+      this.contextFailuresLeft -= 1;
+      return JSON.stringify({ ok: false, error: "context temporarily unavailable" });
+    }
     const context = this.contexts[sessionId];
     if (context === undefined) {
       return JSON.stringify({ ok: false, error: "context file unavailable" });

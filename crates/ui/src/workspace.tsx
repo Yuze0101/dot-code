@@ -16,7 +16,6 @@ import {
   Alert,
   AlertAction,
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -504,37 +503,46 @@ function toolCallStatus(
 }
 
 function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
+  const terminal = platform.idiom === "terminal";
   const status = () => props.snapshot().status.toUpperCase();
   return (
     <View
       testID="status-bar"
-      class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-card px-3 py-2"
+      class={`flex w-full shrink-0 flex-row items-center ${
+        terminal ? "gap-1" : "gap-2"
+      } border-b border-border bg-card px-3 py-2`}
     >
       <Badge label="DOT CODE" variant="default" />
       <Text
         testID="active-title"
-        class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+        class="min-w-0 flex-1 truncate font-mono text-sm font-bold text-foreground"
       >
         {props.snapshot().title}
       </Text>
       <View
         testID="status-model"
         role="button"
-        focusable={false}
+        focusable={true}
         accessibilityLabel="Open model and connection settings"
         onPress={props.onModelPress}
-        class="flex w-40 shrink-0 cursor-pointer flex-row items-center gap-1 overflow-hidden border border-border bg-background px-2 py-1 hover:border-primary"
+        class={`flex ${
+          terminal ? "w-28" : "w-40"
+        } shrink-0 cursor-pointer flex-row items-center gap-1 overflow-hidden border border-border bg-background px-2 py-1 hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
       >
-        <Text class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground">
+        <Text
+          class={`min-w-0 flex-1 truncate font-mono text-[11px] font-bold ${
+            props.snapshot().model === "NO MODEL" ? "text-muted-foreground" : "text-foreground"
+          }`}
+        >
           {props.snapshot().model}
         </Text>
-        <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
       </View>
       <View
         testID="status-context"
         class="flex w-24 shrink-0 items-center justify-end border border-border bg-background px-2 py-1"
       >
-        <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
           {`CTX ${formatTokens(props.snapshot().contextTokens)}`}
         </Text>
       </View>
@@ -542,7 +550,7 @@ function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }
         testID="status-cost"
         class="flex w-20 shrink-0 items-center justify-end border border-border bg-background px-2 py-1"
       >
-        <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
           {formatCost(props.snapshot().costUsd)}
         </Text>
       </View>
@@ -550,7 +558,7 @@ function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }
         testID="status-state"
         class="flex w-24 shrink-0 items-center justify-center border border-border bg-background px-2 py-1"
       >
-        <Text class="w-full truncate text-center font-mono text-[10px] font-bold text-foreground">
+        <Text class="w-full truncate text-center font-mono text-[11px] font-bold text-foreground">
           {status()}
         </Text>
       </View>
@@ -758,7 +766,9 @@ function SessionRail(props: {
                         }
                       }}
                       ref={(node) => setItemRef(projectKey(project.cwd), node)}
-                      class={`flex h-6 w-5 shrink-0 cursor-pointer items-center justify-center font-mono text-xs text-muted-foreground ${focusItemClass}`}
+                      class={`flex h-6 ${
+                        terminal ? "w-4" : "w-5"
+                      } shrink-0 cursor-pointer items-center justify-center font-mono text-xs text-muted-foreground ${focusItemClass}`}
                     >
                       <Text class="font-mono text-xs text-muted-foreground">
                         {isCollapsed(project.cwd) ? "▸" : "▾"}
@@ -766,7 +776,9 @@ function SessionRail(props: {
                     </View>
                     <Text
                       testID={`project-index-${projectIndex}`}
-                      class="w-3 shrink-0 font-mono text-[10px] text-muted-foreground"
+                      class={`${
+                        terminal ? "w-2" : "w-3"
+                      } shrink-0 font-mono text-[11px] text-muted-foreground`}
                     >
                       {catalogNumber(project.cwd)}
                     </Text>
@@ -777,6 +789,7 @@ function SessionRail(props: {
                       size="xs"
                       truncate
                       accessibilityLabel={`Switch to project ${project.cwd}`}
+                      disabled={props.snapshot().busy || !project.exists}
                       onPress={() => props.onSelectProject(project.cwd)}
                       class="min-w-0 flex-1 justify-start border-0 bg-transparent px-0 py-0 text-xs font-bold"
                     />
@@ -789,47 +802,65 @@ function SessionRail(props: {
                       onPress={() => props.onNewChat(project.cwd)}
                     />
                   </View>
-                  <ItemDescription
-                    testID={`project-path-${projectIndex}`}
-                    text={project.cwd}
-                    truncate
-                    class="w-full text-[10px]"
-                  />
-                  <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1 pt-1">
+                  <View class="flex w-full min-w-0 flex-row items-center gap-1">
+                    <ItemDescription
+                      testID={`project-path-${projectIndex}`}
+                      text={project.cwd}
+                      truncate
+                      class="min-w-0 flex-1 text-[11px]"
+                    />
+                  </View>
+                  <View class="flex w-full min-w-0 flex-row items-center gap-1 pt-1">
                     <If when={project.branch.length > 0}>
                       <Text
                         testID={`project-branch-${projectIndex}`}
-                        class="min-w-0 max-w-full truncate font-mono text-[10px] text-muted-foreground"
+                        class="min-w-0 flex-1 shrink truncate font-mono text-[11px] text-muted-foreground"
                       >
                         {`BRANCH ${project.branch}`}
                       </Text>
                     </If>
-                    <View class="flex-1" />
-                    <If when={project.trusted}>
+                    <If when={project.branch.length === 0}>
+                      <View class="flex-1" />
+                    </If>
+                    <If when={!project.exists}>
+                      <Badge label="MISSING" variant="outline" dot />
+                    </If>
+                    <If when={project.exists && project.trusted}>
                       <Badge label="TRUSTED" variant="outline" />
                     </If>
-                    <If when={!project.trusted}>
+                    <If when={project.exists && !project.trusted}>
                       <Badge label="UNTRUSTED" variant="outline" dot />
-                      <Button
-                        label="TRUST"
-                        variant="outline"
-                        size="xs"
-                        accessibilityLabel={`Trust project ${project.cwd}`}
-                        disabled={props.snapshot().busy || !project.exists}
-                        onPress={() => props.onTrustProject(project.cwd)}
-                      />
-                    </If>
-                    <If when={props.snapshot().recentDirs.includes(project.cwd)}>
-                      <Button
-                        label="REMOVE"
-                        variant="ghost"
-                        size="xs"
-                        accessibilityLabel={`Remove recent project ${project.cwd}`}
-                        disabled={props.snapshot().busy}
-                        onPress={() => props.onRemoveProject(project.cwd)}
-                      />
                     </If>
                   </View>
+                  <If
+                    when={
+                      (project.exists && !project.trusted) ||
+                      props.snapshot().recentDirs.includes(project.cwd)
+                    }
+                  >
+                    <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-1">
+                      <If when={project.exists && !project.trusted}>
+                        <Button
+                          label="TRUST"
+                          variant="outline"
+                          size="xs"
+                          accessibilityLabel={`Trust project ${project.cwd}`}
+                          disabled={props.snapshot().busy}
+                          onPress={() => props.onTrustProject(project.cwd)}
+                        />
+                      </If>
+                      <If when={props.snapshot().recentDirs.includes(project.cwd)}>
+                        <Button
+                          label="REMOVE"
+                          variant="ghost"
+                          size="xs"
+                          accessibilityLabel={`Remove recent project ${project.cwd}`}
+                          disabled={props.snapshot().busy}
+                          onPress={() => props.onRemoveProject(project.cwd)}
+                        />
+                      </If>
+                    </View>
+                  </If>
                 </Item>
                 <If when={!isCollapsed(project.cwd)}>
                   {project.sessions.length === 0 ? (
@@ -877,7 +908,7 @@ function SessionRail(props: {
                                 testID={`session-branch-${session.id}`}
                                 text={`BRANCH ${session.branch}`}
                                 truncate
-                                class="text-[10px]"
+                                class="text-[11px]"
                               />
                             </If>
                           </ItemContent>
@@ -900,7 +931,7 @@ function SessionRail(props: {
             label="INFO"
             variant="ghost"
             size="xs"
-            class="min-w-0 w-full px-1 text-[10px]"
+            class="min-w-0 w-full px-1 text-[11px]"
             accessibilityLabel="Session info"
             disabled={props.snapshot().activeId === null}
             onPress={props.onInfo}
@@ -909,7 +940,7 @@ function SessionRail(props: {
             label="RENAME"
             variant="ghost"
             size="xs"
-            class="min-w-0 w-full px-1 text-[10px]"
+            class="min-w-0 w-full px-1 text-[11px]"
             accessibilityLabel="Rename session"
             disabled={props.snapshot().activeId === null || props.snapshot().busy}
             onPress={props.onRename}
@@ -918,7 +949,7 @@ function SessionRail(props: {
             label={props.snapshot().activeArchived ? "RESTORE" : "ARCHIVE"}
             variant="ghost"
             size="xs"
-            class="min-w-0 w-full px-1 text-[10px]"
+            class="min-w-0 w-full px-1 text-[11px]"
             accessibilityLabel={
               props.snapshot().activeArchived ? "Restore session" : "Archive session"
             }
@@ -929,7 +960,7 @@ function SessionRail(props: {
             label="DELETE"
             variant="ghost"
             size="xs"
-            class="min-w-0 w-full px-1 text-[10px]"
+            class="min-w-0 w-full px-1 text-[11px]"
             accessibilityLabel="Delete session"
             disabled={props.snapshot().activeId === null || props.snapshot().busy}
             onPress={props.onDelete}
@@ -937,16 +968,16 @@ function SessionRail(props: {
         </View>
         <Text
           testID="rail-hints"
-          class="pt-1 font-mono text-[10px] text-muted-foreground"
+          class="pt-1 font-mono text-[11px] text-muted-foreground"
         >
           ↑↓ NAV · ENTER OPEN · ESC COMPOSER
         </Text>
-        <Text class="pt-1 font-mono text-[10px] text-muted-foreground">
+        <Text class="pt-1 font-mono text-[11px] text-muted-foreground">
           {props.snapshot().activeId === null
             ? "NO ACTIVE SESSION"
             : `ACTIVE ${shortId(props.snapshot().activeId ?? "")}`}
         </Text>
-        <Text class="font-mono text-[10px] text-muted-foreground">
+        <Text class="font-mono text-[11px] text-muted-foreground">
           {props.snapshot().busy ? "HOST BUSY" : "HOST READY"}
         </Text>
       </View>
@@ -1019,7 +1050,7 @@ function ToolBlock(props: {
         >
           <Text
             testID="diff-summary"
-            class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground"
+            class="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-muted-foreground"
           >
             {`DIFF · ${props.event().files.length} FILE${
               props.event().files.length === 1 ? "" : "S"
@@ -1058,14 +1089,14 @@ function ToolBlock(props: {
                 size="sm"
                 accessibilityLabel="Loading diff"
               />
-              <Text class="font-mono text-[10px] text-muted-foreground">LOADING DIFF...</Text>
+              <Text class="font-mono text-[11px] text-muted-foreground">LOADING DIFF...</Text>
             </View>
           </If>
           <If when={diff().loadError !== null}>
             <Alert title="DIFF LOAD FAILED" tone="danger" class="w-full">
               <Text
                 testID="diff-error"
-                class="w-full font-mono text-[10px] text-foreground"
+                class="w-full font-mono text-[11px] text-foreground"
               >
                 {diff().loadError ?? ""}
               </Text>
@@ -1085,13 +1116,13 @@ function ToolBlock(props: {
             />
           </If>
           <If when={diff().loaded && diff().text.length === 0}>
-            <Text class="p-2 font-mono text-[10px] text-muted-foreground">NO TEXT DIFF</Text>
+            <Text class="p-2 font-mono text-[11px] text-muted-foreground">NO TEXT DIFF</Text>
           </If>
           <If when={diff().loaded && diff().text.length > 0}>
             <View class="flex w-full flex-row items-center gap-2">
               <Text
                 testID="diff-full-state"
-                class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground"
+                class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground"
               >
                 {diff().parseError !== null
                   ? `DIFF PARSE ERROR · ${diff().size} BYTES`
@@ -1115,7 +1146,7 @@ function ToolBlock(props: {
           <If when={diff().openState !== "idle"}>
             <Text
               testID="open-patch-state"
-              class={`font-mono text-[10px] font-bold ${
+              class={`font-mono text-[11px] font-bold ${
                 diff().openState === "opened"
                   ? "text-muted-foreground"
                   : "text-destructive"
@@ -1158,7 +1189,7 @@ function ToolBlock(props: {
         <View class="border-t border-border px-3 py-2">
           <Text
             testID="open-output-state"
-            class={`font-mono text-[10px] font-bold ${
+            class={`font-mono text-[11px] font-bold ${
               view().openState === "opened" ? "text-muted-foreground" : "text-destructive"
             }`}
           >
@@ -1190,7 +1221,7 @@ function EventView(props: {
           testID="user-message"
           class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-primary py-1 pl-3"
         >
-          <Text class="font-mono text-[11px] font-bold text-primary">YOU</Text>
+          <Text class="font-mono text-[11px] font-bold text-foreground">YOU</Text>
           <Text class="w-full font-mono text-sm leading-relaxed text-foreground">
             {props.event().text}
           </Text>
@@ -1202,7 +1233,7 @@ function EventView(props: {
           class="flex w-full min-w-0 flex-col gap-1 py-1"
         >
           <View class="flex flex-row items-center gap-2">
-            <Text class="font-mono text-[11px] font-bold text-primary">ASSISTANT</Text>
+            <Text class="font-mono text-[11px] font-bold text-foreground">ASSISTANT</Text>
             <If when={props.event().streaming}>
               <View class="flex flex-row items-center gap-2">
                 <Spinner
@@ -1264,6 +1295,9 @@ function EventView(props: {
 function Transcript(props: {
   snapshot: () => Snapshot;
   activeId: Signal<string | null>;
+  followTick: Signal<number>;
+  actionError: () => string | null;
+  onDismissActionError: () => void;
   client: WorkbenchClient;
   outputs: Signal<Record<string, ToolOutputView>>;
   diffs: Signal<Record<string, ToolDiffView>>;
@@ -1274,6 +1308,7 @@ function Transcript(props: {
   const diffs = props.diffs;
   const following = linkedSignal(() => {
     props.activeId();
+    props.followTick();
     return true;
   });
   const focused = signal(false);
@@ -1290,6 +1325,20 @@ function Transcript(props: {
       return;
     }
     lastActive = active;
+    scroller()?.scrollToEnd(false);
+    const timer = setTimeout(() => {
+      scroller()?.scrollToEnd(false);
+    }, 0);
+    return () => clearTimeout(timer);
+  });
+
+  let lastFollowTick = props.followTick();
+  effect(() => {
+    const tick = props.followTick();
+    if (tick === lastFollowTick) {
+      return;
+    }
+    lastFollowTick = tick;
     scroller()?.scrollToEnd(false);
     const timer = setTimeout(() => {
       scroller()?.scrollToEnd(false);
@@ -1477,15 +1526,14 @@ function Transcript(props: {
   const emptyState = () => {
     if (props.snapshot().loading) {
       return (
-        <View
-          testID="loading-state"
-          class="flex w-full flex-row items-center gap-2 border border-border bg-card p-3"
-        >
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
-          <Text class="font-mono text-xs text-muted-foreground">
-            WAITING FOR HOST EVENTS
-          </Text>
-        </View>
+        <Empty testID="loading-state" class="w-full">
+          <EmptyHeader>
+            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
+            <Text class="font-mono text-xs text-muted-foreground">
+              WAITING FOR HOST EVENTS
+            </Text>
+          </EmptyHeader>
+        </Empty>
       );
     }
     const project = props.snapshot().currentProject;
@@ -1497,9 +1545,9 @@ function Transcript(props: {
       : "No messages yet";
     const description = newChat
       ? project.cwd
-        ? `Write the first message to create a session in ${project.cwd}.`
-        : "Add or select a project to start a chat."
-      : "Write a message below to continue this session.";
+        ? "Write the first message below\nto start this project's session."
+        : "Add or select a project\nto start a chat."
+      : "Write a message below\nto continue this session.";
     return (
       <Empty testID="empty-state" class="w-full">
         <EmptyHeader>
@@ -1537,12 +1585,12 @@ function Transcript(props: {
       >
         <Text class="font-mono text-xs font-bold text-muted-foreground">TRANSCRIPT</Text>
         <View class="flex-1" />
-        <Text class="font-mono text-[10px] text-muted-foreground">
+        <Text class="font-mono text-[11px] text-muted-foreground">
           {`${events().length} EVENTS`}
         </Text>
         <Text
           testID="follow-state"
-          class="font-mono text-[10px] font-bold text-muted-foreground"
+          class="font-mono text-[11px] font-bold text-muted-foreground"
         >
           {following() ? "FOLLOWING" : "PAUSED"}
         </Text>
@@ -1557,46 +1605,71 @@ function Transcript(props: {
         </If>
       </View>
 
-      <MessageScroller
-        testID="transcript-list"
-        accessibilityLabel="Conversation"
-        class="min-h-0 flex-1"
-        ref={(node) => scroller.set(node)}
-        follow={following()}
-        threshold={32}
-        initialScrollAtEnd
-        showScrollToBottom={false}
-        onFollowChange={(event) => following.set(event.follow)}
-      >
-        <If when={props.snapshot().error !== null}>
-          <Alert title="HOST ERROR" tone="danger" class="w-full">
-            <Text class="font-mono text-xs text-foreground">
-              {props.snapshot().error ?? ""}
-            </Text>
-            <View class="flex w-full flex-row gap-2 pt-1">
-              <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
-            </View>
-          </Alert>
-        </If>
-        <If when={events().length === 0}>
-          <View class="w-full">{emptyState()}</View>
-        </If>
-        {events().map((event, index) => (
-          <EventView
-            event={() => event}
-            last={() => index === events().length - 1}
-            output={() => outputs()[outputKey(event)]}
-            diff={() => diffs()[diffKey(event)]}
-            onToggleOutput={toggleOutput}
-            onLoadMoreOutput={loadMoreOutput}
-            onOpenOutput={openOutput}
-            onToggleDiff={toggleDiff}
-            onToggleDiffSize={toggleDiffSize}
-            onDiffParseError={setDiffParseError}
-            onOpenPatch={openPatch}
-          />
-        ))}
-      </MessageScroller>
+      <If when={props.snapshot().error !== null || props.actionError() !== null}>
+        <View class="flex w-full min-w-0 shrink-0 flex-col gap-2 px-3 pt-2">
+          <If when={props.snapshot().error !== null}>
+            <Alert title="HOST ERROR" tone="danger" class="w-full">
+              <Text class="font-mono text-xs text-foreground">
+                {props.snapshot().error ?? ""}
+              </Text>
+              <View class="flex w-full flex-row gap-2 pt-1">
+                <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
+              </View>
+            </Alert>
+          </If>
+          <If when={props.actionError() !== null}>
+            <Alert title="ACTION FAILED" tone="danger" class="w-full">
+              <Text testID="action-error" class="w-full font-mono text-[11px] text-foreground">
+                {props.actionError() ?? ""}
+              </Text>
+              <View class="flex w-full flex-row gap-2 pt-1">
+                <Button
+                  label="DISMISS"
+                  variant="outline"
+                  size="xs"
+                  accessibilityLabel="Dismiss action error"
+                  onPress={props.onDismissActionError}
+                />
+              </View>
+            </Alert>
+          </If>
+        </View>
+      </If>
+
+      <If when={events().length === 0}>
+        <View testID="empty-state-container" class="flex min-h-0 min-w-0 flex-1 flex-col">
+          {emptyState()}
+        </View>
+      </If>
+      <If when={events().length > 0}>
+        <MessageScroller
+          testID="transcript-list"
+          accessibilityLabel="Conversation"
+          class="min-h-0 flex-1"
+          ref={(node) => scroller.set(node)}
+          follow={following()}
+          threshold={32}
+          initialScrollAtEnd
+          showScrollToBottom={false}
+          onFollowChange={(event) => following.set(event.follow)}
+        >
+          {events().map((event, index) => (
+            <EventView
+              event={() => event}
+              last={() => index === events().length - 1}
+              output={() => outputs()[outputKey(event)]}
+              diff={() => diffs()[diffKey(event)]}
+              onToggleOutput={toggleOutput}
+              onLoadMoreOutput={loadMoreOutput}
+              onOpenOutput={openOutput}
+              onToggleDiff={toggleDiff}
+              onToggleDiffSize={toggleDiffSize}
+              onDiffParseError={setDiffParseError}
+              onOpenPatch={openPatch}
+            />
+          ))}
+        </MessageScroller>
+      </If>
     </View>
   );
 }
@@ -1610,6 +1683,7 @@ function ComposerPane(props: {
   onRetry: () => void;
   onComposerRef: (node: ComposerRef | undefined) => void;
 }) {
+  const terminal = platform.idiom === "terminal";
   const statusLabel = () => {
     if (props.snapshot().running) {
       return props.snapshot().cancelling ? "CANCELLING" : "RUNNING";
@@ -1642,6 +1716,9 @@ function ComposerPane(props: {
     props.snapshot().retryText !== null;
   const shortcuts = () => {
     const projectKeys = keymap.label("mod+1").replace(/1$/, "1..9");
+    if (terminal) {
+      return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT\n${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("mod+,")} MODELS`;
+    }
     return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
   };
   const composerDisabled = () =>
@@ -1654,7 +1731,7 @@ function ComposerPane(props: {
       <View class="flex w-full flex-row items-center gap-2">
         <Text
           testID="composer-cwd"
-          class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
+          class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
         >
           {`${sessionLabel()} · ${projectLabel()}`}
         </Text>
@@ -1692,7 +1769,9 @@ function ComposerPane(props: {
         footer={
           <Text
             testID="shortcut-hints"
-            class="w-full truncate font-mono text-[10px] text-muted-foreground"
+            class={`w-full ${
+              terminal ? "" : "truncate"
+            } font-mono text-[11px] text-muted-foreground`}
           >
             {shortcuts()}
           </Text>
@@ -1952,19 +2031,19 @@ function ModelDialog(props: {
                 testID="session-model-summary"
                 text={`SESSION ${props.snapshot().connection || "none"} · ${props.snapshot().model}`}
                 truncate
-                class="text-[10px] text-muted-foreground"
+                class="text-[11px] text-muted-foreground"
               />
               <ItemDescription
                 testID="default-connection-summary"
                 text={`DEFAULT ${defaultName() || "none"} · NEW SESSIONS ONLY`}
                 truncate
-                class="text-[10px]"
+                class="text-[11px]"
               />
             </Item>
 
             <If when={props.snapshot().activeId === null}>
               <Alert title="NO ACTIVE SESSION" tone="warning" class="w-full">
-                <Text class="w-full font-mono text-[10px] text-foreground">
+                <Text class="w-full font-mono text-[11px] text-foreground">
                   Create or select a session before choosing its model. SET DEFAULT changes only the
                   connection for new sessions.
                 </Text>
@@ -1973,14 +2052,14 @@ function ModelDialog(props: {
 
             <If when={message() !== null}>
               <Alert title="CONNECTION UPDATED" tone="success" class="w-full">
-                <Text testID="model-message" class="w-full font-mono text-[10px] text-foreground">
+                <Text testID="model-message" class="w-full font-mono text-[11px] text-foreground">
                   {message() ?? ""}
                 </Text>
               </Alert>
             </If>
             <If when={error() !== null}>
               <Alert title="ACTION FAILED" tone="danger" class="w-full">
-                <Text testID="model-error" class="w-full font-mono text-[10px] text-foreground">
+                <Text testID="model-error" class="w-full font-mono text-[11px] text-foreground">
                   {error() ?? ""}
                 </Text>
               </Alert>
@@ -1992,13 +2071,13 @@ function ModelDialog(props: {
               density="compact"
               class="w-full min-w-0 flex-col items-stretch gap-2 p-3"
             >
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 CHATGPT OAUTH
               </Text>
-              <Text testID="oauth-account" class="w-full font-mono text-[10px] font-bold text-foreground">
+              <Text testID="oauth-account" class="w-full font-mono text-[11px] font-bold text-foreground">
                 {oauthAccountLabel()}
               </Text>
-              <Text testID="oauth-status" class="w-full font-mono text-[10px] text-foreground">
+              <Text testID="oauth-status" class="w-full font-mono text-[11px] text-foreground">
                 {oauthStatus()}
               </Text>
               <View class="flex w-full flex-row flex-wrap items-center gap-2">
@@ -2010,6 +2089,13 @@ function ModelDialog(props: {
                   disabled={props.snapshot().oauth.pending}
                   onPress={startOAuth}
                 />
+                <If when={props.snapshot().oauth.pending}>
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel="Signing in with ChatGPT"
+                  />
+                </If>
                 <If when={signedInOAuth() !== null}>
                   <Button
                     label="SIGN OUT"
@@ -2022,18 +2108,22 @@ function ModelDialog(props: {
                 </If>
               </View>
               <If when={props.snapshot().oauth.url !== null}>
-                <Text testID="oauth-url" class="w-full font-mono text-[10px] text-primary">
-                  {props.snapshot().oauth.url ?? ""}
-                </Text>
+                <CodeText
+                  testID="oauth-url"
+                  text={props.snapshot().oauth.url ?? ""}
+                  selectable
+                  accessibilityLabel="ChatGPT sign-in URL"
+                  class="w-full text-[11px]"
+                />
               </If>
               <If when={props.snapshot().oauth.message !== null}>
-                <Text testID="oauth-message" class="w-full font-mono text-[10px] text-muted-foreground">
+                <Text testID="oauth-message" class="w-full font-mono text-[11px] text-muted-foreground">
                   {props.snapshot().oauth.message ?? ""}
                 </Text>
               </If>
               <If when={props.snapshot().oauth.error !== null}>
                 <Alert title="SIGN-IN FAILED" tone="danger" class="w-full">
-                  <Text testID="oauth-error" class="w-full font-mono text-[10px] text-foreground">
+                  <Text testID="oauth-error" class="w-full font-mono text-[11px] text-foreground">
                     {props.snapshot().oauth.error ?? ""}
                   </Text>
                 </Alert>
@@ -2052,26 +2142,26 @@ function ModelDialog(props: {
                     ? (profile()?.label ?? "")
                     : `${profile()?.label ?? ""} · ${profile()?.name ?? ""}`}
                 </Text>
-                <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full truncate font-mono text-[11px] text-muted-foreground">
                   {`API ${profile()?.apiBase ?? ""}`}
                 </Text>
-                <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   {`CONNECTION MODEL ${profile()?.model || "(none)"}`}
                 </Text>
                 <If when={connectionNeedsDefaultModel()}>
                   <Text
                     testID="connection-no-default-model"
-                    class="w-full font-mono text-[10px] text-muted-foreground"
+                    class="w-full font-mono text-[11px] text-muted-foreground"
                   >
                     NO DEFAULT MODEL FOR NEW SESSIONS
                   </Text>
                 </If>
-                <Text testID="profile-credential" class="w-full font-mono text-[10px] font-bold text-foreground">
+                <Text testID="profile-credential" class="w-full font-mono text-[11px] font-bold text-foreground">
                   {`CREDENTIAL ${profile()?.credential ?? ""}`}
                 </Text>
                 <If when={(profile()?.guidance ?? "") !== ""}>
                   <Alert title="CREDENTIAL REQUIRED" tone="warning" class="w-full">
-                    <Text testID="credential-guidance" class="w-full font-mono text-[10px] text-foreground">
+                    <Text testID="credential-guidance" class="w-full font-mono text-[11px] text-foreground">
                       {profile()?.guidance ?? ""}
                     </Text>
                     <AlertAction accessibilityLabel="Credential actions">
@@ -2127,7 +2217,7 @@ function ModelDialog(props: {
                   </View>
                 </If>
                 <If when={profile()?.oauth === true}>
-                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                  <Text class="w-full font-mono text-[11px] text-muted-foreground">
                     {`OAUTH ${profile()?.oauthAccount ?? "not signed in"}`}
                   </Text>
                 </If>
@@ -2136,7 +2226,7 @@ function ModelDialog(props: {
 
             <View testID="model-catalog" class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
-                <Text class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-muted-foreground">
                   {`MODELS · ${selectedName() || "none"}`}
                 </Text>
                 <Button
@@ -2160,7 +2250,7 @@ function ModelDialog(props: {
                     size="sm"
                     accessibilityLabel="Loading models"
                   />
-                  <Text class="font-mono text-[10px] text-muted-foreground">LOADING MODELS...</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">LOADING MODELS...</Text>
                 </View>
               </If>
               <If
@@ -2170,7 +2260,7 @@ function ModelDialog(props: {
                 }
               >
                 <Alert title="MODEL CATALOG UNAVAILABLE" tone="danger" class="w-full">
-                  <Text testID="model-catalog-error" class="w-full font-mono text-[10px] text-foreground">
+                  <Text testID="model-catalog-error" class="w-full font-mono text-[11px] text-foreground">
                     {props.snapshot().models.error ?? ""}
                   </Text>
                 </Alert>
@@ -2213,7 +2303,7 @@ function ModelDialog(props: {
                   modelsForSelected().length === 0
                 }
               >
-                <Text class="p-2 font-mono text-[10px] text-muted-foreground">
+                <Text class="p-2 font-mono text-[11px] text-muted-foreground">
                   NO MODELS REPORTED
                 </Text>
               </If>
@@ -2221,7 +2311,7 @@ function ModelDialog(props: {
 
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
-                <Text class="min-w-0 flex-1 font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-[11px] font-bold text-muted-foreground">
                   CONNECTIONS
                 </Text>
                 <Button
@@ -2239,7 +2329,7 @@ function ModelDialog(props: {
                   testID="custom-connection-form"
                   class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-2"
                 >
-                  <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     CUSTOM CONNECTION · OPENAI-CHAT · HOST STORE
                   </Text>
                   <Input
@@ -2279,7 +2369,7 @@ function ModelDialog(props: {
                     onSubmit={() => createCustom()}
                   />
                   <View class="flex w-full flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                       KEY VALUE: EXPORT THE VARIABLE OR SAVE IT ON THE CONNECTION CARD
                     </Text>
                     <Button
@@ -2322,11 +2412,11 @@ function ModelDialog(props: {
                   <ItemDescription
                     text={`${item.name} · ${item.provider} · ${item.model || "(no default model)"}`}
                     truncate
-                    class="text-[10px]"
+                    class="text-[11px]"
                   />
-                  <ItemDescription text={item.credential} truncate class="text-[10px]" />
+                  <ItemDescription text={item.credential} truncate class="text-[11px]" />
                   <View class="flex w-full flex-row items-center gap-2 border-t border-border pt-1">
-                    <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                       {item.default
                         ? "DEFAULT FOR NEW SESSIONS"
                         : "NOT THE DEFAULT FOR NEW SESSIONS"}
@@ -2469,18 +2559,18 @@ function SessionInfoDialog(props: {
                 <Text class="font-mono text-xs font-bold text-foreground">
                   {props.snapshot().title}
                 </Text>
-                <Text testID="session-info-id" class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                <Text testID="session-info-id" class="w-full truncate font-mono text-[11px] text-muted-foreground">
                   {`ID ${props.snapshot().activeId ?? "none"}`}
                 </Text>
-                <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   {`STATUS ${props.snapshot().status.toUpperCase()} · MODEL ${
                     props.snapshot().connection || "none"
                   } · ${props.snapshot().model}`}
                 </Text>
-                <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full truncate font-mono text-[11px] text-muted-foreground">
                   {`CWD ${props.snapshot().cwd || "none"}`}
                 </Text>
-                <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   {`PROJECT ${props.snapshot().trusted ? "TRUSTED" : "UNTRUSTED"} · CTX ${formatTokens(
                     props.snapshot().contextTokens,
                   )} · COST ${formatCost(props.snapshot().costUsd)}`}
@@ -2492,17 +2582,17 @@ function SessionInfoDialog(props: {
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
               >
                 <View class="flex w-full flex-row flex-wrap items-center gap-2">
-                  <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     CONTEXT FILE
                   </Text>
                   <Badge label="MODEL-MAINTAINED" variant="outline" />
                   <Badge label="READ ONLY" variant="outline" />
                 </View>
-                <Text class="w-full font-mono text-[10px] text-foreground">
+                <Text class="w-full font-mono text-[11px] text-foreground">
                   Each session has one canonical Responses-format context file. The model reads and
                   edits it directly; this viewer never writes.
                 </Text>
-                <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   context.json
                 </Text>
                 <View class="flex w-full flex-row items-center gap-2">
@@ -2529,7 +2619,7 @@ function SessionInfoDialog(props: {
                   <View class="flex-1" />
                   <Text
                     testID="context-size"
-                    class="font-mono text-[10px] text-muted-foreground"
+                    class="font-mono text-[11px] text-muted-foreground"
                   >
                     {context().loaded
                       ? `${context().eof ? "FULL" : "PREVIEW"} · ${context().nextOffset} / ${
@@ -2540,7 +2630,7 @@ function SessionInfoDialog(props: {
                 </View>
                 <Text
                   testID="context-path"
-                  class="w-full truncate font-mono text-[10px] text-muted-foreground"
+                  class="w-full truncate font-mono text-[11px] text-muted-foreground"
                 >
                   {context().path || "context.json"}
                 </Text>
@@ -2551,7 +2641,7 @@ function SessionInfoDialog(props: {
                       size="sm"
                       accessibilityLabel="Loading context"
                     />
-                    <Text class="font-mono text-[10px] text-muted-foreground">
+                    <Text class="font-mono text-[11px] text-muted-foreground">
                       LOADING CONTEXT...
                     </Text>
                   </View>
@@ -2560,10 +2650,20 @@ function SessionInfoDialog(props: {
                   <Alert title="CONTEXT FILE UNAVAILABLE" tone="danger" class="w-full">
                     <Text
                       testID="context-error"
-                      class="w-full font-mono text-[10px] text-foreground"
+                      class="w-full font-mono text-[11px] text-foreground"
                     >
                       {context().error ?? ""}
                     </Text>
+                    <View class="flex w-full flex-row gap-2 pt-1">
+                      <Button
+                        label="RETRY"
+                        variant="outline"
+                        size="xs"
+                        accessibilityLabel="Retry context load"
+                        disabled={context().loading}
+                        onPress={() => loadContextChunk(0, false)}
+                      />
+                    </View>
                   </Alert>
                 </If>
                 <If when={context().loaded}>
@@ -2581,7 +2681,7 @@ function SessionInfoDialog(props: {
                 </If>
                 <If when={context().loaded && !context().eof}>
                   <View class="flex w-full flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                       {`${context().nextOffset} / ${context().size} BYTES`}
                     </Text>
                     <Button
@@ -2663,7 +2763,7 @@ function ProjectDialog(props: {
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <View class="flex w-full min-w-0 flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 PROJECT DIRECTORY
               </Text>
               <View class="flex w-full flex-row items-center gap-2">
@@ -2702,7 +2802,7 @@ function ProjectDialog(props: {
 
             <If when={props.snapshot().recentDirs.length > 0}>
               <View class="flex w-full min-w-0 flex-col gap-1">
-                <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   RECENT DIRECTORIES
                 </Text>
                 {props.snapshot().recentDirs.map((dir, index) => (
@@ -2715,7 +2815,7 @@ function ProjectDialog(props: {
                     onPress={() => chooseRecent(dir)}
                   >
                     <ItemContent>
-                      <ItemTitle text={dir} truncate class="text-[10px]" />
+                      <ItemTitle text={dir} truncate class="text-[11px]" />
                     </ItemContent>
                   </Item>
                 ))}
@@ -2727,22 +2827,22 @@ function ProjectDialog(props: {
                 testID="project-info"
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3"
               >
-                <Text testID="project-cwd" class="w-full font-mono text-[10px] text-foreground">
+                <Text testID="project-cwd" class="w-full font-mono text-[11px] text-foreground">
                   {`DIR ${props.info()?.cwd ?? ""}`}
                 </Text>
                 <If when={(props.info()?.root ?? "") !== (props.info()?.cwd ?? "")}>
-                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                  <Text class="w-full font-mono text-[11px] text-muted-foreground">
                     {`ROOT ${props.info()?.root ?? ""}`}
                   </Text>
                 </If>
                 <If when={(props.info()?.branch ?? "").length > 0}>
-                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                  <Text class="w-full font-mono text-[11px] text-muted-foreground">
                     {`BRANCH ${props.info()?.branch ?? ""}`}
                   </Text>
                 </If>
                 <If when={props.info()?.exists === false}>
                   <Alert title="DIRECTORY NOT FOUND" tone="danger" class="w-full">
-                    <Text testID="project-missing" class="w-full font-mono text-[10px] text-foreground">
+                    <Text testID="project-missing" class="w-full font-mono text-[11px] text-foreground">
                       {`No directory exists at ${props.info()?.cwd ?? ""}.`}
                     </Text>
                   </Alert>
@@ -2753,7 +2853,7 @@ function ProjectDialog(props: {
                   </If>
                   <If when={props.info()?.trusted === false}>
                     <Alert title="PROJECT NOT TRUSTED" tone="warning" class="w-full">
-                      <Text class="w-full font-mono text-[10px] text-foreground">
+                      <Text class="w-full font-mono text-[11px] text-foreground">
                         Trust this project from its header after adding it; instructions and skills
                         stay disabled until then.
                       </Text>
@@ -2765,7 +2865,7 @@ function ProjectDialog(props: {
 
             <If when={props.error() !== null}>
               <Alert title="PROJECT ERROR" tone="danger" class="w-full">
-                <Text testID="project-error" class="w-full font-mono text-[10px] text-foreground">
+                <Text testID="project-error" class="w-full font-mono text-[11px] text-foreground">
                   {props.error() ?? ""}
                 </Text>
               </Alert>
@@ -2801,7 +2901,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const query = signal(state().query);
   const renaming = signal<string | null>(null);
   const renameDraft = signal("");
+  const renameError = signal<string | null>(null);
   const pendingDelete = signal<string | null>(null);
+  const deleteError = signal<string | null>(null);
   const modelOpen = signal(false);
   const sessionInfoOpen = signal(false);
   const projectOpen = signal(false);
@@ -2812,6 +2914,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const diffs = signal<Record<string, ToolDiffView>>({});
   const searchRef = signal<ViewRef | undefined>(undefined);
   const composerRef = signal<ComposerRef | undefined>(undefined);
+  const followTick = signal(0);
+  const actionError = signal<string | null>(null);
 
   const focusComposer = (defer = false) => {
     if (!defer) {
@@ -2846,7 +2950,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
   const select = (id: string) => {
-    props.client.select(id);
+    if (props.client.select(id)) {
+      actionError.set(null);
+    }
   };
   const inspectProjectPath = (raw: string) => {
     const target = raw.trim();
@@ -2904,18 +3010,24 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     const result = parseActionResult(props.client.selectProject(target));
-    if (result.ok) {
-      refresh();
+    if (!result.ok) {
+      actionError.set(result.error ?? `Could not switch to ${target}.`);
+      return;
     }
+    actionError.set(null);
+    refresh();
   };
   const removeProject = (cwd: string) => {
     if (!cwd) {
       return;
     }
     const result = parseActionResult(props.client.forgetProject(cwd));
-    if (result.ok) {
-      refresh();
+    if (!result.ok) {
+      actionError.set(result.error ?? `Could not remove ${cwd}.`);
+      return;
     }
+    actionError.set(null);
+    refresh();
   };
   const chooseProjectFolder = () => {
     const initial = projectPath().trim() || state().currentProject.cwd || state().cwd;
@@ -2948,26 +3060,37 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (props.client.newChat(cwd)) {
+      actionError.set(null);
       draft.set("");
       refresh();
       focusComposer();
+    } else {
+      actionError.set(`Could not start a new chat in ${cwd}.`);
     }
   };
   const setAllSessions = (enabled: boolean) => {
-    props.client.setAllSessions(enabled);
+    if (props.client.setAllSessions(enabled)) {
+      actionError.set(null);
+    }
     refresh();
   };
   const setArchivedView = (enabled: boolean) => {
-    props.client.setArchivedView(enabled);
+    if (props.client.setArchivedView(enabled)) {
+      actionError.set(null);
+    }
     refresh();
   };
   const trustProject = (cwd: string) => {
     if (!cwd) {
       return;
     }
-    if (parseActionResult(props.client.trustProject(cwd)).ok) {
-      refresh();
+    const result = parseActionResult(props.client.trustProject(cwd));
+    if (!result.ok) {
+      actionError.set(result.error ?? `Could not trust ${cwd}.`);
+      return;
     }
+    actionError.set(null);
+    refresh();
   };
   const openModelDialog = () => {
     const snapshot = state();
@@ -2990,7 +3113,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (props.client.send(text)) {
+      actionError.set(null);
       draft.set("");
+      followTick.update((tick) => tick + 1);
     }
   };
   const cancelRun = () => {
@@ -3000,7 +3125,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   const retryRun = () => {
     if (!state().running && state().retryText !== null) {
-      props.client.retry();
+      if (props.client.retry()) {
+        actionError.set(null);
+        followTick.update((tick) => tick + 1);
+      }
     }
   };
   const archiveActive = () => {
@@ -3049,22 +3177,31 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const session = state().sessions.find((item) => item.id === id);
     renameDraft.set(session?.title ?? state().title);
+    renameError.set(null);
     renaming.set(id);
   };
   const finishRename = () => {
     const id = renaming();
     const title = renameDraft().trim();
-    if (!id || !title) {
+    if (!id) {
+      return;
+    }
+    if (!title) {
+      renameError.set("Session title is required.");
       return;
     }
     if (props.client.renameSession(id, title)) {
+      renameError.set(null);
       renaming.set(null);
       renameDraft.set("");
       focusComposer(true);
+    } else {
+      renameError.set("Could not rename this session.");
     }
   };
   const requestDelete = () => {
     if (state().activeId) {
+      deleteError.set(null);
       pendingDelete.set(state().activeId);
     }
   };
@@ -3074,12 +3211,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (props.client.deleteSession(id)) {
+      deleteError.set(null);
       pruneSessionCaches(id);
       pendingDelete.set(null);
       if (state().activeId === id) {
         draft.set("");
       }
       focusComposer(true);
+    } else {
+      deleteError.set("Could not delete this session.");
     }
   };
   const pendingDeleteTitle = () => {
@@ -3111,10 +3251,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (renaming() !== null) {
       renaming.set(null);
       renameDraft.set("");
+      renameError.set(null);
       return true;
     }
     if (pendingDelete() !== null) {
       pendingDelete.set(null);
+      deleteError.set(null);
       return true;
     }
     return false;
@@ -3207,6 +3349,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           cancelRun();
           return;
         }
+        if (query().trim().length > 0) {
+          query.set("");
+          props.client.setQuery("");
+          actionError.set(null);
+          focusComposer(true);
+          return;
+        }
         focusComposer();
       },
       { when: "always" },
@@ -3243,6 +3392,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           <Transcript
             snapshot={state}
             activeId={activeId}
+            followTick={followTick}
+            actionError={actionError}
+            onDismissActionError={() => actionError.set(null)}
             client={props.client}
             outputs={outputs}
             diffs={diffs}
@@ -3308,6 +3460,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           if (!open) {
             renaming.set(null);
             renameDraft.set("");
+            renameError.set(null);
             focusComposer(true);
           }
         }}
@@ -3334,6 +3487,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               onChange={(event) => renameDraft.set(event.value)}
               onSubmit={() => finishRename()}
             />
+            <If when={renameError() !== null}>
+              <Alert title="RENAME FAILED" tone="danger" class="w-full">
+                <Text testID="rename-error" class="w-full font-mono text-[11px] text-foreground">
+                  {renameError() ?? ""}
+                </Text>
+              </Alert>
+            </If>
           </DialogBody>
           <DialogFooter>
             <Button
@@ -3344,6 +3504,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               onPress={() => {
                 renaming.set(null);
                 renameDraft.set("");
+                renameError.set(null);
                 focusComposer(true);
               }}
             />
@@ -3363,6 +3524,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         onOpenChange={({ open }) => {
           if (!open) {
             pendingDelete.set(null);
+            deleteError.set(null);
             focusComposer(true);
           }
         }}
@@ -3378,9 +3540,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             gutter={false}
             accessibilityLabel="Delete confirmation"
           >
-            <Text class="w-full font-mono text-[10px] text-muted-foreground">
+            <Text class="w-full font-mono text-[11px] text-muted-foreground">
               Moves the session directory to host trash. Project files stay untouched.
             </Text>
+            <If when={deleteError() !== null}>
+              <Alert title="DELETE FAILED" tone="danger" class="w-full">
+                <Text testID="delete-error" class="w-full font-mono text-[11px] text-foreground">
+                  {deleteError() ?? ""}
+                </Text>
+              </Alert>
+            </If>
           </DialogBody>
           <AlertDialogFooter>
             <AlertDialogCancel
@@ -3388,10 +3557,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               accessibilityLabel="Cancel delete"
               onPress={() => {
                 pendingDelete.set(null);
+                deleteError.set(null);
                 focusComposer(true);
               }}
             />
-            <AlertDialogAction
+            <Button
               label="DELETE"
               variant="destructive"
               accessibilityLabel="Confirm delete session"

@@ -24,6 +24,7 @@ interface Fixture {
   patchChunkSize?: number;
   contexts?: Record<string, string>;
   contextChunkSize?: number;
+  contextFailures?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
   directories?: Record<
@@ -31,6 +32,12 @@ interface Fixture {
     { exists?: boolean; trusted?: boolean; root?: string; branch?: string }
   >;
   modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors?: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
   newSessionEvents?: EventRow[];
   oauthStartError?: string;
   testUnmount?: boolean;
@@ -658,6 +665,11 @@ test("session search filters the rail and clears back to all sessions", async ()
   await app.type("id:session-filter", "nothing-matches");
   await app.waitUntil(() => containsText(app, "NO MATCHES"));
   expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.value("id:session-filter") === "");
+  await app.waitFor(`id:session-row-${sessions[0].id}`);
+  await app.keyboard.press("q");
+  await app.waitUntil(() => app.value("id:composer-input") === "q");
 });
 
 test("projects group sessions, scope search, and toggle to all sessions", async () => {
@@ -814,7 +826,7 @@ test("loading, empty, and host error states are explicit", async () => {
   const empty = await openHarness({ snapshot: snapshot({}) });
   await empty.waitFor("Add a project");
   expect(empty.texts()).toContain("Add a project");
-  expect(empty.texts()).toContain("Add or select a project to start a chat.");
+  expect(empty.texts()).toContain("Add or select a project\nto start a chat.");
 
   const loadingSession = session("20261219-110000-cccc3333", "Starting", true);
   const loading = await openHarness({
@@ -1010,6 +1022,9 @@ test("oauth sign-in starts from the model panel and failures are explicit", asyn
   await app.press("label:Sign in with ChatGPT");
   await app.waitFor("id:oauth-url");
   expect(app.texts().join("\n")).toContain("https://auth.example.test");
+  expect(app.accessibility("role:progressbar[Signing in with ChatGPT]")?.label).toBe(
+    "Signing in with ChatGPT",
+  );
   expect(app.enabled("label:Sign in with ChatGPT")).toBe(false);
 
   const failed = await openHarness({
@@ -1800,6 +1815,12 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   expect(containsText(app, "MODELS")).toBe(true);
 
   await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("Model and connections");
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+
+  await app.keyboard.press("mod+f");
   await app.keyboard.press("x");
   await app.waitUntil(() => app.value("id:session-filter") === "x");
   await app.clear("id:session-filter");
@@ -1915,22 +1936,30 @@ test("new chat empty state uses monospace typography", async () => {
     },
   });
   await app.waitFor("New chat in current");
-  expect(
-    containsText(app, "Write the first message to create a session in /work/current."),
-  ).toBe(true);
+  const description = "Write the first message below\nto start this project's session.";
+  expect(containsText(app, description)).toBe(true);
+  const transcript = app.layout("id:transcript");
+  const title = app.layout("id:empty-title");
+  expect(transcript).not.toBeNull();
+  expect(title).not.toBeNull();
+  expect(Math.abs(title!.y + title!.height / 2 - (transcript!.y + transcript!.height / 2))).toBeLessThan(
+    transcript!.height * 0.25,
+  );
   if (app.shows("id:terminal-shell")) {
     const rows = await tuiRows(app);
     expect(rows.some((row) => row.includes("New chat in current"))).toBe(true);
+    expect(rows.some((row) => row.includes("Write the first message below"))).toBe(true);
+    expect(rows.some((row) => row.includes("to start this project's session."))).toBe(true);
+    expect(rows.some((row) => row.includes("Write the first message") && row.includes("…"))).toBe(
+      false,
+    );
     return;
   }
   expect(
     (app.spanStyle("text:New chat in current").fontFamily ?? "").toLowerCase(),
   ).toContain("mono");
   expect(
-    (
-      app.spanStyle("text:Write the first message to create a session in /work/current.")
-        .fontFamily ?? ""
-    ).toLowerCase(),
+    (app.spanStyle(`text:${description}`).fontFamily ?? "").toLowerCase(),
   ).toContain("mono");
 });
 
@@ -2776,4 +2805,207 @@ test("glyph dialog bodies size naturally within their semantic caps", async () =
   expect(model!.height).toBeGreaterThan(0);
   expect(model!.height).toBeLessThanOrEqual(480);
   expect(app.shows("CLOSE")).toBe(true);
+});
+
+test("sending while paused resumes following and reveals the new message", async () => {
+  const history: EventRow[] = [];
+  for (let index = 1; index <= 10; index += 1) {
+    history.push(
+      event("user", { text: `Paused question ${index}\n${"context ".repeat(10)}` }),
+      event("assistant", { text: `Paused answer ${index}\n${"details ".repeat(10)}` }),
+    );
+  }
+  const active = session("paused-session", "Paused chat");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [active],
+      totalSessions: 1,
+      activeId: active.id,
+      title: active.title,
+      cwd: "/work/current",
+      trusted: true,
+      events: history,
+    }),
+  });
+  const lastEventVisible = () => {
+    const list = app.layout("id:transcript-list");
+    const row = app.layout("id:last-event");
+    if (!list || !row || row.clipped) {
+      return false;
+    }
+    return row.y + row.height > list.y && row.y < list.y + list.height;
+  };
+  await app.waitUntil(() => containsText(app, "Paused answer 10"));
+  await app.waitUntil(() => lastEventVisible());
+
+  await app.scroll("label:Conversation", -600);
+  await app.waitFor("PAUSED");
+  expect(lastEventVisible()).toBe(false);
+
+  await app.type("id:composer-input", "Follow this");
+  await app.keyboard.press("enter");
+  await app.waitFor("FOLLOWING");
+  await app.waitFor("label:Scroll to latest", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "ECHO Follow this"));
+  await app.waitUntil(() => lastEventVisible());
+});
+
+test("missing projects explain why their actions are unavailable", async () => {
+  const missing = "/work/missing";
+  const missingProject: ProjectRow = {
+    cwd: missing,
+    name: "missing",
+    root: missing,
+    branch: "",
+    trusted: false,
+    exists: false,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      cwd: missing,
+      currentProject: missingProject,
+      projects: [missingProject],
+      projectCatalog: [missingProject],
+      recentDirs: [missing],
+    }),
+    directories: { [missing]: { exists: false } },
+  });
+  await app.waitFor("id:project-header-0");
+  expect(app.texts()).toContain("MISSING");
+  expect(containsText(app, "UNTRUSTED")).toBe(false);
+  expect(app.shows(`label:Trust project ${missing}`)).toBe(false);
+  expect(app.enabled(`label:Switch to project ${missing}`)).toBe(false);
+  expect(app.enabled(`label:New chat in ${missing}`)).toBe(false);
+  expect(app.enabled(`label:Remove recent project ${missing}`)).toBe(true);
+});
+
+test("project action failures surface a dismissible error banner", async () => {
+  const alpha = session("alpha", "Alpha", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "main",
+  });
+  const beta = session("beta", "Beta", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "main",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "main",
+    trusted: false,
+    exists: true,
+    sessions: [alpha],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "main",
+    trusted: true,
+    exists: true,
+    sessions: [beta],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alpha, beta],
+      totalSessions: 2,
+      activeId: alpha.id,
+      title: alpha.title,
+      cwd: "/work/alpha",
+      projectRoot: "/work/alpha",
+      trusted: false,
+      allSessions: true,
+      recentDirs: ["/work/alpha", "/work/beta"],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      events: [event("assistant", { text: "Alpha ready" })],
+    }),
+    directories: {
+      "/work/alpha": { exists: true, trusted: false, root: "/work/alpha", branch: "main" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "main" },
+    },
+    actionErrors: {
+      selectProject: "cannot switch projects: host busy",
+      trustProject: "could not save trust for /work/alpha",
+    },
+  });
+  await app.waitFor("Alpha ready");
+  await app.press("label:Switch to project /work/beta");
+  await app.waitFor("id:action-error");
+  expect(containsText(app, "cannot switch projects: host busy")).toBe(true);
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
+  expect(app.shows("id:transcript-list")).toBe(true);
+  await app.press("label:Dismiss action error");
+  await app.waitFor("id:action-error", { state: "gone" });
+
+  await app.press("label:Trust project /work/alpha");
+  await app.waitFor("id:action-error");
+  expect(containsText(app, "could not save trust for /work/alpha")).toBe(true);
+  await app.press("label:Dismiss action error");
+  await app.waitFor("id:action-error", { state: "gone" });
+});
+
+test("rename and delete failures stay visible inside their dialogs", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+    }),
+    actionErrors: {
+      renameSession: "rename rejected by host",
+      deleteSession: "delete rejected by host",
+    },
+  });
+  await app.press("label:Rename session");
+  await app.waitFor("text:Rename session");
+  await app.clear("id:rename-input");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:rename-error");
+  expect(containsText(app, "Session title is required.")).toBe(true);
+  await app.type("id:rename-input", "New title");
+  await app.press("label:Save session title");
+  await app.waitUntil(() => containsText(app, "Could not rename this session."));
+  expect(app.shows("id:rename-input")).toBe(true);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  await app.press("label:Confirm delete session");
+  await app.waitFor("id:delete-error");
+  expect(containsText(app, "Could not delete this session.")).toBe(true);
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(true);
+  await app.press("label:Cancel delete");
+  await app.waitFor("id:delete-panel", { state: "gone" });
+});
+
+test("context load failures can be retried in place", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+    }),
+    contexts: { [sessions[0].id]: '{"items":[]}' },
+    contextFailures: 1,
+  });
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  await app.press("label:View context file");
+  await app.waitFor("label:Retry context load");
+  expect(containsText(app, "context temporarily unavailable")).toBe(true);
+  await app.press("label:Retry context load");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, '"items"')).toBe(true);
+  await app.waitFor("label:Retry context load", { state: "gone" });
 });
