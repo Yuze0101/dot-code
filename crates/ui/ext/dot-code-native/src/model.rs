@@ -52,7 +52,15 @@ impl SessionData {
             Event::Session { .. }
             | Event::TurnStarted { .. }
             | Event::ReasoningDelta { .. }
-            | Event::ContextEdited { .. } => {}
+            | Event::ContextEdited { .. }
+            | Event::ApprovalRequested { .. }
+            | Event::ApprovalResolved { .. }
+            | Event::QuestionRequested { .. }
+            | Event::QuestionResolved { .. }
+            | Event::TasksUpdated { .. }
+            | Event::PlanUpdated { .. }
+            | Event::ReconnectChanged { .. }
+            | Event::CheckpointCreated { .. } => {}
             Event::UserMessage { text, images, .. } => {
                 let mut event = UiEvent::user(text);
                 event.images = images.iter().map(UiImage::from).collect();
@@ -803,6 +811,7 @@ mod tests {
                 cost_usd: Some(0.1),
                 context_tokens: 42,
                 context_window: Some(128_000),
+                context: None,
             },
             true,
         );

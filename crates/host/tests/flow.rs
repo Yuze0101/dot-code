@@ -3,8 +3,12 @@ mod common;
 use common::{login_local, sse_data, sse_events, FakeServer, Reply};
 use dot_code_core::progress::REMINDER;
 use dot_code_host::{
-    CancelToken, ChangeStatus, Event, Host, ProviderKind, RunOptions, RunOutcome, RunSelection,
-    StoredEvent, TraceOptions,
+    ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalRequest,
+    ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint, Event, Host, Plan,
+    PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProviderKind, QuestionAnswer,
+    QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
+    QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection,
+    StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -1548,6 +1552,9 @@ fn sessions_outside_a_git_repository_report_no_changes() {
     );
     assert!(work.path().join("file.txt").exists());
     assert!(changes_of(&events).is_empty());
+    assert!(!events
+        .iter()
+        .any(|stored| matches!(stored.event, Event::CheckpointCreated { .. })));
 }
 
 #[test]
@@ -2162,6 +2169,89 @@ fn keepalive_only_stream_reconnects() {
         &stored.event,
         Event::Note { message, .. } if message.contains("reconnecting model stream")
     )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ReconnectChanged {
+            status,
+            ..
+        } if status.phase == ReconnectPhase::Disconnected
+            && status.stage == ReconnectStage::Stream
+            && status.attempt == 1
+            && status.max_attempts == 5
+            && status.resumes_turn
+            && status.can_cancel
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ReconnectChanged {
+            status,
+            ..
+        } if status.phase == ReconnectPhase::Reconnecting
+            && status.attempt == 1
+            && status.max_attempts == 5
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ReconnectChanged {
+            status,
+            ..
+        } if status.phase == ReconnectPhase::Recovered
+            && status.stage == ReconnectStage::Stream
+            && status.resumes_turn
+    )));
+    assert!(!host
+        .events(&outcome.session_id)
+        .unwrap()
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::ReconnectChanged { .. })));
+}
+
+#[test]
+fn cancelling_during_reconnect_records_a_cancelled_status() {
+    let server = FakeServer::start(vec![
+        Reply {
+            status: 429,
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Retry-After".to_string(), "10".to_string()),
+            ],
+            body: r#"{"error":{"message":"slow down","code":"rate_limit"}}"#.to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let cancel = CancelToken::new();
+    let signal = cancel.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        signal.cancel();
+    });
+    let mut options = base_options("cancel reconnect", work.path(), RunSelection::New);
+    options.cancel = cancel;
+    let mut events = Vec::new();
+    let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+    assert_eq!(outcome.status, "cancelled");
+    assert_eq!(server.requests().len(), 1);
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ReconnectChanged {
+            status,
+            ..
+        } if status.phase == ReconnectPhase::Cancelled
+            && status.stage == ReconnectStage::Request
+            && !status.resumes_turn
+            && !status.can_cancel
+    )));
 }
 
 #[test]
@@ -2341,14 +2431,26 @@ fn request_and_stream_retry_budgets_are_separate() {
         "gpt-4o",
     );
     update_connection(home.path(), "local", json!({"request_max_retries": 1}));
+    let mut request_events = Vec::new();
     let request_outcome = host
         .run(
             base_options("request budget", work.path(), RunSelection::New),
-            &mut |_| {},
+            &mut |event| request_events.push(event),
         )
         .unwrap();
     assert_eq!(request_outcome.status, "error");
     assert_eq!(request_server.requests().len(), 2);
+    assert!(request_events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ReconnectChanged {
+            status,
+            ..
+        } if status.phase == ReconnectPhase::Failed
+            && status.stage == ReconnectStage::Request
+            && status.attempt == 1
+            && status.max_attempts == 1
+            && !status.resumes_turn
+    )));
 
     let partial = sse_events(&[(
         "response.output_text.delta",
@@ -2435,6 +2537,31 @@ fn context_window_catalog_and_status_line_use_provider_input_tokens() {
             ..
         }
     )));
+    let details = events
+        .iter()
+        .rev()
+        .find_map(|stored| match &stored.event {
+            Event::UsageUpdated {
+                context: Some(details),
+                ..
+            } => Some(details),
+            _ => None,
+        })
+        .expect("usage details");
+    assert_eq!(details.free_tokens, Some(4980));
+    assert_eq!(details.cache_read_tokens, 3);
+    assert_eq!(details.compaction_threshold_tokens, Some(5000));
+    assert!(!details.manual_compaction_available);
+    assert!(details.breakdown.system_tokens > 0);
+    assert!(details.breakdown.tool_schema_tokens > 0);
+    assert!(details.breakdown.message_tokens > 0);
+    assert_eq!(
+        details.estimated_tokens,
+        details.breakdown.system_tokens
+            + details.breakdown.tool_schema_tokens
+            + details.breakdown.tool_result_tokens
+            + details.breakdown.message_tokens
+    );
 }
 
 #[test]
@@ -3079,6 +3206,422 @@ fn bash_receives_session_id_and_applies_shell_environment_policy() {
         .unwrap();
     assert!(output.contains(&format!("session={}", outcome.session_id)));
     assert!(output.contains("policy=from-policy"));
+}
+
+fn approval_request(id: &str) -> ApprovalRequest {
+    ApprovalRequest {
+        id: id.to_string(),
+        kind: ApprovalKind::Command,
+        title: "Allow this command?".to_string(),
+        body: "The command removes the build directory.".to_string(),
+        tool: "bash".to_string(),
+        command: Some("rm -rf build".to_string()),
+        paths: vec!["build".to_string()],
+        preview: "$ rm -rf build".to_string(),
+        risk: ApprovalRisk::High,
+        risk_label: Some("destructive".to_string()),
+        default_option_id: Some("deny".to_string()),
+        options: vec![
+            ApprovalOption {
+                id: "once".to_string(),
+                label: "Allow once".to_string(),
+                action: ApprovalAction::AllowOnce,
+                disabled: false,
+                reason: None,
+            },
+            ApprovalOption {
+                id: "session".to_string(),
+                label: "Allow for session".to_string(),
+                action: ApprovalAction::AllowSession,
+                disabled: false,
+                reason: None,
+            },
+            ApprovalOption {
+                id: "deny".to_string(),
+                label: "Deny".to_string(),
+                action: ApprovalAction::Deny,
+                disabled: false,
+                reason: None,
+            },
+        ],
+        note: Some(ApprovalNote {
+            label: "Reason for denial".to_string(),
+            placeholder: Some("Optional note".to_string()),
+            required: false,
+        }),
+        expires_at: None,
+    }
+}
+
+fn question_request(id: &str, allow_skip: bool) -> QuestionRequest {
+    QuestionRequest {
+        id: id.to_string(),
+        title: "Clarify the implementation".to_string(),
+        description: None,
+        questions: vec![
+            QuestionPrompt {
+                id: "scope".to_string(),
+                kind: QuestionKind::MultiSelect,
+                prompt: "Which targets should change?".to_string(),
+                description: None,
+                required: true,
+                options: vec![
+                    QuestionOption {
+                        id: "api".to_string(),
+                        label: "API".to_string(),
+                        description: Some("Public interface".to_string()),
+                        disabled: false,
+                        disabled_reason: None,
+                    },
+                    QuestionOption {
+                        id: "ui".to_string(),
+                        label: "UI".to_string(),
+                        description: None,
+                        disabled: false,
+                        disabled_reason: None,
+                    },
+                ],
+                allow_other: true,
+                other_label: Some("Other".to_string()),
+                min_selections: Some(1),
+                max_selections: Some(2),
+                placeholder: None,
+            },
+            QuestionPrompt {
+                id: "confirm".to_string(),
+                kind: QuestionKind::Boolean,
+                prompt: "Continue with this scope?".to_string(),
+                description: None,
+                required: true,
+                options: Vec::new(),
+                allow_other: false,
+                other_label: None,
+                min_selections: None,
+                max_selections: None,
+                placeholder: None,
+            },
+        ],
+        allow_skip,
+        submit_label: Some("Apply".to_string()),
+        expires_at: None,
+    }
+}
+
+fn task(id: &str, title: &str, status: TaskStatus) -> TaskItem {
+    TaskItem {
+        id: id.to_string(),
+        title: title.to_string(),
+        detail: None,
+        status,
+        blocked_reason: None,
+        call_id: None,
+        output_path: None,
+    }
+}
+
+fn plan(id: &str, revision: u32, status: PlanStatus, tasks: TaskList) -> Plan {
+    let added_item_ids = if revision == 1 {
+        tasks.items.iter().map(|item| item.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
+    Plan {
+        id: id.to_string(),
+        goal: "Add word_count".to_string(),
+        summary: Some("Keep the public API small.".to_string()),
+        status,
+        tasks,
+        files: vec![PlanFileEstimate {
+            path: "src/lib.rs".to_string(),
+            action: PlanFileAction::Modify,
+            added: 14,
+            removed: 2,
+            binary: false,
+        }],
+        revision: PlanRevision {
+            number: revision,
+            added_item_ids,
+            changed_item_ids: Vec::new(),
+            removed_item_ids: Vec::new(),
+        },
+    }
+}
+
+#[test]
+fn approval_and_question_events_keep_validated_lifecycles() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+
+    let request = approval_request("approval-1");
+    let stored = host.request_approval(&session.id, request.clone()).unwrap();
+    assert!(matches!(
+        &stored.event,
+        Event::ApprovalRequested { request: saved, .. } if saved == &request
+    ));
+    assert!(host.request_approval(&session.id, request.clone()).is_err());
+
+    let mismatched = ApprovalResolution {
+        request_id: request.id.clone(),
+        outcome: ApprovalOutcome::Denied,
+        option_id: Some("once".to_string()),
+        note: None,
+    };
+    assert!(host.resolve_approval(&session.id, mismatched).is_err());
+
+    let resolution = ApprovalResolution {
+        request_id: request.id.clone(),
+        outcome: ApprovalOutcome::Denied,
+        option_id: Some("deny".to_string()),
+        note: Some("Keep the build directory.".to_string()),
+    };
+    let stored = host
+        .resolve_approval(&session.id, resolution.clone())
+        .unwrap();
+    assert!(matches!(
+        &stored.event,
+        Event::ApprovalResolved {
+            resolution: saved,
+            ..
+        } if saved == &resolution
+    ));
+    assert!(host.resolve_approval(&session.id, resolution).is_err());
+
+    let question = question_request("question-1", true);
+    host.request_question(&session.id, question.clone())
+        .unwrap();
+    assert!(host
+        .request_question(&session.id, question.clone())
+        .is_err());
+
+    let incomplete = QuestionResponse {
+        request_id: question.id.clone(),
+        outcome: QuestionOutcome::Answered,
+        answers: vec![QuestionAnswer {
+            question_id: "scope".to_string(),
+            selected: vec!["api".to_string()],
+            text: None,
+            boolean: None,
+            other: None,
+            skipped: false,
+        }],
+    };
+    assert!(host.resolve_question(&session.id, incomplete).is_err());
+
+    let response = QuestionResponse {
+        request_id: question.id.clone(),
+        outcome: QuestionOutcome::Answered,
+        answers: vec![
+            QuestionAnswer {
+                question_id: "scope".to_string(),
+                selected: vec!["api".to_string(), "ui".to_string()],
+                text: None,
+                boolean: None,
+                other: None,
+                skipped: false,
+            },
+            QuestionAnswer {
+                question_id: "confirm".to_string(),
+                selected: Vec::new(),
+                text: None,
+                boolean: Some(true),
+                other: None,
+                skipped: false,
+            },
+        ],
+    };
+    host.resolve_question(&session.id, response.clone())
+        .unwrap();
+    assert!(host.resolve_question(&session.id, response).is_err());
+
+    let skippable = question_request("question-3", true);
+    host.request_question(&session.id, skippable).unwrap();
+    host.resolve_question(
+        &session.id,
+        QuestionResponse {
+            request_id: "question-3".to_string(),
+            outcome: QuestionOutcome::Skipped,
+            answers: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let no_skip = question_request("question-2", false);
+    host.request_question(&session.id, no_skip).unwrap();
+    assert!(host
+        .resolve_question(
+            &session.id,
+            QuestionResponse {
+                request_id: "question-2".to_string(),
+                outcome: QuestionOutcome::Skipped,
+                answers: Vec::new(),
+            },
+        )
+        .is_err());
+
+    let events = host.events(&session.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|stored| matches!(stored.event, Event::ApprovalRequested { .. }))
+            .count(),
+        1
+    );
+    assert!(events
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::QuestionResolved { .. })));
+}
+
+#[test]
+fn critical_approval_rejects_persistent_choices() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let mut request = approval_request("critical-approval");
+    request.risk = ApprovalRisk::Critical;
+    assert!(host
+        .request_approval(&session.id, request.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("cannot persist"));
+    request.options.retain(|option| {
+        !matches!(
+            option.action,
+            ApprovalAction::AllowSession | ApprovalAction::AllowAlways
+        )
+    });
+    host.request_approval(&session.id, request).unwrap();
+}
+
+#[test]
+fn task_and_plan_updates_preserve_revision_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+
+    let initial_tasks = TaskList {
+        id: "tasks-1".to_string(),
+        title: "Implementation".to_string(),
+        items: vec![
+            task("step-1", "Update parser", TaskStatus::InProgress),
+            task("step-2", "Add tests", TaskStatus::Pending),
+        ],
+    };
+    host.update_tasks(&session.id, initial_tasks.clone())
+        .unwrap();
+    let first_plan = plan(
+        "plan-1",
+        1,
+        PlanStatus::AwaitingConfirmation,
+        initial_tasks.clone(),
+    );
+    host.update_plan(&session.id, first_plan.clone()).unwrap();
+    assert!(host.update_plan(&session.id, first_plan).is_err());
+
+    let updated_tasks = TaskList {
+        id: "tasks-1".to_string(),
+        title: "Implementation".to_string(),
+        items: vec![
+            task("step-1", "Update parser", TaskStatus::Completed),
+            task("step-3", "Document behavior", TaskStatus::InProgress),
+        ],
+    };
+    let mut second_plan = plan("plan-1", 2, PlanStatus::Executing, updated_tasks.clone());
+    second_plan.revision.added_item_ids = vec!["step-3".to_string()];
+    second_plan.revision.changed_item_ids = vec!["step-1".to_string()];
+    second_plan.revision.removed_item_ids = vec!["step-2".to_string()];
+    host.update_tasks(&session.id, updated_tasks).unwrap();
+    host.update_plan(&session.id, second_plan.clone()).unwrap();
+
+    let events = host.events(&session.id).unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|stored| matches!(stored.event, Event::TasksUpdated { .. }))
+            .count(),
+        2
+    );
+    let latest_plan = events.iter().rev().find_map(|stored| match &stored.event {
+        Event::PlanUpdated { plan, .. } => Some(plan),
+        _ => None,
+    });
+    assert_eq!(latest_plan, Some(&second_plan));
+
+    let mut blocked = task("step-4", "Wait for dependency", TaskStatus::Blocked);
+    blocked.blocked_reason = None;
+    assert!(host
+        .update_tasks(
+            &session.id,
+            TaskList {
+                id: "tasks-1".to_string(),
+                title: "Implementation".to_string(),
+                items: vec![blocked],
+            },
+        )
+        .is_err());
+}
+
+#[test]
+fn one_turn_records_one_checkpoint_with_all_change_steps() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_calls_reply(&[
+                ("printf 'one\\ntwo\\n' > main.rs", "call_edit"),
+                ("printf 'notes\\n' > notes.txt", "call_add"),
+            ])),
+            Reply::sse(text_reply("Changed both files.")),
+        ],
+    );
+    assert_eq!(outcome.status, "completed");
+    let checkpoints = events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            Event::CheckpointCreated { checkpoint, .. } => Some(checkpoint),
+            _ => None,
+        })
+        .collect::<Vec<&Checkpoint>>();
+    assert_eq!(checkpoints.len(), 1);
+    let checkpoint = checkpoints[0];
+    assert_eq!(checkpoint.turn, 1);
+    assert_eq!(checkpoint.turn_status, "completed");
+    assert_eq!(checkpoint.steps.len(), 2);
+    assert_eq!(checkpoint.files.len(), 2);
+    assert_eq!(checkpoint.file_count, 2);
+    assert_eq!(
+        checkpoint
+            .steps
+            .iter()
+            .map(|step| step.call_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["call_edit", "call_add"]
+    );
+    assert!(checkpoint
+        .files
+        .iter()
+        .any(|file| file.path == "main.rs" && file.status == ChangeStatus::Modified));
+    assert!(checkpoint
+        .files
+        .iter()
+        .any(|file| file.path == "notes.txt" && file.status == ChangeStatus::Added));
+    assert!(checkpoint
+        .steps
+        .iter()
+        .all(|step| Path::new(&step.patch_path).is_file()));
+    assert!(host
+        .events(&outcome.session_id)
+        .unwrap()
+        .iter()
+        .any(|stored| matches!(stored.event, Event::CheckpointCreated { .. })));
 }
 
 #[test]

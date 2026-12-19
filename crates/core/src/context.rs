@@ -359,29 +359,39 @@ pub fn function_calls(items: &[Value]) -> Vec<ToolCall> {
         .collect()
 }
 
-pub fn estimate_tokens(items: &[Value]) -> u64 {
-    fn strip_images(value: &Value, images: &mut u64) -> Value {
-        match value {
-            Value::Object(map) => {
-                if map.get("type").and_then(Value::as_str) == Some("input_image") {
-                    *images += 1;
-                    return json!({"type": "input_image"});
-                }
-                Value::Object(
-                    map.iter()
-                        .map(|(key, item)| (key.clone(), strip_images(item, images)))
-                        .collect(),
-                )
+fn strip_images(value: &Value, images: &mut u64) -> Value {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("input_image") {
+                *images += 1;
+                return json!({"type": "input_image"});
             }
-            Value::Array(values) => Value::Array(
-                values
-                    .iter()
-                    .map(|item| strip_images(item, images))
+            Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), strip_images(item, images)))
                     .collect(),
-            ),
-            other => other.clone(),
+            )
         }
+        Value::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|item| strip_images(item, images))
+                .collect(),
+        ),
+        other => other.clone(),
     }
+}
+
+fn image_aware_tokens(stripped: &Value, images: u64) -> u64 {
+    let bytes = serde_json::to_vec(stripped)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0);
+    (bytes as u64)
+        .div_ceil(4)
+        .saturating_add(images.saturating_mul(images::IMAGE_TOKENS_ESTIMATE))
+}
+
+pub fn estimate_tokens(items: &[Value]) -> u64 {
     let mut image_total = 0u64;
     let stripped = Value::Array(
         items
@@ -389,12 +399,30 @@ pub fn estimate_tokens(items: &[Value]) -> u64 {
             .map(|item| strip_images(item, &mut image_total))
             .collect(),
     );
-    let bytes = serde_json::to_vec(&stripped)
-        .map(|bytes| bytes.len())
-        .unwrap_or(0);
-    (bytes as u64)
-        .div_ceil(4)
-        .saturating_add(image_total.saturating_mul(images::IMAGE_TOKENS_ESTIMATE))
+    image_aware_tokens(&stripped, image_total)
+}
+
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    (text.len() as u64).div_ceil(4)
+}
+
+pub fn classify_item_tokens(items: &[Value]) -> (u64, u64) {
+    let mut tool_tokens = 0_u64;
+    let mut message_tokens = 0_u64;
+    for item in items {
+        let mut image_total = 0_u64;
+        let stripped = strip_images(item, &mut image_total);
+        let tokens = image_aware_tokens(&stripped, image_total);
+        if matches!(
+            item.get("type").and_then(Value::as_str),
+            Some("function_call" | "function_call_output")
+        ) {
+            tool_tokens = tool_tokens.saturating_add(tokens);
+        } else {
+            message_tokens = message_tokens.saturating_add(tokens);
+        }
+    }
+    (tool_tokens, message_tokens)
 }
 
 #[cfg(test)]
@@ -471,6 +499,20 @@ mod tests {
         );
         assert_eq!(items[3]["call_id"], "one");
         assert_eq!(items[4]["call_id"], "two");
+    }
+
+    #[test]
+    fn context_token_estimates_separate_tool_and_message_items() {
+        let items = vec![
+            user_message("hello"),
+            function_call("one", "bash", r#"{"command":"pwd"}"#),
+            function_call_output("one", "work"),
+        ];
+        let (tools, messages) = classify_item_tokens(&items);
+        assert!(tools > 0);
+        assert!(messages > 0);
+        assert_eq!(estimate_text_tokens("abcdefgh"), 2);
+        assert_eq!(estimate_text_tokens("abcdefghi"), 3);
     }
 
     const PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -561,5 +603,7 @@ mod tests {
         let delta = estimate_tokens(&with_image) - estimate_tokens(&text_only);
         assert!(delta >= images::IMAGE_TOKENS_ESTIMATE);
         assert!(delta < images::IMAGE_TOKENS_ESTIMATE + 100);
+        let (_, messages) = classify_item_tokens(&with_image);
+        assert!(messages < images::IMAGE_TOKENS_ESTIMATE + 100);
     }
 }

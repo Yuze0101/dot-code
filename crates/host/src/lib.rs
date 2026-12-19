@@ -12,7 +12,14 @@ mod trace;
 
 pub use catalog::{preset, presets, Preset};
 pub use dot_code_core::cancel::CancelToken;
-pub use dot_code_core::event::{ChangeStatus, Event, FileChange, Usage};
+pub use dot_code_core::event::{
+    ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalRequest,
+    ApprovalResolution, ApprovalRisk, ChangeStatus, Checkpoint, CheckpointFile, CheckpointStep,
+    ContextBreakdown, ContextDetails, Event, FileChange, Plan, PlanFileAction, PlanFileEstimate,
+    PlanRevision, PlanStatus, QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome,
+    QuestionPrompt, QuestionRequest, QuestionResponse, ReconnectPhase, ReconnectStage,
+    ReconnectStatus, TaskItem, TaskList, TaskStatus, Usage,
+};
 pub use dot_code_core::images::ImageSummary;
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;

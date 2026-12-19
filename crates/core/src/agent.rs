@@ -2,11 +2,14 @@ use crate::bash::{bash_description, execute_bash, parse_bash_arguments, BashOpti
 use crate::cancel::CancelToken;
 use crate::compaction;
 use crate::context::{
-    developer_message, estimate_tokens, function_call, function_call_output, function_calls,
-    image_count, remove_image_parts, repair_open_calls, replace_image_parts, user_message,
-    ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
+    classify_item_tokens, developer_message, estimate_text_tokens, estimate_tokens, function_call,
+    function_call_output, function_calls, image_count, remove_image_parts, repair_open_calls,
+    replace_image_parts, user_message, ContextFile, ContextStore, ToolCall,
+    INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
 };
-use crate::event::{Event, Usage};
+use crate::event::{
+    ContextBreakdown, ContextDetails, Event, ReconnectPhase, ReconnectStage, ReconnectStatus, Usage,
+};
 use crate::pricing::{estimate_cost, Price};
 use crate::progress::Reminder;
 use crate::prompt::bash_tool_schema;
@@ -24,6 +27,7 @@ use thiserror::Error;
 
 const MAX_EMPTY_REPLIES: u32 = 3;
 const EMPTY_REPLY_DELAY: Duration = Duration::from_millis(250);
+const BASH_TOOL_DESCRIPTION: &str = "Run a shell command with bash -lc.";
 
 pub struct AgentOptions {
     pub session_id: String,
@@ -55,6 +59,7 @@ pub struct Agent {
     turn_user_message: Option<Value>,
     pending_notes: Vec<String>,
     last_context: Option<u64>,
+    last_cache_read: u64,
     compaction_attempted: bool,
     compaction_original: Option<Vec<Value>>,
 }
@@ -98,6 +103,7 @@ impl Agent {
             turn_user_message,
             pending_notes: Vec::new(),
             last_context: None,
+            last_cache_read: 0,
             compaction_attempted: false,
             compaction_original: None,
         })
@@ -148,7 +154,7 @@ impl Agent {
         let mut progress = self.options.progress_updates.then(|| Reminder::new(0.0));
         let tool = ToolSpec {
             name: "bash".to_string(),
-            description: "Run a shell command with bash -lc.".to_string(),
+            description: BASH_TOOL_DESCRIPTION.to_string(),
             parameters: bash_tool_schema(self.options.interactive),
         };
         loop {
@@ -315,6 +321,7 @@ impl Agent {
             if output.usage.input_tokens > 0 {
                 self.last_context = Some(output.usage.input_tokens);
             }
+            self.last_cache_read = output.usage.cached_tokens;
             let cost_usd = self.cost(usage);
             if output.refused.is_some() {
                 let removed = self.strip_refused_turn_images();
@@ -329,13 +336,7 @@ impl Agent {
                     });
                 }
                 let context_tokens = self.context_tokens();
-                emit(Event::UsageUpdated {
-                    session_id: session_id.clone(),
-                    usage,
-                    cost_usd,
-                    context_tokens,
-                    context_window: self.options.context_window,
-                });
+                self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
                 emit(Event::Note {
                     session_id: session_id.clone(),
                     message: "refused by safety classifier".to_string(),
@@ -355,13 +356,7 @@ impl Agent {
             if output.text.trim().is_empty() && calls.is_empty() && truncated.is_none() {
                 empty_replies += 1;
                 let context_tokens = self.context_tokens();
-                emit(Event::UsageUpdated {
-                    session_id: session_id.clone(),
-                    usage,
-                    cost_usd,
-                    context_tokens,
-                    context_window: self.options.context_window,
-                });
+                self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
                 if empty_replies < MAX_EMPTY_REPLIES {
                     emit(Event::Note {
                         session_id: session_id.clone(),
@@ -416,13 +411,7 @@ impl Agent {
             }
             self.save_context(&session_id, emit)?;
             let context_tokens = self.context_tokens();
-            emit(Event::UsageUpdated {
-                session_id: session_id.clone(),
-                usage,
-                cost_usd,
-                context_tokens,
-                context_window: self.options.context_window,
-            });
+            self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
             if calls.is_empty() {
                 if truncated.is_some() {
                     continue;
@@ -882,6 +871,71 @@ impl Agent {
         })
     }
 
+    fn emit_usage(
+        &self,
+        session_id: &str,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        context_tokens: u64,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        emit(Event::UsageUpdated {
+            session_id: session_id.to_string(),
+            usage,
+            cost_usd,
+            context_tokens,
+            context_window: self.options.context_window,
+            context: Some(self.context_details(context_tokens)),
+        });
+    }
+
+    fn context_details(&self, context_tokens: u64) -> ContextDetails {
+        let system_tokens = estimate_text_tokens(&self.options.instructions);
+        let tool = serde_json::json!({
+            "name": "bash",
+            "description": BASH_TOOL_DESCRIPTION,
+            "parameters": bash_tool_schema(self.options.interactive),
+        });
+        let tool_schema_bytes = serde_json::to_vec(&tool)
+            .map(|bytes| bytes.len() as u64)
+            .unwrap_or(0);
+        let tool_schema_tokens = tool_schema_bytes.div_ceil(4);
+        let (tool_result_tokens, message_tokens) = classify_item_tokens(&self.current.items);
+        let breakdown = ContextBreakdown {
+            system_tokens,
+            tool_schema_tokens,
+            tool_result_tokens,
+            message_tokens,
+        };
+        let estimated_tokens = system_tokens
+            .saturating_add(tool_schema_tokens)
+            .saturating_add(tool_result_tokens)
+            .saturating_add(message_tokens);
+        ContextDetails {
+            estimated_tokens,
+            breakdown,
+            free_tokens: self
+                .options
+                .context_window
+                .map(|window| window.saturating_sub(context_tokens)),
+            cache_read_tokens: self.last_cache_read,
+            compaction_threshold_tokens: self.options.context_window,
+            manual_compaction_available: false,
+        }
+    }
+
+    fn emit_reconnect(
+        &self,
+        session_id: &str,
+        status: ReconnectStatus,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        emit(Event::ReconnectChanged {
+            session_id: session_id.to_string(),
+            status,
+        });
+    }
+
     fn complete_with_retries(
         &self,
         instructions: &str,
@@ -893,13 +947,52 @@ impl Agent {
     ) -> Result<ProviderOutput, ProviderError> {
         let session_id = &self.options.session_id;
         let mut stream_attempts = 0_u32;
+        let mut reconnected = false;
+        let mut disconnected_sent = false;
+        let mut last_stage = ReconnectStage::Request;
+        let mut last_attempt = 0_u32;
+        let mut last_max = 0_u32;
         loop {
             if cancel.is_cancelled() {
+                if reconnected {
+                    self.emit_reconnect(
+                        session_id,
+                        ReconnectStatus {
+                            phase: ReconnectPhase::Cancelled,
+                            stage: last_stage,
+                            attempt: last_attempt,
+                            max_attempts: last_max,
+                            delay_ms: 0,
+                            message: "Reconnect cancelled.".to_string(),
+                            resumes_turn: false,
+                            can_retry_now: false,
+                            can_cancel: false,
+                        },
+                        emit,
+                    );
+                }
                 return Err(ProviderError::cancelled());
             }
             let mut request_attempts = 0_u32;
             let error = loop {
                 if cancel.is_cancelled() {
+                    if reconnected {
+                        self.emit_reconnect(
+                            session_id,
+                            ReconnectStatus {
+                                phase: ReconnectPhase::Cancelled,
+                                stage: last_stage,
+                                attempt: last_attempt,
+                                max_attempts: last_max,
+                                delay_ms: 0,
+                                message: "Reconnect cancelled.".to_string(),
+                                resumes_turn: false,
+                                can_retry_now: false,
+                                can_cancel: false,
+                            },
+                            emit,
+                        );
+                    }
                     return Err(ProviderError::cancelled());
                 }
                 let request = ProviderRequest {
@@ -925,10 +1018,47 @@ impl Agent {
                     }
                 });
                 match result {
-                    Ok(output) => return Ok(output),
+                    Ok(output) => {
+                        if reconnected {
+                            self.emit_reconnect(
+                                session_id,
+                                ReconnectStatus {
+                                    phase: ReconnectPhase::Recovered,
+                                    stage: last_stage,
+                                    attempt: last_attempt,
+                                    max_attempts: last_max,
+                                    delay_ms: 0,
+                                    message: "Connection restored; the current turn continues."
+                                        .to_string(),
+                                    resumes_turn: true,
+                                    can_retry_now: false,
+                                    can_cancel: false,
+                                },
+                                emit,
+                            );
+                        }
+                        return Ok(output);
+                    }
                     Err(error)
                         if error.kind == ProviderErrorKind::Cancelled || cancel.is_cancelled() =>
                     {
+                        if reconnected {
+                            self.emit_reconnect(
+                                session_id,
+                                ReconnectStatus {
+                                    phase: ReconnectPhase::Cancelled,
+                                    stage: last_stage,
+                                    attempt: last_attempt,
+                                    max_attempts: last_max,
+                                    delay_ms: 0,
+                                    message: "Reconnect cancelled.".to_string(),
+                                    resumes_turn: false,
+                                    can_retry_now: false,
+                                    can_cancel: false,
+                                },
+                                emit,
+                            );
+                        }
                         return Err(ProviderError::cancelled());
                     }
                     Err(error)
@@ -939,6 +1069,44 @@ impl Agent {
                             && request_attempts < self.options.request_max_retries =>
                     {
                         request_attempts += 1;
+                        reconnected = true;
+                        last_stage = ReconnectStage::Request;
+                        last_attempt = request_attempts;
+                        last_max = self.options.request_max_retries;
+                        let delay = retry_delay(request_attempts, error.retry_after);
+                        if !disconnected_sent {
+                            self.emit_reconnect(
+                                session_id,
+                                ReconnectStatus {
+                                    phase: ReconnectPhase::Disconnected,
+                                    stage: last_stage,
+                                    attempt: request_attempts,
+                                    max_attempts: last_max,
+                                    delay_ms: duration_millis(delay),
+                                    message: error.message.clone(),
+                                    resumes_turn: true,
+                                    can_retry_now: false,
+                                    can_cancel: true,
+                                },
+                                emit,
+                            );
+                            disconnected_sent = true;
+                        }
+                        self.emit_reconnect(
+                            session_id,
+                            ReconnectStatus {
+                                phase: ReconnectPhase::Reconnecting,
+                                stage: last_stage,
+                                attempt: request_attempts,
+                                max_attempts: last_max,
+                                delay_ms: duration_millis(delay),
+                                message: error.message.clone(),
+                                resumes_turn: true,
+                                can_retry_now: false,
+                                can_cancel: true,
+                            },
+                            emit,
+                        );
                         emit(Event::Note {
                             session_id: session_id.clone(),
                             message: format!(
@@ -947,8 +1115,22 @@ impl Agent {
                             ),
                             error: false,
                         });
-                        let delay = retry_delay(request_attempts, error.retry_after);
                         if sleep_with_cancel(delay, cancel) {
+                            self.emit_reconnect(
+                                session_id,
+                                ReconnectStatus {
+                                    phase: ReconnectPhase::Cancelled,
+                                    stage: last_stage,
+                                    attempt: last_attempt,
+                                    max_attempts: last_max,
+                                    delay_ms: 0,
+                                    message: "Reconnect cancelled.".to_string(),
+                                    resumes_turn: false,
+                                    can_retry_now: false,
+                                    can_cancel: false,
+                                },
+                                emit,
+                            );
                             return Err(ProviderError::cancelled());
                         }
                     }
@@ -961,6 +1143,44 @@ impl Agent {
                 && stream_attempts < self.options.stream_max_retries
             {
                 stream_attempts += 1;
+                reconnected = true;
+                last_stage = ReconnectStage::Stream;
+                last_attempt = stream_attempts;
+                last_max = self.options.stream_max_retries;
+                let delay = retry_delay(stream_attempts, error.retry_after);
+                if !disconnected_sent {
+                    self.emit_reconnect(
+                        session_id,
+                        ReconnectStatus {
+                            phase: ReconnectPhase::Disconnected,
+                            stage: last_stage,
+                            attempt: stream_attempts,
+                            max_attempts: last_max,
+                            delay_ms: duration_millis(delay),
+                            message: error.message.clone(),
+                            resumes_turn: true,
+                            can_retry_now: false,
+                            can_cancel: true,
+                        },
+                        emit,
+                    );
+                    disconnected_sent = true;
+                }
+                self.emit_reconnect(
+                    session_id,
+                    ReconnectStatus {
+                        phase: ReconnectPhase::Reconnecting,
+                        stage: last_stage,
+                        attempt: stream_attempts,
+                        max_attempts: last_max,
+                        delay_ms: duration_millis(delay),
+                        message: error.message.clone(),
+                        resumes_turn: true,
+                        can_retry_now: false,
+                        can_cancel: true,
+                    },
+                    emit,
+                );
                 emit(Event::Note {
                     session_id: session_id.clone(),
                     message: format!(
@@ -969,11 +1189,58 @@ impl Agent {
                     ),
                     error: false,
                 });
-                let delay = retry_delay(stream_attempts, error.retry_after);
                 if sleep_with_cancel(delay, cancel) {
+                    self.emit_reconnect(
+                        session_id,
+                        ReconnectStatus {
+                            phase: ReconnectPhase::Cancelled,
+                            stage: last_stage,
+                            attempt: last_attempt,
+                            max_attempts: last_max,
+                            delay_ms: 0,
+                            message: "Reconnect cancelled.".to_string(),
+                            resumes_turn: false,
+                            can_retry_now: false,
+                            can_cancel: false,
+                        },
+                        emit,
+                    );
                     return Err(ProviderError::cancelled());
                 }
                 continue;
+            }
+            if reconnected {
+                let (stage, attempt, max_attempts) =
+                    if error.stage == ErrorStage::Stream && stream_attempts > 0 {
+                        (
+                            ReconnectStage::Stream,
+                            stream_attempts,
+                            self.options.stream_max_retries,
+                        )
+                    } else if request_attempts > 0 {
+                        (
+                            ReconnectStage::Request,
+                            request_attempts,
+                            self.options.request_max_retries,
+                        )
+                    } else {
+                        (last_stage, last_attempt, last_max)
+                    };
+                self.emit_reconnect(
+                    session_id,
+                    ReconnectStatus {
+                        phase: ReconnectPhase::Failed,
+                        stage,
+                        attempt,
+                        max_attempts,
+                        delay_ms: 0,
+                        message: error.message.clone(),
+                        resumes_turn: false,
+                        can_retry_now: false,
+                        can_cancel: false,
+                    },
+                    emit,
+                );
             }
             return Err(error);
         }
@@ -1145,6 +1412,10 @@ fn retry_delay(attempt: u32, retry_after: Option<Duration>) -> Duration {
         let exponent = attempt.saturating_sub(1).min(5);
         Duration::from_millis(200_u64.saturating_mul(1_u64 << exponent))
     })
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 fn sleep_with_cancel(duration: Duration, cancel: &CancelToken) -> bool {
