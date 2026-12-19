@@ -848,6 +848,50 @@ fn resume_repairs_unanswered_calls_before_calling_the_model() {
 }
 
 #[test]
+fn session_outputs_read_in_chunks_and_stay_inside_the_session_store() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let output_dir = home
+        .path()
+        .join("sessions")
+        .join(&session.id)
+        .join("outputs");
+    fs::create_dir_all(&output_dir).unwrap();
+    let output = output_dir.join("command.txt");
+    let content = "    indented line\n  value: 😀\nlast line\n";
+    fs::write(&output, content).unwrap();
+
+    let mut offset = 0;
+    let mut gathered = String::new();
+    loop {
+        let chunk = host.read_output(&output, offset, 9).unwrap();
+        assert!(chunk.text.len() <= 9);
+        assert_eq!(chunk.next_offset, offset + chunk.text.len() as u64);
+        gathered.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            assert_eq!(chunk.size, content.len() as u64);
+            break;
+        }
+    }
+    assert_eq!(gathered, content);
+
+    let full = host.read_output(&output, 0, 4096).unwrap();
+    assert!(full.eof);
+    assert!(full.text.starts_with("    indented line"));
+
+    let outside = work.path().join("outside.txt");
+    fs::write(&outside, "private").unwrap();
+    assert!(host.read_output(&outside, 0, 64).is_err());
+    assert!(host.open_output(&outside).is_err());
+    assert!(host
+        .read_output(&output_dir.join("missing.txt"), 0, 64)
+        .is_err());
+}
+
+#[test]
 fn project_instructions_follow_the_trust_decision() {
     let server = FakeServer::start(vec![
         Reply::sse(text_reply("untrusted")),

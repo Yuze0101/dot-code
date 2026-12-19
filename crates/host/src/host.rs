@@ -26,7 +26,10 @@ use dot_code_core::prompt::system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
 use serde_json::Value;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,6 +64,14 @@ pub struct RunOutcome {
     pub cost_usd: Option<f64>,
     pub elapsed_ms: u64,
     pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct OutputChunk {
+    pub text: String,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub size: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -461,6 +472,70 @@ impl Host {
     pub fn events(&self, id: &str) -> Result<Vec<StoredEvent>, HostError> {
         let (_, dir) = find_session(&self.home, id)?;
         read_events(&dir)
+    }
+
+    pub fn read_output(
+        &self,
+        path: &Path,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let path = self.session_output_path(path)?;
+        let size = std::fs::metadata(&path)?.len();
+        let start = offset.min(size);
+        let limit = limit.clamp(1, 256 * 1024);
+        let mut file = File::open(&path)?;
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = vec![0_u8; limit + 4];
+        let read = file.read(&mut bytes)?;
+        bytes.truncate(read);
+        let max = bytes.len().min(limit);
+        let end = text_boundary(&bytes, max);
+        let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+        let next_offset = start + end as u64;
+        Ok(OutputChunk {
+            text,
+            next_offset,
+            eof: next_offset >= size,
+            size,
+        })
+    }
+
+    pub fn open_output(&self, path: &Path) -> Result<(), HostError> {
+        let path = self.session_output_path(path)?;
+        let mut command = open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open output file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open output file"))
+        }
+    }
+
+    fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
+        let root = self.home.sessions_dir().canonicalize()?;
+        let real = path
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("output file is unavailable: {error}")))?;
+        let relative = real
+            .strip_prefix(&root)
+            .map_err(|_| HostError::message("output path is outside the session store"))?;
+        let mut parts = relative.components();
+        let Some(std::path::Component::Normal(_)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        let Some(std::path::Component::Normal(outputs)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        if outputs != "outputs" || parts.next().is_none() {
+            return Err(HostError::message("invalid session output path"));
+        }
+        if !real.is_file() {
+            return Err(HostError::message("session output is not a file"));
+        }
+        Ok(real)
     }
 
     pub fn revert_step(&self, id: &str, step: u32) -> Result<(), HostError> {
@@ -882,6 +957,49 @@ impl Host {
             api_key_env,
         })
     }
+}
+
+fn text_boundary(bytes: &[u8], limit: usize) -> usize {
+    let mut end = limit.min(bytes.len());
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return end;
+    }
+    while end > 0 {
+        match std::str::from_utf8(&bytes[..end]) {
+            Ok(_) => return end,
+            Err(error) if error.error_len().is_none() => end = error.valid_up_to(),
+            Err(_) => break,
+        }
+    }
+    if end == 0 {
+        limit.min(bytes.len())
+    } else {
+        end
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("open");
+    command.arg(path);
+    command
+}
+
+#[cfg(target_os = "windows")]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("cmd");
+    command.args(["/C", "start"]).arg("").arg(path);
+    command
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(path);
+    command
 }
 
 fn format_trace_entry(entry: &TraceEntry) -> String {
