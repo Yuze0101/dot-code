@@ -27,6 +27,7 @@ import {
   Badge,
   Button,
   CodeText,
+  Composer,
   Dialog,
   DialogBody,
   DialogContent,
@@ -45,7 +46,6 @@ import {
   ItemTitle,
   MessageScroller,
   Spinner,
-  Textarea,
   Theme,
   Toggle,
   ToolCall,
@@ -53,6 +53,7 @@ import {
   ToolCallCommand,
   ToolCallHeader,
   ToolCallOutput,
+  type ComposerRef,
   type MessageScrollerRef,
 } from "nsh-glyph";
 
@@ -863,7 +864,11 @@ function SessionRail(props: {
                         >
                           <View class="flex w-4 shrink-0 items-center justify-center">
                             {session.running ? (
-                              <Spinner variant="matrix" size="sm" />
+                              <Spinner
+                                variant="matrix"
+                                size="sm"
+                                accessibilityLabel="Running"
+                              />
                             ) : (
                               <Text class="font-mono text-xs text-muted-foreground">●</Text>
                             )}
@@ -1054,7 +1059,11 @@ function ToolBlock(props: {
         >
           <If when={diff().loading && !diff().loaded}>
             <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-              <Spinner variant="matrix" size="sm" />
+              <Spinner
+                variant="matrix"
+                size="sm"
+                accessibilityLabel="Loading diff"
+              />
               <Text class="font-mono text-[10px] text-muted-foreground">LOADING DIFF...</Text>
             </View>
           </If>
@@ -1202,7 +1211,11 @@ function EventView(props: {
             <Text class="font-mono text-[11px] font-bold text-primary">ASSISTANT</Text>
             <If when={props.event().streaming}>
               <View class="flex flex-row items-center gap-2">
-                <Spinner variant="matrix" size="sm" />
+                <Spinner
+                  variant="matrix"
+                  size="sm"
+                  accessibilityLabel="Streaming"
+                />
                 <Badge label="STREAMING" variant="outline" />
               </View>
             </If>
@@ -1467,7 +1480,7 @@ function Transcript(props: {
           testID="loading-state"
           class="flex w-full flex-row items-center gap-2 border border-border bg-card p-3"
         >
-          <Spinner variant="matrix" size="sm" />
+          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
           <Text class="font-mono text-xs text-muted-foreground">
             WAITING FOR HOST EVENTS
           </Text>
@@ -1586,14 +1599,14 @@ function Transcript(props: {
   );
 }
 
-function Composer(props: {
+function ComposerPane(props: {
   snapshot: () => Snapshot;
   draft: () => string;
   onDraft: (value: string) => void;
   onSend: () => void;
   onCancel: () => void;
   onRetry: () => void;
-  onInputRef: (node: ViewRef | undefined) => void;
+  onComposerRef: (node: ComposerRef | undefined) => void;
 }) {
   const statusLabel = () => {
     if (props.snapshot().running) {
@@ -1629,13 +1642,14 @@ function Composer(props: {
     const projectKeys = keymap.label("mod+1").replace(/1$/, "1..9");
     return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
   };
+  const composerDisabled = () =>
+    props.snapshot().cancelling || props.snapshot().currentProject.cwd === "";
   return (
     <View
       testID="composer"
       class="flex w-full shrink-0 flex-col gap-2 border-t border-border bg-card px-4 py-3"
     >
       <View class="flex w-full flex-row items-center gap-2">
-        <Text class="font-mono text-sm font-bold text-primary">{">"}</Text>
         <Text
           testID="composer-cwd"
           class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
@@ -1649,61 +1663,40 @@ function Composer(props: {
           dot={props.snapshot().running}
         />
       </View>
-      <View class="flex w-full flex-row items-end gap-2">
-        <Textarea
-          testID="composer-input"
-          value={props.draft()}
-          autoCorrect={false}
-          placeholder="Describe the next coding task..."
-          accessibilityLabel="Message Dot Code"
-          submitBehavior="submit"
-          returnKeyType="send"
-          class="min-w-0 flex-1"
-          ref={(node) => props.onInputRef(node)}
-          onChange={(event) => props.onDraft(event.value)}
-          onSubmit={() => props.onSend()}
-        />
-        <If when={canRetry()}>
-          <Button
-            label="RETRY"
-            variant="outline"
-            size="sm"
-            accessibilityLabel="Retry cancelled turn"
-            disabled={props.snapshot().busy}
-            onPress={props.onRetry}
-          />
-        </If>
-        <If
-          when={props.snapshot().running}
-          else={
+      <Composer
+        value={props.draft()}
+        placeholder="Describe the next coding task..."
+        submitLabel="SEND"
+        stopLabel={props.snapshot().cancelling ? "CANCELLING" : "CANCEL"}
+        running={props.snapshot().running}
+        disabled={composerDisabled()}
+        hint=""
+        accessibilityLabel="Message Dot Code"
+        ref={(node) => props.onComposerRef(node)}
+        trailing={
+          <If when={canRetry()}>
             <Button
-              label="SEND"
+              label="RETRY"
+              variant="outline"
               size="sm"
-              disabled={
-                props.snapshot().busy ||
-                props.draft().trim().length === 0 ||
-                props.snapshot().currentProject.cwd === ""
-              }
-              onPress={props.onSend}
+              accessibilityLabel="Retry cancelled turn"
+              disabled={props.snapshot().busy}
+              onPress={props.onRetry}
             />
-          }
-        >
-          <Button
-            label={props.snapshot().cancelling ? "CANCELLING" : "CANCEL"}
-            variant="destructive"
-            size="sm"
-            disabled={props.snapshot().cancelling}
-            accessibilityLabel="Cancel run"
-            onPress={props.onCancel}
-          />
-        </If>
-      </View>
-      <Text
-        testID="shortcut-hints"
-        class="w-full truncate font-mono text-[10px] text-muted-foreground"
-      >
-        {shortcuts()}
-      </Text>
+          </If>
+        }
+        footer={
+          <Text
+            testID="shortcut-hints"
+            class="w-full truncate font-mono text-[10px] text-muted-foreground"
+          >
+            {shortcuts()}
+          </Text>
+        }
+        onChange={(event) => props.onDraft(event.value)}
+        onSubmit={() => props.onSend()}
+        onStop={props.onCancel}
+      />
     </View>
   );
 }
@@ -1943,7 +1936,6 @@ function ModelDialog(props: {
           testID="model-panel"
           size="lg"
           accessibilityLabel="Model and connection settings"
-          class="h-[384px] flex-none"
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <Item
@@ -2159,7 +2151,11 @@ function ModelDialog(props: {
                 }
               >
                 <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                  <Spinner variant="matrix" size="sm" />
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel="Loading models"
+                  />
                   <Text class="font-mono text-[10px] text-muted-foreground">LOADING MODELS...</Text>
                 </View>
               </If>
@@ -2459,7 +2455,6 @@ function SessionInfoDialog(props: {
           testID="session-info-panel"
           size="lg"
           accessibilityLabel="Session information"
-          class="h-[384px] flex-none"
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <If when={!viewingContext()}>
@@ -2547,7 +2542,11 @@ function SessionInfoDialog(props: {
                 </Text>
                 <If when={context().loading && !context().loaded}>
                   <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                    <Spinner variant="matrix" size="sm" />
+                    <Spinner
+                      variant="matrix"
+                      size="sm"
+                      accessibilityLabel="Loading context"
+                    />
                     <Text class="font-mono text-[10px] text-muted-foreground">
                       LOADING CONTEXT...
                     </Text>
@@ -2657,7 +2656,6 @@ function ProjectDialog(props: {
           testID="project-panel"
           size="md"
           accessibilityLabel="Add or switch project"
-          class="h-[320px] flex-none"
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <View class="flex w-full min-w-0 flex-col gap-1">
@@ -2809,7 +2807,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const outputs = signal<Record<string, ToolOutputView>>({});
   const diffs = signal<Record<string, ToolDiffView>>({});
   const searchRef = signal<ViewRef | undefined>(undefined);
-  const composerRef = signal<ViewRef | undefined>(undefined);
+  const composerRef = signal<ComposerRef | undefined>(undefined);
 
   const focusComposer = (defer = false) => {
     if (!defer) {
@@ -3246,14 +3244,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             diffs={diffs}
             onRefresh={refresh}
           />
-          <Composer
+          <ComposerPane
             snapshot={state}
             draft={draft}
             onDraft={(value) => draft.set(value)}
             onSend={send}
             onCancel={cancelRun}
             onRetry={retryRun}
-            onInputRef={(node) => composerRef.set(node)}
+            onComposerRef={(node) => composerRef.set(node)}
           />
         </View>
       </View>
@@ -3319,7 +3317,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             size="sm"
             gutter={false}
             accessibilityLabel="Session title"
-            class="h-[48px] flex-none"
           >
             <Input
               testID="rename-input"
@@ -3376,7 +3373,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             size="sm"
             gutter={false}
             accessibilityLabel="Delete confirmation"
-            class="h-[64px] flex-none"
           >
             <Text class="w-full font-mono text-[10px] text-muted-foreground">
               Moves the session directory to host trash. Project files stay untouched.

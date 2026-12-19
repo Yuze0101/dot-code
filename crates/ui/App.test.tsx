@@ -267,6 +267,14 @@ test("shell shows real session, transcript, and composer structure", async () =>
   expect(app.shows("id:session-rail")).toBe(true);
   expect(app.shows("id:transcript")).toBe(true);
   expect(app.shows("id:composer")).toBe(true);
+  expect(app.shows("label:Message Dot Code")).toBe(true);
+  expect(app.shows("id:shortcut-hints")).toBe(true);
+  const composer = app.layout("id:composer");
+  const hints = app.layout("id:shortcut-hints");
+  expect(composer).not.toBeNull();
+  expect(hints).not.toBeNull();
+  expect(hints!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(hints!.y + hints!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
   expect(app.texts()).toContain("DOT CODE");
   expect(app.texts()).toContain("Fix login");
   expect(app.texts()).toContain("gpt-test");
@@ -302,12 +310,12 @@ test("selecting a session and sending a message updates the shared workspace", a
   await app.waitFor("Session B selected");
   expect(app.texts()).toContain("Session B selected");
 
-  await app.type("Describe the next coding task...", "ship the slice");
+  await app.type("label:Message Dot Code", "ship the slice");
   await app.press("SEND");
   await app.waitFor("ECHO ship the slice");
   expect(app.texts()).toContain("ship the slice");
   expect(app.texts()).toContain("ECHO ship the slice");
-  expect(app.value("Describe the next coding task...")).toBe("");
+  expect(app.value("label:Message Dot Code")).toBe("");
 });
 
 test("tool output expands lazily in chunks and opens the full output file", async () => {
@@ -458,14 +466,14 @@ test("enter sends and shift+enter inserts a newline", async () => {
     }),
   });
 
-  await app.type("id:composer-input", "first line");
+  await app.type("label:Message Dot Code", "first line");
   await app.keyboard.press("shift+enter");
-  await app.type("id:composer-input", "second line");
-  expect(app.value("id:composer-input")).toBe("first line\nsecond line");
+  await app.type("label:Message Dot Code", "second line");
+  expect(app.value("label:Message Dot Code")).toBe("first line\nsecond line");
   expect(app.texts()).not.toContain("ECHO first line");
 
   await app.keyboard.press("enter");
-  await app.waitUntil(() => app.value("id:composer-input") === "");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "");
   expect(app.texts().join("\n")).toContain("ECHO first line\nsecond line");
 });
 
@@ -487,15 +495,21 @@ test("running turns show cancel and finish as cancelled instead of error", async
     }),
   });
 
-  await app.waitFor("label:Cancel run");
+  await app.waitFor("label:CANCEL");
   expect(app.texts()).toContain("CANCEL");
+  const composer = app.layout("id:composer");
+  const cancel = app.layout("label:CANCEL");
+  expect(composer).not.toBeNull();
+  expect(cancel).not.toBeNull();
+  expect(cancel!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(cancel!.y + cancel!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
   if (app.shows("id:terminal-shell")) {
     const rows = await tuiRows(app);
     expect(rows.some((row) => row.includes("■") && row.includes("RUNNING"))).toBe(true);
   }
-  await app.press("label:Cancel run");
+  await app.press("label:CANCEL");
   await app.waitUntil(() => app.texts().includes("CANCELLED"));
-  expect(app.shows("label:Cancel run")).toBe(false);
+  expect(app.shows("label:CANCEL")).toBe(false);
   expect(app.texts()).not.toContain("HOST ERROR");
   expect(app.texts()).not.toContain("ERR");
 });
@@ -514,11 +528,11 @@ test("escape cancels an active run", async () => {
     }),
   });
 
-  await app.waitFor("label:Cancel run");
-  await app.type("id:composer-input", "still typing");
+  await app.waitFor("label:CANCEL");
+  await app.type("label:Message Dot Code", "still typing");
   await app.keyboard.press("escape");
   await app.waitUntil(() => app.texts().includes("CANCELLED"));
-  expect(app.shows("label:Cancel run")).toBe(false);
+  expect(app.shows("label:CANCEL")).toBe(false);
   expect(app.texts()).not.toContain("HOST ERROR");
 });
 
@@ -539,7 +553,7 @@ test("cancelling a run shows progress and disables cancel", async () => {
 
   await app.waitFor("CANCELLING");
   expect(app.texts()).not.toContain("CANCEL");
-  expect(app.enabled("label:Cancel run")).toBe(false);
+  expect(app.accessibility("role:button[CANCELLING]")?.disabled).toBe(true);
 });
 
 test("streaming follows the end, pauses when scrolled up, and resumes at the bottom", async () => {
@@ -805,6 +819,8 @@ test("loading, empty, and host error states are explicit", async () => {
   });
   await loading.waitFor("WAITING FOR HOST EVENTS");
   expect(loading.texts()).toContain("WAITING FOR HOST EVENTS");
+  expect(loading.accessibility("role:progressbar[Loading]")?.label).toBe("Loading");
+  expect(loading.texts()).not.toContain("Loading");
 
   const failed = await openHarness({
     snapshot: snapshot({
@@ -1073,7 +1089,7 @@ test("projects add from directories, trust from headers, and create chats on fir
   expect(containsText(app, "NEW CHAT · other · /work/other")).toBe(true);
   expect(app.texts()).toContain("SEND");
 
-  await app.type("id:composer-input", "Plan the release");
+  await app.type("label:Message Dot Code", "Plan the release");
   await app.press("SEND");
   await app.waitFor("id:session-row-session-new-1");
   expect(app.texts()).toContain("Plan the release");
@@ -1100,13 +1116,19 @@ test("cancelled turns insert a divider and retry resends the original message", 
     }),
   });
 
-  await app.waitFor("label:Cancel run");
-  await app.press("label:Cancel run");
+  await app.waitFor("label:CANCEL");
+  await app.press("label:CANCEL");
   await app.waitFor("id:cancelled-divider");
   expect(containsText(app, "TURN CANCELLED")).toBe(true);
   expect(app.texts()).toContain("CANCELLED");
   expect(app.texts()).not.toContain("HOST ERROR");
   await app.waitFor("label:Retry cancelled turn");
+  const composer = app.layout("id:composer");
+  const retry = app.layout("label:Retry cancelled turn");
+  expect(composer).not.toBeNull();
+  expect(retry).not.toBeNull();
+  expect(retry!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(retry!.y + retry!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
   await app.press("label:Retry cancelled turn");
   await app.waitFor("ECHO Start a long task");
   await app.waitFor("label:Retry cancelled turn", { state: "gone" });
@@ -1210,7 +1232,7 @@ test("deleting a session clears its cached tool output", async () => {
   await app.press("label:New chat in /work/current");
   await app.waitFor("New chat in current");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
-  await app.type("id:composer-input", "Run cache again");
+  await app.type("label:Message Dot Code", "Run cache again");
   await app.press("SEND");
   await app.waitFor("id:tool-call");
   expect(app.shows("id:session-row-session-new-1")).toBe(true);
@@ -1660,7 +1682,7 @@ test("tui: shared shell stays navigable and sendable", async () => {
 
   await app.press("label:New chat in /work/current");
   await app.waitFor("New chat in current");
-  await app.type("id:composer-input", "Terminal first message");
+  await app.type("label:Message Dot Code", "Terminal first message");
   await app.keyboard.press("enter");
   await app.waitFor("id:session-row-session-new-1");
   expect(app.texts()).toContain("Terminal first message");
@@ -1744,8 +1766,8 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
 
   await app.keyboard.press("escape");
   await app.keyboard.press("q");
-  await app.waitUntil(() => app.value("id:composer-input") === "q");
-  await app.clear("id:composer-input");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "q");
+  await app.clear("label:Message Dot Code");
 
   await app.keyboard.press("mod+f");
   await app.keyboard.press("r");
@@ -1757,8 +1779,8 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   await app.waitFor("New chat in alpha");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   await app.keyboard.press("n");
-  await app.waitUntil(() => app.value("id:composer-input") === "n");
-  await app.clear("id:composer-input");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "n");
+  await app.clear("label:Message Dot Code");
 
   await app.keyboard.press("mod+2");
   await app.waitUntil(() => containsText(app, "beta · /work/beta"));
@@ -1818,7 +1840,7 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   expect(transcriptFocused).toBe(true);
   await app.keyboard.press("tab");
   await app.keyboard.press("z");
-  await app.waitUntil(() => app.value("id:composer-input") === "z");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "z");
 });
 
 test("new chat empty state uses monospace typography", async () => {
@@ -1901,8 +1923,8 @@ test("project dialog offers a native folder picker on desktop and path entry in 
   await app.keyboard.press("escape");
   await app.waitFor("id:project-path", { state: "gone" });
   await app.keyboard.press("e");
-  await app.waitUntil(() => app.value("id:composer-input") === "e");
-  await app.clear("id:composer-input");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "e");
+  await app.clear("label:Message Dot Code");
   await app.press("label:Add or switch project");
   await app.waitFor("id:project-path");
   if (app.shows("id:terminal-shell")) {
@@ -2106,7 +2128,7 @@ test("mod+comma opens model settings and escape returns to the composer", async 
   await app.keyboard.press("escape");
   await app.waitFor("Model and connections", { state: "gone" });
   await app.keyboard.press("m");
-  await app.waitUntil(() => app.value("id:composer-input") === "m");
+  await app.waitUntil(() => app.value("label:Message Dot Code") === "m");
 });
 
 test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {
@@ -2641,4 +2663,70 @@ test("glyph message scroller stays following while tool output and diff expand",
   await app.waitFor("FOLLOWING");
   await app.waitFor("label:Scroll to latest", { state: "gone" });
   expect(lastEventVisible()).toBe(true);
+});
+
+test("glyph spinner announces spoken labels without drawing them", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Start a long task" }),
+        event("assistant", { text: "Working on it", streaming: true }),
+      ],
+    }),
+  });
+  await app.waitFor("label:CANCEL");
+  expect(app.accessibility("role:progressbar[Running]")?.label).toBe("Running");
+  expect(app.accessibility("role:progressbar[Streaming]")?.label).toBe("Streaming");
+  expect(app.texts()).not.toContain("Running");
+  expect(app.texts()).not.toContain("Streaming");
+  expect(app.texts()).toContain("STREAMING");
+});
+
+test("glyph dialog bodies size naturally within their semantic caps", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+
+  await app.press("label:Rename session");
+  await app.waitFor("id:rename-panel");
+  const rename = app.layout("id:rename-panel");
+  expect(rename).not.toBeNull();
+  expect(rename!.height).toBeGreaterThan(0);
+  expect(rename!.height).toBeLessThan(160);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-panel");
+  const project = app.layout("id:project-panel");
+  expect(project).not.toBeNull();
+  expect(project!.height).toBeGreaterThan(0);
+  expect(project!.height).toBeLessThanOrEqual(320);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-panel", { state: "gone" });
+
+  await app.press("id:status-model");
+  await app.waitFor("id:model-panel");
+  const model = app.layout("id:model-panel");
+  expect(model).not.toBeNull();
+  expect(model!.height).toBeGreaterThan(0);
+  expect(model!.height).toBeLessThanOrEqual(480);
+  expect(app.shows("CLOSE")).toBe(true);
 });
