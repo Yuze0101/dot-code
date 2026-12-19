@@ -1,0 +1,511 @@
+use dot_code_host::{ChangeStatus, Event, FileChange, SessionMeta, StoredEvent};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SessionData {
+    events: Vec<UiEvent>,
+    pub(crate) context_tokens: u64,
+    pub(crate) cost_usd: Option<f64>,
+    pub(crate) error: Option<String>,
+}
+
+impl SessionData {
+    pub(crate) fn from_meta(meta: &SessionMeta) -> Self {
+        Self {
+            events: Vec::new(),
+            context_tokens: meta.usage.input_tokens + meta.usage.output_tokens,
+            cost_usd: meta.cost_usd,
+            error: None,
+        }
+    }
+
+    pub(crate) fn from_events(meta: &SessionMeta, stored: &[StoredEvent]) -> Self {
+        let mut data = Self::from_meta(meta);
+        for event in stored {
+            data.apply(&event.event, false);
+        }
+        if meta.status != "running" {
+            for event in &mut data.events {
+                if event.kind == "assistant" {
+                    event.streaming = false;
+                }
+                if event.kind == "tool" && event.running {
+                    event.running = false;
+                    if event.status.is_empty() {
+                        event.status = "stopped".to_string();
+                    }
+                }
+            }
+        }
+        data
+    }
+
+    pub(crate) fn apply(&mut self, event: &Event, live: bool) {
+        match event {
+            Event::Session { .. }
+            | Event::TurnStarted { .. }
+            | Event::ReasoningDelta { .. }
+            | Event::ContextEdited { .. } => {}
+            Event::UserMessage { text, .. } => {
+                self.events.push(UiEvent::user(text));
+            }
+            Event::TextDelta { delta, .. } => {
+                if let Some(last) = self
+                    .events
+                    .last_mut()
+                    .filter(|event| event.kind == "assistant" && event.streaming)
+                {
+                    last.text.push_str(delta);
+                } else {
+                    self.events.push(UiEvent::assistant(delta, true));
+                }
+            }
+            Event::AssistantMessage { text, .. } => {
+                if text.is_empty() {
+                    return;
+                }
+                if let Some(last) = self
+                    .events
+                    .last_mut()
+                    .filter(|event| event.kind == "assistant" && event.streaming)
+                {
+                    last.text = text.clone();
+                    last.streaming = false;
+                } else {
+                    self.events.push(UiEvent::assistant(text, false));
+                }
+            }
+            Event::ToolStarted {
+                call_id, command, ..
+            } => {
+                self.events.push(UiEvent::tool(call_id, command));
+            }
+            Event::ToolFinished {
+                call_id,
+                exit_code,
+                status,
+                duration_ms,
+                output_path,
+                output_preview,
+                ..
+            } => {
+                if let Some(tool) = self
+                    .events
+                    .iter_mut()
+                    .rev()
+                    .find(|event| event.kind == "tool" && event.call_id == *call_id)
+                {
+                    tool.running = false;
+                    tool.exit_code = *exit_code;
+                    tool.status = status.clone();
+                    tool.duration_ms = *duration_ms;
+                    tool.output_path = output_path.clone();
+                    tool.output_preview = output_preview.clone();
+                } else {
+                    let mut tool = UiEvent::tool(call_id, "");
+                    tool.running = false;
+                    tool.exit_code = *exit_code;
+                    tool.status = status.clone();
+                    tool.duration_ms = *duration_ms;
+                    tool.output_path = output_path.clone();
+                    tool.output_preview = output_preview.clone();
+                    self.events.push(tool);
+                }
+            }
+            Event::Changes { call_id, files, .. } => {
+                let changed = files.iter().map(UiFileChange::from).collect::<Vec<_>>();
+                if let Some(tool) = self
+                    .events
+                    .iter_mut()
+                    .rev()
+                    .find(|event| event.kind == "tool" && event.call_id == *call_id)
+                {
+                    tool.files.extend(changed);
+                } else {
+                    let mut tool = UiEvent::tool(call_id, "");
+                    tool.running = false;
+                    tool.status = "changed".to_string();
+                    tool.files = changed;
+                    self.events.push(tool);
+                }
+            }
+            Event::UsageUpdated { context_tokens, .. } => {
+                self.context_tokens = *context_tokens;
+            }
+            Event::TurnFinished {
+                usage, cost_usd, ..
+            } => {
+                if self.context_tokens == 0 {
+                    self.context_tokens = usage.input_tokens + usage.output_tokens;
+                }
+                if let (true, Some(cost)) = (live, *cost_usd) {
+                    self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+                }
+            }
+            Event::Note { message, error, .. } => {
+                self.events.push(UiEvent::note(message, *error));
+            }
+            Event::Error { message, .. } => {
+                self.error = Some(message.clone());
+            }
+        }
+    }
+
+    pub(crate) fn finish_live(&mut self) {
+        for event in &mut self.events {
+            if event.kind == "assistant" {
+                event.streaming = false;
+            }
+            if event.kind == "tool" && event.running {
+                event.running = false;
+                event.status = "stopped".to_string();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct State {
+    pub(crate) revision: u64,
+    pub(crate) loading: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) default_model: String,
+    pub(crate) sessions: Vec<SessionMeta>,
+    pub(crate) active: Option<String>,
+    pub(crate) cache: BTreeMap<String, SessionData>,
+    pub(crate) running: Option<String>,
+}
+
+impl State {
+    pub(crate) fn apply_stored(&mut self, session_id: &str, stored: &StoredEvent, live: bool) {
+        if live {
+            self.loading = false;
+            self.sync_title(session_id, &stored.event);
+        }
+        self.cache
+            .entry(session_id.to_string())
+            .or_default()
+            .apply(&stored.event, live);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn sync_title(&mut self, session_id: &str, event: &Event) {
+        let Event::Session { title, .. } = event else {
+            return;
+        };
+        if let Some(meta) = self.sessions.iter_mut().find(|meta| meta.id == session_id) {
+            meta.title = title.clone();
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let active_meta = self
+            .active
+            .as_deref()
+            .and_then(|id| self.sessions.iter().find(|meta| meta.id == id));
+        let active_data = self.active.as_deref().and_then(|id| self.cache.get(id));
+        let active_running = self.running.is_some() && self.running == self.active;
+        Snapshot {
+            revision: self.revision,
+            loading: self.loading && active_running,
+            error: active_data
+                .and_then(|data| data.error.clone())
+                .or_else(|| self.error.clone()),
+            busy: self.running.is_some(),
+            running: active_running,
+            sessions: self
+                .sessions
+                .iter()
+                .map(|meta| SessionRow {
+                    id: meta.id.clone(),
+                    title: meta.title.clone(),
+                    model: if meta.model.is_empty() {
+                        self.default_model.clone()
+                    } else {
+                        meta.model.clone()
+                    },
+                    status: meta.status.clone(),
+                    updated_at: meta.updated_at.clone(),
+                    running: self.running.as_deref() == Some(meta.id.as_str()),
+                })
+                .collect(),
+            active_id: self.active.clone(),
+            title: active_meta
+                .map(|meta| meta.title.clone())
+                .unwrap_or_else(|| "NO SESSION".to_string()),
+            model: active_meta
+                .map(|meta| {
+                    if meta.model.is_empty() {
+                        self.default_model.clone()
+                    } else {
+                        meta.model.clone()
+                    }
+                })
+                .filter(|model| !model.is_empty())
+                .unwrap_or_else(|| "NO MODEL".to_string()),
+            context_tokens: active_data.map_or(0, |data| data.context_tokens),
+            cost_usd: active_data.and_then(|data| data.cost_usd),
+            events: active_data
+                .map(|data| data.events.clone())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot {
+    revision: u64,
+    loading: bool,
+    error: Option<String>,
+    busy: bool,
+    running: bool,
+    sessions: Vec<SessionRow>,
+    active_id: Option<String>,
+    title: String,
+    model: String,
+    context_tokens: u64,
+    cost_usd: Option<f64>,
+    events: Vec<UiEvent>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionRow {
+    id: String,
+    title: String,
+    model: String,
+    status: String,
+    updated_at: String,
+    running: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiEvent {
+    kind: &'static str,
+    text: String,
+    streaming: bool,
+    call_id: String,
+    command: String,
+    status: String,
+    running: bool,
+    exit_code: Option<i32>,
+    duration_ms: u64,
+    output_path: String,
+    output_preview: String,
+    files: Vec<UiFileChange>,
+    error: bool,
+}
+
+impl UiEvent {
+    fn new(kind: &'static str) -> Self {
+        Self {
+            kind,
+            text: String::new(),
+            streaming: false,
+            call_id: String::new(),
+            command: String::new(),
+            status: String::new(),
+            running: false,
+            exit_code: None,
+            duration_ms: 0,
+            output_path: String::new(),
+            output_preview: String::new(),
+            files: Vec::new(),
+            error: false,
+        }
+    }
+
+    fn user(text: &str) -> Self {
+        let mut event = Self::new("user");
+        event.text = text.to_string();
+        event
+    }
+
+    fn assistant(text: &str, streaming: bool) -> Self {
+        let mut event = Self::new("assistant");
+        event.text = text.to_string();
+        event.streaming = streaming;
+        event
+    }
+
+    fn tool(call_id: &str, command: &str) -> Self {
+        let mut event = Self::new("tool");
+        event.call_id = call_id.to_string();
+        event.command = command.to_string();
+        event.running = true;
+        event
+    }
+
+    fn note(text: &str, error: bool) -> Self {
+        let mut event = Self::new("note");
+        event.text = text.to_string();
+        event.error = error;
+        event
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiFileChange {
+    path: String,
+    status: &'static str,
+    added: u32,
+    removed: u32,
+    binary: bool,
+}
+
+impl From<&FileChange> for UiFileChange {
+    fn from(change: &FileChange) -> Self {
+        Self {
+            path: change.path.clone(),
+            status: match change.status {
+                ChangeStatus::Added => "added",
+                ChangeStatus::Modified => "modified",
+                ChangeStatus::Deleted => "deleted",
+            },
+            added: change.added,
+            removed: change.removed,
+            binary: change.binary,
+        }
+    }
+}
+
+pub(crate) fn snapshot_json(state: &State) -> String {
+    serde_json::to_string(&state.snapshot()).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dot_code_host::Usage;
+
+    #[test]
+    fn streaming_reply_finalizes_into_one_assistant_event() {
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::TextDelta {
+                session_id: "session".to_string(),
+                delta: "hel".to_string(),
+            },
+            true,
+        );
+        data.apply(
+            &Event::TextDelta {
+                session_id: "session".to_string(),
+                delta: "lo".to_string(),
+            },
+            true,
+        );
+        assert_eq!(data.events.len(), 1);
+        assert_eq!(data.events[0].text, "hello");
+        assert!(data.events[0].streaming);
+
+        data.apply(
+            &Event::AssistantMessage {
+                session_id: "session".to_string(),
+                text: "hello".to_string(),
+            },
+            true,
+        );
+        assert_eq!(data.events.len(), 1);
+        assert_eq!(data.events[0].kind, "assistant");
+        assert!(!data.events[0].streaming);
+    }
+
+    #[test]
+    fn tool_finish_and_changes_merge_into_the_started_call() {
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::ToolStarted {
+                session_id: "session".to_string(),
+                call_id: "call".to_string(),
+                command: "cargo test".to_string(),
+            },
+            true,
+        );
+        data.apply(
+            &Event::ToolFinished {
+                session_id: "session".to_string(),
+                call_id: "call".to_string(),
+                exit_code: Some(0),
+                status: "ok".to_string(),
+                duration_ms: 140,
+                output_path: "/tmp/output.txt".to_string(),
+                output_preview: "ok".to_string(),
+            },
+            true,
+        );
+        data.apply(
+            &Event::Changes {
+                session_id: "session".to_string(),
+                step: 1,
+                call_id: "call".to_string(),
+                patch_path: "/tmp/patch.diff".to_string(),
+                files: vec![FileChange {
+                    path: "src/lib.rs".to_string(),
+                    status: ChangeStatus::Modified,
+                    added: 2,
+                    removed: 1,
+                    binary: false,
+                }],
+            },
+            true,
+        );
+        data.apply(
+            &Event::UsageUpdated {
+                session_id: "session".to_string(),
+                usage: Usage::default(),
+                cost_usd: Some(0.1),
+                context_tokens: 42,
+            },
+            true,
+        );
+
+        assert_eq!(data.events.len(), 1);
+        let tool = &data.events[0];
+        assert_eq!(tool.kind, "tool");
+        assert_eq!(tool.command, "cargo test");
+        assert!(!tool.running);
+        assert_eq!(tool.exit_code, Some(0));
+        assert_eq!(tool.files.len(), 1);
+        assert_eq!(tool.files[0].path, "src/lib.rs");
+        assert_eq!(data.context_tokens, 42);
+    }
+
+    #[test]
+    fn stored_turn_cost_is_not_added_to_session_meta_cost() {
+        let mut meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        meta.cost_usd = Some(0.5);
+        let mut data = SessionData::from_meta(&meta);
+        data.apply(
+            &Event::TurnFinished {
+                session_id: "session".to_string(),
+                status: "completed".to_string(),
+                reply: String::new(),
+                turns: 1,
+                usage: Usage::default(),
+                cost_usd: Some(0.1),
+                elapsed_ms: 1,
+            },
+            false,
+        );
+        assert_eq!(data.cost_usd, Some(0.5));
+
+        data.apply(
+            &Event::TurnFinished {
+                session_id: "session".to_string(),
+                status: "completed".to_string(),
+                reply: String::new(),
+                turns: 1,
+                usage: Usage::default(),
+                cost_usd: Some(0.1),
+                elapsed_ms: 1,
+            },
+            true,
+        );
+        assert_eq!(data.cost_usd, Some(0.6));
+    }
+}

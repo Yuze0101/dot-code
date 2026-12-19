@@ -1,13 +1,16 @@
 # Dot Code UI
 
-The Native Shell (NSH) application: one Rust component tree, drawn with
-`nsh-glyph`, that targets TUI, desktop, web and mobile through `dot-code-host`.
+The Native Shell (NSH) application for Dot Code. The screen is TSX, styled with
+`nsh-glyph`, and backed by a Rust `nshm` crate that talks to `dot-code-host`.
 
 ```sh
-nsh run crates/ui                 # this machine's backend; --target tui, web, ios, android, ...
-nsh check crates/ui               # cargo check of the crate, then type checks App.test.tsx
-nsh test crates/ui                # cargo test, then App.test.tsx headless
-cargo run -p dot-code-ui          # the desktop backend directly
+nsh run crates/ui                 # desktop
+nsh run crates/ui --target tui    # terminal
+nsh check crates/ui
+nsh test crates/ui
+nsh test crates/ui --target tui
 ```
 
-NSH-generated files stay in `crates/ui/.nsh/`; Cargo's in `target/`.
+`App.tsx` mounts the workspace, `src/workspace.tsx` owns the shared component
+tree, and `ext/dot-code-native` exposes the host-backed `Workbench` class.
+Generated NSH files stay in `crates/ui/.nsh/`.
