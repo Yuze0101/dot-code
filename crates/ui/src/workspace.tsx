@@ -10,10 +10,12 @@ import {
   signal,
   Text,
   View,
+  type InputRef,
   type ListRef,
   type ScrollRef,
   type ScrollEvent,
   type Signal,
+  type ViewRef,
 } from "nsh";
 import { Input as BaseInput } from "nsh/base";
 import {
@@ -37,10 +39,8 @@ import {
   DialogTitle,
   DiffView,
   Empty,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
-  EmptyTitle,
   Input,
   Spinner,
   Theme,
@@ -153,6 +153,7 @@ export interface Snapshot {
   recentDirs: string[];
   currentProject: ProjectRow;
   projects: ProjectRow[];
+  projectCatalog: ProjectRow[];
   allSessions: boolean;
   archivedView: boolean;
   profiles: ProfileInfo[];
@@ -179,6 +180,7 @@ export interface OutputChunk {
 
 export interface ActionResult {
   ok: boolean;
+  cancelled?: boolean;
   error?: string;
   message?: string;
   cwd?: string;
@@ -202,6 +204,9 @@ export interface WorkbenchClient {
   select(id: string): boolean;
   newChat(cwd: string): boolean;
   addProject(path: string): string;
+  selectProject(cwd: string): string;
+  forgetProject(cwd: string): string;
+  chooseFolder(initial: string): string | Promise<string>;
   setAllSessions(enabled: boolean): boolean;
   setArchivedView(enabled: boolean): boolean;
   inspectDir(path: string): string;
@@ -298,6 +303,7 @@ const EMPTY_SNAPSHOT: Snapshot = {
   recentDirs: [],
   currentProject: EMPTY_PROJECT,
   projects: [],
+  projectCatalog: [],
   allSessions: false,
   archivedView: false,
   profiles: [],
@@ -388,6 +394,7 @@ export function parseSnapshot(raw: string): Snapshot {
       recentDirs: Array.isArray(value.recentDirs) ? value.recentDirs : [],
       currentProject: value.currentProject ?? EMPTY_PROJECT,
       projects: Array.isArray(value.projects) ? value.projects : [],
+      projectCatalog: Array.isArray(value.projectCatalog) ? value.projectCatalog : [],
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
       models: value.models ?? EMPTY_SNAPSHOT.models,
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
@@ -579,6 +586,7 @@ function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }
       <View
         testID="status-model"
         role="button"
+        focusable={false}
         accessibilityLabel="Open model and connection settings"
         onPress={props.onModelPress}
         class="flex w-40 shrink-0 cursor-pointer flex-row items-center gap-1 overflow-hidden border border-border bg-background px-2 py-1 hover:border-primary"
@@ -623,6 +631,8 @@ function SessionRail(props: {
   onSelect: (id: string) => void;
   onNewChat: (cwd: string) => void;
   onAddProject: () => void;
+  onSelectProject: (cwd: string) => void;
+  onRemoveProject: (cwd: string) => void;
   onAllSessions: (enabled: boolean) => void;
   onArchived: (enabled: boolean) => void;
   onTrustProject: (cwd: string) => void;
@@ -631,8 +641,90 @@ function SessionRail(props: {
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
+  onSearchRef: (node: InputRef | undefined) => void;
 }) {
   const terminal = platform.idiom === "terminal";
+  const collapsed = signal<Record<string, boolean>>({});
+  const focusedKey = signal<string | null>(null);
+  const sidebarFocused = signal(false);
+  const itemRefs = new Map<string, ViewRef>();
+  const projectKey = (cwd: string) => `project:${cwd}`;
+  const sessionKey = (id: string) => `session:${id}`;
+  const isCollapsed = (cwd: string) => collapsed()[cwd] === true;
+  const toggleCollapsed = (cwd: string) => {
+    collapsed.update((current) => ({ ...current, [cwd]: !current[cwd] }));
+  };
+  const setItemRef = (key: string, node: ViewRef | undefined) => {
+    if (node) {
+      itemRefs.set(key, node);
+    } else {
+      itemRefs.delete(key);
+    }
+  };
+  const navItems = () => {
+    const items: { key: string }[] = [];
+    for (const project of props.snapshot().projects) {
+      items.push({ key: projectKey(project.cwd) });
+      if (!isCollapsed(project.cwd)) {
+        for (const session of project.sessions) {
+          items.push({ key: sessionKey(session.id) });
+        }
+      }
+    }
+    return items;
+  };
+  const focusNavItem = (index: number) => {
+    const items = navItems();
+    if (items.length === 0) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(items.length - 1, index));
+    const item = items[clamped];
+    focusedKey.set(item.key);
+    itemRefs.get(item.key)?.focus();
+  };
+  effect(() => {
+    if (!sidebarFocused()) {
+      return;
+    }
+    const cleanups = [
+      keymap.bind(
+        "down",
+        () => {
+          const items = navItems();
+          if (items.length === 0) {
+            return;
+          }
+          const current = items.findIndex((item) => item.key === focusedKey());
+          focusNavItem(current < 0 ? 0 : current + 1);
+        },
+        { when: "always" },
+      ),
+      keymap.bind(
+        "up",
+        () => {
+          const items = navItems();
+          if (items.length === 0) {
+            return;
+          }
+          const current = items.findIndex((item) => item.key === focusedKey());
+          focusNavItem(current < 0 ? items.length - 1 : current - 1);
+        },
+        { when: "always" },
+      ),
+    ];
+    return () => {
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
+    };
+  });
+  const focusItemClass =
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:bg-secondary";
+  const catalogNumber = (cwd: string) => {
+    const index = props.snapshot().projectCatalog.findIndex((item) => item.cwd === cwd);
+    return index >= 0 && index < 9 ? String(index + 1) : "";
+  };
   const emptyLabel = () => {
     if (props.snapshot().archivedView) {
       return "NO ARCHIVED SESSIONS";
@@ -648,9 +740,46 @@ function SessionRail(props: {
   return (
     <View
       testID="session-rail"
+      onFocusIn={() => sidebarFocused.set(true)}
+      onFocusOut={() => {
+        sidebarFocused.set(false);
+        focusedKey.set(null);
+      }}
       class={`flex ${terminal ? "w-48" : "w-64"} min-h-0 shrink-0 flex-col border-r border-border bg-card`}
     >
-      <View class="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-3 py-2">
+      <View class="flex shrink-0 flex-col gap-2 border-b border-border px-2 py-2">
+        <BaseInput
+          testID="session-filter"
+          value={props.query()}
+          placeholder="Filter sessions"
+          accessibilityLabel="Filter sessions"
+          autoCorrect={false}
+          autoCapitalize="none"
+          class="h-9 w-full min-w-0 shrink rounded-none border border-input bg-card px-3 font-mono text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring"
+          ref={(node) => props.onSearchRef(node)}
+          onFocus={() => focusedKey.set(null)}
+          onChange={(event) => props.onQuery(event.value)}
+        />
+        <View class="flex flex-row flex-wrap items-center gap-1">
+          <Toggle
+            label="ALL SESSIONS"
+            variant="outline"
+            size="xs"
+            pressed={props.snapshot().allSessions}
+            accessibilityLabel="Show all sessions"
+            onPressedChange={(event) => props.onAllSessions(event.pressed)}
+          />
+          <Toggle
+            label="ARCHIVED"
+            variant="outline"
+            size="xs"
+            pressed={props.snapshot().archivedView}
+            accessibilityLabel="Show archived sessions"
+            onPressedChange={(event) => props.onArchived(event.pressed)}
+          />
+        </View>
+      </View>
+      <View class="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-3 py-1.5">
         <Text class="font-mono text-xs font-bold text-muted-foreground">PROJECTS</Text>
         <Button
           label="ADD"
@@ -659,36 +788,6 @@ function SessionRail(props: {
           accessibilityLabel="Add or switch project"
           disabled={props.snapshot().busy}
           onPress={props.onAddProject}
-        />
-      </View>
-      <View class="flex shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border px-2 py-2">
-        <Toggle
-          label="ALL SESSIONS"
-          variant="outline"
-          size="xs"
-          pressed={props.snapshot().allSessions}
-          accessibilityLabel="Show all sessions"
-          onPressedChange={(event) => props.onAllSessions(event.pressed)}
-        />
-        <Toggle
-          label="ARCHIVED"
-          variant="outline"
-          size="xs"
-          pressed={props.snapshot().archivedView}
-          accessibilityLabel="Show archived sessions"
-          onPressedChange={(event) => props.onArchived(event.pressed)}
-        />
-      </View>
-      <View class="shrink-0 border-b border-border px-2 py-2">
-        <Input
-          testID="session-filter"
-          value={props.query()}
-          placeholder="Filter sessions"
-          accessibilityLabel="Filter sessions"
-          autoCorrect={false}
-          autoCapitalize="none"
-          class="w-full"
-          onChange={(event) => props.onQuery(event.value)}
         />
       </View>
       <Scroll testID="session-list" class="min-h-0 flex-1">
@@ -704,13 +803,54 @@ function SessionRail(props: {
                   testID={`project-header-${projectIndex}`}
                   class="flex w-full min-w-0 flex-col gap-1 border border-border bg-background p-2"
                 >
-                  <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                    <Text
-                      testID={`project-name-${projectIndex}`}
-                      class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+                  <View class="flex w-full min-w-0 flex-row items-center gap-1">
+                    <View
+                      testID={`project-toggle-${projectIndex}`}
+                      role="button"
+                      accessibilityLabel={
+                        isCollapsed(project.cwd)
+                          ? `Expand project ${project.cwd}`
+                          : `Collapse project ${project.cwd}`
+                      }
+                      accessibilityState={{ expanded: !isCollapsed(project.cwd) }}
+                      onPress={() => toggleCollapsed(project.cwd)}
+                      onFocus={() => focusedKey.set(projectKey(project.cwd))}
+                      onBlur={() => {
+                        if (focusedKey() === projectKey(project.cwd)) {
+                          focusedKey.set(null);
+                        }
+                      }}
+                      ref={(node) => setItemRef(projectKey(project.cwd), node)}
+                      class={`flex h-6 w-5 shrink-0 cursor-pointer items-center justify-center font-mono text-xs text-muted-foreground ${focusItemClass}`}
                     >
-                      {project.name || project.cwd}
+                      <Text class="font-mono text-xs text-muted-foreground">
+                        {isCollapsed(project.cwd) ? "▸" : "▾"}
+                      </Text>
+                    </View>
+                    <Text
+                      testID={`project-index-${projectIndex}`}
+                      class="w-3 shrink-0 font-mono text-[10px] text-muted-foreground"
+                    >
+                      {catalogNumber(project.cwd)}
                     </Text>
+                    <View
+                      testID={`project-select-${projectIndex}`}
+                      role="button"
+                      accessibilityLabel={`Switch to project ${project.cwd}`}
+                      accessibilityState={{
+                        selected: project.cwd === props.snapshot().currentProject.cwd,
+                      }}
+                      onPress={() => props.onSelectProject(project.cwd)}
+                      onFocus={() => focusedKey.set(projectKey(project.cwd))}
+                      class={`min-w-0 flex-1 cursor-pointer ${focusItemClass}`}
+                    >
+                      <Text
+                        testID={`project-name-${projectIndex}`}
+                        class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+                      >
+                        {project.name || project.cwd}
+                      </Text>
+                    </View>
                     <Button
                       label="NEW"
                       variant="ascii"
@@ -750,96 +890,126 @@ function SessionRail(props: {
                         onPress={() => props.onTrustProject(project.cwd)}
                       />
                     </If>
+                    <If when={props.snapshot().recentDirs.includes(project.cwd)}>
+                      <Button
+                        label="REMOVE"
+                        variant="ghost"
+                        size="xs"
+                        accessibilityLabel={`Remove recent project ${project.cwd}`}
+                        disabled={props.snapshot().busy}
+                        onPress={() => props.onRemoveProject(project.cwd)}
+                      />
+                    </If>
                   </View>
                 </View>
-                {project.sessions.length === 0 ? (
-                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
-                    {emptyLabel()}
-                  </Text>
-                ) : (
-                  project.sessions.map((session) => (
-                    <View
-                      testID={`session-row-${session.id}`}
-                      role="button"
-                      accessibilityLabel={session.title}
-                      onPress={() => props.onSelect(session.id)}
-                      class={`flex w-full min-w-0 flex-col gap-1 py-1.5 pl-2 pr-4 ${
-                        session.id === props.snapshot().activeId
-                          ? "bg-secondary"
-                          : "bg-transparent"
-                      }`}
-                    >
-                      <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                        <View class="flex w-4 shrink-0 items-center justify-center">
-                          {session.running ? (
-                            <Spinner variant="matrix" size="sm" label="Running" />
-                          ) : (
-                            <Text class="font-mono text-xs text-muted-foreground">●</Text>
-                          )}
+                <If when={!isCollapsed(project.cwd)}>
+                  {project.sessions.length === 0 ? (
+                    <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                      {emptyLabel()}
+                    </Text>
+                  ) : (
+                    project.sessions.map((session) => (
+                      <View
+                        testID={`session-row-${session.id}`}
+                        role="button"
+                        accessibilityLabel={session.title}
+                        accessibilityState={{ selected: session.id === props.snapshot().activeId }}
+                        onPress={() => props.onSelect(session.id)}
+                        onFocus={() => focusedKey.set(sessionKey(session.id))}
+                        onBlur={() => {
+                          if (focusedKey() === sessionKey(session.id)) {
+                            focusedKey.set(null);
+                          }
+                        }}
+                        ref={(node) => setItemRef(sessionKey(session.id), node)}
+                        class={`flex w-full min-w-0 cursor-pointer flex-col gap-1 py-1.5 pl-2 pr-4 ${focusItemClass} ${
+                          session.id === props.snapshot().activeId
+                            ? "bg-secondary"
+                            : "bg-transparent"
+                        }`}
+                      >
+                        <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                          <View class="flex w-4 shrink-0 items-center justify-center">
+                            {session.running ? (
+                              <Spinner variant="matrix" size="sm" label="Running" />
+                            ) : (
+                              <Text class="font-mono text-xs text-muted-foreground">●</Text>
+                            )}
+                          </View>
+                          <Text
+                            testID={`session-title-${session.id}`}
+                            class="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+                          >
+                            {session.title}
+                          </Text>
+                          <If when={session.archived}>
+                            <Badge label="ARCHIVED" variant="outline" />
+                          </If>
                         </View>
-                        <Text
-                          testID={`session-title-${session.id}`}
-                          class="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
-                        >
-                          {session.title}
-                        </Text>
-                        <If when={session.archived}>
-                          <Badge label="ARCHIVED" variant="outline" />
+                        <If when={session.branch.length > 0}>
+                          <Text
+                            testID={`session-branch-${session.id}`}
+                            class="w-full min-w-0 truncate pl-6 font-mono text-[10px] text-muted-foreground"
+                          >
+                            {`BRANCH ${session.branch}`}
+                          </Text>
                         </If>
                       </View>
-                      <If when={session.branch.length > 0}>
-                        <Text
-                          testID={`session-branch-${session.id}`}
-                          class="w-full min-w-0 truncate pl-6 font-mono text-[10px] text-muted-foreground"
-                        >
-                          {`BRANCH ${session.branch}`}
-                        </Text>
-                      </If>
-                    </View>
-                  ))
-                )}
+                    ))
+                  )}
+                </If>
               </View>
             ))
           )}
         </View>
       </Scroll>
       <View class="flex shrink-0 flex-col gap-1 border-t border-border p-2">
-        <Button
-          label="INFO"
-          variant="ghost"
-          size="xs"
-          class="w-full"
-          accessibilityLabel="Session info"
-          disabled={props.snapshot().activeId === null}
-          onPress={props.onInfo}
-        />
-        <Button
-          label="RENAME"
-          variant="ghost"
-          size="xs"
-          class="w-full"
-          accessibilityLabel="Rename session"
-          disabled={props.snapshot().activeId === null || props.snapshot().busy}
-          onPress={props.onRename}
-        />
-        <Button
-          label={props.snapshot().activeArchived ? "RESTORE" : "ARCHIVE"}
-          variant="ghost"
-          size="xs"
-          class="w-full"
-          accessibilityLabel={props.snapshot().activeArchived ? "Restore session" : "Archive session"}
-          disabled={props.snapshot().activeId === null || props.snapshot().busy}
-          onPress={props.snapshot().activeArchived ? props.onRestore : props.onArchive}
-        />
-        <Button
-          label="DELETE"
-          variant="ghost"
-          size="xs"
-          class="w-full"
-          accessibilityLabel="Delete session"
-          disabled={props.snapshot().activeId === null || props.snapshot().busy}
-          onPress={props.onDelete}
-        />
+        <View class={`grid w-full min-w-0 gap-1 ${terminal ? "grid-cols-2" : "grid-cols-4"}`}>
+          <Button
+            label="INFO"
+            variant="ghost"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[10px]"
+            accessibilityLabel="Session info"
+            disabled={props.snapshot().activeId === null}
+            onPress={props.onInfo}
+          />
+          <Button
+            label="RENAME"
+            variant="ghost"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[10px]"
+            accessibilityLabel="Rename session"
+            disabled={props.snapshot().activeId === null || props.snapshot().busy}
+            onPress={props.onRename}
+          />
+          <Button
+            label={props.snapshot().activeArchived ? "RESTORE" : "ARCHIVE"}
+            variant="ghost"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[10px]"
+            accessibilityLabel={
+              props.snapshot().activeArchived ? "Restore session" : "Archive session"
+            }
+            disabled={props.snapshot().activeId === null || props.snapshot().busy}
+            onPress={props.snapshot().activeArchived ? props.onRestore : props.onArchive}
+          />
+          <Button
+            label="DELETE"
+            variant="ghost"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[10px]"
+            accessibilityLabel="Delete session"
+            disabled={props.snapshot().activeId === null || props.snapshot().busy}
+            onPress={props.onDelete}
+          />
+        </View>
+        <Text
+          testID="rail-hints"
+          class="pt-1 font-mono text-[10px] text-muted-foreground"
+        >
+          ↑↓ NAV · ENTER OPEN · ESC COMPOSER
+        </Text>
         <Text class="pt-1 font-mono text-[10px] text-muted-foreground">
           {props.snapshot().activeId === null
             ? "NO ACTIVE SESSION"
@@ -1216,6 +1386,7 @@ function Transcript(props: {
     props.activeId();
     return true;
   });
+  const focused = signal(false);
   const list = signal<ListRef | undefined>(undefined);
   const outputKey = (event: EventRow) =>
     `${props.activeId() ?? ""}:${event.callId || event.outputPath || event.command}`;
@@ -1428,16 +1599,37 @@ function Transcript(props: {
       <Empty testID="empty-state" class="w-full">
         <EmptyHeader>
           <EmptyMedia variant="icon" icon="terminal" />
-          <EmptyTitle title={title} />
-          <EmptyDescription description={description} />
+          <Text
+            testID="empty-title"
+            class="font-mono text-lg font-medium tracking-tight text-foreground"
+          >
+            {title}
+          </Text>
+          <Text
+            testID="empty-description"
+            class="font-mono text-sm leading-relaxed text-muted-foreground"
+          >
+            {description}
+          </Text>
         </EmptyHeader>
       </Empty>
     );
   };
 
   return (
-    <View testID="transcript" class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <View class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border px-4 py-2">
+    <View
+      testID="transcript"
+      focusable={true}
+      onFocusIn={() => focused.set(true)}
+      onFocusOut={() => focused.set(false)}
+      class="flex min-h-0 min-w-0 flex-1 flex-col bg-background outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    >
+      <View
+        testID="transcript-header"
+        class={`flex w-full shrink-0 flex-row items-center gap-2 border-b px-4 py-2 ${
+          focused() ? "border-primary" : "border-border"
+        }`}
+      >
         <Text class="font-mono text-xs font-bold text-muted-foreground">TRANSCRIPT</Text>
         <View class="flex-1" />
         <Text class="font-mono text-[10px] text-muted-foreground">
@@ -1516,6 +1708,7 @@ function Composer(props: {
   onSend: () => void;
   onCancel: () => void;
   onRetry: () => void;
+  onInputRef: (node: InputRef | undefined) => void;
 }) {
   const statusLabel = () => {
     if (props.snapshot().running) {
@@ -1547,6 +1740,10 @@ function Composer(props: {
     props.snapshot().activeId !== null &&
     !props.snapshot().running &&
     props.snapshot().retryText !== null;
+  const shortcuts = () => {
+    const projectKeys = keymap.label("mod+1").replace(/1$/, "1..9");
+    return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
+  };
   return (
     <View
       testID="composer"
@@ -1576,7 +1773,8 @@ function Composer(props: {
           autoCorrect={false}
           placeholder="Describe the next coding task..."
           accessibilityLabel="Message Dot Code"
-          class="min-h-16 min-w-0 flex-1 border border-input bg-card p-3 font-mono text-sm leading-relaxed text-foreground outline-none focus-visible:border-primary"
+          class="min-h-16 min-w-0 flex-1 border border-input bg-card p-3 font-mono text-sm leading-relaxed text-foreground outline-none focus-visible:border-primary focus-visible:ring-1 focus-visible:ring-ring"
+          ref={(node) => props.onInputRef(node)}
           onChange={(event) => props.onDraft(event.value)}
           onSubmit={() => props.onSend()}
         />
@@ -1615,6 +1813,12 @@ function Composer(props: {
           />
         </If>
       </View>
+      <Text
+        testID="shortcut-hints"
+        class="w-full truncate font-mono text-[10px] text-muted-foreground"
+      >
+        {shortcuts()}
+      </Text>
     </View>
   );
 }
@@ -1626,14 +1830,38 @@ function ModelDialog(props: {
   client: WorkbenchClient;
 }) {
   const terminal = platform.idiom === "terminal";
-  const chosen = signal("");
-  const apiKey = signal("");
-  const customOpen = signal(false);
-  const customName = signal("");
-  const customBase = signal("");
-  const customEnv = signal("");
-  const message = signal<string | null>(null);
-  const error = signal<string | null>(null);
+  const chosen = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const apiKey = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const customOpen = linkedSignal(() => {
+    props.open();
+    return false;
+  });
+  const customName = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const customBase = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const customEnv = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const message = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const error = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
   const scroll = signal<ScrollRef | undefined>(undefined);
 
   const selectedName = () =>
@@ -1817,16 +2045,6 @@ function ModelDialog(props: {
   };
 
   const setOpen = (open: boolean) => {
-    if (!open) {
-      chosen.set("");
-      apiKey.set("");
-      customOpen.set(false);
-      customName.set("");
-      customBase.set("");
-      customEnv.set("");
-      message.set(null);
-      error.set(null);
-    }
     props.onOpenChange(open);
   };
 
@@ -2242,13 +2460,14 @@ function SessionInfoDialog(props: {
   snapshot: () => Snapshot;
   client: WorkbenchClient;
 }) {
-  const viewingContext = signal(false);
-  const context = signal<ContextView>(emptyContextView());
-
-  const reset = () => {
-    viewingContext.set(false);
-    context.set(emptyContextView());
-  };
+  const viewingContext = linkedSignal(() => {
+    props.open();
+    return false;
+  });
+  const context = linkedSignal<ContextView>(() => {
+    props.open();
+    return emptyContextView();
+  });
 
   const loadContextChunk = (offset: number, append: boolean) => {
     const sessionId = props.snapshot().activeId;
@@ -2302,7 +2521,6 @@ function SessionInfoDialog(props: {
   };
 
   const close = () => {
-    reset();
     props.onOpenChange(false);
   };
 
@@ -2498,7 +2716,9 @@ function ProjectDialog(props: {
   error: Signal<string | null>;
   onInspect: (raw: string) => void;
   onAdd: (target: string) => void;
+  onChooseFolder: () => void;
 }) {
+  const terminal = platform.idiom === "terminal";
   const choosePath = (value: string) => {
     props.path.set(value);
     props.info.set(null);
@@ -2549,6 +2769,16 @@ function ProjectDialog(props: {
                   disabled={props.path().trim().length === 0}
                   onPress={() => props.onInspect(props.path())}
                 />
+                <If when={!terminal}>
+                  <Button
+                    label="CHOOSE FOLDER"
+                    variant="outline"
+                    size="sm"
+                    accessibilityLabel="Choose folder with system picker"
+                    disabled={props.snapshot().busy}
+                    onPress={props.onChooseFolder}
+                  />
+                </If>
               </View>
             </View>
 
@@ -2661,6 +2891,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const projectError = signal<string | null>(null);
   const outputs = signal<Record<string, ToolOutputView>>({});
   const diffs = signal<Record<string, ToolDiffView>>({});
+  const searchRef = signal<InputRef | undefined>(undefined);
+  const composerRef = signal<InputRef | undefined>(undefined);
+
+  const focusComposer = (defer = false) => {
+    if (!defer) {
+      composerRef()?.focus();
+      return;
+    }
+    setTimeout(() => composerRef()?.focus(), 0);
+  };
+  const focusSearch = () => {
+    searchRef()?.focus();
+  };
 
   const applySnapshot = (next: Snapshot) => {
     seen = next.revision;
@@ -2734,6 +2977,52 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     projectOpen.set(false);
     draft.set("");
     refresh();
+    focusComposer(true);
+  };
+  const switchProject = (cwd: string) => {
+    const target = cwd.trim();
+    if (!target) {
+      return;
+    }
+    const result = parseActionResult(props.client.selectProject(target));
+    if (result.ok) {
+      refresh();
+    }
+  };
+  const removeProject = (cwd: string) => {
+    if (!cwd) {
+      return;
+    }
+    const result = parseActionResult(props.client.forgetProject(cwd));
+    if (result.ok) {
+      refresh();
+    }
+  };
+  const chooseProjectFolder = () => {
+    const initial = projectPath().trim() || state().currentProject.cwd || state().cwd;
+    Promise.resolve(props.client.chooseFolder(initial))
+      .then((raw) => {
+        if (!projectOpen()) {
+          return;
+        }
+        const result = parseActionResult(raw);
+        if (!result.ok) {
+          projectError.set(result.error ?? "Could not open folder picker.");
+          return;
+        }
+        if (result.cancelled || !result.cwd) {
+          return;
+        }
+        projectPath.set(result.cwd);
+        projectInfo.set(null);
+        projectError.set(null);
+        inspectProjectPath(result.cwd);
+      })
+      .catch((error) => {
+        if (projectOpen()) {
+          projectError.set(error instanceof Error ? error.message : String(error));
+        }
+      });
   };
   const newChat = (cwd: string) => {
     if (state().busy) {
@@ -2742,6 +3031,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (props.client.newChat(cwd)) {
       draft.set("");
       refresh();
+      focusComposer();
     }
   };
   const setAllSessions = (enabled: boolean) => {
@@ -2851,6 +3141,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (props.client.renameSession(id, title)) {
       renaming.set(null);
       renameDraft.set("");
+      focusComposer(true);
     }
   };
   const requestDelete = () => {
@@ -2869,28 +3160,138 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (state().activeId === id) {
         draft.set("");
       }
+      focusComposer(true);
     }
   };
   const pendingDeleteTitle = () => {
     const id = pendingDelete();
     return state().sessions.find((session) => session.id === id)?.title ?? state().title;
   };
-  const canCancelWithEscape = computed(
+  const modalOpen = computed(
     () =>
-      state().running &&
-      !state().cancelling &&
-      renaming() === null &&
-      pendingDelete() === null &&
-      !modelOpen() &&
-      !sessionInfoOpen() &&
-      !projectOpen(),
+      renaming() !== null ||
+      pendingDelete() !== null ||
+      modelOpen() ||
+      sessionInfoOpen() ||
+      projectOpen(),
   );
 
-  effect(() => {
-    if (!canCancelWithEscape()) {
-      return;
+  const closeModal = () => {
+    if (projectOpen()) {
+      projectOpen.set(false);
+      return true;
     }
-    return keymap.bind("escape", () => cancelRun(), { when: "always" });
+    if (sessionInfoOpen()) {
+      sessionInfoOpen.set(false);
+      return true;
+    }
+    if (modelOpen()) {
+      modelOpen.set(false);
+      return true;
+    }
+    if (renaming() !== null) {
+      renaming.set(null);
+      renameDraft.set("");
+      return true;
+    }
+    if (pendingDelete() !== null) {
+      pendingDelete.set(null);
+      return true;
+    }
+    return false;
+  };
+
+  effect(() => {
+    const cleanups: (() => void)[] = [];
+    const guarded = () => !modalOpen();
+    cleanups.push(
+      keymap.bind(
+        "mod+n",
+        () => {
+          if (!guarded()) {
+            return;
+          }
+          const cwd = state().currentProject.cwd || state().cwd;
+          if (cwd) {
+            newChat(cwd);
+          }
+        },
+        { when: "always" },
+      ),
+    );
+    cleanups.push(
+      keymap.bind(
+        "mod+f",
+        () => {
+          if (guarded()) {
+            focusSearch();
+          }
+        },
+        { when: "always" },
+      ),
+    );
+    cleanups.push(
+      keymap.bind(
+        "/",
+        () => {
+          if (guarded()) {
+            focusSearch();
+          }
+        },
+        { when: "notEditing" },
+      ),
+    );
+    cleanups.push(
+      keymap.bind(
+        "mod+,",
+        () => {
+          if (guarded()) {
+            openModelDialog();
+          }
+        },
+        { when: "always" },
+      ),
+    );
+    for (let index = 0; index < 9; index += 1) {
+      cleanups.push(
+        keymap.bind(
+          `mod+${index + 1}`,
+          () => {
+            if (!guarded()) {
+              return;
+            }
+            const project = state().projectCatalog[index];
+            if (project && project.exists) {
+              switchProject(project.cwd);
+            }
+          },
+          { when: "always" },
+        ),
+      );
+    }
+    return () => {
+      for (const cleanup of cleanups) {
+        cleanup();
+      }
+    };
+  });
+
+  effect(() => {
+    return keymap.bind(
+      "escape",
+      () => {
+        if (closeModal()) {
+          focusComposer(true);
+          return;
+        }
+        if (state().running && !state().cancelling) {
+          cancelRun();
+          return;
+        }
+        focusComposer();
+      },
+      { when: "always" },
+    );
   });
 
   return (
@@ -2907,6 +3308,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onSelect={select}
           onNewChat={newChat}
           onAddProject={openProjectDialog}
+          onSelectProject={switchProject}
+          onRemoveProject={removeProject}
           onAllSessions={setAllSessions}
           onArchived={setArchivedView}
           onTrustProject={trustProject}
@@ -2915,6 +3318,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onArchive={archiveActive}
           onRestore={restoreActive}
           onDelete={requestDelete}
+          onSearchRef={(node) => searchRef.set(node)}
         />
         <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
           <Transcript
@@ -2932,33 +3336,50 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             onSend={send}
             onCancel={cancelRun}
             onRetry={retryRun}
+            onInputRef={(node) => composerRef.set(node)}
           />
         </View>
       </View>
 
       <ModelDialog
         open={modelOpen}
-        onOpenChange={(open) => modelOpen.set(open)}
+        onOpenChange={(open) => {
+          modelOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
         snapshot={state}
         client={props.client}
       />
 
       <SessionInfoDialog
         open={sessionInfoOpen}
-        onOpenChange={(open) => sessionInfoOpen.set(open)}
+        onOpenChange={(open) => {
+          sessionInfoOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
         snapshot={state}
         client={props.client}
       />
 
       <ProjectDialog
         open={projectOpen}
-        onOpenChange={(open) => projectOpen.set(open)}
+        onOpenChange={(open) => {
+          projectOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
         snapshot={state}
         path={projectPath}
         info={projectInfo}
         error={projectError}
         onInspect={inspectProjectPath}
         onAdd={addProject}
+        onChooseFolder={chooseProjectFolder}
       />
 
       <Dialog
@@ -2967,6 +3388,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           if (!open) {
             renaming.set(null);
             renameDraft.set("");
+            focusComposer(true);
           }
         }}
       >
@@ -2997,6 +3419,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               onPress={() => {
                 renaming.set(null);
                 renameDraft.set("");
+                focusComposer(true);
               }}
             />
             <Button
@@ -3015,6 +3438,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         onOpenChange={({ open }) => {
           if (!open) {
             pendingDelete.set(null);
+            focusComposer(true);
           }
         }}
       >
@@ -3027,7 +3451,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             <AlertDialogCancel
               label="CANCEL"
               accessibilityLabel="Cancel delete"
-              onPress={() => pendingDelete.set(null)}
+              onPress={() => {
+                pendingDelete.set(null);
+                focusComposer(true);
+              }}
             />
             <AlertDialogAction
               label="DELETE"

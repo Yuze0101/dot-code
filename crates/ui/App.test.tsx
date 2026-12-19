@@ -34,6 +34,7 @@ interface Fixture {
   newSessionEvents?: EventRow[];
   oauthStartError?: string;
   testUnmount?: boolean;
+  pickedFolder?: string;
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -160,6 +161,7 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     costUsd: null,
     events: [],
     ...values,
+    projectCatalog: values.projectCatalog ?? values.projects ?? [],
   };
 }
 
@@ -167,6 +169,7 @@ function openHarness(fixture: Fixture) {
   return open("./tests/Harness.tsx", {
     width: 1280,
     height: 800,
+    platform: "macos",
     host: {
       params: {
         fixture: JSON.stringify(fixture),
@@ -183,6 +186,22 @@ async function tuiRows(app: App): Promise<string[]> {
   const bytes = await app.screenshot();
   const picture = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))) as TuiPicture;
   return picture.rows.map((row) => row.map((cell) => cell.symbol).join(""));
+}
+
+async function tuiTextUnderlined(app: App, text: string): Promise<boolean> {
+  const bytes = await app.screenshot();
+  const picture = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))) as {
+    rows: { symbol: string; modifiers: string[] }[][];
+  };
+  for (const row of picture.rows) {
+    const start = row.map((cell) => cell.symbol).join("").indexOf(text);
+    if (start >= 0) {
+      return row
+        .slice(start, start + text.length)
+        .every((cell) => cell.modifiers.includes("underlined"));
+    }
+  }
+  return false;
 }
 
 function containsText(app: App, needle: string): boolean {
@@ -1630,4 +1649,447 @@ test("tui: shared shell stays navigable and sendable", async () => {
   await app.keyboard.press("enter");
   await app.waitFor("id:session-row-session-new-1");
   expect(app.texts()).toContain("Terminal first message");
+});
+
+test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer", async () => {
+  const alphaA = session("alpha-a", "Alpha A", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaB = session("alpha-b", "Alpha B", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const betaA = session("beta-a", "Beta A", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaA, alphaB],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaA],
+  };
+  const eventsBySession = {
+    [alphaA.id]: [event("assistant", { text: "ALPHA A EVENT" })],
+    [alphaB.id]: [event("assistant", { text: "ALPHA B EVENT" })],
+    [betaA.id]: [event("assistant", { text: "BETA A EVENT" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alphaA, alphaB, betaA],
+      totalSessions: 3,
+      activeId: alphaA.id,
+      title: alphaA.title,
+      cwd: alphaA.cwd,
+      projectRoot: alphaA.cwd,
+      trusted: true,
+      recentDirs: [alphaA.cwd, betaA.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      events: eventsBySession[alphaA.id],
+    }),
+    eventsBySession,
+    directories: {
+      [alphaA.cwd]: { exists: true, trusted: true, root: alphaA.cwd, branch: "feature/alpha" },
+      [betaA.cwd]: { exists: true, trusted: true, root: betaA.cwd, branch: "release/beta" },
+    },
+  });
+
+  await app.waitFor("ALPHA A EVENT");
+  expect(containsText(app, "NEW")).toBe(true);
+  expect(containsText(app, "PROJECT")).toBe(true);
+  expect(containsText(app, "CANCEL/FOCUS")).toBe(true);
+  expect(containsText(app, "MODELS")).toBe(true);
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("x");
+  await app.waitUntil(() => app.value("id:session-filter") === "x");
+  await app.clear("id:session-filter");
+  await app.waitUntil(() => app.value("id:session-filter") === "");
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("/");
+  await app.keyboard.press("f");
+  await app.waitUntil(() => app.value("id:session-filter") === "f");
+  await app.clear("id:session-filter");
+
+  await app.keyboard.press("escape");
+  await app.keyboard.press("q");
+  await app.waitUntil(() => app.value("id:composer-input") === "q");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("r");
+  await app.waitUntil(() => app.value("id:session-filter") === "r");
+  await app.clear("id:session-filter");
+  await app.keyboard.press("escape");
+
+  await app.keyboard.press("mod+n");
+  await app.waitFor("New chat in alpha");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.keyboard.press("n");
+  await app.waitUntil(() => app.value("id:composer-input") === "n");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+2");
+  await app.waitUntil(() => containsText(app, "beta · /work/beta"));
+  expect(app.shows(`id:session-row-${betaA.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${alphaA.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  await app.waitFor("BETA A EVENT");
+
+  await app.keyboard.press("mod+1");
+  await app.waitUntil(() => containsText(app, "alpha · /work/alpha"));
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alphaA.id}`));
+  expect(app.accessibility("id:project-toggle-0")?.expanded).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.shows(`id:session-row-${alphaA.id}`));
+  expect(app.accessibility("id:project-toggle-0")?.expanded).toBe(true);
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("ALPHA B EVENT");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.keyboard.press("mod+f");
+  const terminal = app.shows("id:terminal-shell");
+  const unfocusedBorder = JSON.stringify(
+    app.viewStyle("id:transcript-header")?.borderColors,
+  );
+  let transcriptFocused = false;
+  for (let step = 0; step < 40; step += 1) {
+    await app.keyboard.press("tab");
+    const focused = terminal
+      ? await tuiTextUnderlined(app, "TRANSCRIPT")
+      : JSON.stringify(app.viewStyle("id:transcript-header")?.borderColors) !==
+        unfocusedBorder;
+    if (focused) {
+      transcriptFocused = true;
+      break;
+    }
+  }
+  expect(transcriptFocused).toBe(true);
+  await app.keyboard.press("tab");
+  await app.keyboard.press("z");
+  await app.waitUntil(() => app.value("id:composer-input") === "z");
+});
+
+test("new chat empty state uses monospace typography", async () => {
+  const currentProject: ProjectRow = {
+    cwd: "/work/current",
+    name: "current",
+    root: "/work/current",
+    branch: "",
+    trusted: true,
+    exists: true,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      recentDirs: ["/work/current"],
+      currentProject,
+      projects: [currentProject],
+      projectCatalog: [currentProject],
+    }),
+    directories: {
+      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "" },
+    },
+  });
+  await app.waitFor("New chat in current");
+  expect(
+    containsText(app, "Write the first message to create a session in /work/current."),
+  ).toBe(true);
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    expect(rows.some((row) => row.includes("New chat in current"))).toBe(true);
+    return;
+  }
+  expect(
+    (app.spanStyle("text:New chat in current").fontFamily ?? "").toLowerCase(),
+  ).toContain("mono");
+  expect(
+    (
+      app.spanStyle("text:Write the first message to create a session in /work/current.")
+        .fontFamily ?? ""
+    ).toLowerCase(),
+  ).toContain("mono");
+});
+
+test("project dialog offers a native folder picker on desktop and path entry in tui", async () => {
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [sessions[0]],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [sessions[0]],
+      totalSessions: 1,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/alpha",
+      projectRoot: "/work/alpha",
+      trusted: true,
+      recentDirs: ["/work/alpha"],
+      currentProject: alphaProject,
+      projects: [alphaProject],
+      projectCatalog: [alphaProject],
+    }),
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/picked": { exists: true, trusted: true, root: "/work/picked", branch: "feature/picked" },
+    },
+    pickedFolder: "/work/picked",
+  });
+  await app.waitFor("id:session-rail");
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-path", { state: "gone" });
+  await app.keyboard.press("e");
+  await app.waitUntil(() => app.value("id:composer-input") === "e");
+  await app.clear("id:composer-input");
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  if (app.shows("id:terminal-shell")) {
+    expect(app.shows("label:Choose folder with system picker")).toBe(false);
+    await app.clear("id:project-path");
+    await app.type("id:project-path", "/work/picked");
+    await app.press("label:Check directory");
+    await app.waitFor("TRUSTED PROJECT");
+  } else {
+    expect(app.shows("label:Choose folder with system picker")).toBe(true);
+    await app.press("label:Choose folder with system picker");
+    await app.waitUntil(() => app.value("id:project-path") === "/work/picked");
+    await app.waitFor("TRUSTED PROJECT");
+  }
+  expect(app.value("id:project-path")).toBe("/work/picked");
+  await app.press("label:Add or switch to project");
+  await app.waitFor("id:project-path", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "picked · /work/picked"));
+  expect(containsText(app, "BRANCH feature/picked")).toBe(true);
+});
+
+test("project switching, archive filters, and recent project removal stay scoped", async () => {
+  const alphaActive = session("alpha-active", "Alpha active", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaArchived = session(
+    "alpha-archived",
+    "Alpha archived",
+    false,
+    "test-model",
+    "idle",
+    {
+      cwd: "/work/alpha",
+      branch: "feature/alpha",
+      archived: true,
+    },
+  );
+  const betaActive = session("beta-active", "Beta active", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const betaArchived = session(
+    "beta-archived",
+    "Beta archived",
+    false,
+    "test-model",
+    "idle",
+    {
+      cwd: "/work/beta",
+      branch: "release/beta",
+      archived: true,
+    },
+  );
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaActive, alphaArchived],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaActive, betaArchived],
+  };
+  const gammaProject: ProjectRow = {
+    cwd: "/work/gamma",
+    name: "gamma",
+    root: "/work/gamma",
+    branch: "chore/gamma",
+    trusted: true,
+    exists: true,
+    sessions: [],
+  };
+  const allSessions = [alphaActive, alphaArchived, betaActive, betaArchived];
+  const eventsBySession = {
+    [alphaActive.id]: [event("assistant", { text: "ALPHA ACTIVE" })],
+    [alphaArchived.id]: [event("assistant", { text: "ALPHA ARCHIVED" })],
+    [betaActive.id]: [event("assistant", { text: "BETA ACTIVE" })],
+    [betaArchived.id]: [event("assistant", { text: "BETA ARCHIVED" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: allSessions,
+      totalSessions: 4,
+      activeId: alphaActive.id,
+      title: alphaActive.title,
+      cwd: alphaActive.cwd,
+      projectRoot: alphaActive.cwd,
+      trusted: true,
+      recentDirs: ["/work/alpha", "/work/beta", "/work/gamma"],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject, gammaProject],
+      projectCatalog: [alphaProject, betaProject, gammaProject],
+      events: eventsBySession[alphaActive.id],
+    }),
+    eventsBySession,
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "release/beta" },
+      "/work/gamma": { exists: true, trusted: true, root: "/work/gamma", branch: "chore/gamma" },
+    },
+  });
+
+  await app.waitFor("ALPHA ACTIVE");
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${alphaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(false);
+  expect(app.shows(`id:session-row-${betaArchived.id}`)).toBe(false);
+
+  await app.keyboard.press("mod+2");
+  await app.waitFor(`id:session-row-${betaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaArchived.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  expect(containsText(app, "beta · /work/beta")).toBe(true);
+
+  await app.keyboard.press("mod+1");
+  await app.waitFor(`id:session-row-${alphaArchived.id}`);
+  expect(app.shows(`id:session-row-${betaArchived.id}`)).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor(`id:session-row-${betaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaArchived.id}`)).toBe(true);
+  expect(containsText(app, "gamma")).toBe(false);
+
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${alphaActive.id}`);
+  await app.waitFor(`id:session-row-${betaActive.id}`);
+  expect(containsText(app, "gamma")).toBe(true);
+
+  await app.press("label:Remove recent project /work/gamma");
+  await app.waitUntil(() => !app.shows("label:Remove recent project /work/gamma"));
+  expect(containsText(app, "gamma")).toBe(false);
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${betaActive.id}`)).toBe(true);
+
+  await app.press("label:Remove recent project /work/alpha");
+  await app.waitUntil(() => !app.shows("label:Remove recent project /work/alpha"));
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${betaActive.id}`)).toBe(true);
+});
+
+test("sidebar footer keeps session actions compact", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+  const rail = app.layout("id:session-rail");
+  const info = app.layout("label:Session info");
+  const rename = app.layout("label:Rename session");
+  const archive = app.layout("label:Archive session");
+  const remove = app.layout("label:Delete session");
+  expect(rail).not.toBeNull();
+  expect(info).not.toBeNull();
+  expect(rename).not.toBeNull();
+  expect(archive).not.toBeNull();
+  expect(remove).not.toBeNull();
+  const rows = new Set(
+    [info!, rename!, archive!, remove!].map((button) => Math.round(button.y)),
+  );
+  if (app.shows("id:terminal-shell")) {
+    expect(rows.size).toBeLessThanOrEqual(2);
+  } else {
+    expect(rows.size).toBe(1);
+  }
+  for (const button of [info!, rename!, archive!, remove!]) {
+    expect(button.width).toBeLessThan(rail!.width - 8);
+  }
+});
+
+test("mod+comma opens model settings and escape returns to the composer", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("Model and connections");
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+  await app.keyboard.press("m");
+  await app.waitUntil(() => app.value("id:composer-input") === "m");
 });

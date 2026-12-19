@@ -48,6 +48,7 @@ interface Fixture {
   sessionMeta?: Record<string, SessionMetaFixture>;
   oauthStartError?: string;
   testUnmount?: boolean;
+  pickedFolder?: string;
 }
 
 const fallback: Fixture = {
@@ -78,6 +79,7 @@ const fallback: Fixture = {
       sessions: [],
     },
     projects: [],
+    projectCatalog: [],
     allSessions: false,
     archivedView: false,
     profiles: [],
@@ -225,6 +227,7 @@ class FakeWorkbench implements WorkbenchClient {
   newSessionEvents: EventRow[];
   sessionMeta: Record<string, SessionMetaFixture>;
   oauthStartError?: string;
+  pickedFolder?: string;
   shutdownCount = 0;
   onChange?: () => void;
 
@@ -399,6 +402,7 @@ class FakeWorkbench implements WorkbenchClient {
     this.newSessionEvents = (fixture.newSessionEvents ?? []).map(copyEvent);
     this.sessionMeta = fixture.sessionMeta ?? {};
     this.oauthStartError = fixture.oauthStartError;
+    this.pickedFolder = fixture.pickedFolder;
     this.publish();
   }
 
@@ -716,6 +720,117 @@ class FakeWorkbench implements WorkbenchClient {
     }
     this.publish();
     return JSON.stringify({ ok: true, cwd: info.cwd });
+  }
+
+  selectProject(cwd: string): string {
+    const target = cwd.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+      branch: info.branch,
+    };
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.currentProjectCwd = info.cwd;
+    this.showAllSessions = false;
+    const active = this.allSessions.find((session) => session.id === this.current.activeId);
+    if (!active || active.cwd !== info.cwd) {
+      const next = this.allSessions.find(
+        (session) => session.cwd === info.cwd && session.archived === this.archivedView,
+      );
+      if (next) {
+        const events = this.copyEvents(next.id);
+        this.current = {
+          ...this.current,
+          activeId: next.id,
+          title: next.title,
+          model: next.model,
+          events,
+          retryText: computeRetry(events, next.status),
+          cwd: info.cwd,
+          connection: this.sessionConnections[next.id] ?? this.current.connection,
+          contextTokens: 0,
+          costUsd: null,
+          error: null,
+          cancelling: this.runningSession === next.id && this.current.cancelling,
+        };
+      } else {
+        const profile = this.defaultProfile();
+        this.current = {
+          ...this.current,
+          activeId: null,
+          title: "NEW CHAT",
+          model: profile?.model || this.current.model,
+          connection: this.current.connection || profile?.name || "",
+          events: [],
+          retryText: null,
+          cwd: info.cwd,
+          contextTokens: 0,
+          costUsd: null,
+          error: null,
+          cancelling: false,
+        };
+      }
+    } else {
+      this.current = { ...this.current, cwd: info.cwd, error: null };
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: info.cwd, branch: info.branch });
+  }
+
+  forgetProject(cwd: string): string {
+    const target = cwd.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    const info = this.resolveDir(target);
+    const key = info.exists ? info.cwd : target;
+    this.current = {
+      ...this.current,
+      recentDirs: this.current.recentDirs.filter(
+        (dir) => dir !== key && dir !== target,
+      ),
+    };
+    if (this.currentProjectCwd === key) {
+      const hasSessions = this.allSessions.some((session) => session.cwd === key);
+      if (!hasSessions) {
+        const active = this.allSessions.find(
+          (session) => session.id === this.current.activeId,
+        );
+        const replacement =
+          (active && active.cwd !== key ? active.cwd : "") ||
+          this.current.recentDirs.find((dir) => this.resolveDir(dir).exists) ||
+          this.allSessions.find((session) => !session.archived && session.cwd !== key)?.cwd ||
+          this.allSessions.find((session) => session.cwd !== key)?.cwd ||
+          "";
+        this.currentProjectCwd = replacement;
+      }
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: this.currentProjectCwd });
+  }
+
+  chooseFolder(_initial: string): string {
+    if (this.pickedFolder) {
+      return JSON.stringify({ ok: true, cwd: this.pickedFolder });
+    }
+    return JSON.stringify({ ok: true, cancelled: true });
   }
 
   createSessionForSend(text: string): string | null {
@@ -1418,6 +1533,16 @@ class FakeWorkbench implements WorkbenchClient {
     const currentProject = this.currentProjectCwd
       ? this.projectRow(this.currentProjectCwd, [])
       : fallback.snapshot.currentProject;
+    const catalogCwds: string[] = [];
+    const pushCatalog = (cwd: string) => {
+      if (cwd && !catalogCwds.includes(cwd)) {
+        catalogCwds.push(cwd);
+      }
+    };
+    this.current.recentDirs.forEach(pushCatalog);
+    this.allSessions.forEach((session) => pushCatalog(session.cwd));
+    pushCatalog(this.currentProjectCwd);
+    const projectCatalog = catalogCwds.map((cwd) => this.projectRow(cwd, []));
     const profile = this.defaultProfile();
     const events = active ? this.copyEvents(active.id) : [];
     const status = activeRunning
@@ -1431,6 +1556,7 @@ class FakeWorkbench implements WorkbenchClient {
       sessions,
       totalSessions: this.allSessions.length,
       projects,
+      projectCatalog,
       currentProject,
       allSessions: this.showAllSessions,
       archivedView: this.archivedView,

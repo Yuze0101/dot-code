@@ -362,6 +362,23 @@ impl State {
             }
             row
         };
+        let mut catalog_cwds = Vec::new();
+        let mut push_catalog = |value: &str| {
+            if !value.is_empty() && !catalog_cwds.iter().any(|existing| existing == value) {
+                catalog_cwds.push(value.to_string());
+            }
+        };
+        for dir in &self.recent_dirs {
+            push_catalog(dir);
+        }
+        for meta in &self.sessions {
+            push_catalog(&meta.cwd);
+        }
+        push_catalog(&self.current_project);
+        let project_catalog = catalog_cwds
+            .iter()
+            .map(|cwd| self.project_row(cwd, Vec::new()))
+            .collect();
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -389,6 +406,7 @@ impl State {
             recent_dirs: self.recent_dirs.clone(),
             current_project,
             projects,
+            project_catalog,
             all_sessions: self.all_sessions,
             archived_view: self.archived_view,
             profiles: self.profiles.clone(),
@@ -496,6 +514,7 @@ struct Snapshot {
     recent_dirs: Vec<String>,
     current_project: ProjectRow,
     projects: Vec<ProjectRow>,
+    project_catalog: Vec<ProjectRow>,
     all_sessions: bool,
     archived_view: bool,
     profiles: Vec<ProfileInfo>,

@@ -5,6 +5,7 @@ use dot_code_host::{
     SessionMeta, clean_title,
 };
 use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
+use nsh_core::file_dialog::OpenDialog;
 use nsh_core::prelude::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -466,6 +467,165 @@ impl Workbench {
         state.trusted = project.trusted;
         state.revision = state.revision.wrapping_add(1);
         json!({"ok": true, "cwd": project.cwd}).to_string()
+    }
+
+    pub fn select_project(&mut self, path: String) -> String {
+        let path = path.trim();
+        if path.is_empty() {
+            return error_json("project directory is required");
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        let project = match host.inspect_project(Path::new(path)) {
+            Ok(project) if project.exists => project,
+            Ok(project) => {
+                return error_json(format!("working directory not found: {}", project.cwd));
+            }
+            Err(error) => return error_json(error.to_string()),
+        };
+        let (active_in_project, next_active) = {
+            let state = lock_state(&self.state);
+            let active_in_project = state.active.as_deref().is_some_and(|id| {
+                state
+                    .sessions
+                    .iter()
+                    .any(|meta| meta.id == id && meta.cwd == project.cwd)
+            });
+            let next_active = if active_in_project {
+                None
+            } else {
+                state
+                    .sessions
+                    .iter()
+                    .find(|meta| meta.cwd == project.cwd && meta.archived == state.archived_view)
+                    .map(|meta| meta.id.clone())
+            };
+            (active_in_project, next_active)
+        };
+        let loaded = next_active.as_deref().map(|id| read_session(&host, id));
+        let (default_connection, default_model, profiles) = host_metadata(&host);
+        let mut state = lock_state(&self.state);
+        state.current_project = project.cwd.clone();
+        state.all_sessions = false;
+        state.initialized = true;
+        state.default_connection = default_connection;
+        state.default_model = default_model;
+        state.profiles = profiles;
+        state
+            .project_meta
+            .insert(project.cwd.clone(), project.clone());
+        refresh_projects(&host, &mut state);
+        if !active_in_project {
+            match loaded {
+                Some(Ok((meta, data))) => {
+                    state.active = Some(meta.id.clone());
+                    state.cache.insert(meta.id.clone(), data);
+                    state.error = None;
+                }
+                Some(Err(error)) => {
+                    state.active = None;
+                    state.error = Some(error);
+                }
+                None => {
+                    state.active = None;
+                    state.error = None;
+                }
+            }
+        }
+        apply_project(&mut state, project);
+        let branch = state
+            .project_meta
+            .get(&state.current_project)
+            .and_then(|info| info.branch.clone())
+            .unwrap_or_default();
+        state.revision = state.revision.wrapping_add(1);
+        json!({"ok": true, "cwd": state.current_project, "branch": branch}).to_string()
+    }
+
+    pub fn forget_project(&mut self, path: String) -> String {
+        let path = path.trim();
+        if path.is_empty() {
+            return error_json("project directory is required");
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        if let Err(error) = host.forget_dir(Path::new(path)) {
+            return error_json(error.to_string());
+        }
+        let project = host.inspect_project(Path::new(path)).ok();
+        let key = project
+            .as_ref()
+            .filter(|project| project.exists)
+            .map(|project| project.cwd.clone())
+            .unwrap_or_else(|| path.to_string());
+        let recents = host.recent_dirs().unwrap_or_default();
+        let (default_connection, default_model, profiles) = host_metadata(&host);
+        let mut state = lock_state(&self.state);
+        let has_sessions = state.sessions.iter().any(|session| session.cwd == key);
+        if state.current_project == key && !has_sessions {
+            let active_cwd = state.active.as_deref().and_then(|id| {
+                state
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == id)
+                    .map(|session| session.cwd.clone())
+            });
+            let replacement = active_cwd
+                .filter(|cwd| !cwd.is_empty() && cwd != &key)
+                .or_else(|| recents.iter().find(|dir| !dir.is_empty()).cloned())
+                .or_else(|| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|session| !session.archived && session.cwd != key)
+                        .map(|session| session.cwd.clone())
+                })
+                .or_else(|| {
+                    state
+                        .sessions
+                        .iter()
+                        .find(|session| session.cwd != key)
+                        .map(|session| session.cwd.clone())
+                })
+                .unwrap_or_default();
+            state.current_project = replacement;
+        }
+        state.default_connection = default_connection;
+        state.default_model = default_model;
+        state.profiles = profiles;
+        refresh_projects(&host, &mut state);
+        if let Some(info) = state.project_meta.get(&state.current_project).cloned() {
+            apply_project(&mut state, info);
+        } else if state.current_project.is_empty() {
+            state.cwd.clear();
+            state.project_root.clear();
+            state.trusted = false;
+            state.active = None;
+        }
+        state.error = None;
+        state.revision = state.revision.wrapping_add(1);
+        json!({"ok": true, "cwd": state.current_project}).to_string()
+    }
+
+    pub async fn choose_folder(this: Instance<Self>, initial: String) -> String {
+        let _ = &this;
+        let mut dialog = OpenDialog::folders().button_label("Choose Folder");
+        let initial = initial.trim();
+        if !initial.is_empty() && Path::new(initial).is_dir() {
+            dialog = dialog.directory(initial);
+        }
+        match pick_paths(dialog).await {
+            Ok(Some(paths)) => match paths.first() {
+                Some(path) => json!({"ok": true, "cwd": path.display().to_string()}).to_string(),
+                None => json!({"ok": true, "cancelled": true}).to_string(),
+            },
+            Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
+            Err(error) => error_json(error),
+        }
     }
 
     pub fn archive_session(&mut self, id: String) -> bool {
@@ -1661,6 +1821,161 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn projects_switch_refresh_branches_combine_archives_and_forget_recents() {
+        let home = tempfile::tempdir().unwrap();
+        let alpha = tempfile::tempdir().unwrap();
+        let beta = tempfile::tempdir().unwrap();
+        let gamma = tempfile::tempdir().unwrap();
+        for (dir, branch) in [
+            (alpha.path(), "feature/alpha"),
+            (beta.path(), "release/beta"),
+            (gamma.path(), "chore/gamma"),
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["init", "-q"])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let alpha_cwd = alpha.path().canonicalize().unwrap().display().to_string();
+        let beta_cwd = beta.path().canonicalize().unwrap().display().to_string();
+        let gamma_cwd = gamma.path().canonicalize().unwrap().display().to_string();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let alpha_active = host.create_session(Path::new(&alpha_cwd)).unwrap();
+        let alpha_archived = host.create_session(Path::new(&alpha_cwd)).unwrap();
+        host.archive_session(&alpha_archived.id).unwrap();
+        host.create_session(Path::new(&beta_cwd)).unwrap();
+        let beta_archived = host.create_session(Path::new(&beta_cwd)).unwrap();
+        host.archive_session(&beta_archived.id).unwrap();
+        host.remember_dir(Path::new(&gamma_cwd)).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+
+        let selected: Value =
+            serde_json::from_str(&workbench.select_project(alpha_cwd.clone())).unwrap();
+        assert_eq!(selected["ok"], true);
+        assert_eq!(selected["branch"], "feature/alpha");
+        let alpha_view = read_snapshot(&workbench);
+        assert_eq!(alpha_view["allSessions"], false);
+        assert_eq!(alpha_view["currentProject"]["cwd"], alpha_cwd);
+        assert_eq!(alpha_view["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(alpha_view["sessions"][0]["id"], alpha_active.id);
+        assert_eq!(alpha_view["sessions"][0]["branch"], "feature/alpha");
+
+        assert!(workbench.set_archived_view(true));
+        let alpha_archived_view = read_snapshot(&workbench);
+        assert_eq!(alpha_archived_view["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(alpha_archived_view["sessions"][0]["id"], alpha_archived.id);
+        assert_eq!(alpha_archived_view["sessions"][0]["archived"], true);
+
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(beta.path())
+                .args(["symbolic-ref", "HEAD", "refs/heads/release/renamed"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(workbench.set_all_sessions(true));
+        let all_archived = read_snapshot(&workbench);
+        let archived_projects = all_archived["projects"].as_array().unwrap();
+        assert_eq!(archived_projects.len(), 2);
+        assert!(
+            archived_projects
+                .iter()
+                .all(|project| project["cwd"] != gamma_cwd)
+        );
+        let beta_project = archived_projects
+            .iter()
+            .find(|project| project["cwd"] == beta_cwd)
+            .unwrap();
+        assert_eq!(beta_project["sessions"][0]["id"], beta_archived.id);
+
+        let selected: Value =
+            serde_json::from_str(&workbench.select_project(beta_cwd.clone())).unwrap();
+        assert_eq!(selected["ok"], true);
+        assert_eq!(selected["branch"], "release/renamed");
+        let beta_view = read_snapshot(&workbench);
+        assert_eq!(beta_view["allSessions"], false);
+        assert_eq!(beta_view["archivedView"], true);
+        assert_eq!(beta_view["activeId"], beta_archived.id);
+        assert_eq!(beta_view["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(beta_view["projects"][0]["cwd"], beta_cwd);
+        assert_eq!(beta_view["projects"][0]["branch"], "release/renamed");
+
+        let selected: Value =
+            serde_json::from_str(&workbench.select_project(gamma_cwd.clone())).unwrap();
+        assert_eq!(selected["ok"], true);
+        assert_eq!(
+            read_snapshot(&workbench)["currentProject"]["cwd"],
+            gamma_cwd
+        );
+        let forgotten: Value =
+            serde_json::from_str(&workbench.forget_project(gamma_cwd.clone())).unwrap();
+        assert_eq!(forgotten["ok"], true);
+        assert!(workbench.set_all_sessions(true));
+        let after_gamma = read_snapshot(&workbench);
+        assert_eq!(after_gamma["totalSessions"], 4);
+        assert_ne!(after_gamma["currentProject"]["cwd"], gamma_cwd);
+        assert!(
+            after_gamma["recentDirs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|dir| dir != &gamma_cwd)
+        );
+        assert!(
+            after_gamma["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|project| project["cwd"] != gamma_cwd)
+        );
+
+        let forgotten: Value =
+            serde_json::from_str(&workbench.forget_project(alpha_cwd.clone())).unwrap();
+        assert_eq!(forgotten["ok"], true);
+        let after_alpha = read_snapshot(&workbench);
+        assert_eq!(after_alpha["totalSessions"], 4);
+        assert!(
+            after_alpha["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|project| project["cwd"] == alpha_cwd)
+        );
+        assert_eq!(
+            workbench.host.as_ref().unwrap().sessions().unwrap().len(),
+            4
+        );
+        let sessions = after_alpha["sessions"].as_array().unwrap();
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session["id"] == alpha_archived.id)
+        );
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session["id"] == beta_archived.id)
         );
     }
 
