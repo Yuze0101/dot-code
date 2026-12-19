@@ -517,6 +517,45 @@ fn sessions_continue_fork_export_and_remove() {
 }
 
 #[test]
+fn created_session_accepts_its_first_message_and_takes_its_title() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (host, _server) = host_with_server(home.path(), vec![Reply::sse(text_reply("Ready"))]);
+
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.title, "New chat");
+    assert!(home
+        .path()
+        .join("sessions")
+        .join(&created.id)
+        .join("context.json")
+        .is_file());
+    assert!(host.events(&created.id).unwrap().is_empty());
+
+    let outcome = host
+        .run(
+            base_options(
+                "Inspect the workspace",
+                work.path(),
+                RunSelection::Resume(Some(created.id.clone())),
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.session_id, created.id);
+
+    let sessions = host.sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title, "Inspect the workspace");
+    assert_eq!(sessions[0].user_turns, 1);
+    assert!(host
+        .events(&created.id)
+        .unwrap()
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::UserMessage { text, .. } if text == "Inspect the workspace")));
+}
+
+#[test]
 fn rate_limit_is_retried_before_streaming() {
     let server = FakeServer::start(vec![
         Reply {
@@ -809,6 +848,50 @@ fn resume_repairs_unanswered_calls_before_calling_the_model() {
 }
 
 #[test]
+fn session_outputs_read_in_chunks_and_stay_inside_the_session_store() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let output_dir = home
+        .path()
+        .join("sessions")
+        .join(&session.id)
+        .join("outputs");
+    fs::create_dir_all(&output_dir).unwrap();
+    let output = output_dir.join("command.txt");
+    let content = "    indented line\n  value: 😀\nlast line\n";
+    fs::write(&output, content).unwrap();
+
+    let mut offset = 0;
+    let mut gathered = String::new();
+    loop {
+        let chunk = host.read_output(&output, offset, 9).unwrap();
+        assert!(chunk.text.len() <= 9);
+        assert_eq!(chunk.next_offset, offset + chunk.text.len() as u64);
+        gathered.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            assert_eq!(chunk.size, content.len() as u64);
+            break;
+        }
+    }
+    assert_eq!(gathered, content);
+
+    let full = host.read_output(&output, 0, 4096).unwrap();
+    assert!(full.eof);
+    assert!(full.text.starts_with("    indented line"));
+
+    let outside = work.path().join("outside.txt");
+    fs::write(&outside, "private").unwrap();
+    assert!(host.read_output(&outside, 0, 64).is_err());
+    assert!(host.open_output(&outside).is_err());
+    assert!(host
+        .read_output(&output_dir.join("missing.txt"), 0, 64)
+        .is_err());
+}
+
+#[test]
 fn project_instructions_follow_the_trust_decision() {
     let server = FakeServer::start(vec![
         Reply::sse(text_reply("untrusted")),
@@ -843,6 +926,262 @@ fn project_instructions_follow_the_trust_decision() {
     assert!(!requests[0].body.contains("PROJECT_RULE"));
     assert!(requests[1].body.contains("USER_RULE"));
     assert!(requests[1].body.contains("PROJECT_RULE"));
+}
+
+#[test]
+fn profiles_models_recents_and_model_switching_use_the_host_store() {
+    let server = FakeServer::start(vec![Reply::json(
+        json!({"data": [{"id": "model-b"}, {"id": "model-a"}]}),
+    )]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+
+    let profiles = host.profiles().unwrap();
+    let openai = profiles
+        .iter()
+        .find(|profile| profile.name == "openai")
+        .unwrap();
+    assert!(openai.built_in);
+    assert!(!openai.saved);
+    assert_eq!(openai.default_model.as_deref(), Some("gpt-6.1-sol"));
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert_eq!(zai.credential_kind, "missing");
+    assert!(!zai.credential_ready);
+    assert!(zai.guidance.as_deref().unwrap().contains("ZAI_API_KEY"));
+    let local = profiles
+        .iter()
+        .find(|profile| profile.name == "local")
+        .unwrap();
+    assert!(!local.built_in);
+    assert!(local.saved);
+    assert!(local.default);
+    assert_eq!(local.credential_kind, "saved");
+    assert!(local.credential.contains("DOT_CODE_OFFLINE_TEST_KEY"));
+    assert!(local.guidance.is_none());
+
+    let ids: Vec<String> = host
+        .models(Some("local"))
+        .unwrap()
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(ids, ["model-b", "model-a"]);
+    assert_eq!(server.requests()[0].path, "/v1/models");
+    assert!(host.models(Some("missing")).is_err());
+
+    let message = host.save_api_key("zai", "offline-zai-secret").unwrap();
+    assert!(message.contains("ZAI_API_KEY"));
+    let saved = fs::read_to_string(home.path().join("auth.json")).unwrap();
+    assert!(saved.contains("offline-zai-secret"));
+    let config = fs::read_to_string(home.path().join("config.json")).unwrap();
+    assert!(!config.contains("offline-zai-secret"));
+    let profiles = host.profiles().unwrap();
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert_eq!(zai.credential_kind, "saved");
+    assert_eq!(zai.credential, "saved ZAI_API_KEY");
+    assert!(zai.guidance.is_none());
+    assert!(host.save_api_key("zai", "   ").is_err());
+    assert!(host.save_api_key("missing", "key").is_err());
+
+    host.select_model("zai", "glm-4.6-test", true).unwrap();
+    let profiles = host.profiles().unwrap();
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert!(zai.saved);
+    assert!(zai.default);
+    assert_eq!(zai.model, "glm-4.6-test");
+
+    let first = host.create_session(work.path()).unwrap();
+    assert_eq!(first.connection.as_deref(), Some("zai"));
+    assert_eq!(first.model, "glm-4.6-test");
+    let second = host.create_session(other.path()).unwrap();
+    host.create_session(other.path()).unwrap();
+    let recents = host.recent_dirs().unwrap();
+    assert_eq!(recents.len(), 2);
+    assert_eq!(recents[0], second.cwd);
+    assert_eq!(recents[1], first.cwd);
+    assert!(host
+        .create_session(&work.path().join("missing-directory"))
+        .is_err());
+
+    let updated = host
+        .set_session_model(&first.id, "local", "model-a")
+        .unwrap();
+    assert_eq!(updated.connection.as_deref(), Some("local"));
+    assert_eq!(updated.model, "model-a");
+    assert_eq!(updated.api_base, server.v1());
+    assert_eq!(
+        updated.api_key_env.as_deref(),
+        Some("DOT_CODE_OFFLINE_TEST_KEY")
+    );
+    let stored: Value = serde_json::from_str(
+        &fs::read_to_string(
+            home.path()
+                .join("sessions")
+                .join(&first.id)
+                .join("session.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["model"], "model-a");
+    assert_eq!(stored["connection"], "local");
+    assert!(host.set_session_model(&first.id, "local", " ").is_err());
+    assert!(host
+        .set_session_model(&first.id, "missing", "model")
+        .is_err());
+}
+
+#[test]
+fn inspect_project_reports_trust_and_root() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    fs::write(work.path().join("README.md"), "project\n").unwrap();
+    git(work.path(), &["init", "--quiet"]);
+    git(
+        work.path(),
+        &["symbolic-ref", "HEAD", "refs/heads/feature/project"],
+    );
+    git(work.path(), &["add", "-A"]);
+    git(work.path(), &["commit", "--quiet", "-m", "init"]);
+    fs::create_dir_all(work.path().join("nested")).unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let before = host.inspect_project(&work.path().join("nested")).unwrap();
+    assert!(before.exists);
+    assert!(!before.trusted);
+    assert_eq!(before.branch.as_deref(), Some("feature/project"));
+    assert_eq!(
+        Path::new(&before.root),
+        work.path().canonicalize().unwrap().as_path()
+    );
+    let remembered = host.remember_dir(&work.path().join("nested")).unwrap();
+    assert_eq!(remembered.cwd, before.cwd);
+    assert_eq!(host.recent_dirs().unwrap()[0], before.cwd);
+    host.set_trust(&work.path().join("nested"), true).unwrap();
+    let after = host.inspect_project(&work.path().join("nested")).unwrap();
+    assert!(after.trusted);
+    let missing = host.inspect_project(&work.path().join("missing")).unwrap();
+    assert!(!missing.exists);
+    assert!(!missing.trusted);
+    assert!(missing.branch.is_none());
+}
+
+#[test]
+fn forgetting_a_recent_directory_keeps_its_sessions_and_config_shape() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let remembered = host.remember_dir(other.path()).unwrap();
+    assert_eq!(
+        host.recent_dirs().unwrap(),
+        [remembered.cwd.clone(), session.cwd.clone()]
+    );
+
+    host.forget_dir(other.path()).unwrap();
+    assert_eq!(host.recent_dirs().unwrap(), vec![session.cwd.clone()]);
+    assert_eq!(host.sessions().unwrap().len(), 1);
+
+    host.forget_dir(work.path()).unwrap();
+    assert!(host.recent_dirs().unwrap().is_empty());
+    assert_eq!(host.sessions().unwrap()[0].id, session.id);
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(stored["version"], 1);
+    assert_eq!(stored["recent_dirs"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn session_archive_round_trips_and_reads_legacy_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let session_file = home
+        .path()
+        .join("sessions")
+        .join(&session.id)
+        .join("session.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+    stored.as_object_mut().unwrap().remove("archived");
+    fs::write(&session_file, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+
+    let legacy = host.sessions().unwrap();
+    assert_eq!(legacy.len(), 1);
+    assert!(!legacy[0].archived);
+    let archived = host.archive_session(&session.id).unwrap();
+    assert!(archived.archived);
+    assert!(host.sessions().unwrap()[0].archived);
+    assert!(home.path().join("sessions").join(&session.id).is_dir());
+    let restored = host.restore_session(&session.id).unwrap();
+    assert!(!restored.archived);
+    assert!(!host.sessions().unwrap()[0].archived);
+}
+
+#[test]
+fn explicit_default_model_and_sign_out_keep_the_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .unwrap();
+    host.set_default_connection("openai").unwrap();
+    assert!(host.set_default_model("gateway", " ").is_err());
+    assert!(host.set_default_model("missing", "model-x").is_err());
+    host.set_default_model("gateway", "model-x").unwrap();
+    let status = host.status().unwrap();
+    assert_eq!(status.default_connection.as_deref(), Some("openai"));
+    let gateway = host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert_eq!(gateway.model, "model-x");
+    assert!(!gateway.default);
+
+    host.save_api_key("gateway", "offline-gateway-secret")
+        .unwrap();
+    host.sign_out("gateway").unwrap();
+    let after = host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert_eq!(after.model, "model-x");
+    assert!(!after.credential_ready);
+    assert_eq!(after.credential_kind, "missing");
+    assert!(fs::read_to_string(home.path().join("config.json"))
+        .unwrap()
+        .contains("gateway"));
+    assert!(!fs::read_to_string(home.path().join("auth.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+    host.set_default_connection("gateway").unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    assert_eq!(session.connection.as_deref(), Some("gateway"));
+    assert_eq!(session.model, "model-x");
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -1172,4 +1511,203 @@ fn sessions_outside_a_git_repository_report_no_changes() {
     );
     assert!(work.path().join("file.txt").exists());
     assert!(changes_of(&events).is_empty());
+}
+
+#[test]
+fn recorded_patch_and_context_file_are_available_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, events) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'two\\n\\nthree\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    let changes = changes_of(&events);
+    assert_eq!(changes.len(), 1);
+    let (step, _, _, _) = &changes[0];
+
+    let mut patch = String::new();
+    let mut offset = 0;
+    loop {
+        let chunk = host
+            .read_patch(&outcome.session_id, *step, offset, 17)
+            .unwrap();
+        assert!(chunk.text.len() <= 17);
+        patch.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            break;
+        }
+    }
+    assert!(patch.starts_with("diff --git a/main.rs b/main.rs\n"));
+    assert!(patch.contains("-one"), "{patch}");
+    assert!(patch.contains("+two"), "{patch}");
+    assert!(patch.contains("+three"), "{patch}");
+    assert!(host
+        .read_patch(&outcome.session_id, *step + 1, 0, 64)
+        .is_err());
+
+    let mut context_text = String::new();
+    let mut offset = 0;
+    let context_path = loop {
+        let chunk = host.read_context(&outcome.session_id, offset, 13).unwrap();
+        context_text.push_str(&chunk.text);
+        offset = chunk.next_offset;
+        if chunk.eof {
+            break chunk.path;
+        }
+    };
+    assert!(Path::new(&context_path).is_file());
+    assert!(Path::new(&context_path).ends_with("context.json"));
+    let context: Value = serde_json::from_str(&context_text).unwrap();
+    assert!(context["items"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty()));
+    assert!(host.read_context("missing-session", 0, 64).is_err());
+}
+
+#[test]
+fn custom_connections_defaults_and_oauth_sign_out_use_host_store() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+
+    assert!(host
+        .save_custom_connection("gateway", "not-a-url", "GATEWAY_API_KEY")
+        .is_err());
+    assert!(host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "1BAD")
+        .is_err());
+    assert!(host
+        .save_custom_connection("openai", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .is_err());
+    let message = host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .unwrap();
+    assert!(message.contains("openai-chat"));
+    host.save_custom_connection("backup", "http://127.0.0.1:9001/v1", "BACKUP_API_KEY")
+        .unwrap();
+    assert!(host
+        .save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .is_err());
+
+    let profiles = host.profiles().unwrap();
+    let gateway = profiles
+        .iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert!(!gateway.built_in);
+    assert!(gateway.saved);
+    assert!(!gateway.default);
+    assert_eq!(gateway.provider, ProviderKind::Chat);
+    assert_eq!(gateway.api_key_env.as_deref(), Some("GATEWAY_API_KEY"));
+    assert!(!gateway.credential_ready);
+
+    host.set_default_connection("gateway").unwrap();
+    assert_eq!(
+        host.status().unwrap().default_connection.as_deref(),
+        Some("gateway")
+    );
+    let session = host.create_session(work.path()).unwrap();
+    assert_eq!(session.connection.as_deref(), Some("gateway"));
+    assert!(session.model.is_empty());
+
+    host.save_api_key("gateway", "offline-gateway-secret")
+        .unwrap();
+    let profiles = host.profiles().unwrap();
+    let gateway = profiles
+        .iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert!(gateway.credential_ready);
+    assert_eq!(gateway.credential, "saved GATEWAY_API_KEY");
+    assert!(!fs::read_to_string(home.path().join("config.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+
+    host.set_default_connection("openai").unwrap();
+    host.select_model("gateway", "model-x", false).unwrap();
+    assert_eq!(
+        host.status().unwrap().default_connection.as_deref(),
+        Some("openai")
+    );
+    host.logout(Some("gateway")).unwrap();
+    assert!(host
+        .profiles()
+        .unwrap()
+        .iter()
+        .all(|profile| profile.name != "gateway"));
+    assert!(!fs::read_to_string(home.path().join("auth.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+
+    let oauth_home = tempfile::tempdir().unwrap();
+    let oauth_host = Host::at(oauth_home.path().to_path_buf()).unwrap();
+    fs::write(
+        oauth_home.path().join("config.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "default_connection": "chatgpt",
+            "connections": {
+                "chatgpt": {
+                    "provider": "openai-responses",
+                    "api_base": "https://api.openai.com/v1",
+                    "model": "gpt-chat",
+                    "oauth": "chatgpt"
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        oauth_home.path().join("auth.json"),
+        serde_json::to_vec_pretty(&json!({
+            "version": 1,
+            "oauth": {
+                "chatgpt": {
+                    "access_token": "offline-access",
+                    "refresh_token": "offline-refresh",
+                    "expires_at": 4_000_000_000_i64,
+                    "client_id": "offline-client",
+                    "account_id": "offline-account",
+                    "email": "dev@example.com"
+                }
+            },
+            "active_oauth": "chatgpt"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let profiles = oauth_host.profiles().unwrap();
+    let chatgpt = profiles
+        .iter()
+        .find(|profile| profile.name == "chatgpt")
+        .unwrap();
+    assert!(chatgpt.credential_ready);
+    assert_eq!(chatgpt.oauth_account.as_deref(), Some("dev@example.com"));
+    assert_eq!(
+        oauth_host.status().unwrap().oauth[0].email.as_deref(),
+        Some("dev@example.com")
+    );
+    let message = oauth_host.logout(Some("chatgpt")).unwrap();
+    assert!(message.contains("Removed saved credentials"));
+    assert!(oauth_host
+        .profiles()
+        .unwrap()
+        .iter()
+        .all(|profile| profile.name != "chatgpt"));
+    assert!(oauth_host.status().unwrap().oauth.is_empty());
+    assert!(!fs::read_to_string(oauth_home.path().join("auth.json"))
+        .unwrap()
+        .contains("dev@example.com"));
 }

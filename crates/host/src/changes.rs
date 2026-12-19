@@ -266,6 +266,12 @@ pub fn repository_root(cwd: &Path) -> Option<PathBuf> {
     fs::canonicalize(root).ok()
 }
 
+pub fn current_branch(cwd: &Path) -> Option<String> {
+    let output = git(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+    let branch = String::from_utf8(output).ok()?.trim().to_string();
+    (!branch.is_empty()).then_some(branch)
+}
+
 pub fn apply_reverse(root: &Path, patch: &Path) -> Result<(), String> {
     let patch = patch.to_str().ok_or("patch path is not valid UTF-8")?;
     for args in [

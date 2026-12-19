@@ -3,6 +3,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::{Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 fn binary() -> &'static str {
     env!("CARGO_BIN_EXE_dot-code")
@@ -39,14 +40,47 @@ struct TestServer {
     handle: JoinHandle<()>,
 }
 
+fn read_request(stream: &mut std::net::TcpStream) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 4096];
+    let mut body_start = None;
+    let mut content_length = 0;
+    loop {
+        let read = match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        data.extend_from_slice(&buffer[..read]);
+        if let (None, Some(position)) = (
+            body_start,
+            data.windows(4).position(|window| window == b"\r\n\r\n"),
+        ) {
+            body_start = Some(position + 4);
+            let headers = String::from_utf8_lossy(&data[..position]);
+            content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+        }
+        if body_start.is_some_and(|start| data.len() >= start + content_length) {
+            break;
+        }
+    }
+}
+
 impl TestServer {
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut buffer = [0u8; 8192];
-            let _ = stream.read(&mut buffer);
+            read_request(&mut stream);
             let body = concat!(
                 "event: response.output_text.delta\n",
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello from CLI\"}\n\n",

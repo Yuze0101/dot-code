@@ -1,10 +1,3011 @@
-// The Rust root tested from TypeScript: `nsh test` runs this file in a
-// headless runner it builds with the crate, and `open(".")` starts the root
-// (`nsh.json` "root").
 import { expect, open, test } from "nsh/test";
+import type {
+  EventRow,
+  ModelInfo,
+  ProfileInfo,
+  ProjectRow,
+  SessionRow,
+  Snapshot,
+} from "./src/workspace";
 
-test("shows the shell", async () => {
-  const app = await open(".");
+type App = Awaited<ReturnType<typeof open>>;
+
+interface StreamChunk {
+  afterPolls: number;
+  text: string;
+}
+
+interface Fixture {
+  snapshot: Snapshot;
+  eventsBySession?: Record<string, EventRow[]>;
+  outputs?: Record<string, string>;
+  outputChunkSize?: number;
+  patches?: Record<string, string>;
+  patchChunkSize?: number;
+  contexts?: Record<string, string>;
+  contextChunkSize?: number;
+  contextFailures?: number;
+  holdRun?: boolean;
+  stream?: StreamChunk[];
+  directories?: Record<
+    string,
+    { exists?: boolean; trusted?: boolean; root?: string; branch?: string }
+  >;
+  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors?: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
+  newSessionEvents?: EventRow[];
+  oauthStartError?: string;
+  testUnmount?: boolean;
+  pickedFolder?: string;
+}
+
+function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
+  return {
+    kind,
+    text: "",
+    streaming: false,
+    callId: "",
+    command: "",
+    status: "",
+    running: false,
+    exitCode: null,
+    durationMs: 0,
+    outputPath: "",
+    outputPreview: "",
+    step: 0,
+    patchPath: "",
+    files: [],
+    error: false,
+    ...values,
+  };
+}
+
+function session(
+  id: string,
+  title: string,
+  running = false,
+  model = "test-model",
+  status?: string,
+  values: Partial<SessionRow> = {},
+): SessionRow {
+  return {
+    id,
+    title,
+    model,
+    status: status ?? (running ? "running" : "idle"),
+    updatedAt: "2026-12-19T10:00:00Z",
+    running,
+    cwd: "/work/current",
+    branch: "",
+    archived: false,
+    ...values,
+  };
+}
+
+function profile(
+  name: string,
+  label: string,
+  values: Partial<ProfileInfo> = {},
+): ProfileInfo {
+  const env = `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+  return {
+    name,
+    label,
+    builtIn: true,
+    saved: false,
+    default: false,
+    provider: "openai-responses",
+    apiBase: "https://api.example.test/v1",
+    model: `${name}-model`,
+    defaultModel: `${name}-model`,
+    apiKeyEnv: env,
+    credential: `missing ${env}`,
+    credentialKind: "missing",
+    credentialReady: false,
+    oauth: false,
+    oauthAccount: null,
+    oauthExpiresAt: null,
+    guidance: `Missing ${env}. Export ${env} in your shell or save an API key for ${name}.`,
+    ...values,
+  };
+}
+
+function snapshot(values: Partial<Snapshot>): Snapshot {
+  const cwd = values.cwd ?? values.currentProject?.cwd ?? values.sessions?.[0]?.cwd ?? "";
+  const currentProject: ProjectRow = values.currentProject ?? {
+    cwd,
+    name: cwd.split("/").filter(Boolean).pop() ?? cwd,
+    root: values.projectRoot ?? cwd,
+    branch: values.sessions?.[0]?.branch ?? "",
+    trusted: values.trusted ?? false,
+    exists: cwd.length > 0,
+    sessions: [],
+  };
+  return {
+    revision: 1,
+    loading: false,
+    error: null,
+    busy: false,
+    running: false,
+    cancelling: false,
+    sessions: [],
+    totalSessions: 0,
+    query: "",
+    activeId: null,
+    activeArchived: false,
+    connection: "",
+    cwd: "",
+    projectRoot: "",
+    trusted: false,
+    recentDirs: [],
+    currentProject,
+    projects: [],
+    allSessions: false,
+    archivedView: false,
+    profiles: [],
+    models: {
+      connection: "",
+      loading: false,
+      models: [],
+      error: null,
+    },
+    oauth: {
+      pending: false,
+      url: null,
+      message: null,
+      error: null,
+    },
+    retryText: null,
+    title: "NO SESSION",
+    model: "test-model",
+    status: "idle",
+    contextTokens: 0,
+    costUsd: null,
+    events: [],
+    ...values,
+    projectCatalog: values.projectCatalog ?? values.projects ?? [],
+  };
+}
+
+function openHarness(fixture: Fixture) {
+  return open("./tests/Harness.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    host: {
+      params: {
+        fixture: JSON.stringify(fixture),
+      },
+    },
+  });
+}
+
+interface TuiPicture {
+  rows: { symbol: string }[][];
+}
+
+async function tuiRows(app: App): Promise<string[]> {
+  const bytes = await app.screenshot();
+  const picture = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))) as TuiPicture;
+  return picture.rows.map((row) => row.map((cell) => cell.symbol).join(""));
+}
+
+async function tuiTextUnderlined(app: App, text: string): Promise<boolean> {
+  const bytes = await app.screenshot();
+  const picture = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes))) as {
+    rows: { symbol: string; modifiers: string[] }[][];
+  };
+  for (const row of picture.rows) {
+    const start = row.map((cell) => cell.symbol).join("").indexOf(text);
+    if (start >= 0) {
+      return row
+        .slice(start, start + text.length)
+        .every((cell) => cell.modifiers.includes("underlined"));
+    }
+  }
+  return false;
+}
+
+function containsText(app: App, needle: string): boolean {
+  return app.texts().some((text) => text.includes(needle));
+}
+
+const sessions = [
+  session("20261219-100000-aaaa1111", "Fix login"),
+  session("20261219-090000-bbbb2222", "Session B"),
+];
+
+const outputPath = "/tmp/dot-code/session/outputs/bash-001.txt";
+
+const longPreview = [
+  "    indented preview",
+  "flat preview",
+  "  second indented",
+  ...Array.from({ length: 22 }, (_, index) => `line ${index + 4}`),
+].join("\n");
+
+const fullOutput = [
+  "    indented preview",
+  "flat preview",
+  "  second indented",
+  ...Array.from({ length: 80 }, (_, index) => `FULL OUTPUT LINE ${index + 4}`),
+  "FULL OUTPUT END",
+].join("\n");
+
+const toolEvents = [
+  event("user", { text: "Run the checks" }),
+  event("assistant", { text: "I will run the test suite." }),
+  event("tool", {
+    callId: "call-1",
+    command: "cargo test",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 1240,
+    outputPath,
+    outputPreview: longPreview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/app.ts", status: "modified", added: 12, removed: 4, binary: false }],
+  }),
+];
+
+test("shell shows real session, transcript, and composer structure", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "gpt-test",
+      contextTokens: 3400,
+      costUsd: 0.0123,
+      events: toolEvents,
+    }),
+    outputs: { [outputPath]: fullOutput },
+  });
+
+  await app.waitFor("id:status-bar");
+  expect(app.shows("id:status-bar")).toBe(true);
+  expect(app.shows("id:session-rail")).toBe(true);
+  expect(app.shows("id:transcript")).toBe(true);
+  expect(app.shows("id:composer")).toBe(true);
+  expect(app.shows("label:Message Dot Code")).toBe(true);
+  expect(app.shows("id:composer-input")).toBe(true);
+  expect(app.shows("id:shortcut-hints")).toBe(true);
+  const composer = app.layout("id:composer");
+  const hints = app.layout("id:shortcut-hints");
+  expect(composer).not.toBeNull();
+  expect(hints).not.toBeNull();
+  expect(hints!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(hints!.y + hints!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
   expect(app.texts()).toContain("DOT CODE");
-  expect(app.texts()).toContain("SHELL");
+  expect(app.texts()).toContain("Fix login");
+  expect(app.texts()).toContain("gpt-test");
+  expect(app.texts()).toContain("CTX 3.4K");
+  expect(app.texts()).toContain("$0.0123");
+  expect(app.texts()).toContain("YOU");
+  expect(app.texts()).toContain("ASSISTANT");
+  expect(app.texts()).toContain("bash");
+  expect(app.texts()).toContain("src/app.ts");
+  expect(app.texts()).toContain("+12 -4");
+  expect(app.texts()).toContain(outputPath);
+  expect(app.texts()).toContain("SEND");
+});
+
+test("selecting a session and sending a message updates the shared workspace", async () => {
+  const secondEvents = [event("assistant", { text: "Session B selected" })];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      events: toolEvents,
+    }),
+    eventsBySession: {
+      [sessions[0].id]: toolEvents,
+      [sessions[1].id]: secondEvents,
+    },
+    outputs: { [outputPath]: fullOutput },
+  });
+
+  await app.press("Session B");
+  await app.waitFor("Session B selected");
+  expect(app.texts()).toContain("Session B selected");
+
+  await app.type("id:composer-input", "ship the slice");
+  await app.press("SEND");
+  await app.waitFor("ECHO ship the slice");
+  expect(app.texts()).toContain("ship the slice");
+  expect(app.texts()).toContain("ECHO ship the slice");
+  expect(app.value("id:composer-input")).toBe("");
+});
+
+test("tool output expands lazily in chunks and opens the full output file", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      events: toolEvents,
+    }),
+    outputs: { [outputPath]: fullOutput },
+    outputChunkSize: 180,
+  });
+
+  const collapsed = app.texts().join("\n");
+  expect(collapsed).toContain("line 4");
+  expect(collapsed).not.toContain("line 20");
+  expect(collapsed).not.toContain("FULL OUTPUT END");
+  expect(collapsed).toContain("… 19 more lines");
+  expect(collapsed).toContain(outputPath);
+
+  await app.press("label:Show full output");
+  await app.waitFor("label:Load more output");
+  await app.waitUntil(() => containsText(app, "180 B /"));
+  const firstChunk = app.texts().join("\n");
+  expect(firstChunk).toContain("FULL OUTPUT LINE 4");
+  expect(firstChunk).not.toContain("FULL OUTPUT END");
+
+  for (let index = 0; index < 20 && app.shows("label:Load more output"); index += 1) {
+    await app.press("label:Load more output");
+  }
+  await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
+  expect(app.shows("label:Load more output")).toBe(false);
+  expect(app.texts()).toContain("Collapse output");
+
+  await app.press("label:Open file");
+  await app.waitFor("OPENED OUTPUT FILE");
+  expect(app.texts()).toContain(outputPath);
+});
+
+test("output previews preserve leading indentation", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      events: toolEvents,
+    }),
+    outputs: { [outputPath]: fullOutput },
+  });
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const indented = rows.find((row) => row.includes("indented preview"));
+    const flat = rows.find((row) => row.includes("flat preview"));
+    expect(indented).toBeDefined();
+    expect(flat).toBeDefined();
+    expect(indented!.indexOf("indented preview")).toBeGreaterThanOrEqual(
+      flat!.indexOf("flat preview") + 4,
+    );
+    return;
+  }
+
+  const lines = app.texts().join("\n").split("\n");
+  const indented = lines.find((line) => line.includes("indented preview"));
+  expect(indented).toBeDefined();
+  expect(indented!.startsWith("    indented preview")).toBe(true);
+});
+
+test("long session titles ellipsize inside the rail with right padding", async () => {
+  const longTitle =
+    "This is an extremely long session title that must ellipsize inside the rail with padding";
+  const longSessions = [session("long-session", longTitle)];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: longSessions,
+      totalSessions: 1,
+      activeId: "long-session",
+      title: longTitle,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+  const rail = app.layout("id:session-rail");
+  const title = app.layout("id:session-title-long-session");
+  expect(rail).not.toBeNull();
+  expect(title).not.toBeNull();
+  expect(title!.width).toBeGreaterThan(0);
+  expect(title!.x + title!.width).toBeLessThanOrEqual(rail!.x + rail!.width - 12);
+  expect(title!.clipped).toBe(false);
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    expect(rows.some((row) => row.includes("This is") && row.includes("…"))).toBe(true);
+  }
+});
+
+test("status bar model, context, and cost columns keep fixed geometry", async () => {
+  const modelSessions = [
+    session("short-model", "First", false, "short"),
+    session(
+      "long-model",
+      "Second",
+      false,
+      "a-very-long-model-name-that-would-otherwise-change-column-width",
+    ),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: modelSessions,
+      totalSessions: 2,
+      activeId: "short-model",
+      title: "First",
+      model: "short",
+      contextTokens: 12,
+      costUsd: 0.1,
+    }),
+  });
+  await app.waitFor("id:status-bar");
+  const before = {
+    model: app.layout("id:status-model"),
+    context: app.layout("id:status-context"),
+    cost: app.layout("id:status-cost"),
+  };
+  await app.press("id:session-row-long-model");
+  await app.waitUntil(() => containsText(app, "a-very-long-model-name"));
+  const after = {
+    model: app.layout("id:status-model"),
+    context: app.layout("id:status-context"),
+    cost: app.layout("id:status-cost"),
+  };
+  for (const key of ["model", "context", "cost"] as const) {
+    expect(before[key]).not.toBeNull();
+    expect(after[key]).not.toBeNull();
+    expect(after[key]!.x).toBe(before[key]!.x);
+    expect(after[key]!.width).toBe(before[key]!.width);
+  }
+});
+
+test("enter sends and shift+enter inserts a newline", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 2,
+      activeId: sessions[0].id,
+      title: "Fix login",
+    }),
+  });
+
+  await app.type("id:composer-input", "first line");
+  await app.keyboard.press("shift+enter");
+  await app.type("id:composer-input", "second line");
+  expect(app.value("id:composer-input")).toBe("first line\nsecond line");
+  expect(app.texts()).not.toContain("ECHO first line");
+
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  expect(app.texts().join("\n")).toContain("ECHO first line\nsecond line");
+});
+
+test("running turns show cancel and finish as cancelled instead of error", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Start a long task" }),
+        event("assistant", { text: "Working on it", streaming: true }),
+      ],
+    }),
+  });
+
+  await app.waitFor("label:CANCEL");
+  expect(app.texts()).toContain("CANCEL");
+  const composer = app.layout("id:composer");
+  const cancel = app.layout("label:CANCEL");
+  expect(composer).not.toBeNull();
+  expect(cancel).not.toBeNull();
+  expect(cancel!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(cancel!.y + cancel!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    expect(rows.some((row) => row.includes("■") && row.includes("RUNNING"))).toBe(true);
+  }
+  await app.press("label:CANCEL");
+  await app.waitUntil(() => app.texts().includes("CANCELLED"));
+  expect(app.shows("label:CANCEL")).toBe(false);
+  expect(app.texts()).not.toContain("HOST ERROR");
+  expect(app.texts()).not.toContain("ERR");
+  await app.type("id:composer-input", "after cancel");
+  expect(app.value("id:composer-input")).toBe("after cancel");
+  expect(app.enabled("role:button[SEND]")).toBe(true);
+});
+
+test("escape cancels an active run", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      running: true,
+      busy: true,
+      status: "running",
+    }),
+  });
+
+  await app.waitFor("label:CANCEL");
+  await app.type("id:composer-input", "still typing");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.texts().includes("CANCELLED"));
+  expect(app.value("id:composer-input")).toBe("still typing");
+  expect(app.shows("label:CANCEL")).toBe(false);
+  expect(app.texts()).not.toContain("HOST ERROR");
+});
+
+test("cancelling a run keeps the composer editable and disables cancel", async () => {
+  const running = session("running-session", "Working", true, "test-model", "running");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      running: true,
+      busy: true,
+      cancelling: true,
+      status: "cancelling",
+    }),
+  });
+
+  await app.waitFor("CANCELLING");
+  expect(app.texts()).not.toContain("CANCEL");
+  expect(app.accessibility("role:button[CANCELLING]")?.disabled).toBe(true);
+  expect(containsText(app, "Cancelling. Stop is unavailable.")).toBe(true);
+  expect(app.enabled("id:composer-input")).toBe(true);
+  await app.type("id:composer-input", "draft while cancelling");
+  expect(app.value("id:composer-input")).toBe("draft while cancelling");
+  await app.keyboard.press("enter");
+  expect(app.value("id:composer-input")).toBe("draft while cancelling");
+  expect(app.texts().join("\n")).not.toContain("ECHO draft while cancelling");
+});
+
+test("streaming follows the end, pauses when scrolled up, and resumes at the bottom", async () => {
+  const history: EventRow[] = [];
+  for (let index = 1; index <= 14; index += 1) {
+    history.push(
+      event("user", { text: `Question ${index}\n${"context ".repeat(10)}` }),
+      event("assistant", { text: `Answer ${index}\n${"details ".repeat(12)}` }),
+    );
+  }
+  history.push(event("assistant", { text: "STREAM START\n", streaming: true }));
+  const streamSession = session("stream-session", "Streaming", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [streamSession],
+      totalSessions: 1,
+      activeId: streamSession.id,
+      title: streamSession.title,
+      running: true,
+      busy: true,
+      status: "running",
+      events: history,
+    }),
+    stream: [
+      { afterPolls: 2, text: "STREAM FIRST\n" },
+      { afterPolls: 8, text: "STREAM SECOND\n" },
+      { afterPolls: 24, text: "STREAM THIRD\n" },
+      { afterPolls: 48, text: "STREAM FOURTH\n" },
+    ],
+  });
+
+  const lastEventVisible = () => {
+    const list = app.layout("id:transcript-list");
+    const row = app.layout("id:last-event");
+    if (!list || !row || row.clipped) {
+      return false;
+    }
+    return row.y + row.height > list.y && row.y < list.y + list.height;
+  };
+
+  await app.waitUntil(() => containsText(app, "STREAM FIRST"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.waitUntil(() => containsText(app, "STREAM SECOND"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.scroll("label:Conversation", -400);
+  await app.waitFor("PAUSED");
+  await app.waitFor("label:Scroll to latest");
+  expect(lastEventVisible()).toBe(false);
+
+  await app.waitUntil(() => containsText(app, "COMPLETED"));
+  expect(app.texts()).toContain("PAUSED");
+  expect(app.shows("label:Scroll to latest")).toBe(true);
+  expect(lastEventVisible()).toBe(false);
+
+  await app.press("label:Scroll to latest");
+  await app.waitFor("FOLLOWING");
+  await app.waitFor("label:Scroll to latest", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "STREAM FOURTH"));
+  expect(lastEventVisible()).toBe(true);
+
+  await app.scroll("label:Conversation", -400);
+  await app.waitFor("PAUSED");
+  await app.scroll("label:Conversation", 800);
+  await app.waitFor("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+});
+
+test("session search filters the rail and clears back to all sessions", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 2,
+      activeId: sessions[0].id,
+      title: "Fix login",
+    }),
+  });
+
+  await app.type("id:session-filter", "Session B");
+  await app.waitUntil(
+    () =>
+      app.shows(`id:session-row-${sessions[1].id}`) &&
+      !app.shows(`id:session-row-${sessions[0].id}`),
+  );
+  await app.clear("id:session-filter");
+  await app.waitUntil(() => app.shows(`id:session-row-${sessions[0].id}`));
+  await app.type("id:session-filter", "nothing-matches");
+  await app.waitUntil(() => containsText(app, "NO MATCHES"));
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.value("id:session-filter") === "");
+  await app.waitFor(`id:session-row-${sessions[0].id}`);
+  await app.keyboard.press("q");
+  await app.waitUntil(() => app.value("id:composer-input") === "q");
+});
+
+test("projects group sessions, scope search, and toggle to all sessions", async () => {
+  const alpha = session("session-alpha", "Alpha work", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const beta = session("session-beta", "Beta work", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alpha],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [beta],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alpha, beta],
+      totalSessions: 2,
+      activeId: alpha.id,
+      title: alpha.title,
+      cwd: alpha.cwd,
+      projectRoot: alpha.cwd,
+      trusted: true,
+      recentDirs: [alpha.cwd, beta.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+    }),
+  });
+
+  await app.waitFor("id:project-name-0");
+  expect(app.texts()).toContain("alpha");
+  expect(containsText(app, "BRANCH feature/alpha")).toBe(true);
+  expect(app.shows(`id:session-row-${alpha.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitUntil(() => app.shows(`id:session-row-${beta.id}`));
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  expect(app.shows(`id:session-branch-${beta.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${alpha.id}`)).toBe(true);
+
+  await app.type("id:session-filter", "release/beta");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alpha.id}`));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(true);
+  await app.clear("id:session-filter");
+
+  await app.press("Beta work");
+  await app.waitUntil(() => containsText(app, "SESSION "));
+  expect(containsText(app, "beta · /work/beta")).toBe(true);
+  await app.press("label:Show all sessions");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alpha.id}`));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(true);
+
+  await app.type("id:session-filter", "Alpha");
+  await app.waitUntil(() => containsText(app, "NO MATCHES"));
+  expect(app.shows(`id:session-row-${beta.id}`)).toBe(false);
+});
+
+test("sessions can be renamed from the rail", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 2,
+      activeId: sessions[0].id,
+      title: "Fix login",
+    }),
+  });
+
+  await app.press("label:Rename session");
+  await app.waitFor("text:Rename session");
+  await app.clear("id:rename-input");
+  await app.type("id:rename-input", "Renamed login session");
+  await app.press("label:Save session title");
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("Renamed login session")),
+  );
+  expect(app.shows("id:rename-input")).toBe(false);
+});
+
+test("session deletion asks once and removes the session after confirmation", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 2,
+      activeId: sessions[0].id,
+      title: "Fix login",
+    }),
+  });
+
+  await app.press("label:Delete session");
+  await app.waitFor("text:Delete session?");
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(true);
+  await app.press("label:Cancel delete");
+  await app.waitFor("text:Delete session?", { state: "gone" });
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(true);
+
+  await app.press("label:Delete session");
+  await app.waitFor("text:Delete session?");
+  await app.press("label:Confirm delete session");
+  await app.waitFor(`id:session-row-${sessions[0].id}`, { state: "gone" });
+  expect(app.shows(`id:session-row-${sessions[1].id}`)).toBe(true);
+  expect(app.texts()).not.toContain("Delete session?");
+});
+
+test("archived sessions hide by default, appear in the archive view, and restore", async () => {
+  const archivedSession = session("archived-session", "Archivable chat");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [archivedSession],
+      totalSessions: 1,
+      activeId: archivedSession.id,
+      title: archivedSession.title,
+      cwd: archivedSession.cwd,
+      trusted: true,
+    }),
+  });
+
+  await app.waitFor(`id:session-row-${archivedSession.id}`);
+  await app.press("label:Archive session");
+  await app.waitFor(`id:session-row-${archivedSession.id}`, { state: "gone" });
+  expect(app.texts()).toContain("NO ACTIVE SESSION");
+  expect(app.texts()).toContain("NO SESSIONS");
+
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${archivedSession.id}`);
+  expect(app.texts()).toContain("ARCHIVED");
+  await app.press("Archivable chat");
+  await app.waitFor("label:Restore session");
+  expect(app.texts().filter((text) => text === "ARCHIVED").length).toBeGreaterThanOrEqual(2);
+
+  await app.press("label:Restore session");
+  await app.waitUntil(() => app.shows("label:Archive session"));
+  expect(app.shows(`id:session-row-${archivedSession.id}`)).toBe(true);
+  expect(app.shows("label:Restore session")).toBe(false);
+});
+
+test("loading, empty, and host error states are explicit", async () => {
+  const empty = await openHarness({ snapshot: snapshot({}) });
+  await empty.waitFor("Add a project");
+  expect(empty.texts()).toContain("Add a project");
+  expect(empty.texts()).toContain("Add or select a project\nto start a chat.");
+
+  const loadingSession = session("20261219-110000-cccc3333", "Starting", true);
+  const loading = await openHarness({
+    snapshot: snapshot({
+      loading: true,
+      running: true,
+      busy: true,
+      status: "running",
+      sessions: [loadingSession],
+      totalSessions: 1,
+      activeId: loadingSession.id,
+      title: loadingSession.title,
+    }),
+  });
+  await loading.waitFor("WAITING FOR HOST EVENTS");
+  expect(loading.texts()).toContain("WAITING FOR HOST EVENTS");
+  expect(loading.accessibility("role:progressbar[Loading]")?.label).toBe("Loading");
+  expect(loading.texts()).not.toContain("Loading");
+
+  const failed = await openHarness({
+    snapshot: snapshot({
+      error: "no connection configured; run dot-code login",
+    }),
+  });
+  await failed.waitFor("HOST ERROR");
+  expect(failed.texts()).toContain("HOST ERROR");
+  expect(failed.texts()).toContain("no connection configured; run dot-code login");
+  expect(failed.texts()).toContain("RETRY");
+});
+
+test("model panel lists profiles, credentials, OAuth, and switches models", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      provider: "openai-responses",
+      apiBase: "http://127.0.0.1:9000/v1",
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("openai", "OpenAI", {
+      model: "gpt-6.1-sol",
+      defaultModel: "gpt-6.1-sol",
+      guidance:
+        "Missing OPENAI_API_KEY. Export OPENAI_API_KEY in your shell or save an API key for openai.",
+    }),
+    profile("chatgpt", "ChatGPT", {
+      builtIn: false,
+      saved: true,
+      oauth: true,
+      oauthAccount: "dev@example.com",
+      oauthExpiresAt: 1_800_000_000,
+      credential: "oauth (dev@example.com)",
+      credentialKind: "oauth",
+      credentialReady: true,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      guidance: null,
+    }),
+  ];
+  const modelCatalog: Record<string, ModelInfo[] | { error: string }> = {
+    local: [
+      { id: "local-a", display_name: "Local A" },
+      { id: "local-b", display_name: "Local B" },
+    ],
+    openai: {
+      error: "no credential for OPENAI_API_KEY; run dot-code login or export OPENAI_API_KEY",
+    },
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog,
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(app.texts()).toContain("CHATGPT OAUTH");
+  expect(containsText(app, "Signed in as dev@example.com")).toBe(true);
+  expect(app.texts()).toContain("MISSING");
+  expect(containsText(app, "saved DOT_CODE_LOCAL_API_KEY")).toBe(true);
+  await app.waitUntil(() => containsText(app, "local-b"));
+  expect(containsText(app, "Local B")).toBe(true);
+
+  await app.press("label:Select connection OpenAI");
+  await app.waitFor("CREDENTIAL REQUIRED");
+  expect(containsText(app, "Missing OPENAI_API_KEY")).toBe(true);
+  await app.waitUntil(() => containsText(app, "no credential for OPENAI_API_KEY"));
+  expect(containsText(app, "no credential for OPENAI_API_KEY")).toBe(true);
+
+  await app.type("id:api-key-input", "sk-offline-secret");
+  await app.press("label:Save API key");
+  await app.waitUntil(() => containsText(app, "Saved API key for openai"));
+  await app.waitUntil(() => containsText(app, "saved OPENAI_API_KEY"));
+  expect(app.texts().join("\n")).not.toContain("sk-offline-secret");
+  expect(app.value("id:api-key-input")).toBe("");
+
+  await app.press("label:Select connection Local");
+  await app.waitUntil(() => containsText(app, "local-b"));
+  await app.press("label:Select model local-b");
+  await app.waitUntil(() => containsText(app, "Model set to local-b for this session on local."));
+  expect(containsText(app, "local-b")).toBe(true);
+});
+
+test("model switch failures are reported instead of silently ignored", async () => {
+  const running = session("running-session", "Working", true);
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }, { id: "local-b" }] },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  await app.waitUntil(() => containsText(app, "local-b"));
+  await app.press("label:Select model local-b");
+  await app.waitUntil(() => containsText(app, "cannot switch models while a run is active"));
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
+});
+
+test("oauth sign-in starts from the model panel and failures are explicit", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+  });
+  await app.press("id:status-model");
+  await app.waitFor("CHATGPT OAUTH");
+  expect(containsText(app, "Not signed in")).toBe(true);
+  await app.press("label:Sign in with ChatGPT");
+  await app.waitFor("id:oauth-url");
+  expect(app.texts().join("\n")).toContain("https://auth.example.test");
+  expect(app.accessibility("role:progressbar[Signing in with ChatGPT]")?.label).toBe(
+    "Signing in with ChatGPT",
+  );
+  expect(app.enabled("label:Sign in with ChatGPT")).toBe(false);
+
+  const failed = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+    oauthStartError: "ChatGPT sign-in failed: network unavailable",
+  });
+  await failed.press("id:status-model");
+  await failed.waitFor("CHATGPT OAUTH");
+  await failed.press("label:Sign in with ChatGPT");
+  await failed.waitUntil(() => containsText(failed, "ChatGPT sign-in failed"));
+  expect(containsText(failed, "SIGN-IN FAILED")).toBe(true);
+});
+
+test("projects add from directories, trust from headers, and create chats on first send", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: false,
+      recentDirs: ["/work/current", "/work/other"],
+    }),
+    directories: {
+      "/work/current": {
+        exists: true,
+        trusted: false,
+        root: "/work/current",
+        branch: "feature/current",
+      },
+      "/work/other": {
+        exists: true,
+        trusted: true,
+        root: "/work/other",
+        branch: "release/other",
+      },
+      "/work/missing": { exists: false },
+    },
+  });
+  await app.waitFor("id:project-header-0");
+  expect(containsText(app, "/work/current")).toBe(true);
+  expect(containsText(app, "BRANCH feature/current")).toBe(true);
+  expect(app.texts()).toContain("UNTRUSTED");
+  expect(app.shows("label:Trust project /work/current")).toBe(true);
+  expect(app.shows("label:Trust current project")).toBe(false);
+  await app.press("label:Trust project /work/current");
+  await app.waitUntil(() => app.texts().includes("TRUSTED"));
+  expect(app.texts()).not.toContain("UNTRUSTED");
+
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  expect(app.value("id:project-path")).toBe("/work/current");
+  expect(app.texts()).toContain("RECENT DIRECTORIES");
+
+  await app.clear("id:project-path");
+  await app.type("id:project-path", "/work/missing");
+  await app.press("label:Check directory");
+  await app.waitFor("DIRECTORY NOT FOUND");
+  expect(app.enabled("label:Add or switch to project")).toBe(false);
+
+  await app.press("label:Use recent directory /work/other");
+  await app.waitUntil(() => app.value("id:project-path") === "/work/other");
+  await app.waitFor("TRUSTED PROJECT");
+  expect(containsText(app, "BRANCH release/other")).toBe(true);
+  await app.press("label:Add or switch to project");
+  await app.waitFor("id:project-path", { state: "gone" });
+
+  await app.waitUntil(() => containsText(app, "other · /work/other"));
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
+  expect(app.texts()).toContain("NO SESSIONS");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+
+  await app.press("label:New chat in /work/other");
+  await app.waitFor("New chat in other");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  expect(containsText(app, "NEW CHAT · other · /work/other")).toBe(true);
+  expect(app.texts()).toContain("SEND");
+
+  await app.type("id:composer-input", "Plan the release");
+  await app.press("SEND");
+  await app.waitFor("id:session-row-session-new-1");
+  expect(app.texts()).toContain("Plan the release");
+  expect(containsText(app, "SESSION on-new-1")).toBe(true);
+});
+
+test("cancelled turns insert a divider and retry resends the original message", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Start a long task" }),
+        event("assistant", { text: "Working on it", streaming: true }),
+      ],
+    }),
+  });
+
+  await app.waitFor("label:CANCEL");
+  await app.press("label:CANCEL");
+  await app.waitFor("id:cancelled-divider");
+  expect(containsText(app, "TURN CANCELLED")).toBe(true);
+  expect(app.texts()).toContain("CANCELLED");
+  expect(app.texts()).not.toContain("HOST ERROR");
+  await app.waitFor("label:Retry cancelled turn");
+  const composer = app.layout("id:composer");
+  const retry = app.layout("label:Retry cancelled turn");
+  expect(composer).not.toBeNull();
+  expect(retry).not.toBeNull();
+  expect(retry!.y).toBeGreaterThanOrEqual(composer!.y);
+  expect(retry!.y + retry!.height).toBeLessThanOrEqual(composer!.y + composer!.height + 1);
+  await app.press("label:Retry cancelled turn");
+  await app.waitFor("ECHO Start a long task");
+  await app.waitFor("label:Retry cancelled turn", { state: "gone" });
+  const occurrences = app.texts().filter((text) => text === "Start a long task").length;
+  expect(occurrences).toBeGreaterThanOrEqual(2);
+});
+
+test("switching sessions resets following and scrolls to the new bottom", async () => {
+  const longHistory = (prefix: string) => {
+    const history: EventRow[] = [];
+    for (let index = 1; index <= 12; index += 1) {
+      history.push(
+        event("user", { text: `${prefix} question ${index}\n${"context ".repeat(8)}` }),
+        event("assistant", { text: `${prefix} answer ${index}\n${"details ".repeat(10)}` }),
+      );
+    }
+    history.push(event("assistant", { text: `${prefix} FINAL ANSWER` }));
+    return history;
+  };
+  const historyA = longHistory("ALPHA");
+  const historyB = longHistory("BETA");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: historyA,
+    }),
+    eventsBySession: {
+      [sessions[0].id]: historyA,
+      [sessions[1].id]: historyB,
+    },
+  });
+
+  await app.waitFor("ALPHA FINAL ANSWER");
+  await app.scroll("label:Conversation", -400);
+  await app.waitFor("PAUSED");
+  await app.press("Session B");
+  await app.waitUntil(() => containsText(app, "BETA FINAL ANSWER"));
+  await app.waitFor("FOLLOWING");
+  const list = app.layout("id:transcript-list");
+  const last = app.layout("id:last-event");
+  expect(list).not.toBeNull();
+  expect(last).not.toBeNull();
+  expect(last!.clipped).toBe(false);
+  expect(last!.y + last!.height).toBeGreaterThan(list!.y);
+  expect(last!.y).toBeLessThan(list!.y + list!.height);
+});
+
+test("deleting a session clears its cached tool output", async () => {
+  const cacheOutputPath = "/tmp/dot-code/session/outputs/bash-cache.txt";
+  const cachePreview = [
+    "CACHED LINE 1",
+    "CACHED LINE 2",
+    "CACHED LINE 3",
+    "CACHED LINE 4",
+    "CACHED LINE 5",
+    "CACHED LINE 6",
+    "CACHED PRESS",
+  ].join("\n");
+  const cacheFull = `${cachePreview}\nCACHED END`;
+  const cachedTool = event("tool", {
+    callId: "call-cache",
+    command: "echo cache",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 5,
+    outputPath: cacheOutputPath,
+    outputPreview: cachePreview,
+  });
+  const cachedSession = session("session-new-1", "Cache test");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [cachedSession],
+      totalSessions: 1,
+      activeId: cachedSession.id,
+      title: cachedSession.title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Run cache" }), cachedTool],
+    }),
+    outputs: { [cacheOutputPath]: cacheFull },
+    newSessionEvents: [cachedTool],
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Show full output");
+  await app.waitUntil(() => containsText(app, "CACHED END"));
+  expect(app.texts()).toContain("Collapse output");
+
+  await app.press("label:Delete session");
+  await app.waitFor("text:Delete session?");
+  await app.press("label:Confirm delete session");
+  await app.waitFor(`id:session-row-${cachedSession.id}`, { state: "gone" });
+
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.press("label:New chat in /work/current");
+  await app.waitFor("New chat in current");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.type("id:composer-input", "Run cache again");
+  await app.press("SEND");
+  await app.waitFor("id:tool-call");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  expect(app.shows("label:Show full output")).toBe(true);
+  expect(app.shows("label:Collapse output")).toBe(false);
+  expect(containsText(app, "CACHED END")).toBe(false);
+});
+
+test("unmounting the workspace cancels an active run", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    testUnmount: true,
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Long task" }),
+        event("assistant", { text: "Working", streaming: true }),
+      ],
+    }),
+  });
+
+  await app.waitFor("id:shutdown-status");
+  expect(containsText(app, "SHUTDOWNS 0 STATUS running")).toBe(true);
+  await app.press("label:Unmount workspace");
+  await app.waitFor("id:unmounted");
+  await app.waitUntil(() => containsText(app, "SHUTDOWNS 1 STATUS cancelled"));
+});
+
+test("bash changes open a bounded diff and expand on demand", async () => {
+  const longAdditions = Array.from(
+    { length: 14 },
+    (_, index) => `+export const line${index + 1} = ${index + 1};`,
+  );
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,3 +1,17 @@",
+    " export function run() {",
+    "-  return false;",
+    "+  return true;",
+    ...longAdditions,
+    " }",
+    "diff --git a/src/new.ts b/src/new.ts",
+    "index 0000000..3333333",
+    "--- /dev/null",
+    "+++ b/src/new.ts",
+    "@@ -0,0 +1,2 @@",
+    "+export const added = true;",
+    "+export const two = 2;",
+    "",
+  ].join("\n");
+  const diffTool = event("tool", {
+    callId: "call-diff",
+    command: "edit two files",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 12,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [
+      { path: "src/app.ts", status: "modified", added: 17, removed: 1, binary: false },
+      { path: "src/new.ts", status: "added", added: 2, removed: 0, binary: false },
+    ],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit both files" }), diffTool],
+    }),
+    patches: { [`${sessions[0].id}:1`]: patch },
+    patchChunkSize: 120,
+  });
+
+  await app.waitFor("id:tool-call");
+  expect(app.texts()).toContain("DIFF · 2 FILES · +19 -1");
+  expect(app.shows("id:diff-section")).toBe(false);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, `DIFF LOADED · ${patch.length} BYTES`));
+  expect(app.shows("label:Expand diff view")).toBe(true);
+  expect(containsText(app, "src/app.ts")).toBe(true);
+  expect(containsText(app, "return true")).toBe(true);
+  expect(app.texts().join("\n")).toContain("−");
+  expect(app.texts().join("\n")).toContain("+");
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const addedRow = rows.find((row) => row.includes("return true"));
+    const removedRow = rows.find((row) => row.includes("return false"));
+    expect(addedRow).toBeDefined();
+    expect(removedRow).toBeDefined();
+    expect(addedRow).toContain("+");
+    expect(removedRow).toContain("−");
+  }
+  const preview = app.layout("id:diff-view");
+  expect(preview).not.toBeNull();
+  expect(preview!.height).toBeLessThanOrEqual(240);
+
+  await app.press("label:Expand diff view");
+  await app.waitUntil(() => containsText(app, "DIFF VIEW EXPANDED"));
+  expect(app.shows("label:Collapse diff view")).toBe(true);
+  const full = app.layout("id:diff-view");
+  expect(full).not.toBeNull();
+  expect(full!.height).toBeGreaterThan(preview!.height);
+  expect(full!.height).toBeLessThanOrEqual(500);
+  expect(containsText(app, "export const two = 2;")).toBe(true);
+
+  await app.press("label:Open patch file");
+  await app.waitFor("OPENED PATCH FILE");
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("invalid recorded patches report DIFF UNAVAILABLE", async () => {
+  const invalidTool = event("tool", {
+    callId: "call-invalid-diff",
+    command: "edit file",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 4,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/app.ts", status: "modified", added: 1, removed: 1, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit the file" }), invalidTool],
+    }),
+    patches: { [`${sessions[0].id}:1`]: "not a unified diff\n" },
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF UNAVAILABLE"));
+  expect(containsText(app, "Could not parse this unified diff:")).toBe(true);
+  await app.waitUntil(() => containsText(app, "DIFF PARSE ERROR ·"));
+  expect(app.shows("label:Expand diff view")).toBe(false);
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("unavailable recorded patches report a load failure", async () => {
+  const missingTool = event("tool", {
+    callId: "call-missing-patch",
+    command: "edit file",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 4,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/app.ts", status: "modified", added: 1, removed: 1, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit the file" }), missingTool],
+    }),
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Show diff");
+  await app.waitFor("DIFF LOAD FAILED");
+  expect(containsText(app, "step 1 has no recorded changes")).toBe(true);
+  expect(app.shows("id:diff-view")).toBe(false);
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("session info opens the model-maintained context file read-only", async () => {
+  const contextText = JSON.stringify(
+    {
+      items: [
+        { role: "user", content: "hello from context" },
+        { role: "assistant", content: "ready" },
+      ],
+    },
+    null,
+    2,
+  );
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("assistant", { text: "Context ready" })],
+    }),
+    contexts: { [sessions[0].id]: contextText },
+    contextChunkSize: 24,
+  });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-context-entry");
+  expect(containsText(app, "MODEL-MAINTAINED")).toBe(true);
+  expect(containsText(app, "READ ONLY")).toBe(true);
+  expect(app.shows("id:context-viewer")).toBe(false);
+
+  await app.press("label:View context file");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, "PREVIEW")).toBe(true);
+  expect(app.shows("label:Load more context")).toBe(true);
+  for (let index = 0; index < 12; index += 1) {
+    if (!app.shows("label:Load more context")) {
+      break;
+    }
+    await app.press("label:Load more context");
+  }
+  await app.waitUntil(() => containsText(app, "FULL ·"));
+  expect(containsText(app, "hello from context")).toBe(true);
+  expect(app.texts().join("\n")).toContain("/tmp/dot-code/");
+  expect(app.shows("label:Save context")).toBe(false);
+
+  await app.press("label:Back to session info");
+  await app.waitFor("id:session-info-card");
+  await app.press("label:Close session info");
+  await app.waitFor("id:session-info-card", { state: "gone" });
+});
+
+test("model selection is session-local and SET DEFAULT is explicit", async () => {
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-model",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("beta", "Beta", {
+      builtIn: false,
+      saved: true,
+      model: "beta-model",
+      defaultModel: null,
+      credential: "saved BETA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("gamma", "Gamma", {
+      builtIn: false,
+      saved: true,
+      model: "gamma-model",
+      defaultModel: null,
+      credential: "saved GAMMA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "alpha-model",
+      connection: "alpha",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: {
+      alpha: [{ id: "alpha-model" }, { id: "alpha-two" }],
+      beta: [{ id: "beta-model" }],
+      gamma: [{ id: "gamma-model" }],
+    },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  await app.press("label:Select connection Beta");
+  await app.waitFor("label:Select model beta-model");
+  await app.press("label:Select model beta-model");
+  await app.waitUntil(() => containsText(app, "Model set to beta-model for this session on beta."));
+  expect(containsText(app, "SESSION beta · beta-model")).toBe(true);
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  expect(app.shows("label:Set Beta as default connection")).toBe(true);
+
+  await app.press("label:Set Gamma as default connection");
+  await app.waitUntil(() => containsText(app, "Default connection set to gamma."));
+  expect(containsText(app, "DEFAULT gamma")).toBe(true);
+  expect(containsText(app, "SESSION beta · beta-model")).toBe(true);
+});
+
+test("custom connections require an explicit default model for new sessions", async () => {
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-model",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("gateway", "Gateway", {
+      builtIn: false,
+      saved: true,
+      default: false,
+      provider: "openai-chat",
+      apiBase: "http://127.0.0.1:9000/v1",
+      model: "",
+      defaultModel: null,
+      apiKeyEnv: "GATEWAY_API_KEY",
+      credential: "saved GATEWAY_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "alpha-model",
+      connection: "alpha",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: {
+      alpha: [{ id: "alpha-model" }],
+      gateway: [{ id: "gpt-x" }, { id: "gpt-y" }],
+    },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  await app.press("label:Select connection Gateway");
+  await app.waitFor("label:Select model gpt-x");
+  expect(containsText(app, "NO DEFAULT MODEL FOR NEW SESSIONS")).toBe(true);
+  expect(app.shows("label:Set gpt-x as default model for gateway")).toBe(true);
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+
+  await app.press("label:Set gpt-x as default model for gateway");
+  await app.waitUntil(() =>
+    containsText(app, "Default model set to gpt-x for new sessions on gateway."),
+  );
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  expect(containsText(app, "SESSION alpha · alpha-model")).toBe(true);
+  await app.waitUntil(() => !containsText(app, "NO DEFAULT MODEL FOR NEW SESSIONS"));
+  expect(app.shows("label:Set gpt-x as default model for gateway")).toBe(false);
+  expect(containsText(app, "gateway · openai-chat · gpt-x")).toBe(true);
+});
+
+test("oauth account state can be signed out and custom connections use the host store", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("chatgpt", "ChatGPT", {
+      builtIn: false,
+      saved: true,
+      oauth: true,
+      oauthAccount: "dev@example.com",
+      oauthExpiresAt: 1_800_000_000,
+      credential: "oauth (dev@example.com)",
+      credentialKind: "oauth",
+      credentialReady: true,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(containsText(app, "ACCOUNT dev@example.com · SIGNED IN")).toBe(true);
+  await app.press("label:Sign out of ChatGPT");
+  await app.waitUntil(() => containsText(app, "ACCOUNT NONE · NOT SIGNED IN"));
+  expect(containsText(app, "Removed saved credentials for chatgpt.")).toBe(true);
+  expect(app.shows("label:Sign out of ChatGPT")).toBe(false);
+  expect(app.shows("id:profile-chatgpt")).toBe(true);
+  expect(containsText(app, "missing")).toBe(true);
+
+  await app.press("label:Add custom connection");
+  await app.waitFor("id:custom-connection-form");
+  await app.type("id:custom-connection-name", "gateway");
+  await app.type("id:custom-connection-base", "http://127.0.0.1:9000/v1");
+  await app.type("id:custom-connection-env", "GATEWAY_API_KEY");
+  await app.press("label:Create connection");
+  await app.waitUntil(() =>
+    containsText(app, "Added custom connection gateway (openai-chat, GATEWAY_API_KEY)."),
+  );
+  await app.waitFor("id:profile-gateway");
+  expect(containsText(app, "missing GATEWAY_API_KEY")).toBe(true);
+  expect(app.texts()).toContain("MISSING");
+  expect(app.shows("id:custom-connection-form")).toBe(false);
+
+  await app.press("label:Add custom connection");
+  await app.waitFor("id:custom-connection-form");
+  await app.type("id:custom-connection-name", "gateway");
+  await app.type("id:custom-connection-base", "http://127.0.0.1:9000/v1");
+  await app.type("id:custom-connection-env", "GATEWAY_API_KEY");
+  await app.press("label:Create connection");
+  await app.waitUntil(() => containsText(app, "connection gateway already exists"));
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
+});
+
+test("tui: shared shell stays navigable and sendable", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: 2,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      events: [event("assistant", { text: "Terminal session ready" })],
+    }),
+  });
+  if (!app.shows("id:terminal-shell")) {
+    return;
+  }
+
+  expect(app.texts()).toContain("DOT CODE");
+  expect(app.texts()).toContain("PROJECTS");
+  expect(app.texts()).toContain("ALL SESSIONS");
+  expect(app.texts()).toContain("TRANSCRIPT");
+  expect(app.texts()).toContain("Terminal session ready");
+
+  await app.press("label:New chat in /work/current");
+  await app.waitFor("New chat in current");
+  await app.type("id:composer-input", "Terminal first message");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:session-row-session-new-1");
+  expect(app.texts()).toContain("Terminal first message");
+});
+
+test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer", async () => {
+  const alphaA = session("alpha-a", "Alpha A", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaB = session("alpha-b", "Alpha B", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const betaA = session("beta-a", "Beta A", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaA, alphaB],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaA],
+  };
+  const eventsBySession = {
+    [alphaA.id]: [event("assistant", { text: "ALPHA A EVENT" })],
+    [alphaB.id]: [event("assistant", { text: "ALPHA B EVENT" })],
+    [betaA.id]: [event("assistant", { text: "BETA A EVENT" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alphaA, alphaB, betaA],
+      totalSessions: 3,
+      activeId: alphaA.id,
+      title: alphaA.title,
+      cwd: alphaA.cwd,
+      projectRoot: alphaA.cwd,
+      trusted: true,
+      recentDirs: [alphaA.cwd, betaA.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      events: eventsBySession[alphaA.id],
+    }),
+    eventsBySession,
+    directories: {
+      [alphaA.cwd]: { exists: true, trusted: true, root: alphaA.cwd, branch: "feature/alpha" },
+      [betaA.cwd]: { exists: true, trusted: true, root: betaA.cwd, branch: "release/beta" },
+    },
+  });
+
+  await app.waitFor("ALPHA A EVENT");
+  expect(containsText(app, "NEW")).toBe(true);
+  expect(containsText(app, "PROJECT")).toBe(true);
+  expect(containsText(app, "CANCEL/FOCUS")).toBe(true);
+  expect(containsText(app, "MODELS")).toBe(true);
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("Model and connections");
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("x");
+  await app.waitUntil(() => app.value("id:session-filter") === "x");
+  await app.clear("id:session-filter");
+  await app.waitUntil(() => app.value("id:session-filter") === "");
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("/");
+  await app.keyboard.press("f");
+  await app.waitUntil(() => app.value("id:session-filter") === "f");
+  await app.clear("id:session-filter");
+
+  await app.keyboard.press("escape");
+  await app.keyboard.press("q");
+  await app.waitUntil(() => app.value("id:composer-input") === "q");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("r");
+  await app.waitUntil(() => app.value("id:session-filter") === "r");
+  await app.clear("id:session-filter");
+  await app.keyboard.press("escape");
+
+  await app.keyboard.press("mod+n");
+  await app.waitFor("New chat in alpha");
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  await app.keyboard.press("n");
+  await app.waitUntil(() => app.value("id:composer-input") === "n");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+2");
+  await app.waitUntil(() => containsText(app, "beta · /work/beta"));
+  expect(app.shows(`id:session-row-${betaA.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${alphaA.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  await app.waitFor("BETA A EVENT");
+
+  await app.keyboard.press("mod+1");
+  await app.waitUntil(() => containsText(app, "alpha · /work/alpha"));
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows(`id:session-row-${alphaA.id}`));
+  expect(app.accessibility("id:project-toggle-0")?.expanded).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.shows(`id:session-row-${alphaA.id}`));
+  expect(app.accessibility("id:project-toggle-0")?.expanded).toBe(true);
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("ALPHA B EVENT");
+
+  await app.keyboard.press("mod+f");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("enter");
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.keyboard.press("mod+f");
+  const terminal = app.shows("id:terminal-shell");
+  const unfocusedBorder = JSON.stringify(
+    app.viewStyle("id:transcript-header")?.borderColors,
+  );
+  let transcriptFocused = false;
+  for (let step = 0; step < 40; step += 1) {
+    await app.keyboard.press("tab");
+    const focused = terminal
+      ? await tuiTextUnderlined(app, "TRANSCRIPT")
+      : JSON.stringify(app.viewStyle("id:transcript-header")?.borderColors) !==
+        unfocusedBorder;
+    if (focused) {
+      transcriptFocused = true;
+      break;
+    }
+  }
+  expect(transcriptFocused).toBe(true);
+  await app.keyboard.press("tab");
+  await app.keyboard.press("z");
+  await app.waitUntil(() => app.value("id:composer-input") === "z");
+});
+
+test("new chat empty state uses monospace typography", async () => {
+  const currentProject: ProjectRow = {
+    cwd: "/work/current",
+    name: "current",
+    root: "/work/current",
+    branch: "",
+    trusted: true,
+    exists: true,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      recentDirs: ["/work/current"],
+      currentProject,
+      projects: [currentProject],
+      projectCatalog: [currentProject],
+    }),
+    directories: {
+      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "" },
+    },
+  });
+  await app.waitFor("New chat in current");
+  const description = "Write the first message below\nto start this project's session.";
+  expect(containsText(app, description)).toBe(true);
+  const transcript = app.layout("id:transcript");
+  const title = app.layout("id:empty-title");
+  expect(transcript).not.toBeNull();
+  expect(title).not.toBeNull();
+  expect(Math.abs(title!.y + title!.height / 2 - (transcript!.y + transcript!.height / 2))).toBeLessThan(
+    transcript!.height * 0.25,
+  );
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    expect(rows.some((row) => row.includes("New chat in current"))).toBe(true);
+    expect(rows.some((row) => row.includes("Write the first message below"))).toBe(true);
+    expect(rows.some((row) => row.includes("to start this project's session."))).toBe(true);
+    expect(rows.some((row) => row.includes("Write the first message") && row.includes("…"))).toBe(
+      false,
+    );
+    return;
+  }
+  expect(
+    (app.spanStyle("text:New chat in current").fontFamily ?? "").toLowerCase(),
+  ).toContain("mono");
+  expect(
+    (app.spanStyle(`text:${description}`).fontFamily ?? "").toLowerCase(),
+  ).toContain("mono");
+});
+
+test("project dialog offers a native folder picker on desktop and path entry in tui", async () => {
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [sessions[0]],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [sessions[0]],
+      totalSessions: 1,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/alpha",
+      projectRoot: "/work/alpha",
+      trusted: true,
+      recentDirs: ["/work/alpha"],
+      currentProject: alphaProject,
+      projects: [alphaProject],
+      projectCatalog: [alphaProject],
+    }),
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/picked": { exists: true, trusted: true, root: "/work/picked", branch: "feature/picked" },
+    },
+    pickedFolder: "/work/picked",
+  });
+  await app.waitFor("id:session-rail");
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-path", { state: "gone" });
+  await app.keyboard.press("e");
+  await app.waitUntil(() => app.value("id:composer-input") === "e");
+  await app.clear("id:composer-input");
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-path");
+  if (app.shows("id:terminal-shell")) {
+    expect(app.shows("label:Choose folder with system picker")).toBe(false);
+    await app.clear("id:project-path");
+    await app.type("id:project-path", "/work/picked");
+    await app.press("label:Check directory");
+    await app.waitFor("TRUSTED PROJECT");
+  } else {
+    expect(app.shows("label:Choose folder with system picker")).toBe(true);
+    await app.press("label:Choose folder with system picker");
+    await app.waitUntil(() => app.value("id:project-path") === "/work/picked");
+    await app.waitFor("TRUSTED PROJECT");
+  }
+  expect(app.value("id:project-path")).toBe("/work/picked");
+  await app.press("label:Add or switch to project");
+  await app.waitFor("id:project-path", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "picked · /work/picked"));
+  expect(containsText(app, "BRANCH feature/picked")).toBe(true);
+});
+
+test("project switching, archive filters, and recent project removal stay scoped", async () => {
+  const alphaActive = session("alpha-active", "Alpha active", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaArchived = session(
+    "alpha-archived",
+    "Alpha archived",
+    false,
+    "test-model",
+    "idle",
+    {
+      cwd: "/work/alpha",
+      branch: "feature/alpha",
+      archived: true,
+    },
+  );
+  const betaActive = session("beta-active", "Beta active", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const betaArchived = session(
+    "beta-archived",
+    "Beta archived",
+    false,
+    "test-model",
+    "idle",
+    {
+      cwd: "/work/beta",
+      branch: "release/beta",
+      archived: true,
+    },
+  );
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaActive, alphaArchived],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaActive, betaArchived],
+  };
+  const gammaProject: ProjectRow = {
+    cwd: "/work/gamma",
+    name: "gamma",
+    root: "/work/gamma",
+    branch: "chore/gamma",
+    trusted: true,
+    exists: true,
+    sessions: [],
+  };
+  const allSessions = [alphaActive, alphaArchived, betaActive, betaArchived];
+  const eventsBySession = {
+    [alphaActive.id]: [event("assistant", { text: "ALPHA ACTIVE" })],
+    [alphaArchived.id]: [event("assistant", { text: "ALPHA ARCHIVED" })],
+    [betaActive.id]: [event("assistant", { text: "BETA ACTIVE" })],
+    [betaArchived.id]: [event("assistant", { text: "BETA ARCHIVED" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: allSessions,
+      totalSessions: 4,
+      activeId: alphaActive.id,
+      title: alphaActive.title,
+      cwd: alphaActive.cwd,
+      projectRoot: alphaActive.cwd,
+      trusted: true,
+      recentDirs: ["/work/alpha", "/work/beta", "/work/gamma"],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject, gammaProject],
+      projectCatalog: [alphaProject, betaProject, gammaProject],
+      events: eventsBySession[alphaActive.id],
+    }),
+    eventsBySession,
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "release/beta" },
+      "/work/gamma": { exists: true, trusted: true, root: "/work/gamma", branch: "chore/gamma" },
+    },
+  });
+
+  await app.waitFor("ALPHA ACTIVE");
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${alphaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(false);
+  expect(app.shows(`id:session-row-${betaArchived.id}`)).toBe(false);
+
+  await app.keyboard.press("mod+2");
+  await app.waitFor(`id:session-row-${betaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaArchived.id}`)).toBe(false);
+  expect(containsText(app, "BRANCH release/beta")).toBe(true);
+  expect(containsText(app, "beta · /work/beta")).toBe(true);
+
+  await app.keyboard.press("mod+1");
+  await app.waitFor(`id:session-row-${alphaArchived.id}`);
+  expect(app.shows(`id:session-row-${betaArchived.id}`)).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor(`id:session-row-${betaArchived.id}`);
+  expect(app.shows(`id:session-row-${alphaArchived.id}`)).toBe(true);
+  expect(containsText(app, "gamma")).toBe(false);
+
+  await app.press("label:Show archived sessions");
+  await app.waitFor(`id:session-row-${alphaActive.id}`);
+  await app.waitFor(`id:session-row-${betaActive.id}`);
+  expect(containsText(app, "gamma")).toBe(true);
+
+  await app.press("label:Remove recent project /work/gamma");
+  await app.waitUntil(() => !app.shows("label:Remove recent project /work/gamma"));
+  expect(containsText(app, "gamma")).toBe(false);
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${betaActive.id}`)).toBe(true);
+
+  await app.press("label:Remove recent project /work/alpha");
+  await app.waitUntil(() => !app.shows("label:Remove recent project /work/alpha"));
+  expect(app.shows(`id:session-row-${alphaActive.id}`)).toBe(true);
+  expect(app.shows(`id:session-row-${betaActive.id}`)).toBe(true);
+});
+
+test("sidebar footer keeps session actions compact", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+  const rail = app.layout("id:session-rail");
+  const info = app.layout("label:Session info");
+  const rename = app.layout("label:Rename session");
+  const archive = app.layout("label:Archive session");
+  const remove = app.layout("label:Delete session");
+  expect(rail).not.toBeNull();
+  expect(info).not.toBeNull();
+  expect(rename).not.toBeNull();
+  expect(archive).not.toBeNull();
+  expect(remove).not.toBeNull();
+  const rows = new Set(
+    [info!, rename!, archive!, remove!].map((button) => Math.round(button.y)),
+  );
+  if (app.shows("id:terminal-shell")) {
+    expect(rows.size).toBeLessThanOrEqual(2);
+  } else {
+    expect(rows.size).toBe(1);
+  }
+  for (const button of [info!, rename!, archive!, remove!]) {
+    expect(button.width).toBeLessThan(rail!.width - 8);
+  }
+});
+
+test("mod+comma opens model settings and escape returns to the composer", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("Model and connections");
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+  await app.keyboard.press("m");
+  await app.waitUntil(() => app.value("id:composer-input") === "m");
+});
+
+test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,3 +1,5 @@",
+    " export function run() {",
+    "-  return false;",
+    "+  return true;",
+    "+  const ready = true;",
+    "+  return ready;",
+    " }",
+    "",
+  ].join("\n");
+  const files: EventRow["files"] = Array.from({ length: 10 }, (_, index) => ({
+    path: `src/module-${index + 1}.ts`,
+    status: (index % 3 === 0 ? "added" : index % 3 === 1 ? "modified" : "deleted") as
+      | "added"
+      | "modified"
+      | "deleted",
+    added: index + 1,
+    removed: index,
+    binary: false,
+  }));
+  const preview = [
+    "    four spaces",
+    "\ttabbed line",
+    "flat line",
+    "line 4",
+    "line 5",
+    "line 6",
+    "line 7",
+    "line 8",
+  ].join("\n");
+  const full = `${preview}\nFULL OUTPUT END`;
+  const toolOutputPath = "/tmp/dot-code/session/outputs/tool-glyph.txt";
+  const okTool = event("tool", {
+    callId: "call-ok",
+    command: "cargo test --workspace",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 1240,
+    outputPath: toolOutputPath,
+    outputPreview: preview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files,
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [
+        event("user", { text: "Run everything" }),
+        event("tool", {
+          callId: "call-error",
+          command: "false",
+          status: "error",
+          exitCode: 2,
+          durationMs: 2100,
+          outputPreview: "command failed",
+        }),
+        event("tool", {
+          callId: "call-cancelled",
+          command: "sleep 99",
+          status: "cancelled",
+          exitCode: null,
+          durationMs: 840,
+          outputPreview: "partial",
+        }),
+        event("tool", {
+          callId: "call-running",
+          command: "cargo build",
+          running: true,
+        }),
+        okTool,
+      ],
+    }),
+    outputs: { [toolOutputPath]: full },
+    patches: { [`${sessions[0].id}:1`]: patch },
+  });
+
+  await app.waitFor("id:tool-call");
+  expect(app.shows("id:tool-header")).toBe(true);
+  expect(app.shows("id:tool-command")).toBe(true);
+  expect(app.shows("id:tool-changes")).toBe(true);
+  expect(app.shows("id:tool-output")).toBe(true);
+  expect(app.texts()).toContain("[OK] OK");
+  expect(app.texts()).toContain("[ERR] ERROR");
+  expect(app.texts()).toContain("[-] CANCELLED");
+  expect(app.texts()).toContain("[~] RUNNING");
+  expect(containsText(app, "1.2s")).toBe(true);
+  expect(containsText(app, "exit 0")).toBe(true);
+  expect(containsText(app, "cargo test --workspace")).toBe(true);
+  expect(containsText(app, "… 2 more lines")).toBe(true);
+  expect(containsText(app, "    tabbed line")).toBe(true);
+  expect(containsText(app, "    four spaces")).toBe(true);
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const tabbed = rows.find((row) => row.includes("tabbed line"));
+    const flat = rows.find((row) => row.includes("flat line"));
+    expect(tabbed).toBeDefined();
+    expect(flat).toBeDefined();
+    expect(tabbed!.indexOf("tabbed line")).toBeGreaterThanOrEqual(
+      flat!.indexOf("flat line") + 4,
+    );
+  }
+
+  expect(containsText(app, "src/module-8.ts")).toBe(true);
+  expect(containsText(app, "src/module-9.ts")).toBe(false);
+  await app.press("label:Show all 10 files");
+  await app.waitUntil(() => containsText(app, "src/module-10.ts"));
+  expect(app.shows("label:Show fewer files")).toBe(true);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF LOADED ·"));
+  expect(app.shows("id:diff-section")).toBe(true);
+
+  await app.press("label:Show full output");
+  await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
+  expect(app.shows("label:Collapse output")).toBe(true);
+  expect(app.shows("label:Load more output")).toBe(false);
+  await app.press("label:Open file");
+  await app.waitFor("OPENED OUTPUT FILE");
+});
+
+test("glyph code text preserves context indentation in the dialog viewer", async () => {
+  const contextText = JSON.stringify(
+    {
+      items: [{ role: "user", content: "hello from context" }],
+    },
+    null,
+    2,
+  );
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("assistant", { text: "Context ready" })],
+    }),
+    contexts: { [sessions[0].id]: contextText },
+  });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  const panel = app.layout("id:session-info-panel");
+  expect(panel).not.toBeNull();
+  expect(panel!.height).toBeGreaterThan(0);
+  expect(panel!.height).toBeLessThanOrEqual(480);
+
+  await app.press("label:View context file");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, '  "items": [')).toBe(true);
+  expect(containsText(app, '      "role": "user"')).toBe(true);
+  expect(app.shows("label:Save context")).toBe(false);
+
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const items = rows.find((row) => row.includes('"items"'));
+    const role = rows.find((row) => row.includes('"role"'));
+    expect(items).toBeDefined();
+    expect(role).toBeDefined();
+    expect(role!.indexOf('"role"')).toBeGreaterThanOrEqual(items!.indexOf('"items"') + 4);
+  }
+});
+
+test("glyph items and buttons drive project, session, connection, and model selection", async () => {
+  const alphaA = session("alpha-a", "Alpha A", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const alphaB = session("alpha-b", "Alpha B", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "feature/alpha",
+  });
+  const betaA = session("beta-a", "Beta A", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "release/beta",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "a-very-long-project-name-that-truncates-in-the-rail",
+    root: "/work/alpha",
+    branch: "feature/alpha",
+    trusted: true,
+    exists: true,
+    sessions: [alphaA, alphaB],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "release/beta",
+    trusted: true,
+    exists: true,
+    sessions: [betaA],
+  };
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-a",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("beta", "Beta", {
+      builtIn: false,
+      saved: true,
+      default: false,
+      model: "beta-a",
+      defaultModel: null,
+      credential: "saved BETA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const eventsBySession = {
+    [alphaA.id]: [event("assistant", { text: "ALPHA A EVENT" })],
+    [alphaB.id]: [event("assistant", { text: "ALPHA B EVENT" })],
+    [betaA.id]: [event("assistant", { text: "BETA A EVENT" })],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alphaA, alphaB, betaA],
+      totalSessions: 3,
+      activeId: alphaA.id,
+      title: alphaA.title,
+      model: "alpha-a",
+      connection: "alpha",
+      cwd: alphaA.cwd,
+      projectRoot: alphaA.cwd,
+      trusted: true,
+      recentDirs: [alphaA.cwd, betaA.cwd],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      profiles,
+      events: eventsBySession[alphaA.id],
+    }),
+    eventsBySession,
+    directories: {
+      "/work/alpha": { exists: true, trusted: true, root: "/work/alpha", branch: "feature/alpha" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "release/beta" },
+    },
+    modelCatalog: {
+      alpha: [{ id: "alpha-a" }, { id: "alpha-b" }],
+      beta: [{ id: "beta-a" }, { id: "beta-b" }],
+    },
+  });
+
+  await app.waitFor("ALPHA A EVENT");
+  expect(app.accessibility("id:project-header-0")?.selected).toBe(true);
+  expect(app.accessibility("id:project-header-1")?.selected).toBeFalsy();
+  expect(app.accessibility(`id:session-row-${alphaA.id}`)?.selected).toBe(true);
+  const rail = app.layout("id:session-rail");
+  const projectName = app.layout("id:project-name-0");
+  expect(rail).not.toBeNull();
+  expect(projectName).not.toBeNull();
+  expect(projectName!.width).toBeLessThan(rail!.width);
+  expect(projectName!.clipped).toBe(false);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor("id:project-name-1");
+  await app.press(`id:session-row-${alphaB.id}`);
+  await app.waitFor("ALPHA B EVENT");
+  expect(app.accessibility(`id:session-row-${alphaB.id}`)?.selected).toBe(true);
+  expect(app.accessibility(`id:session-row-${alphaA.id}`)?.selected).toBeFalsy();
+
+  await app.press("id:project-name-1");
+  await app.waitUntil(() => containsText(app, "beta · /work/beta"));
+  await app.waitFor("BETA A EVENT");
+  expect(app.accessibility("id:project-header-0")?.selected).toBe(true);
+
+  await app.press("label:Show all sessions");
+  await app.waitFor("id:project-name-1");
+  expect(app.accessibility("id:project-header-1")?.selected).toBe(true);
+  expect(app.accessibility("id:project-header-0")?.selected).toBeFalsy();
+  await app.press("label:Switch to project /work/alpha");
+  await app.waitUntil(() => containsText(app, "a-very-long-project-name-that-truncates-in-the-rail · /work/alpha"));
+  await app.waitFor("ALPHA A EVENT");
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(app.accessibility("id:profile-alpha")?.selected).toBe(true);
+  await app.press("label:Select connection Beta");
+  await app.waitUntil(() => app.accessibility("id:profile-beta")?.selected === true);
+  expect(app.accessibility("id:profile-alpha")?.selected).toBeFalsy();
+  await app.waitFor("id:model-beta-beta-a");
+  await app.press("label:Select model beta-a");
+  await app.waitUntil(() =>
+    containsText(app, "Model set to beta-a for this session on beta."),
+  );
+  expect(app.accessibility("id:model-beta-beta-a")?.selected).toBe(true);
+  expect(app.accessibility("id:model-beta-beta-b")?.selected).toBeFalsy();
+  await app.press("label:Set Beta as default connection");
+  await app.waitUntil(() => containsText(app, "Default connection set to beta."));
+  expect(app.shows("label:Set Alpha as default connection")).toBe(true);
+  expect(app.accessibility("id:profile-beta")?.selected).toBe(true);
+  expect(app.accessibility("id:profile-alpha")?.selected).toBeFalsy();
+  expect(app.accessibility("id:model-beta-beta-a")?.selected).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("Model and connections", { state: "gone" });
+
+  await app.press("label:Rename session");
+  await app.waitFor("id:rename-panel");
+  expect(app.layout("id:rename-panel")!.height).toBeGreaterThan(0);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  expect(app.layout("id:delete-panel")!.height).toBeGreaterThan(0);
+  await app.press("label:Cancel delete");
+  await app.waitFor("id:delete-panel", { state: "gone" });
+});
+
+test("glyph dialogs, alerts, rules, and badge dots stay usable", async () => {
+  const profiles = [
+    profile("chatgpt", "ChatGPT", {
+      oauth: true,
+      oauthAccount: null,
+      oauthExpiresAt: null,
+      credential: "oauth (missing)",
+      credentialKind: "missing",
+      credentialReady: false,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      defaultModel: null,
+      guidance: "Sign in with ChatGPT to connect chatgpt.",
+    }),
+    profile("local", "Local", {
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: "Missing LOCAL_API_KEY. Export LOCAL_API_KEY or save a key for local.",
+    }),
+  ];
+  const untrustedProject: ProjectRow = {
+    cwd: "/work/untrusted",
+    name: "untrusted",
+    root: "/work/untrusted",
+    branch: "",
+    trusted: false,
+    exists: true,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      recentDirs: ["/work/current", "/work/untrusted"],
+      projects: [untrustedProject],
+      projectCatalog: [untrustedProject],
+      profiles,
+      events: [event("cancelled", { text: "" })],
+    }),
+    directories: {
+      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "" },
+      "/work/untrusted": { exists: true, trusted: false, root: "/work/untrusted", branch: "" },
+    },
+    modelCatalog: { local: [{ id: "local-a" }], chatgpt: [{ id: "gpt-chat" }] },
+  });
+
+  await app.waitFor("id:cancelled-divider");
+  await app.press("label:Show all sessions");
+  await app.waitFor("label:Trust project /work/untrusted");
+  expect(containsText(app, "[ TURN CANCELLED ]")).toBe(true);
+  if (app.shows("id:terminal-shell")) {
+    const rows = await tuiRows(app);
+    const divider = rows.find((row) => row.includes("TURN CANCELLED"));
+    expect(divider).toBeDefined();
+    const label = divider!.indexOf("TURN CANCELLED");
+    expect(divider!.indexOf("─")).toBeGreaterThanOrEqual(0);
+    expect(divider!.indexOf("─")).toBeLessThan(label);
+    expect(divider!.lastIndexOf("─")).toBeGreaterThan(label);
+    expect(rows.some((row) => row.includes("■") && row.includes("UNTRUSTED"))).toBe(true);
+  }
+
+  await app.press("id:status-model");
+  await app.waitFor("id:model-panel");
+  expect(app.layout("id:model-panel")!.height).toBeGreaterThan(0);
+  expect(app.layout("id:model-panel")!.height).toBeLessThanOrEqual(480);
+  expect(app.shows("label:Refresh credential status")).toBe(true);
+  await app.press("label:Refresh credential status");
+  expect(app.shows("id:model-panel")).toBe(true);
+
+  await app.press("label:Select connection Local");
+  await app.waitFor("id:model-local-local-a");
+  await app.press("label:Select connection ChatGPT");
+  await app.waitFor("label:Sign in from credential alert");
+  await app.press("label:Sign in from credential alert");
+  await app.waitFor("id:oauth-url");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-panel", { state: "gone" });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  expect(app.layout("id:session-info-panel")!.height).toBeGreaterThan(0);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-info-panel", { state: "gone" });
+
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-panel");
+  expect(app.layout("id:project-panel")!.height).toBeGreaterThan(0);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  expect(containsText(app, "Moves the session directory to host trash.")).toBe(true);
+  await app.press("label:Cancel delete");
+});
+
+test("glyph message scroller stays following while tool output and diff expand", async () => {
+  const history: EventRow[] = [];
+  for (let index = 1; index <= 10; index += 1) {
+    history.push(
+      event("user", { text: `Question ${index}\n${"context ".repeat(10)}` }),
+      event("assistant", { text: `Answer ${index}\n${"details ".repeat(12)}` }),
+    );
+  }
+  const deepOutputPath = "/tmp/dot-code/session/outputs/bash-scroll.txt";
+  const deepPreview = [
+    "    indented line",
+    "flat line",
+    ...Array.from({ length: 12 }, (_, index) => `preview ${index + 4}`),
+  ].join("\n");
+  const deepFull = [
+    deepPreview,
+    ...Array.from({ length: 40 }, (_, index) => `chunk line ${index + 1}`),
+    "FULL OUTPUT END",
+  ].join("\n");
+  const patch = [
+    "diff --git a/src/scroll.ts b/src/scroll.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/scroll.ts",
+    "+++ b/src/scroll.ts",
+    "@@ -1,2 +1,3 @@",
+    " export const scroll = true;",
+    "+export const follow = true;",
+    " ",
+  ].join("\n");
+  const scrollTool = event("tool", {
+    callId: "call-scroll",
+    command: "cargo test --workspace",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 640,
+    outputPath: deepOutputPath,
+    outputPreview: deepPreview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [{ path: "src/scroll.ts", status: "modified", added: 1, removed: 0, binary: false }],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+      events: [...history, scrollTool],
+    }),
+    outputs: { [deepOutputPath]: deepFull },
+    outputChunkSize: 180,
+    patches: { [`${sessions[0].id}:1`]: patch },
+  });
+
+  const lastEventVisible = () => {
+    const list = app.layout("id:transcript-list");
+    const row = app.layout("id:last-event");
+    if (!list || !row) {
+      return false;
+    }
+    const bottom = row.y + row.height;
+    return bottom > list.y && bottom <= list.y + list.height + 1;
+  };
+
+  await app.waitFor("id:tool-call");
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, "DIFF LOADED ·"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(app.texts()).not.toContain("PAUSED");
+
+  await app.press("label:Show full output");
+  await app.waitFor("label:Load more output");
+  for (let index = 0; index < 20 && app.shows("label:Load more output"); index += 1) {
+    await app.press("label:Load more output");
+  }
+  await app.waitUntil(() => containsText(app, "FULL OUTPUT END"));
+  expect(app.texts()).toContain("FOLLOWING");
+  expect(lastEventVisible()).toBe(true);
+
+  await app.scroll("label:Conversation", -500);
+  await app.waitFor("PAUSED");
+  await app.waitFor("label:Scroll to latest");
+  await app.press("label:Scroll to latest");
+  await app.waitFor("FOLLOWING");
+  await app.waitFor("label:Scroll to latest", { state: "gone" });
+  expect(lastEventVisible()).toBe(true);
+});
+
+test("glyph spinner announces spoken labels without drawing them", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Start a long task" }),
+        event("assistant", { text: "Working on it", streaming: true }),
+      ],
+    }),
+  });
+  await app.waitFor("label:CANCEL");
+  expect(app.accessibility("role:progressbar[Running]")?.label).toBe("Running");
+  expect(app.accessibility("role:progressbar[Streaming]")?.label).toBe("Streaming");
+  expect(app.texts()).not.toContain("Running");
+  expect(app.texts()).not.toContain("Streaming");
+  expect(app.texts()).toContain("STREAMING");
+});
+
+test("glyph dialog bodies size naturally within their semantic caps", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+    }),
+  });
+  await app.waitFor("id:session-rail");
+
+  await app.press("label:Rename session");
+  await app.waitFor("id:rename-panel");
+  const rename = app.layout("id:rename-panel");
+  expect(rename).not.toBeNull();
+  expect(rename!.height).toBeGreaterThan(0);
+  expect(rename!.height).toBeLessThan(160);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-panel");
+  const project = app.layout("id:project-panel");
+  expect(project).not.toBeNull();
+  expect(project!.height).toBeGreaterThan(0);
+  expect(project!.height).toBeLessThanOrEqual(320);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:project-panel", { state: "gone" });
+
+  await app.press("id:status-model");
+  await app.waitFor("id:model-panel");
+  const model = app.layout("id:model-panel");
+  expect(model).not.toBeNull();
+  expect(model!.height).toBeGreaterThan(0);
+  expect(model!.height).toBeLessThanOrEqual(480);
+  expect(app.shows("CLOSE")).toBe(true);
+});
+
+test("sending while paused resumes following and reveals the new message", async () => {
+  const history: EventRow[] = [];
+  for (let index = 1; index <= 10; index += 1) {
+    history.push(
+      event("user", { text: `Paused question ${index}\n${"context ".repeat(10)}` }),
+      event("assistant", { text: `Paused answer ${index}\n${"details ".repeat(10)}` }),
+    );
+  }
+  const active = session("paused-session", "Paused chat");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [active],
+      totalSessions: 1,
+      activeId: active.id,
+      title: active.title,
+      cwd: "/work/current",
+      trusted: true,
+      events: history,
+    }),
+  });
+  const lastEventVisible = () => {
+    const list = app.layout("id:transcript-list");
+    const row = app.layout("id:last-event");
+    if (!list || !row || row.clipped) {
+      return false;
+    }
+    return row.y + row.height > list.y && row.y < list.y + list.height;
+  };
+  await app.waitUntil(() => containsText(app, "Paused answer 10"));
+  await app.waitUntil(() => lastEventVisible());
+
+  await app.scroll("label:Conversation", -600);
+  await app.waitFor("PAUSED");
+  expect(lastEventVisible()).toBe(false);
+
+  await app.type("id:composer-input", "Follow this");
+  await app.keyboard.press("enter");
+  await app.waitFor("FOLLOWING");
+  await app.waitFor("label:Scroll to latest", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "ECHO Follow this"));
+  await app.waitUntil(() => lastEventVisible());
+});
+
+test("missing projects explain why their actions are unavailable", async () => {
+  const missing = "/work/missing";
+  const missingProject: ProjectRow = {
+    cwd: missing,
+    name: "missing",
+    root: missing,
+    branch: "",
+    trusted: false,
+    exists: false,
+    sessions: [],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      cwd: missing,
+      currentProject: missingProject,
+      projects: [missingProject],
+      projectCatalog: [missingProject],
+      recentDirs: [missing],
+    }),
+    directories: { [missing]: { exists: false } },
+  });
+  await app.waitFor("id:project-header-0");
+  expect(app.texts()).toContain("MISSING");
+  expect(containsText(app, "UNTRUSTED")).toBe(false);
+  expect(app.shows(`label:Trust project ${missing}`)).toBe(false);
+  expect(app.enabled(`label:Switch to project ${missing}`)).toBe(false);
+  expect(app.enabled(`label:New chat in ${missing}`)).toBe(false);
+  expect(app.enabled(`label:Remove recent project ${missing}`)).toBe(true);
+});
+
+test("project action failures surface a dismissible error banner", async () => {
+  const alpha = session("alpha", "Alpha", false, "test-model", "idle", {
+    cwd: "/work/alpha",
+    branch: "main",
+  });
+  const beta = session("beta", "Beta", false, "test-model", "idle", {
+    cwd: "/work/beta",
+    branch: "main",
+  });
+  const alphaProject: ProjectRow = {
+    cwd: "/work/alpha",
+    name: "alpha",
+    root: "/work/alpha",
+    branch: "main",
+    trusted: false,
+    exists: true,
+    sessions: [alpha],
+  };
+  const betaProject: ProjectRow = {
+    cwd: "/work/beta",
+    name: "beta",
+    root: "/work/beta",
+    branch: "main",
+    trusted: true,
+    exists: true,
+    sessions: [beta],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [alpha, beta],
+      totalSessions: 2,
+      activeId: alpha.id,
+      title: alpha.title,
+      cwd: "/work/alpha",
+      projectRoot: "/work/alpha",
+      trusted: false,
+      allSessions: true,
+      recentDirs: ["/work/alpha", "/work/beta"],
+      currentProject: alphaProject,
+      projects: [alphaProject, betaProject],
+      projectCatalog: [alphaProject, betaProject],
+      events: [event("assistant", { text: "Alpha ready" })],
+    }),
+    directories: {
+      "/work/alpha": { exists: true, trusted: false, root: "/work/alpha", branch: "main" },
+      "/work/beta": { exists: true, trusted: true, root: "/work/beta", branch: "main" },
+    },
+    actionErrors: {
+      selectProject: "cannot switch projects: host busy",
+      trustProject: "could not save trust for /work/alpha",
+    },
+  });
+  await app.waitFor("Alpha ready");
+  await app.press("label:Switch to project /work/beta");
+  await app.waitFor("id:action-error");
+  expect(containsText(app, "cannot switch projects: host busy")).toBe(true);
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
+  expect(app.shows("id:transcript-list")).toBe(true);
+  await app.press("label:Dismiss action error");
+  await app.waitFor("id:action-error", { state: "gone" });
+
+  await app.press("label:Trust project /work/alpha");
+  await app.waitFor("id:action-error");
+  expect(containsText(app, "could not save trust for /work/alpha")).toBe(true);
+  await app.press("label:Dismiss action error");
+  await app.waitFor("id:action-error", { state: "gone" });
+});
+
+test("rename and delete failures stay visible inside their dialogs", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+    }),
+    actionErrors: {
+      renameSession: "rename rejected by host",
+      deleteSession: "delete rejected by host",
+    },
+  });
+  await app.press("label:Rename session");
+  await app.waitFor("text:Rename session");
+  await app.clear("id:rename-input");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:rename-error");
+  expect(containsText(app, "Session title is required.")).toBe(true);
+  await app.type("id:rename-input", "New title");
+  await app.press("label:Save session title");
+  await app.waitUntil(() => containsText(app, "Could not rename this session."));
+  expect(app.shows("id:rename-input")).toBe(true);
+  await app.press("label:Cancel rename");
+  await app.waitFor("id:rename-panel", { state: "gone" });
+
+  await app.press("label:Delete session");
+  await app.waitFor("id:delete-panel");
+  await app.press("label:Confirm delete session");
+  await app.waitFor("id:delete-error");
+  expect(containsText(app, "Could not delete this session.")).toBe(true);
+  expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(true);
+  await app.press("label:Cancel delete");
+  await app.waitFor("id:delete-panel", { state: "gone" });
+});
+
+test("context load failures can be retried in place", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      trusted: true,
+    }),
+    contexts: { [sessions[0].id]: '{"items":[]}' },
+    contextFailures: 1,
+  });
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  await app.press("label:View context file");
+  await app.waitFor("label:Retry context load");
+  expect(containsText(app, "context temporarily unavailable")).toBe(true);
+  await app.press("label:Retry context load");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, '"items"')).toBe(true);
+  await app.waitFor("label:Retry context load", { state: "gone" });
 });

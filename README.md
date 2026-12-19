@@ -1,10 +1,11 @@
 # Dot Code
 
 Dot Code is a coding agent built around one shell tool, a model-managed
-context file, and a headless host that future native apps can share.
+context file, a headless host, and a Native Shell (NSH) application that runs
+the same component tree on desktop and in the terminal.
 
 The project is inspired by Microsoft FreeHand and the FreeHand-Rust port, but
-its implementation, data model, CLI, and future UI stack are independent.
+its implementation, data model, CLI, and UI stack are independent.
 
 ## Workspace
 
@@ -13,6 +14,10 @@ its implementation, data model, CLI, and future UI stack are independent.
 - `crates/host`: transparent session storage, configuration, credentials,
   model catalog, trace files, and the headless host API.
 - `crates/cli`: the `dot-code` headless command line client.
+- `crates/ui`: the NSH application. `App.tsx` mounts the shared TSX component
+  tree in `src/workspace.tsx`; `ext/dot-code-native` is the Rust `nshm` crate
+  exposing the host-backed `Workbench`.
+- `scripts/e2e`: the repeatable local acceptance fixture for desktop and TUI.
 
 ## Development
 
@@ -22,10 +27,55 @@ cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p dot-code-cli -- --help
+
+nsh run crates/ui
+nsh run crates/ui --target tui
+nsh check crates/ui
+nsh test crates/ui
+nsh test crates/ui --target tui
 ```
 
 Default tests use temporary directories and local fake model servers. They do
 not require network access or real credentials.
+
+## Local end-to-end acceptance
+
+`scripts/e2e/run.sh` runs the desktop and TUI acceptance flows in one command
+against a local fake Responses server and an isolated `DOT_CODE_HOME` under
+`/tmp/dot-code-ui-e2e`. It needs `nsh`, a Rust toolchain (`cargo` and `rustc`),
+`python3`, and `git` on `PATH`, requires no network access or real credentials,
+and is not part of the default `cargo test` or `nsh test` runs. The desktop
+flow uses the native headless desktop target (`--target macos` on macOS,
+`--target linux` on Linux), so it does not need a visible display.
+
+```sh
+./scripts/e2e/run.sh
+./scripts/e2e/run.sh --captures /tmp/dot-code-captures
+```
+
+The command covers:
+
+1. Adding a project directory, checking its git branch, and trusting it.
+2. Starting a new chat in that project and writing the first message before a
+   session is created.
+3. Sending a prompt that streams text, calls Bash to edit `notes.txt`, and
+   produces large Bash output.
+4. Opening the change summary and diff for the Bash call.
+5. Loading the complete output in chunks until the end.
+6. Sending a second prompt that starts a long-running command, cancelling it,
+   and checking the cancelled divider and retry action.
+7. Retrying the cancelled turn and reaching completion.
+
+The temporary project, fake server, isolated host data, and screenshots are
+removed when the command exits. Pass `--captures <dir>` to copy the desktop
+PNG captures and TUI cell JSON captures to `<dir>`.
+
+When `nsh` drives stock Cargo, point `CARGO_TARGET_DIR` at a larger disk
+outside the repository so build artifacts do not accumulate in the workspace:
+
+```sh
+CARGO_TARGET_DIR=/path/to/large-disk/dot-code-target ./scripts/e2e/run.sh
+```
 
 ## Data
 

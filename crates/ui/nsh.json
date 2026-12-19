@@ -3,6 +3,22 @@
   "id": "dev.dotcode.app",
   "version": "1.0.0",
   "build": 1,
-  "rust": ".",
-  "root": "App"
+  "entry": "App.tsx",
+  "dependencies": {
+    "dot-code-native": {
+      "path": "ext/dot-code-native"
+    },
+    "nsh-glyph": "0.2"
+  },
+  "window": {
+    "title": "Dot Code",
+    "defaultSize": {
+      "width": 1280,
+      "height": 800
+    },
+    "minSize": {
+      "width": 900,
+      "height": 640
+    }
+  }
 }

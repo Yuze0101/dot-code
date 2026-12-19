@@ -1,5 +1,5 @@
 use crate::auth::AuthStore;
-use crate::catalog::preset;
+use crate::catalog::{preset, presets, Preset};
 use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
@@ -26,7 +26,10 @@ use dot_code_core::prompt::system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
 use serde_json::Value;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,6 +66,24 @@ pub struct RunOutcome {
     pub error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct OutputChunk {
+    pub text: String,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextChunk {
+    pub path: String,
+    pub text: String,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct ApiLogin {
     pub service: String,
@@ -84,6 +105,7 @@ pub struct LoginOutcome {
 pub struct OAuthOptions {
     pub default: bool,
     pub no_browser: bool,
+    pub auth_base: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -111,6 +133,38 @@ pub struct OAuthStatus {
     pub email: Option<String>,
     pub account_id: String,
     pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileInfo {
+    pub name: String,
+    pub label: String,
+    pub built_in: bool,
+    pub saved: bool,
+    pub default: bool,
+    pub provider: ProviderKind,
+    pub api_base: String,
+    pub model: String,
+    pub default_model: Option<String>,
+    pub api_key_env: Option<String>,
+    pub credential: String,
+    pub credential_kind: String,
+    pub credential_ready: bool,
+    pub oauth: bool,
+    pub oauth_account: Option<String>,
+    pub oauth_expires_at: Option<i64>,
+    pub guidance: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectInfo {
+    pub cwd: String,
+    pub root: String,
+    pub branch: Option<String>,
+    pub trusted: bool,
+    pub exists: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,7 +304,13 @@ impl Host {
         notify: &mut dyn FnMut(&str),
     ) -> Result<LoginOutcome, HostError> {
         let mut auth = AuthStore::load(&self.home)?;
-        let account = oauth::login(&self.home, &mut auth, options.no_browser, notify)?;
+        let account = oauth::login(
+            &self.home,
+            &mut auth,
+            options.no_browser,
+            options.auth_base.as_deref(),
+            notify,
+        )?;
         let mut config = Config::load(&self.home)?;
         let mut connection = Connection::new(
             ProviderKind::Responses,
@@ -318,6 +378,30 @@ impl Host {
         Ok(format!("Removed saved credentials for {target}."))
     }
 
+    pub fn sign_out(&self, service: &str) -> Result<String, HostError> {
+        let config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let mut changed = false;
+        if let Some(connection) = config.connections.get(service) {
+            if let Some(env_name) = connection.api_key_env.as_deref() {
+                changed |= auth.remove_api_key(env_name);
+            }
+            if let Some(oauth_service) = connection.oauth.as_deref() {
+                changed |= auth.remove_oauth(oauth_service);
+            }
+        } else if let Some(preset) = preset(service) {
+            changed |= auth.remove_api_key(preset.api_key_env);
+        }
+        if service == "chatgpt" {
+            changed |= auth.remove_oauth("chatgpt");
+        }
+        if !changed {
+            return Ok(format!("No saved credentials found for {service}."));
+        }
+        auth.save(&self.home)?;
+        Ok(format!("Removed saved credentials for {service}."))
+    }
+
     pub fn status(&self) -> Result<StatusReport, HostError> {
         let config = Config::load(&self.home)?;
         let auth = AuthStore::load(&self.home)?;
@@ -377,11 +461,7 @@ impl Host {
         let config = Config::load(&self.home)?;
         let mut auth = AuthStore::load(&self.home)?;
         let (_, connection) = if let Some(name) = connection_name {
-            config
-                .connections
-                .get(name)
-                .map(|connection| (name.to_string(), connection.clone()))
-                .ok_or_else(|| HostError::message(format!("unknown connection {name}")))?
+            (name.to_string(), resolve_connection(&config, name)?)
         } else {
             config
                 .select_default()
@@ -412,8 +492,349 @@ impl Host {
         Ok(root)
     }
 
+    pub fn inspect_project(&self, cwd: &Path) -> Result<ProjectInfo, HostError> {
+        let exists = cwd.is_dir();
+        let resolved = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let root = project_root(&resolved);
+        let config = Config::load(&self.home)?;
+        let trusted = exists && config.project_trusted(&root);
+        Ok(ProjectInfo {
+            cwd: resolved.display().to_string(),
+            root: root.display().to_string(),
+            branch: exists.then(|| changes::current_branch(&resolved)).flatten(),
+            trusted,
+            exists,
+        })
+    }
+
+    pub fn remember_dir(&self, cwd: &Path) -> Result<ProjectInfo, HostError> {
+        let project = self.inspect_project(cwd)?;
+        if !project.exists {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                project.cwd
+            )));
+        }
+        let mut config = Config::load(&self.home)?;
+        config.remember_dir(&project.cwd);
+        config.save(&self.home)?;
+        Ok(project)
+    }
+
+    pub fn recent_dirs(&self) -> Result<Vec<String>, HostError> {
+        Ok(Config::load(&self.home)?.recent_dirs)
+    }
+
+    pub fn forget_dir(&self, cwd: &Path) -> Result<(), HostError> {
+        let raw = cwd.display().to_string();
+        let resolved = cwd
+            .canonicalize()
+            .unwrap_or_else(|_| cwd.to_path_buf())
+            .display()
+            .to_string();
+        let mut config = Config::load(&self.home)?;
+        config.forget_dir(&raw);
+        config.forget_dir(&resolved);
+        config.save(&self.home)
+    }
+
+    pub fn profiles(&self) -> Result<Vec<ProfileInfo>, HostError> {
+        let config = Config::load(&self.home)?;
+        let auth = AuthStore::load(&self.home)?;
+        let default_name = config.select_default().map(|(name, _)| name);
+        let mut profiles = Vec::new();
+        for preset in presets() {
+            let saved_connection = config.connections.get(preset.name);
+            let connection = saved_connection
+                .cloned()
+                .unwrap_or_else(|| preset_connection(preset, None));
+            let model = if connection.model.is_empty() {
+                preset.default_model.to_string()
+            } else {
+                connection.model.clone()
+            };
+            let status = credential_status(preset.name, &connection, &auth);
+            profiles.push(ProfileInfo {
+                name: preset.name.to_string(),
+                label: preset.label.to_string(),
+                built_in: true,
+                saved: saved_connection.is_some(),
+                default: default_name.as_deref() == Some(preset.name),
+                provider: connection.provider,
+                api_base: connection.api_base.clone(),
+                model,
+                default_model: Some(preset.default_model.to_string()),
+                api_key_env: connection.api_key_env.clone(),
+                credential: status.credential,
+                credential_kind: status.kind,
+                credential_ready: status.ready,
+                oauth: connection.oauth.is_some(),
+                oauth_account: status.oauth_account,
+                oauth_expires_at: status.oauth_expires_at,
+                guidance: status.guidance,
+            });
+        }
+        for (name, connection) in &config.connections {
+            if preset(name).is_some() {
+                continue;
+            }
+            let status = credential_status(name, connection, &auth);
+            profiles.push(ProfileInfo {
+                name: name.clone(),
+                label: name.clone(),
+                built_in: false,
+                saved: true,
+                default: default_name.as_deref() == Some(name.as_str()),
+                provider: connection.provider,
+                api_base: connection.api_base.clone(),
+                model: connection.model.clone(),
+                default_model: None,
+                api_key_env: connection.api_key_env.clone(),
+                credential: status.credential,
+                credential_kind: status.kind,
+                credential_ready: status.ready,
+                oauth: connection.oauth.is_some(),
+                oauth_account: status.oauth_account,
+                oauth_expires_at: status.oauth_expires_at,
+                guidance: status.guidance,
+            });
+        }
+        Ok(profiles)
+    }
+
+    pub fn save_api_key(&self, service: &str, api_key: &str) -> Result<String, HostError> {
+        let api_key = api_key.trim();
+        if api_key.is_empty() {
+            return Err(HostError::message("API key is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let env_name = if let Some(connection) = config.connections.get_mut(service) {
+            if connection.oauth.is_some() {
+                return Err(HostError::message(format!(
+                    "{service} uses OAuth; sign in instead of saving an API key"
+                )));
+            }
+            if let Some(env_name) = connection
+                .api_key_env
+                .clone()
+                .filter(|name| !name.is_empty())
+            {
+                env_name
+            } else {
+                let env_name = service_env_name(service);
+                connection.api_key_env = Some(env_name.clone());
+                config.save(&self.home)?;
+                env_name
+            }
+        } else if let Some(preset) = preset(service) {
+            preset.api_key_env.to_string()
+        } else {
+            return Err(HostError::message(format!(
+                "unknown connection or profile: {service}"
+            )));
+        };
+        auth.set_api_key(&env_name, api_key);
+        auth.save(&self.home)?;
+        Ok(format!("Saved API key for {service} ({env_name})."))
+    }
+
+    pub fn set_default_connection(&self, connection_name: &str) -> Result<String, HostError> {
+        let connection_name = connection_name.trim();
+        if connection_name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let connection = resolve_connection(&config, connection_name)?;
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        config.default_connection = Some(connection_name.to_string());
+        config.save(&self.home)?;
+        Ok(format!("Default connection set to {connection_name}."))
+    }
+
+    pub fn save_custom_connection(
+        &self,
+        name: &str,
+        api_base: &str,
+        api_key_env: &str,
+    ) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        if !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        }) {
+            return Err(HostError::message(
+                "connection name may contain only letters, digits, '-' and '_'",
+            ));
+        }
+        if preset(name).is_some() {
+            return Err(HostError::message(format!(
+                "{name} is reserved for a built-in profile"
+            )));
+        }
+        let api_base = api_base.trim();
+        if api_base.is_empty() {
+            return Err(HostError::message("base URL is required"));
+        }
+        let parsed = url::Url::parse(api_base)
+            .map_err(|_| HostError::message("base URL must be a valid http:// or https:// URL"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(HostError::message(
+                "base URL must be a valid http:// or https:// URL",
+            ));
+        }
+        let api_key_env = api_key_env.trim();
+        if api_key_env.is_empty() {
+            return Err(HostError::message(
+                "API key environment variable is required",
+            ));
+        }
+        if api_key_env
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_digit())
+            || !api_key_env
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        {
+            return Err(HostError::message(
+                "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+            ));
+        }
+        let mut config = Config::load(&self.home)?;
+        if config.connections.contains_key(name) {
+            return Err(HostError::message(format!(
+                "connection {name} already exists"
+            )));
+        }
+        let mut connection = Connection::new(ProviderKind::Chat, api_base, "");
+        connection.api_key_env = Some(api_key_env.to_string());
+        config.connections.insert(name.to_string(), connection);
+        config.save(&self.home)?;
+        Ok(format!(
+            "Added custom connection {name} (openai-chat, {api_key_env})."
+        ))
+    }
+
+    pub fn select_model(
+        &self,
+        connection_name: &str,
+        model: &str,
+        make_default: bool,
+    ) -> Result<(), HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut connection = resolve_connection(&config, connection_name)?;
+        connection.model = model.to_string();
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        if make_default {
+            config.default_connection = Some(connection_name.to_string());
+        }
+        config.save(&self.home)?;
+        Ok(())
+    }
+
+    pub fn set_default_model(
+        &self,
+        connection_name: &str,
+        model: &str,
+    ) -> Result<String, HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut connection = resolve_connection(&config, connection_name)?;
+        connection.model = model.to_string();
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        config.save(&self.home)?;
+        Ok(format!(
+            "Default model set to {model} for new sessions on {connection_name}."
+        ))
+    }
+
+    pub fn set_session_model(
+        &self,
+        id: &str,
+        connection_name: &str,
+        model: &str,
+    ) -> Result<SessionMeta, HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let config = Config::load(&self.home)?;
+        let connection = resolve_connection(&config, connection_name)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        meta.connection = Some(connection_name.to_string());
+        meta.provider = connection.provider;
+        meta.api_base = connection.api_base;
+        meta.api_key_env = connection.api_key_env;
+        meta.reasoning_effort = connection.reasoning_effort;
+        meta.model = model.to_string();
+        meta.updated_at = now_string();
+        save_session(&dir, &meta)?;
+        Ok(meta)
+    }
+
     pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
         list_sessions(&self.home)
+    }
+
+    pub fn archive_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, true)
+    }
+
+    pub fn restore_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, false)
+    }
+
+    fn set_session_archived(&self, id: &str, archived: bool) -> Result<SessionMeta, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        meta.archived = archived;
+        save_session(&dir, &meta)?;
+        Ok(meta)
+    }
+
+    pub fn create_session(&self, cwd: &Path) -> Result<SessionMeta, HostError> {
+        if !cwd.is_dir() {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                cwd.display()
+            )));
+        }
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let mut config = Config::load(&self.home)?;
+        let (id, dir) = new_session_dir(&self.home)?;
+        let mut meta = SessionMeta::new(id, canonical_string(&cwd));
+        if let Some((name, connection)) = config.select_default() {
+            meta.connection = Some(name);
+            meta.provider = connection.provider;
+            meta.model = connection.model;
+            meta.api_base = connection.api_base;
+            meta.api_key_env = connection.api_key_env;
+            meta.reasoning_effort = connection.reasoning_effort;
+        }
+        DiskContextStore::initialize(&dir, &ContextFile::empty())?;
+        save_session(&dir, &meta)?;
+        config.remember_dir(&meta.cwd);
+        config.save(&self.home)?;
+        Ok(meta)
     }
 
     pub fn export_session(&self, id: &str) -> Result<String, HostError> {
@@ -443,6 +864,106 @@ impl Host {
     pub fn events(&self, id: &str) -> Result<Vec<StoredEvent>, HostError> {
         let (_, dir) = find_session(&self.home, id)?;
         read_events(&dir)
+    }
+
+    pub fn read_output(
+        &self,
+        path: &Path,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let path = self.session_output_path(path)?;
+        read_chunk(&path, offset, limit, false)
+    }
+
+    pub fn open_output(&self, path: &Path) -> Result<(), HostError> {
+        let path = self.session_output_path(path)?;
+        let mut command = open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open output file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open output file"))
+        }
+    }
+
+    pub fn read_patch(
+        &self,
+        id: &str,
+        step: u32,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = session_patch_path(&dir, step)?;
+        read_chunk(&path, offset, limit, true)
+    }
+
+    pub fn open_patch(&self, id: &str, step: u32) -> Result<(), HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = session_patch_path(&dir, step)?;
+        let mut command = open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open patch file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open patch file"))
+        }
+    }
+
+    pub fn read_context(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<ContextChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let root = dir.canonicalize().map_err(|error| {
+            HostError::message(format!("session directory is unavailable: {error}"))
+        })?;
+        let real = root
+            .join("context.json")
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("context file is unavailable: {error}")))?;
+        if real.parent() != Some(root.as_path()) || !real.is_file() {
+            return Err(HostError::message("invalid context file path"));
+        }
+        let chunk = read_chunk(&real, offset, limit, false)?;
+        Ok(ContextChunk {
+            path: real.display().to_string(),
+            text: chunk.text,
+            next_offset: chunk.next_offset,
+            eof: chunk.eof,
+            size: chunk.size,
+        })
+    }
+
+    fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
+        let root = self.home.sessions_dir().canonicalize()?;
+        let real = path
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("output file is unavailable: {error}")))?;
+        let relative = real
+            .strip_prefix(&root)
+            .map_err(|_| HostError::message("output path is outside the session store"))?;
+        let mut parts = relative.components();
+        let Some(std::path::Component::Normal(_)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        let Some(std::path::Component::Normal(outputs)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        if outputs != "outputs" || parts.next().is_none() {
+            return Err(HostError::message("invalid session output path"));
+        }
+        if !real.is_file() {
+            return Err(HostError::message("session output is not a file"));
+        }
+        Ok(real)
     }
 
     pub fn revert_step(&self, id: &str, step: u32) -> Result<(), HostError> {
@@ -586,7 +1107,7 @@ impl Host {
         meta.api_base = resolved.connection.api_base.clone();
         meta.api_key_env = resolved.api_key_env.clone();
         meta.reasoning_effort = resolved.connection.reasoning_effort.clone();
-        if fresh_context {
+        if fresh_context || (meta.user_turns == 0 && meta.title == "New chat") {
             meta.title = clean_title(&options.task);
         }
         meta.status = "running".to_string();
@@ -864,6 +1385,230 @@ impl Host {
             api_key_env,
         })
     }
+}
+
+struct CredentialStatus {
+    credential: String,
+    kind: String,
+    ready: bool,
+    guidance: Option<String>,
+    oauth_account: Option<String>,
+    oauth_expires_at: Option<i64>,
+}
+
+fn credential_status(service: &str, connection: &Connection, auth: &AuthStore) -> CredentialStatus {
+    if let Some(oauth_service) = connection.oauth.as_deref() {
+        if let Some(account) = auth.oauth_account(oauth_service) {
+            let who = account
+                .email
+                .clone()
+                .unwrap_or_else(|| account.account_id.clone());
+            let expired =
+                account.expires_at > 0 && account.expires_at <= chrono::Utc::now().timestamp();
+            return CredentialStatus {
+                credential: format!("oauth ({who})"),
+                kind: "oauth".to_string(),
+                ready: true,
+                guidance: expired.then(|| {
+                    format!(
+                        "OAuth session for {oauth_service} expired; sign in again or the next request will refresh it."
+                    )
+                }),
+                oauth_account: Some(who),
+                oauth_expires_at: Some(account.expires_at),
+            };
+        }
+        return CredentialStatus {
+            credential: format!("oauth ({oauth_service}, missing)"),
+            kind: "missing".to_string(),
+            ready: false,
+            guidance: Some(format!("Sign in with ChatGPT to connect {service}.")),
+            oauth_account: None,
+            oauth_expires_at: None,
+        };
+    }
+    if let Some(env_name) = connection
+        .api_key_env
+        .as_deref()
+        .filter(|name| !name.is_empty())
+    {
+        if std::env::var(env_name)
+            .ok()
+            .is_some_and(|value| !value.is_empty())
+        {
+            return CredentialStatus {
+                credential: format!("environment {env_name}"),
+                kind: "environment".to_string(),
+                ready: true,
+                guidance: None,
+                oauth_account: None,
+                oauth_expires_at: None,
+            };
+        }
+        if auth.api_key(env_name).is_some() {
+            return CredentialStatus {
+                credential: format!("saved {env_name}"),
+                kind: "saved".to_string(),
+                ready: true,
+                guidance: None,
+                oauth_account: None,
+                oauth_expires_at: None,
+            };
+        }
+        return CredentialStatus {
+            credential: format!("missing {env_name}"),
+            kind: "missing".to_string(),
+            ready: false,
+            guidance: Some(format!(
+                "Missing {env_name}. Export {env_name} in your shell or save an API key for {service}."
+            )),
+            oauth_account: None,
+            oauth_expires_at: None,
+        };
+    }
+    CredentialStatus {
+        credential: "no key".to_string(),
+        kind: "none".to_string(),
+        ready: false,
+        guidance: Some(format!(
+            "No API key is configured for {service}. Run `dot-code login {service} --api-key ...` or add a key here."
+        )),
+        oauth_account: None,
+        oauth_expires_at: None,
+    }
+}
+
+fn preset_connection(preset: &Preset, model: Option<&str>) -> Connection {
+    let mut connection = Connection::new(
+        preset.provider,
+        preset.api_base,
+        model.unwrap_or(preset.default_model),
+    );
+    connection.api_key_env = Some(preset.api_key_env.to_string());
+    connection
+}
+
+fn resolve_connection(config: &Config, name: &str) -> Result<Connection, HostError> {
+    if let Some(connection) = config.connections.get(name) {
+        return Ok(connection.clone());
+    }
+    if let Some(preset) = preset(name) {
+        return Ok(preset_connection(preset, None));
+    }
+    Err(HostError::message(format!("unknown connection {name}")))
+}
+
+fn service_env_name(service: &str) -> String {
+    format!(
+        "DOT_CODE_{}_API_KEY",
+        service
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() {
+                    character.to_ascii_uppercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+    )
+}
+
+fn session_patch_path(dir: &Path, step: u32) -> Result<PathBuf, HostError> {
+    if step == 0 {
+        return Err(HostError::message("step 0 has no recorded changes"));
+    }
+    let changes_dir = dir.join("changes");
+    let patch = changes::patch_file(&changes_dir, step);
+    if !patch.is_file() {
+        return Err(HostError::message(format!(
+            "step {step} has no recorded changes"
+        )));
+    }
+    let real = patch.canonicalize()?;
+    let root = changes_dir.canonicalize()?;
+    if real.parent() != Some(root.as_path()) {
+        return Err(HostError::message("invalid patch path"));
+    }
+    Ok(real)
+}
+
+fn read_chunk(
+    path: &Path,
+    offset: u64,
+    limit: usize,
+    stop_at_newline: bool,
+) -> Result<OutputChunk, HostError> {
+    let size = std::fs::metadata(path)?.len();
+    let start = offset.min(size);
+    let limit = limit.clamp(1, 256 * 1024);
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = vec![0_u8; limit + 4];
+    let read = file.read(&mut bytes)?;
+    bytes.truncate(read);
+    let max = bytes.len().min(limit);
+    let mut end = text_boundary(&bytes, max);
+    if stop_at_newline
+        && end > 0
+        && start + (end as u64) < size
+        && bytes[..end].last() != Some(&b'\n')
+    {
+        if let Some(position) = bytes[..end].iter().rposition(|byte| *byte == b'\n') {
+            end = position + 1;
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let next_offset = start + end as u64;
+    Ok(OutputChunk {
+        text,
+        next_offset,
+        eof: next_offset >= size,
+        size,
+    })
+}
+
+fn text_boundary(bytes: &[u8], limit: usize) -> usize {
+    let mut end = limit.min(bytes.len());
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        return end;
+    }
+    while end > 0 {
+        match std::str::from_utf8(&bytes[..end]) {
+            Ok(_) => return end,
+            Err(error) if error.error_len().is_none() => end = error.valid_up_to(),
+            Err(_) => break,
+        }
+    }
+    if end == 0 {
+        limit.min(bytes.len())
+    } else {
+        end
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("open");
+    command.arg(path);
+    command
+}
+
+#[cfg(target_os = "windows")]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("cmd");
+    command.args(["/C", "start"]).arg("").arg(path);
+    command
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_command(path: &Path) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(path);
+    command
 }
 
 fn format_trace_entry(entry: &TraceEntry) -> String {

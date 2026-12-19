@@ -253,6 +253,7 @@ fn login(host: &Host, args: LoginArgs) -> i32 {
             &OAuthOptions {
                 default: args.default,
                 no_browser: args.no_browser,
+                auth_base: None,
             },
             &mut |line| eprintln!("{line}"),
         );

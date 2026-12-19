@@ -16,8 +16,8 @@ pub use dot_code_core::event::{ChangeStatus, Event, FileChange, Usage};
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
 pub use host::{
-    ApiLogin, Host, LoginOutcome, OAuthOptions, RunOptions, RunOutcome, RunSelection, StatusReport,
-    TraceOptions, TraceReport,
+    ApiLogin, ContextChunk, Host, LoginOutcome, OAuthOptions, OutputChunk, ProfileInfo,
+    ProjectInfo, RunOptions, RunOutcome, RunSelection, StatusReport, TraceOptions, TraceReport,
 };
-pub use session::{SessionMeta, StoredEvent};
+pub use session::{clean_title, SessionMeta, StoredEvent};
 pub use skills::SkillInfo;

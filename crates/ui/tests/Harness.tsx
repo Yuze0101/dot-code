@@ -1,0 +1,1663 @@
+import { host, mount, signal, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
+import { Button } from "nsh-glyph";
+import {
+  type EventRow,
+  type ModelInfo,
+  type ProfileInfo,
+  type ProjectRow,
+  type SessionRow,
+  type Snapshot,
+  type WorkbenchClient,
+  WorkspaceView,
+} from "../src/workspace";
+
+interface StreamChunk {
+  afterPolls: number;
+  text: string;
+}
+
+interface DirectoryState {
+  exists?: boolean;
+  trusted?: boolean;
+  root?: string;
+  branch?: string;
+}
+
+interface SessionMetaFixture {
+  cwd?: string;
+  projectRoot?: string;
+  trusted?: boolean;
+  connection?: string;
+}
+
+interface Fixture {
+  snapshot: Snapshot;
+  eventsBySession?: Record<string, EventRow[]>;
+  outputs?: Record<string, string>;
+  outputChunkSize?: number;
+  patches?: Record<string, string>;
+  patchChunkSize?: number;
+  contexts?: Record<string, string>;
+  contextChunkSize?: number;
+  contextFailures?: number;
+  holdRun?: boolean;
+  stream?: StreamChunk[];
+  directories?: Record<string, DirectoryState>;
+  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors?: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
+  newSessionEvents?: EventRow[];
+  sessionMeta?: Record<string, SessionMetaFixture>;
+  oauthStartError?: string;
+  testUnmount?: boolean;
+  pickedFolder?: string;
+}
+
+const fallback: Fixture = {
+  snapshot: {
+    revision: 1,
+    loading: false,
+    error: null,
+    busy: false,
+    running: false,
+    cancelling: false,
+    sessions: [],
+    totalSessions: 0,
+    query: "",
+    activeId: null,
+    activeArchived: false,
+    connection: "",
+    cwd: "",
+    projectRoot: "",
+    trusted: false,
+    recentDirs: [],
+    currentProject: {
+      cwd: "",
+      name: "",
+      root: "",
+      branch: "",
+      trusted: false,
+      exists: false,
+      sessions: [],
+    },
+    projects: [],
+    projectCatalog: [],
+    allSessions: false,
+    archivedView: false,
+    profiles: [],
+    models: {
+      connection: "",
+      loading: false,
+      models: [],
+      error: null,
+    },
+    oauth: {
+      pending: false,
+      url: null,
+      message: null,
+      error: null,
+    },
+    retryText: null,
+    title: "NEW CHAT",
+    model: "NO MODEL",
+    status: "idle",
+    contextTokens: 0,
+    costUsd: null,
+    events: [],
+  },
+};
+
+function readFixture(): Fixture {
+  const raw = host.params.fixture;
+  if (typeof raw !== "string") {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as Fixture;
+  } catch {
+    return fallback;
+  }
+}
+
+function blankEvent(kind: EventRow["kind"]): EventRow {
+  return {
+    kind,
+    text: "",
+    streaming: false,
+    callId: "",
+    command: "",
+    status: "",
+    running: false,
+    exitCode: null,
+    durationMs: 0,
+    outputPath: "",
+    outputPreview: "",
+    step: 0,
+    patchPath: "",
+    files: [],
+    error: false,
+  };
+}
+
+function copyEvent(event: EventRow): EventRow {
+  return {
+    ...event,
+    files: event.files.map((file) => ({ ...file })),
+  };
+}
+
+function filterSessions(sessions: SessionRow[], query: string): SessionRow[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) {
+    return sessions;
+  }
+  return sessions.filter((session) =>
+    [
+      session.title,
+      session.model,
+      session.status,
+      session.id,
+      session.cwd,
+      session.branch,
+    ].some((value) => value.toLowerCase().includes(needle)),
+  );
+}
+
+function projectName(cwd: string): string {
+  const trimmed = cwd.replace(/\/+$/, "");
+  const parts = trimmed.split("/");
+  return parts[parts.length - 1] || cwd;
+}
+
+function cleanTitle(text: string): string {
+  const line =
+    text
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .find((value) => value.length > 0) ?? "New chat";
+  return line.slice(0, 60);
+}
+
+type ProjectMeta = Omit<ProjectRow, "sessions">;
+
+function retryFromEvents(events: EventRow[]): string | null {
+  let cancelledIndex = -1;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index].kind === "cancelled") {
+      cancelledIndex = index;
+      break;
+    }
+  }
+  if (cancelledIndex < 0) {
+    return null;
+  }
+  for (let index = cancelledIndex - 1; index >= 0; index -= 1) {
+    if (events[index].kind === "user") {
+      return events[index].text;
+    }
+  }
+  return null;
+}
+
+function computeRetry(events: EventRow[], status: string): string | null {
+  return status === "cancelled" ? retryFromEvents(events) : null;
+}
+
+class FakeWorkbench implements WorkbenchClient {
+  current: Snapshot;
+  allSessions: SessionRow[];
+  projectMeta: Record<string, ProjectMeta>;
+  sessionConnections: Record<string, string>;
+  currentProjectCwd: string;
+  showAllSessions: boolean;
+  archivedView: boolean;
+  eventsBySession: Record<string, EventRow[]>;
+  outputs: Record<string, string>;
+  outputChunkSize?: number;
+  patches: Record<string, string>;
+  patchChunkSize?: number;
+  contexts: Record<string, string>;
+  contextChunkSize?: number;
+  contextFailuresLeft: number;
+  holdRun: boolean;
+  stream: StreamChunk[];
+  streamIndex = 0;
+  pollCount = 0;
+  runningSession: string | null;
+  revision: number;
+  directories: Record<string, DirectoryState>;
+  modelCatalog: Record<string, ModelInfo[] | { error: string }>;
+  actionErrors: Partial<
+    Record<
+      "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
+      string
+    >
+  >;
+  newSessionEvents: EventRow[];
+  sessionMeta: Record<string, SessionMetaFixture>;
+  oauthStartError?: string;
+  pickedFolder?: string;
+  shutdownCount = 0;
+  onChange?: () => void;
+
+  constructor(fixture: Fixture) {
+    this.directories = Object.fromEntries(
+      Object.entries(fixture.directories ?? {}).map(([path, value]) => [path, { ...value }]),
+    );
+    this.projectMeta = {};
+    this.sessionConnections = {};
+    this.showAllSessions = fixture.snapshot.allSessions ?? false;
+    this.archivedView = fixture.snapshot.archivedView ?? false;
+
+    const rememberProject = (cwd: string, values: Partial<ProjectMeta> = {}) => {
+      if (!cwd) {
+        return;
+      }
+      const existing = this.projectMeta[cwd];
+      const directory = this.directories[cwd];
+      this.projectMeta[cwd] = {
+        cwd,
+        name: projectName(cwd),
+        root: directory?.root ?? existing?.root ?? cwd,
+        branch: directory?.branch ?? existing?.branch ?? "",
+        trusted: directory?.trusted ?? existing?.trusted ?? false,
+        exists: directory?.exists ?? existing?.exists ?? true,
+        ...values,
+      };
+    };
+
+    for (const project of [
+      ...(fixture.snapshot.projects ?? []),
+      fixture.snapshot.currentProject,
+    ]) {
+      if (project?.cwd) {
+        rememberProject(project.cwd, {
+          name: project.name || projectName(project.cwd),
+          root: project.root || project.cwd,
+          branch: project.branch ?? "",
+          trusted: project.trusted ?? false,
+          exists: project.exists ?? true,
+        });
+      }
+    }
+    for (const [cwd, directory] of Object.entries(this.directories)) {
+      rememberProject(cwd, {
+        root: directory.root ?? cwd,
+        branch: directory.branch ?? "",
+        trusted: directory.trusted ?? false,
+        exists: directory.exists ?? true,
+      });
+    }
+
+    const recentDirs = [...(fixture.snapshot.recentDirs ?? [])];
+    const fixtureCwd =
+      fixture.snapshot.currentProject?.cwd ||
+      fixture.snapshot.cwd ||
+      fixture.snapshot.sessions[0]?.cwd ||
+      recentDirs[0] ||
+      "";
+    for (const cwd of recentDirs) {
+      rememberProject(cwd, fixture.snapshot.currentProject?.cwd === cwd
+        ? {
+            name: fixture.snapshot.currentProject.name || projectName(cwd),
+            root: fixture.snapshot.currentProject.root || cwd,
+            branch: fixture.snapshot.currentProject.branch ?? "",
+            trusted: fixture.snapshot.trusted,
+          }
+        : {});
+    }
+
+    this.allSessions = fixture.snapshot.sessions.map((session) => {
+      const meta = fixture.sessionMeta?.[session.id] ?? {};
+      const cwd = session.cwd || meta.cwd || fixtureCwd || "/work/current";
+      const existing = this.projectMeta[cwd];
+      const branch =
+        session.branch ||
+        (meta.cwd ? this.projectMeta[meta.cwd]?.branch : "") ||
+        existing?.branch ||
+        (fixture.snapshot.currentProject?.cwd === cwd
+          ? fixture.snapshot.currentProject.branch
+          : "") ||
+        "";
+      const row: SessionRow = {
+        ...session,
+        model:
+          fixture.snapshot.activeId === session.id &&
+          fixture.snapshot.model &&
+          fixture.snapshot.model !== "NO MODEL"
+            ? fixture.snapshot.model
+            : session.model,
+        title:
+          fixture.snapshot.activeId === session.id &&
+          fixture.snapshot.title &&
+          fixture.snapshot.title !== "NO SESSION" &&
+          fixture.snapshot.title !== "NEW CHAT"
+            ? fixture.snapshot.title
+            : session.title,
+        cwd,
+        branch,
+        archived: session.archived ?? false,
+      };
+      rememberProject(cwd, {
+        root: meta.projectRoot || existing?.root || cwd,
+        branch,
+        trusted: meta.trusted ?? existing?.trusted ?? fixture.snapshot.trusted,
+        exists: existing?.exists ?? true,
+      });
+      this.sessionConnections[session.id] =
+        meta.connection ??
+        (fixture.snapshot.activeId === session.id ? fixture.snapshot.connection : "");
+      return row;
+    });
+    if (fixtureCwd) {
+      const currentMeta = this.projectMeta[fixtureCwd];
+      rememberProject(fixtureCwd, {
+        name:
+          fixture.snapshot.currentProject?.cwd === fixtureCwd
+            ? fixture.snapshot.currentProject.name || projectName(fixtureCwd)
+            : currentMeta?.name ?? projectName(fixtureCwd),
+        root:
+          fixture.snapshot.currentProject?.root ||
+          fixture.snapshot.projectRoot ||
+          currentMeta?.root ||
+          fixtureCwd,
+        branch:
+          fixture.snapshot.currentProject?.branch ||
+          currentMeta?.branch ||
+          "",
+        trusted:
+          fixture.snapshot.currentProject?.cwd === fixtureCwd
+            ? fixture.snapshot.currentProject.trusted
+            : currentMeta?.trusted ?? fixture.snapshot.trusted,
+      });
+    }
+    this.currentProjectCwd = fixtureCwd;
+    this.current = {
+      ...fallback.snapshot,
+      ...fixture.snapshot,
+      query: fixture.snapshot.query ?? "",
+      totalSessions: fixture.snapshot.sessions.length,
+      recentDirs,
+      profiles: (fixture.snapshot.profiles ?? []).map((profile) => ({ ...profile })),
+      models: {
+        ...fallback.snapshot.models,
+        ...(fixture.snapshot.models ?? {}),
+        models: (fixture.snapshot.models?.models ?? []).map((model) => ({ ...model })),
+      },
+      oauth: {
+        ...fallback.snapshot.oauth,
+        ...(fixture.snapshot.oauth ?? {}),
+      },
+    };
+    this.eventsBySession = {};
+    for (const [id, events] of Object.entries(fixture.eventsBySession ?? {})) {
+      this.eventsBySession[id] = events.map(copyEvent);
+    }
+    if (this.current.activeId) {
+      this.eventsBySession[this.current.activeId] = this.current.events.map(copyEvent);
+    }
+    this.outputs = fixture.outputs ?? {};
+    this.outputChunkSize = fixture.outputChunkSize;
+    this.patches = fixture.patches ?? {};
+    this.patchChunkSize = fixture.patchChunkSize;
+    this.contexts = fixture.contexts ?? {};
+    this.contextChunkSize = fixture.contextChunkSize;
+    this.contextFailuresLeft = fixture.contextFailures ?? 0;
+    this.holdRun = fixture.holdRun ?? false;
+    this.stream = fixture.stream ?? [];
+    this.revision = fixture.snapshot.revision;
+    this.runningSession =
+      fixture.snapshot.busy && fixture.snapshot.activeId ? fixture.snapshot.activeId : null;
+    this.modelCatalog = fixture.modelCatalog ?? {};
+    this.actionErrors = fixture.actionErrors ?? {};
+    this.newSessionEvents = (fixture.newSessionEvents ?? []).map(copyEvent);
+    this.sessionMeta = fixture.sessionMeta ?? {};
+    this.oauthStartError = fixture.oauthStartError;
+    this.pickedFolder = fixture.pickedFolder;
+    this.publish();
+  }
+
+  refresh(): string {
+    return JSON.stringify(this.current);
+  }
+
+  poll(since: number): string | null {
+    this.pollCount += 1;
+    if (this.stream.length > 0) {
+      while (
+        this.streamIndex < this.stream.length &&
+        this.pollCount >= this.stream[this.streamIndex].afterPolls
+      ) {
+        this.appendStreamChunk(this.stream[this.streamIndex].text);
+        this.streamIndex += 1;
+      }
+      if (this.streamIndex >= this.stream.length && this.runningSession) {
+        this.finishStream();
+      }
+    }
+    return this.revision === since ? null : JSON.stringify(this.current);
+  }
+
+  select(id: string): boolean {
+    const session = this.allSessions.find((item) => item.id === id);
+    if (!session) {
+      return false;
+    }
+    const events = this.copyEvents(id);
+    const meta = this.sessionMeta[id];
+    this.currentProjectCwd = session.cwd;
+    if (meta?.connection) {
+      this.sessionConnections[id] = meta.connection;
+    }
+    this.current = {
+      ...this.current,
+      activeId: id,
+      title: session.title,
+      model: session.model,
+      events,
+      loading: false,
+      error: null,
+      retryText: computeRetry(events, session.status),
+      cwd: session.cwd,
+      contextTokens: 0,
+      costUsd: null,
+      cancelling: this.runningSession === id && this.current.cancelling,
+      connection: this.sessionConnections[id] ?? this.current.connection,
+    };
+    this.publish();
+    return true;
+  }
+
+  defaultProfile(): ProfileInfo | null {
+    return this.current.profiles.find((item) => item.default) ?? this.current.profiles[0] ?? null;
+  }
+
+  rememberDir(cwd: string) {
+    if (!cwd) {
+      return;
+    }
+    this.current = {
+      ...this.current,
+      recentDirs: [cwd, ...this.current.recentDirs.filter((dir) => dir !== cwd)].slice(0, 8),
+    };
+  }
+
+  updateProject(cwd: string, values: Partial<ProjectMeta>) {
+    const directory = this.directories[cwd];
+    const existing = this.projectMeta[cwd] ?? {
+      cwd,
+      name: projectName(cwd),
+      root: cwd,
+      branch: "",
+      trusted: false,
+      exists: true,
+    };
+    this.projectMeta[cwd] = {
+      ...existing,
+      ...values,
+      cwd,
+      name: values.name ?? existing.name,
+      root: directory?.root ?? values.root ?? existing.root,
+      branch: directory?.branch ?? values.branch ?? existing.branch,
+      trusted: values.trusted ?? existing.trusted,
+      exists: directory?.exists ?? values.exists ?? existing.exists,
+    };
+  }
+
+  projectRow(cwd: string, sessions: SessionRow[]): ProjectRow {
+    const meta = this.projectMeta[cwd];
+    const directory = this.directories[cwd];
+    return {
+      cwd,
+      name: meta?.name ?? projectName(cwd),
+      root: directory?.root ?? meta?.root ?? cwd,
+      branch: directory?.branch ?? meta?.branch ?? "",
+      trusted: directory?.trusted ?? meta?.trusted ?? false,
+      exists: directory?.exists ?? meta?.exists ?? true,
+      sessions,
+    };
+  }
+
+  resolveDir(raw: string) {
+    const path = raw.trim();
+    const configured = this.directories[path];
+    const meta = this.projectMeta[path];
+    const exists = configured?.exists ?? meta?.exists ?? true;
+    const root = configured?.root ?? meta?.root ?? path;
+    const rootEntry = this.directories[root];
+    const rootMeta = this.projectMeta[root];
+    const trusted =
+      exists &&
+      (configured?.trusted ??
+        rootEntry?.trusted ??
+        meta?.trusted ??
+        rootMeta?.trusted ??
+        (this.current.trusted &&
+          (this.currentProjectCwd === path || this.current.cwd === path)));
+    const branch = configured?.branch ?? meta?.branch ?? "";
+    return { exists, cwd: path, root, branch, trusted };
+  }
+
+  inspectDir(path: string): string {
+    const target = path.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "working directory is required" });
+    }
+    const info = this.resolveDir(target);
+    return JSON.stringify({ ok: true, ...info });
+  }
+
+  trustProject(path: string): string {
+    const target = path.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "working directory is required" });
+    }
+    if (this.actionErrors.trustProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.trustProject });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    this.directories[target] = {
+      ...(this.directories[target] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: true,
+      branch: info.branch,
+    };
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: true,
+      branch: info.branch,
+    };
+    for (const [dir, state] of Object.entries(this.directories)) {
+      if ((state.root ?? dir) === info.root && state.exists !== false) {
+        this.directories[dir] = { ...state, trusted: true, root: info.root };
+      }
+    }
+    this.updateProject(target, { root: info.root, trusted: true, exists: true, branch: info.branch });
+    this.updateProject(info.cwd, {
+      root: info.root,
+      trusted: true,
+      exists: true,
+      branch: info.branch,
+    });
+    for (const [cwd, project] of Object.entries(this.projectMeta)) {
+      if (project.root === info.root) {
+        this.projectMeta[cwd] = { ...project, trusted: true };
+      }
+    }
+    if (
+      this.currentProjectCwd === info.cwd ||
+      this.current.projectRoot === info.root ||
+      this.current.cwd === info.cwd ||
+      this.current.cwd === target
+    ) {
+      this.current = { ...this.current, trusted: true };
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, root: info.root });
+  }
+
+  setAllSessions(enabled: boolean): boolean {
+    this.showAllSessions = enabled;
+    this.publish();
+    return true;
+  }
+
+  setArchivedView(enabled: boolean): boolean {
+    this.archivedView = enabled;
+    this.publish();
+    return true;
+  }
+
+  newChat(cwd: string): boolean {
+    if (this.runningSession !== null) {
+      return false;
+    }
+    const target = cwd.trim();
+    if (!target) {
+      return false;
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return false;
+    }
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+      branch: info.branch,
+    };
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.rememberDir(info.cwd);
+    this.currentProjectCwd = info.cwd;
+    this.archivedView = false;
+    const profile = this.defaultProfile();
+    this.current = {
+      ...this.current,
+      activeId: null,
+      title: "NEW CHAT",
+      model: profile?.model || this.current.model,
+      connection: profile?.name ?? this.current.connection,
+      events: [],
+      retryText: null,
+      cwd: info.cwd,
+      projectRoot: info.root,
+      trusted: info.trusted,
+      contextTokens: 0,
+      costUsd: null,
+      loading: false,
+      cancelling: false,
+      error: null,
+    };
+    this.publish();
+    return true;
+  }
+
+  addProject(path: string): string {
+    const target = path.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+      branch: info.branch,
+    };
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.rememberDir(info.cwd);
+    this.currentProjectCwd = info.cwd;
+    this.archivedView = false;
+    const next = this.allSessions.find(
+      (session) => session.cwd === info.cwd && !session.archived,
+    );
+    if (next) {
+      this.current = {
+        ...this.current,
+        activeId: next.id,
+        title: next.title,
+        model: next.model,
+        events: this.copyEvents(next.id),
+        retryText: computeRetry(this.copyEvents(next.id), next.status),
+        cwd: info.cwd,
+        projectRoot: info.root,
+        trusted: info.trusted,
+        connection: this.sessionConnections[next.id] ?? this.current.connection,
+        contextTokens: 0,
+        costUsd: null,
+      };
+    } else {
+      const profile = this.defaultProfile();
+      this.current = {
+        ...this.current,
+        activeId: null,
+        title: "NEW CHAT",
+        model: profile?.model || this.current.model,
+        connection: profile?.name ?? this.current.connection,
+        events: [],
+        retryText: null,
+        cwd: info.cwd,
+        projectRoot: info.root,
+        trusted: info.trusted,
+        contextTokens: 0,
+        costUsd: null,
+        loading: false,
+        error: null,
+      };
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: info.cwd });
+  }
+
+  selectProject(cwd: string): string {
+    const target = cwd.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    if (this.actionErrors.selectProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.selectProject });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+      branch: info.branch,
+    };
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.currentProjectCwd = info.cwd;
+    this.showAllSessions = false;
+    const active = this.allSessions.find((session) => session.id === this.current.activeId);
+    if (!active || active.cwd !== info.cwd) {
+      const next = this.allSessions.find(
+        (session) => session.cwd === info.cwd && session.archived === this.archivedView,
+      );
+      if (next) {
+        const events = this.copyEvents(next.id);
+        this.current = {
+          ...this.current,
+          activeId: next.id,
+          title: next.title,
+          model: next.model,
+          events,
+          retryText: computeRetry(events, next.status),
+          cwd: info.cwd,
+          connection: this.sessionConnections[next.id] ?? this.current.connection,
+          contextTokens: 0,
+          costUsd: null,
+          error: null,
+          cancelling: this.runningSession === next.id && this.current.cancelling,
+        };
+      } else {
+        const profile = this.defaultProfile();
+        this.current = {
+          ...this.current,
+          activeId: null,
+          title: "NEW CHAT",
+          model: profile?.model || this.current.model,
+          connection: this.current.connection || profile?.name || "",
+          events: [],
+          retryText: null,
+          cwd: info.cwd,
+          contextTokens: 0,
+          costUsd: null,
+          error: null,
+          cancelling: false,
+        };
+      }
+    } else {
+      this.current = { ...this.current, cwd: info.cwd, error: null };
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: info.cwd, branch: info.branch });
+  }
+
+  forgetProject(cwd: string): string {
+    const target = cwd.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    if (this.actionErrors.forgetProject) {
+      return JSON.stringify({ ok: false, error: this.actionErrors.forgetProject });
+    }
+    const info = this.resolveDir(target);
+    const key = info.exists ? info.cwd : target;
+    this.current = {
+      ...this.current,
+      recentDirs: this.current.recentDirs.filter(
+        (dir) => dir !== key && dir !== target,
+      ),
+    };
+    if (this.currentProjectCwd === key) {
+      const hasSessions = this.allSessions.some((session) => session.cwd === key);
+      if (!hasSessions) {
+        const active = this.allSessions.find(
+          (session) => session.id === this.current.activeId,
+        );
+        const replacement =
+          (active && active.cwd !== key ? active.cwd : "") ||
+          this.current.recentDirs.find((dir) => this.resolveDir(dir).exists) ||
+          this.allSessions.find((session) => !session.archived && session.cwd !== key)?.cwd ||
+          this.allSessions.find((session) => session.cwd !== key)?.cwd ||
+          "";
+        this.currentProjectCwd = replacement;
+      }
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: this.currentProjectCwd });
+  }
+
+  chooseFolder(_initial: string): string {
+    if (this.pickedFolder) {
+      return JSON.stringify({ ok: true, cwd: this.pickedFolder });
+    }
+    return JSON.stringify({ ok: true, cancelled: true });
+  }
+
+  createSessionForSend(text: string): string | null {
+    const target = this.currentProjectCwd;
+    if (!target) {
+      return null;
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return null;
+    }
+    let index = 1;
+    while (this.allSessions.some((item) => item.id === `session-new-${index}`)) {
+      index += 1;
+    }
+    const id = `session-new-${index}`;
+    const profile = this.defaultProfile();
+    const model =
+      this.current.model && this.current.model !== "NO MODEL"
+        ? this.current.model
+        : profile?.model || "test-model";
+    const row: SessionRow = {
+      id,
+      title: cleanTitle(text),
+      model,
+      status: "idle",
+      updatedAt: "now",
+      running: false,
+      cwd: info.cwd,
+      branch: info.branch,
+      archived: false,
+    };
+    const events = this.newSessionEvents.map(copyEvent);
+    this.allSessions = [row, ...this.allSessions];
+    this.eventsBySession[id] = events;
+    this.sessionConnections[id] = profile?.name ?? this.current.connection;
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+      branch: info.branch,
+    };
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.rememberDir(info.cwd);
+    this.current = {
+      ...this.current,
+      activeId: id,
+      title: row.title,
+      model,
+      events,
+      cwd: info.cwd,
+      projectRoot: info.root,
+      trusted: info.trusted,
+      connection: this.sessionConnections[id] ?? this.current.connection,
+      retryText: computeRetry(events, row.status),
+      contextTokens: 0,
+      costUsd: null,
+      loading: false,
+      error: null,
+    };
+    return id;
+  }
+
+  loadModels(connection: string): boolean {
+    const name = connection.trim();
+    if (!name) {
+      return false;
+    }
+    const entry = this.modelCatalog[name];
+    if (entry && !Array.isArray(entry)) {
+      this.current = {
+        ...this.current,
+        models: { connection: name, loading: false, models: [], error: entry.error },
+      };
+      this.publish();
+      return true;
+    }
+    const profile = this.current.profiles.find((item) => item.name === name);
+    const models = entry ?? (profile ? [{ id: profile.model }] : []);
+    this.current = {
+      ...this.current,
+      models: {
+        connection: name,
+        loading: false,
+        models: models.map((model) => ({ ...model })),
+        error: profile || entry ? null : `unknown connection: ${name}`,
+      },
+    };
+    this.publish();
+    return true;
+  }
+
+  saveApiKey(service: string, key: string): string {
+    const trimmed = key.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "API key is empty" });
+    }
+    const index = this.current.profiles.findIndex((item) => item.name === service);
+    if (index < 0) {
+      return JSON.stringify({ ok: false, error: `unknown connection or profile: ${service}` });
+    }
+    const profile = this.current.profiles[index];
+    if (profile.oauth) {
+      return JSON.stringify({
+        ok: false,
+        error: `${service} uses OAuth; sign in instead of saving an API key`,
+      });
+    }
+    const envName = profile.apiKeyEnv ?? `${service.toUpperCase()}_API_KEY`;
+    const updated: ProfileInfo = {
+      ...profile,
+      saved: true,
+      credential: `saved ${envName}`,
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    };
+    const profiles = this.current.profiles.map((item, itemIndex) =>
+      itemIndex === index ? updated : item,
+    );
+    this.current = { ...this.current, profiles };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Saved API key for ${service} (${envName}).`,
+    });
+  }
+
+  selectModel(connection: string, model: string): string {
+    if (this.runningSession !== null) {
+      return JSON.stringify({
+        ok: false,
+        error: "cannot switch models while a run is active",
+      });
+    }
+    const activeId = this.current.activeId;
+    if (!activeId) {
+      return JSON.stringify({
+        ok: false,
+        error: "select a session before choosing a model",
+      });
+    }
+    const trimmed = model.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "model is empty" });
+    }
+    if (!this.current.profiles.some((item) => item.name === connection)) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${connection}`,
+      });
+    }
+    this.sessionConnections[activeId] = connection;
+    this.setSession(activeId, { model: trimmed });
+    this.current = {
+      ...this.current,
+      connection,
+      model: trimmed,
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Model set to ${trimmed} for this session on ${connection}.`,
+    });
+  }
+
+  setDefaultConnection(connection: string): string {
+    const profile = this.current.profiles.find((item) => item.name === connection);
+    if (!profile) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${connection}`,
+      });
+    }
+    const profiles = this.current.profiles.map((item) => ({
+      ...item,
+      default: item.name === connection,
+    }));
+    this.current = {
+      ...this.current,
+      profiles,
+      ...(this.current.activeId === null
+        ? { connection, model: profile.model || this.current.model }
+        : {}),
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Default connection set to ${connection}.`,
+    });
+  }
+
+  setDefaultModel(connection: string, model: string): string {
+    const trimmedModel = model.trim();
+    if (!trimmedModel) {
+      return JSON.stringify({ ok: false, error: "model is empty" });
+    }
+    const existing = this.current.profiles.find((item) => item.name === connection);
+    if (!existing) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${connection}`,
+      });
+    }
+    this.current = {
+      ...this.current,
+      profiles: this.current.profiles.map((profile) =>
+        profile.name === connection ? { ...profile, model: trimmedModel } : profile,
+      ),
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Default model set to ${trimmedModel} for new sessions on ${connection}.`,
+    });
+  }
+
+  saveCustomConnection(name: string, apiBase: string, apiKeyEnv: string): string {
+    const trimmedName = name.trim();
+    const trimmedBase = apiBase.trim();
+    const trimmedEnv = apiKeyEnv.trim();
+    if (!trimmedName) {
+      return JSON.stringify({ ok: false, error: "connection name is required" });
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(trimmedName)) {
+      return JSON.stringify({
+        ok: false,
+        error: "connection name may contain only letters, digits, '-' and '_'",
+      });
+    }
+    if (this.current.profiles.some((item) => item.name === trimmedName)) {
+      return JSON.stringify({
+        ok: false,
+        error: `connection ${trimmedName} already exists`,
+      });
+    }
+    if (!/^https?:\/\/\S+/i.test(trimmedBase)) {
+      return JSON.stringify({
+        ok: false,
+        error: "base URL must be a valid http:// or https:// URL",
+      });
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedEnv)) {
+      return JSON.stringify({
+        ok: false,
+        error:
+          "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+      });
+    }
+    const created: ProfileInfo = {
+      name: trimmedName,
+      label: trimmedName,
+      builtIn: false,
+      saved: true,
+      default: false,
+      provider: "openai-chat",
+      apiBase: trimmedBase,
+      model: "",
+      defaultModel: null,
+      apiKeyEnv: trimmedEnv,
+      credential: `missing ${trimmedEnv}`,
+      credentialKind: "missing",
+      credentialReady: false,
+      oauth: false,
+      oauthAccount: null,
+      oauthExpiresAt: null,
+      guidance: `Missing ${trimmedEnv}. Export ${trimmedEnv} in your shell or save an API key for ${trimmedName}.`,
+    };
+    this.current = {
+      ...this.current,
+      profiles: [...this.current.profiles, created],
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Added custom connection ${trimmedName} (openai-chat, ${trimmedEnv}).`,
+    });
+  }
+
+  signOut(service: string): string {
+    const existing = this.current.profiles.find((item) => item.name === service);
+    if (!existing) {
+      return JSON.stringify({
+        ok: true,
+        message: `No saved credentials found for ${service}.`,
+      });
+    }
+    const envName =
+      existing.apiKeyEnv ?? `${service.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+    const updated: ProfileInfo = existing.oauth
+      ? {
+          ...existing,
+          oauthAccount: null,
+          oauthExpiresAt: null,
+          credential: `oauth (${service}, missing)`,
+          credentialKind: "missing",
+          credentialReady: false,
+          guidance: "Sign in with ChatGPT to connect an OpenAI account.",
+        }
+      : {
+          ...existing,
+          credential: `missing ${envName}`,
+          credentialKind: "missing",
+          credentialReady: false,
+          guidance: `Missing ${envName}. Export ${envName} in your shell or save an API key for ${service}.`,
+        };
+    const profiles = this.current.profiles.map((item) =>
+      item.name === service ? updated : item,
+    );
+    const models =
+      this.current.models.connection === service
+        ? { connection: "", loading: false, models: [], error: null }
+        : this.current.models;
+    this.current = {
+      ...this.current,
+      profiles,
+      models,
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Removed saved credentials for ${service}.`,
+    });
+  }
+
+  startOauth(noBrowser: boolean): boolean {
+    if (this.current.oauth.pending) {
+      return false;
+    }
+    if (this.oauthStartError) {
+      this.current = {
+        ...this.current,
+        oauth: {
+          pending: false,
+          url: null,
+          message: null,
+          error: this.oauthStartError,
+        },
+      };
+      this.publish();
+      return false;
+    }
+    const url = "https://auth.example.test/api/accounts/authorize?client_id=offline";
+    this.current = {
+      ...this.current,
+      oauth: {
+        pending: true,
+        url,
+        message: noBrowser ? `Open this URL to sign in with ChatGPT:\n${url}` : "Opening browser...",
+        error: null,
+      },
+    };
+    this.publish();
+    return true;
+  }
+
+  send(text: string): boolean {
+    if (this.runningSession !== null) {
+      return false;
+    }
+    if (!this.current.activeId) {
+      const created = this.createSessionForSend(text);
+      if (!created) {
+        return false;
+      }
+    }
+    const activeId = this.current.activeId;
+    if (!activeId) {
+      return false;
+    }
+    const session = this.allSessions.find((item) => item.id === activeId);
+    if (!session) {
+      return false;
+    }
+    const user = blankEvent("user");
+    user.text = text;
+    const assistant = blankEvent("assistant");
+    assistant.text = this.holdRun ? "" : `ECHO ${text}`;
+    assistant.streaming = this.holdRun;
+    const events = [...this.copyEvents(activeId), user, assistant];
+    const title =
+      session.title === "New chat" || session.title === "NEW CHAT"
+        ? cleanTitle(text)
+        : session.title;
+    this.eventsBySession[activeId] = events;
+    this.setSession(activeId, {
+      title,
+      status: this.holdRun ? "running" : "completed",
+    });
+    if (this.holdRun) {
+      this.runningSession = activeId;
+    }
+    this.current = {
+      ...this.current,
+      events,
+      title,
+      retryText: null,
+      loading: false,
+      error: null,
+    };
+    this.publish();
+    return true;
+  }
+
+  retry(): boolean {
+    const text = this.current.retryText;
+    if (!text || this.runningSession !== null) {
+      return false;
+    }
+    this.current = { ...this.current, retryText: null };
+    return this.send(text);
+  }
+
+  cancel(): boolean {
+    if (this.runningSession === null) {
+      return false;
+    }
+    const id = this.runningSession;
+    const events = this.copyEvents(id).map((event) => {
+      if (event.kind === "assistant" && event.streaming) {
+        return { ...event, streaming: false };
+      }
+      if (event.kind === "tool" && event.running) {
+        return { ...event, running: false, status: "cancelled" };
+      }
+      return event;
+    });
+    const divider = blankEvent("cancelled");
+    divider.text = "Turn cancelled";
+    const withDivider = [...events, divider];
+    this.eventsBySession[id] = withDivider;
+    this.setSession(id, { status: "cancelled" });
+    this.runningSession = null;
+    this.current = {
+      ...this.current,
+      events: withDivider,
+      cancelling: false,
+      error: null,
+      retryText: retryFromEvents(withDivider),
+    };
+    this.publish();
+    return true;
+  }
+
+  shutdown(): boolean {
+    this.shutdownCount += 1;
+    const hadRun = this.runningSession !== null;
+    if (hadRun) {
+      this.cancel();
+    }
+    this.onChange?.();
+    return hadRun;
+  }
+
+  setQuery(query: string): boolean {
+    this.current = { ...this.current, query };
+    this.publish();
+    return true;
+  }
+
+  renameSession(id: string, title: string): boolean {
+    if (this.actionErrors.renameSession) {
+      return false;
+    }
+    const trimmed = title.trim();
+    if (!trimmed || this.runningSession === id) {
+      return false;
+    }
+    this.setSession(id, { title: trimmed });
+    if (this.current.activeId === id) {
+      this.current = { ...this.current, title: trimmed };
+    }
+    this.publish();
+    return true;
+  }
+
+  deleteSession(id: string): boolean {
+    if (this.actionErrors.deleteSession) {
+      return false;
+    }
+    if (this.runningSession === id) {
+      return false;
+    }
+    this.allSessions = this.allSessions.filter((session) => session.id !== id);
+    delete this.eventsBySession[id];
+    delete this.sessionConnections[id];
+    if (this.current.activeId === id) {
+      const next =
+        this.allSessions.find(
+          (session) => session.cwd === this.currentProjectCwd && !session.archived,
+        ) ??
+        this.allSessions.find((session) => !session.archived) ??
+        null;
+      const events = next ? this.copyEvents(next.id) : [];
+      if (next) {
+        this.currentProjectCwd = next.cwd;
+      }
+      this.current = {
+        ...this.current,
+        activeId: next?.id ?? null,
+        title: next?.title ?? "NEW CHAT",
+        model: next?.model ?? this.defaultProfile()?.model ?? this.current.model,
+        events,
+        connection: next
+          ? (this.sessionConnections[next.id] ?? this.current.connection)
+          : this.current.connection,
+        contextTokens: 0,
+        costUsd: null,
+        retryText: next ? computeRetry(events, next.status) : null,
+      };
+    }
+    this.publish();
+    return true;
+  }
+
+  archiveSession(id: string): boolean {
+    if (this.runningSession === id) {
+      return false;
+    }
+    const session = this.allSessions.find((item) => item.id === id);
+    if (!session) {
+      return false;
+    }
+    this.setSession(id, { archived: true });
+    if (this.current.activeId === id) {
+      this.current = {
+        ...this.current,
+        activeId: null,
+        title: "NEW CHAT",
+        events: [],
+        retryText: null,
+        contextTokens: 0,
+        costUsd: null,
+      };
+    }
+    this.publish();
+    return true;
+  }
+
+  restoreSession(id: string): boolean {
+    if (!this.allSessions.some((item) => item.id === id)) {
+      return false;
+    }
+    this.setSession(id, { archived: false });
+    this.archivedView = false;
+    this.publish();
+    return true;
+  }
+
+  loadOutput(path: string, offset: number, limit: number): string {
+    const output = this.outputs[path];
+    if (output === undefined) {
+      return JSON.stringify({ ok: false, error: "output file unavailable" });
+    }
+    const chunkSize = Math.min(limit, this.outputChunkSize ?? limit);
+    const end = Math.min(output.length, offset + Math.max(1, chunkSize));
+    return JSON.stringify({
+      ok: true,
+      text: output.slice(offset, end),
+      nextOffset: end,
+      eof: end >= output.length,
+      size: output.length,
+    });
+  }
+
+  openOutput(path: string): boolean {
+    return this.outputs[path] !== undefined;
+  }
+
+  loadPatch(sessionId: string, step: number, offset: number, limit: number): string {
+    const patch = this.patches[`${sessionId}:${step}`];
+    if (patch === undefined) {
+      return JSON.stringify({ ok: false, error: `step ${step} has no recorded changes` });
+    }
+    const chunkSize = Math.min(limit, this.patchChunkSize ?? limit);
+    const end = Math.min(patch.length, offset + Math.max(1, chunkSize));
+    return JSON.stringify({
+      ok: true,
+      text: patch.slice(offset, end),
+      nextOffset: end,
+      eof: end >= patch.length,
+      size: patch.length,
+    });
+  }
+
+  openPatch(sessionId: string, step: number): boolean {
+    return this.patches[`${sessionId}:${step}`] !== undefined;
+  }
+
+  loadContext(sessionId: string, offset: number, limit: number): string {
+    if (this.contextFailuresLeft > 0) {
+      this.contextFailuresLeft -= 1;
+      return JSON.stringify({ ok: false, error: "context temporarily unavailable" });
+    }
+    const context = this.contexts[sessionId];
+    if (context === undefined) {
+      return JSON.stringify({ ok: false, error: "context file unavailable" });
+    }
+    const chunkSize = Math.min(limit, this.contextChunkSize ?? limit);
+    const end = Math.min(context.length, offset + Math.max(1, chunkSize));
+    return JSON.stringify({
+      ok: true,
+      path: `/tmp/dot-code/${sessionId}/context.json`,
+      text: context.slice(offset, end),
+      nextOffset: end,
+      eof: end >= context.length,
+      size: context.length,
+    });
+  }
+
+  copyEvents(id: string): EventRow[] {
+    return (this.eventsBySession[id] ?? []).map(copyEvent);
+  }
+
+  setSession(id: string, patch: Partial<SessionRow>) {
+    this.allSessions = this.allSessions.map((session) =>
+      session.id === id ? { ...session, ...patch } : session,
+    );
+  }
+
+  appendStreamChunk(chunk: string) {
+    const targetId = this.runningSession ?? this.current.activeId;
+    if (!targetId) {
+      return;
+    }
+    let events = this.copyEvents(targetId);
+    const last = events[events.length - 1];
+    if (last && last.kind === "assistant" && last.streaming) {
+      events = [
+        ...events.slice(0, -1),
+        { ...last, text: `${last.text}${chunk}` },
+      ];
+    } else {
+      const assistant = blankEvent("assistant");
+      assistant.text = chunk;
+      assistant.streaming = true;
+      events = [...events, assistant];
+    }
+    this.eventsBySession[targetId] = events;
+    this.current = { ...this.current, error: null };
+    this.publish();
+  }
+
+  finishStream() {
+    const targetId = this.runningSession ?? this.current.activeId;
+    if (!targetId) {
+      return;
+    }
+    const events = this.copyEvents(targetId).map((event) =>
+      event.kind === "assistant" && event.streaming
+        ? { ...event, streaming: false }
+        : event,
+    );
+    this.eventsBySession[targetId] = events;
+    this.setSession(targetId, { status: "completed" });
+    this.runningSession = null;
+    this.publish();
+  }
+
+  publish() {
+    this.revision += 1;
+    const active =
+      this.allSessions.find((session) => session.id === this.current.activeId) ?? null;
+    const activeRunning =
+      this.runningSession !== null && this.runningSession === this.current.activeId;
+    if (this.currentProjectCwd && !this.projectMeta[this.currentProjectCwd]) {
+      this.updateProject(this.currentProjectCwd, {});
+    }
+    const query = this.current.query ?? "";
+    const queryEmpty = query.trim().length === 0;
+    const projectSessions = (cwd: string) =>
+      this.allSessions
+        .filter(
+          (session) => session.cwd === cwd && session.archived === this.archivedView,
+        )
+        .filter((session) => filterSessions([session], query).length > 0)
+        .map((session) => ({
+          ...session,
+          running: this.runningSession === session.id,
+        }));
+    const scope: string[] = [];
+    const pushScope = (cwd: string) => {
+      if (cwd && !scope.includes(cwd)) {
+        scope.push(cwd);
+      }
+    };
+    if (this.showAllSessions) {
+      this.current.recentDirs.forEach(pushScope);
+      this.allSessions
+        .filter((session) => session.archived === this.archivedView)
+        .forEach((session) => pushScope(session.cwd));
+      pushScope(this.currentProjectCwd);
+    } else {
+      pushScope(this.currentProjectCwd);
+    }
+    const projects: ProjectRow[] = [];
+    for (const cwd of scope) {
+      const projectRows = projectSessions(cwd);
+      if ((queryEmpty && !this.archivedView) || projectRows.length > 0) {
+        projects.push(this.projectRow(cwd, projectRows));
+      }
+    }
+    const sessions = projects.flatMap((project) => project.sessions);
+    const currentProject = this.currentProjectCwd
+      ? this.projectRow(this.currentProjectCwd, [])
+      : fallback.snapshot.currentProject;
+    const catalogCwds: string[] = [];
+    const pushCatalog = (cwd: string) => {
+      if (cwd && !catalogCwds.includes(cwd)) {
+        catalogCwds.push(cwd);
+      }
+    };
+    this.current.recentDirs.forEach(pushCatalog);
+    this.allSessions.forEach((session) => pushCatalog(session.cwd));
+    pushCatalog(this.currentProjectCwd);
+    const projectCatalog = catalogCwds.map((cwd) => this.projectRow(cwd, []));
+    const profile = this.defaultProfile();
+    const events = active ? this.copyEvents(active.id) : [];
+    const status = activeRunning
+      ? this.current.cancelling
+        ? "cancelling"
+        : "running"
+      : active?.status ?? "idle";
+    this.current = {
+      ...this.current,
+      revision: this.revision,
+      sessions,
+      totalSessions: this.allSessions.length,
+      projects,
+      projectCatalog,
+      currentProject,
+      allSessions: this.showAllSessions,
+      archivedView: this.archivedView,
+      activeId: active?.id ?? null,
+      activeArchived: active?.archived ?? false,
+      title: active?.title ?? "NEW CHAT",
+      model: active ? active.model : profile?.model || this.current.model || "NO MODEL",
+      connection: active
+        ? this.sessionConnections[active.id] || this.current.connection || profile?.name || ""
+        : this.current.connection || profile?.name || "",
+      cwd: active?.cwd ?? currentProject.cwd,
+      projectRoot: currentProject.root,
+      trusted: currentProject.trusted,
+      events,
+      retryText: active && !activeRunning ? computeRetry(events, active.status) : null,
+      contextTokens: active ? this.current.contextTokens : 0,
+      costUsd: active ? this.current.costUsd : null,
+      loading: activeRunning && this.current.loading,
+      busy: this.runningSession !== null,
+      running: activeRunning,
+      cancelling: this.current.cancelling,
+      status,
+    };
+    this.onChange?.();
+  }
+}
+
+const fixture = readFixture();
+const client = new FakeWorkbench(fixture);
+
+function UnmountProbe() {
+  const mounted = signal(true);
+  const probe = signal(0);
+  client.onChange = () => probe.update((value) => value + 1);
+  const statusLine = () => {
+    probe();
+    return `SHUTDOWNS ${client.shutdownCount} STATUS ${client.current.status}`;
+  };
+  return (
+    <View class="flex h-full min-h-0 w-full flex-1 flex-col">
+      <If when={mounted()} else={<Text testID="unmounted">WORKSPACE UNMOUNTED</Text>}>
+        <WorkspaceView client={client} />
+      </If>
+      <View class="flex w-full shrink-0 flex-row items-center gap-2 p-2">
+        <Button
+          label="UNMOUNT"
+          accessibilityLabel="Unmount workspace"
+          onPress={() => mounted.set(false)}
+        />
+        <Text testID="shutdown-status" class="font-mono text-[10px]">
+          {statusLine()}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
+function Harness() {
+  if (fixture.testUnmount) {
+    return <UnmountProbe />;
+  }
+  return <WorkspaceView client={client} />;
+}
+
+mount(() => (
+  <Window id="main">
+    <Harness />
+  </Window>
+));
