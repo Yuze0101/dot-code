@@ -137,4 +137,21 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   await shot("09-retry");
   expect(contains(app, "Update notes and run the check")).toBe(true);
   expect(contains(app, "notes.txt")).toBe(true);
+
+  await app.press("label:Attach image");
+  await app.waitFor("id:attach-path", { timeout: 10000 });
+  await app.type("id:attach-path", `${project}/shot.png`);
+  await app.press("label:Add image path");
+  await app.waitUntil(() => contains(app, "1 / 8 ATTACHED"), { timeout: 10000 });
+  await app.press("label:Done attaching images");
+  await app.waitFor("id:attach-path", { state: "gone", timeout: 10000 });
+  expect(contains(app, "shot.png")).toBe(true);
+
+  await app.type("id:composer-input", "Inspect the attached image");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => contains(app, "Image received."), { timeout: 20000 });
+  await app.waitUntil(() => app.texts().includes("COMPLETED"), { timeout: 10000 });
+  await app.waitFor("id:user-images", { timeout: 10000 });
+  expect(contains(app, "attached")).toBe(true);
+  await shot("10-image");
 });
