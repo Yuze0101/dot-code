@@ -162,6 +162,7 @@ pub struct ProfileInfo {
 pub struct ProjectInfo {
     pub cwd: String,
     pub root: String,
+    pub branch: Option<String>,
     pub trusted: bool,
     pub exists: bool,
 }
@@ -377,6 +378,30 @@ impl Host {
         Ok(format!("Removed saved credentials for {target}."))
     }
 
+    pub fn sign_out(&self, service: &str) -> Result<String, HostError> {
+        let config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let mut changed = false;
+        if let Some(connection) = config.connections.get(service) {
+            if let Some(env_name) = connection.api_key_env.as_deref() {
+                changed |= auth.remove_api_key(env_name);
+            }
+            if let Some(oauth_service) = connection.oauth.as_deref() {
+                changed |= auth.remove_oauth(oauth_service);
+            }
+        } else if let Some(preset) = preset(service) {
+            changed |= auth.remove_api_key(preset.api_key_env);
+        }
+        if service == "chatgpt" {
+            changed |= auth.remove_oauth("chatgpt");
+        }
+        if !changed {
+            return Ok(format!("No saved credentials found for {service}."));
+        }
+        auth.save(&self.home)?;
+        Ok(format!("Removed saved credentials for {service}."))
+    }
+
     pub fn status(&self) -> Result<StatusReport, HostError> {
         let config = Config::load(&self.home)?;
         let auth = AuthStore::load(&self.home)?;
@@ -476,9 +501,24 @@ impl Host {
         Ok(ProjectInfo {
             cwd: resolved.display().to_string(),
             root: root.display().to_string(),
+            branch: exists.then(|| changes::current_branch(&resolved)).flatten(),
             trusted,
             exists,
         })
+    }
+
+    pub fn remember_dir(&self, cwd: &Path) -> Result<ProjectInfo, HostError> {
+        let project = self.inspect_project(cwd)?;
+        if !project.exists {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                project.cwd
+            )));
+        }
+        let mut config = Config::load(&self.home)?;
+        config.remember_dir(&project.cwd);
+        config.save(&self.home)?;
+        Ok(project)
     }
 
     pub fn recent_dirs(&self) -> Result<Vec<String>, HostError> {
@@ -690,6 +730,27 @@ impl Host {
         Ok(())
     }
 
+    pub fn set_default_model(
+        &self,
+        connection_name: &str,
+        model: &str,
+    ) -> Result<String, HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut connection = resolve_connection(&config, connection_name)?;
+        connection.model = model.to_string();
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        config.save(&self.home)?;
+        Ok(format!(
+            "Default model set to {model} for new sessions on {connection_name}."
+        ))
+    }
+
     pub fn set_session_model(
         &self,
         id: &str,
@@ -718,6 +779,23 @@ impl Host {
 
     pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
         list_sessions(&self.home)
+    }
+
+    pub fn archive_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, true)
+    }
+
+    pub fn restore_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, false)
+    }
+
+    fn set_session_archived(&self, id: &str, archived: bool) -> Result<SessionMeta, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        meta.archived = archived;
+        save_session(&dir, &meta)?;
+        Ok(meta)
     }
 
     pub fn create_session(&self, cwd: &Path) -> Result<SessionMeta, HostError> {

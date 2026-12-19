@@ -44,6 +44,8 @@ pub struct SessionMeta {
     pub cost_usd: Option<f64>,
     #[serde(default)]
     pub last_elapsed_ms: u64,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 fn default_session_version() -> u32 {
@@ -75,6 +77,7 @@ impl SessionMeta {
             usage: Usage::default(),
             cost_usd: None,
             last_elapsed_ms: 0,
+            archived: false,
         }
     }
 }
@@ -223,6 +226,7 @@ pub fn fork_session(
     meta.created_at = now_string();
     meta.updated_at = meta.created_at.clone();
     meta.status = "idle".to_string();
+    meta.archived = false;
     save_session(&target_dir, &meta)?;
     Ok((meta, target_dir))
 }

@@ -1053,22 +1053,108 @@ fn profiles_models_recents_and_model_switching_use_the_host_store() {
 fn inspect_project_reports_trust_and_root() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
-    fs::create_dir_all(work.path().join(".git")).unwrap();
+    fs::write(work.path().join("README.md"), "project\n").unwrap();
+    git(work.path(), &["init", "--quiet"]);
+    git(
+        work.path(),
+        &["symbolic-ref", "HEAD", "refs/heads/feature/project"],
+    );
+    git(work.path(), &["add", "-A"]);
+    git(work.path(), &["commit", "--quiet", "-m", "init"]);
     fs::create_dir_all(work.path().join("nested")).unwrap();
     let host = Host::at(home.path().to_path_buf()).unwrap();
     let before = host.inspect_project(&work.path().join("nested")).unwrap();
     assert!(before.exists);
     assert!(!before.trusted);
+    assert_eq!(before.branch.as_deref(), Some("feature/project"));
     assert_eq!(
         Path::new(&before.root),
         work.path().canonicalize().unwrap().as_path()
     );
+    let remembered = host.remember_dir(&work.path().join("nested")).unwrap();
+    assert_eq!(remembered.cwd, before.cwd);
+    assert_eq!(host.recent_dirs().unwrap()[0], before.cwd);
     host.set_trust(&work.path().join("nested"), true).unwrap();
     let after = host.inspect_project(&work.path().join("nested")).unwrap();
     assert!(after.trusted);
     let missing = host.inspect_project(&work.path().join("missing")).unwrap();
     assert!(!missing.exists);
     assert!(!missing.trusted);
+    assert!(missing.branch.is_none());
+}
+
+#[test]
+fn session_archive_round_trips_and_reads_legacy_metadata() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let session_file = home
+        .path()
+        .join("sessions")
+        .join(&session.id)
+        .join("session.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&session_file).unwrap()).unwrap();
+    stored.as_object_mut().unwrap().remove("archived");
+    fs::write(&session_file, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+
+    let legacy = host.sessions().unwrap();
+    assert_eq!(legacy.len(), 1);
+    assert!(!legacy[0].archived);
+    let archived = host.archive_session(&session.id).unwrap();
+    assert!(archived.archived);
+    assert!(host.sessions().unwrap()[0].archived);
+    assert!(home.path().join("sessions").join(&session.id).is_dir());
+    let restored = host.restore_session(&session.id).unwrap();
+    assert!(!restored.archived);
+    assert!(!host.sessions().unwrap()[0].archived);
+}
+
+#[test]
+fn explicit_default_model_and_sign_out_keep_the_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.save_custom_connection("gateway", "http://127.0.0.1:9000/v1", "GATEWAY_API_KEY")
+        .unwrap();
+    host.set_default_connection("openai").unwrap();
+    assert!(host.set_default_model("gateway", " ").is_err());
+    assert!(host.set_default_model("missing", "model-x").is_err());
+    host.set_default_model("gateway", "model-x").unwrap();
+    let status = host.status().unwrap();
+    assert_eq!(status.default_connection.as_deref(), Some("openai"));
+    let gateway = host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert_eq!(gateway.model, "model-x");
+    assert!(!gateway.default);
+
+    host.save_api_key("gateway", "offline-gateway-secret")
+        .unwrap();
+    host.sign_out("gateway").unwrap();
+    let after = host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "gateway")
+        .unwrap();
+    assert_eq!(after.model, "model-x");
+    assert!(!after.credential_ready);
+    assert_eq!(after.credential_kind, "missing");
+    assert!(fs::read_to_string(home.path().join("config.json"))
+        .unwrap()
+        .contains("gateway"));
+    assert!(!fs::read_to_string(home.path().join("auth.json"))
+        .unwrap()
+        .contains("offline-gateway-secret"));
+    host.set_default_connection("gateway").unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    assert_eq!(session.connection.as_deref(), Some("gateway"));
+    assert_eq!(session.model, "model-x");
 }
 
 fn git(dir: &Path, args: &[&str]) {

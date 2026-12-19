@@ -19,5 +19,5 @@ pub use host::{
     ApiLogin, ContextChunk, Host, LoginOutcome, OAuthOptions, OutputChunk, ProfileInfo,
     ProjectInfo, RunOptions, RunOutcome, RunSelection, StatusReport, TraceOptions, TraceReport,
 };
-pub use session::{SessionMeta, StoredEvent};
+pub use session::{clean_title, SessionMeta, StoredEvent};
 pub use skills::SkillInfo;
