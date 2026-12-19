@@ -175,13 +175,15 @@ pub(crate) struct State {
     pub(crate) active: Option<String>,
     pub(crate) cache: BTreeMap<String, SessionData>,
     pub(crate) running: Option<String>,
+    pub(crate) cancelling: bool,
+    pub(crate) query: String,
 }
 
 impl State {
     pub(crate) fn apply_stored(&mut self, session_id: &str, stored: &StoredEvent, live: bool) {
         if live {
             self.loading = false;
-            self.sync_title(session_id, &stored.event);
+            self.sync_meta(session_id, &stored.event);
         }
         self.cache
             .entry(session_id.to_string())
@@ -190,12 +192,15 @@ impl State {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn sync_title(&mut self, session_id: &str, event: &Event) {
-        let Event::Session { title, .. } = event else {
+    fn sync_meta(&mut self, session_id: &str, event: &Event) {
+        let Some(meta) = self.sessions.iter_mut().find(|meta| meta.id == session_id) else {
             return;
         };
-        if let Some(meta) = self.sessions.iter_mut().find(|meta| meta.id == session_id) {
-            meta.title = title.clone();
+        match event {
+            Event::Session { title, .. } => meta.title = title.clone(),
+            Event::TurnFinished { status, .. } => meta.status = status.clone(),
+            Event::Error { .. } => meta.status = "error".to_string(),
+            _ => {}
         }
     }
 
@@ -206,6 +211,18 @@ impl State {
             .and_then(|id| self.sessions.iter().find(|meta| meta.id == id));
         let active_data = self.active.as_deref().and_then(|id| self.cache.get(id));
         let active_running = self.running.is_some() && self.running == self.active;
+        let query = self.query.trim().to_lowercase();
+        let status = if active_running {
+            if self.cancelling {
+                "cancelling"
+            } else {
+                "running"
+            }
+        } else {
+            active_meta
+                .map(|meta| meta.status.as_str())
+                .unwrap_or("idle")
+        };
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -214,9 +231,11 @@ impl State {
                 .or_else(|| self.error.clone()),
             busy: self.running.is_some(),
             running: active_running,
+            cancelling: self.cancelling,
             sessions: self
                 .sessions
                 .iter()
+                .filter(|meta| session_matches(meta, &self.default_model, &query))
                 .map(|meta| SessionRow {
                     id: meta.id.clone(),
                     title: meta.title.clone(),
@@ -230,6 +249,8 @@ impl State {
                     running: self.running.as_deref() == Some(meta.id.as_str()),
                 })
                 .collect(),
+            total_sessions: self.sessions.len(),
+            query: self.query.clone(),
             active_id: self.active.clone(),
             title: active_meta
                 .map(|meta| meta.title.clone())
@@ -244,6 +265,7 @@ impl State {
                 })
                 .filter(|model| !model.is_empty())
                 .unwrap_or_else(|| "NO MODEL".to_string()),
+            status: status.to_string(),
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
             cost_usd: active_data.and_then(|data| data.cost_usd),
             events: active_data
@@ -251,6 +273,25 @@ impl State {
                 .unwrap_or_default(),
         }
     }
+}
+
+fn session_matches(meta: &SessionMeta, default_model: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let model = if meta.model.is_empty() {
+        default_model
+    } else {
+        meta.model.as_str()
+    };
+    [
+        meta.title.as_str(),
+        model,
+        meta.status.as_str(),
+        meta.id.as_str(),
+    ]
+    .iter()
+    .any(|value| value.to_lowercase().contains(query))
 }
 
 #[derive(Serialize)]
@@ -261,10 +302,14 @@ struct Snapshot {
     error: Option<String>,
     busy: bool,
     running: bool,
+    cancelling: bool,
     sessions: Vec<SessionRow>,
+    total_sessions: usize,
+    query: String,
     active_id: Option<String>,
     title: String,
     model: String,
+    status: String,
     context_tokens: u64,
     cost_usd: Option<f64>,
     events: Vec<UiEvent>,
@@ -507,5 +552,67 @@ mod tests {
             true,
         );
         assert_eq!(data.cost_usd, Some(0.6));
+    }
+
+    #[test]
+    fn cancelled_turn_updates_status_without_becoming_an_error() {
+        let mut state = State::default();
+        let mut meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        meta.status = "running".to_string();
+        state.sessions.push(meta);
+        state.active = Some("session".to_string());
+        state.running = Some("session".to_string());
+        state.apply_stored(
+            "session",
+            &StoredEvent {
+                seq: 1,
+                timestamp: String::new(),
+                event: Event::TurnFinished {
+                    session_id: "session".to_string(),
+                    status: "cancelled".to_string(),
+                    reply: String::new(),
+                    turns: 1,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    elapsed_ms: 1,
+                },
+            },
+            true,
+        );
+        assert_eq!(state.sessions[0].status, "cancelled");
+        assert!(state.snapshot().error.is_none());
+        assert_eq!(state.snapshot().status, "running");
+        state.running = None;
+        assert_eq!(state.snapshot().status, "cancelled");
+        assert!(state.snapshot().error.is_none());
+    }
+
+    #[test]
+    fn session_query_filters_by_title_model_and_status() {
+        let mut state = State::default();
+        let mut first = SessionMeta::new("first".to_string(), "/tmp".to_string());
+        first.title = "Fix login flow".to_string();
+        first.model = "gpt-one".to_string();
+        first.status = "completed".to_string();
+        let mut second = SessionMeta::new("second".to_string(), "/tmp".to_string());
+        second.title = "Audit storage".to_string();
+        second.model = "claude-two".to_string();
+        second.status = "cancelled".to_string();
+        state.sessions = vec![first, second];
+
+        state.query = "login".to_string();
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].id, "first");
+        assert_eq!(snapshot.total_sessions, 2);
+
+        state.query = "claude".to_string();
+        assert_eq!(state.snapshot().sessions[0].id, "second");
+        state.query = "cancelled".to_string();
+        assert_eq!(state.snapshot().sessions[0].id, "second");
+        state.query = "missing".to_string();
+        assert!(state.snapshot().sessions.is_empty());
+        state.query.clear();
+        assert_eq!(state.snapshot().sessions.len(), 2);
     }
 }
