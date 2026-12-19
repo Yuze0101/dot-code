@@ -89,6 +89,12 @@ Change tracking compares the git working tree after each Bash call with its
 state when the run started, so edits that predate a run are not attributed
 to it. Outside a git repository no file changes are reported.
 
+User messages may attach PNG, JPEG, GIF, or WEBP images. A session accepts at
+most 8 images, each up to 20 MB; larger images are resized locally to the
+model's 4 MB output budget before they are stored in `context.json`. In the
+desktop and TUI composer, attach images with the file picker (desktop) or a
+local path, or pass `--image PATH` (repeatable) to the CLI.
+
 Project `AGENTS.md` files and `.dot-code/skills` are loaded only after the
 repository is trusted with `dot-code trust [PATH]`. Use `dot-code untrust
 [PATH]` to remove that decision. User instructions live in

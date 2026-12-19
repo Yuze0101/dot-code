@@ -89,9 +89,72 @@ storage, and no FreeHand file, environment, or CLI compatibility.
 Not implemented in this change. Remaining non-P0 drift items from the
 investigation stay pending for follow-up work.
 
-## P2 — out of scope for now
+## P2
 
-Out of scope for this change. FreeHand file, environment variable, and CLI
+### 1. Image attachments — done
+
+Reference: `microsoft/FreeHand` `main` (`v0.1.6`, commit `e4bfb39`),
+`src/freehand/attachments.py`, `runtime/imagefiles.py`,
+`runtime/providers.py`, `runtime/agent.py`, and the web/TUI attachment
+flows.
+
+- Canonical context supports Responses `input_image` content parts in user
+  messages (base64 `data:image/{png,jpeg,gif,webp};base64,...` or `http(s)`
+  URLs). Validation recognizes these blocks, preserves last-good recovery
+  when an edit is invalid, excludes base64 bytes from the token estimate
+  (counting each image as roughly 1,500 tokens), and enforces at most 8
+  images and 20 MB per image per session.
+- Local preparation reads at most 20 MB, sniffs PNG/JPEG/GIF/WEBP by
+  signature, keeps fitting images byte-for-byte, transposes EXIF
+  orientation when decoding, rejects images above 40 MP, limits the long
+  edge to 4096 px, and re-encodes JPEG (quality 90) or PNG in a bounded
+  loop to the 4 MB default output budget. Inputs come from desktop file
+  selection or path entry; TUI uses path entry.
+- Responses passes canonical `input_image` parts through (normalizing
+  object-form `image_url` to a string with `detail`). Anthropic Messages
+  translates them to `image` blocks with base64 sources (or URL sources for
+  remote URLs). OpenAI-compatible Chat Completions translates them to
+  `image_url` content parts with the detail hint preserved.
+- Safety refusals follow P0: the turn is discarded and the turn's attached
+  images are stripped from the user message in context without leaving
+  them behind. An API rejection of invalid image data (HTTP 400/422 or a
+  stream error identifying the image) replaces all image parts with a
+  harness note and continues the turn once without the images.
+- User message events record attachment metadata (`name`, `mime`, `bytes`,
+  `original_bytes`, `resized`) so the transcript shows attached image
+  status after reload without embedding image bytes in the event log.
+- Tests: `image_blocks_round_trip_through_context_validation`,
+  `invalid_image_blocks_are_rejected`, `contexts_accept_at_most_eight_images`,
+  `image_placeholders_are_stripped_or_replaced`,
+  `token_estimate_counts_images_without_base64_bytes`,
+  `fitting_images_are_not_reencoded`,
+  `oversized_images_are_resized_and_reencoded_within_budget`,
+  `invalid_and_oversized_inputs_are_rejected`,
+  `data_urls_are_checked_for_mime_size_and_payload`,
+  `responses_keep_canonical_image_parts_and_normalize_object_urls`,
+  `canonical_images_become_anthropic_image_blocks`,
+  `canonical_images_become_chat_image_url_parts` in `crates/core`;
+  `providers_translate_attached_images`,
+  `image_only_turn_uses_a_placeholder_prompt_and_title`,
+  `oversized_excess_and_invalid_images_are_rejected`,
+  `a_session_accepts_at_most_eight_images_across_turns`,
+  `refusal_strips_the_turns_attached_images`,
+  `rejected_image_parts_are_stripped_and_the_turn_continues`,
+  `invalid_image_context_edits_restore_the_last_good_context` in
+  `crates/host/tests/flow.rs`; `attached_images_are_inspected_and_sent_through_the_host`
+  in `crates/ui/ext/dot-code-native/src/lib.rs`; UI coverage in
+  `crates/ui/App.test.tsx`; end-to-end coverage in the e2e acceptance flow.
+- Dependency: `image = "0.25.10"` with default features disabled and only
+  `png`, `jpeg`, `gif`, and `webp` enabled, added to `dot-code-core` for
+  local decode/resize/encode because the workspace had no image codec and
+  resizing must work without external tools or services. This matches the
+  image version `nsh-core` already builds against and raises the workspace
+  declared MSRV to Rust 1.88.
+
+### Other P2 items
+
+MCP/hooks/ACP/Copilot/steering and status-line turn semantics remain out of
+scope for follow-up work. FreeHand file, environment variable, and CLI
 compatibility remain intentionally unsupported by the repository invariants.
 
 ## Consumer and UI changes
@@ -105,3 +168,10 @@ compatibility remain intentionally unsupported by the repository invariants.
   `stream_idle_timeout_ms` (`stream_timeout_s` remains the seconds fallback).
 - Turn statuses now include `refused` and `context_full`; CLI exit codes stay
   non-zero for non-completed turns.
+- `RunOptions` now carries `images`; `Host::inspect_image` prepares and
+  validates one local image for preview. `Event::UserMessage` now has an
+  optional `images` metadata list (`ImageSummary`).
+- The `Workbench` client exposes `inspectImage`, `chooseImages`, and
+  `send(text, images)`. The composer lists pending images with remove
+  actions, adds them via the desktop file picker or path entry (TUI uses
+  path entry), and the transcript displays attached-image status.
