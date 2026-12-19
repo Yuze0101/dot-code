@@ -18,10 +18,16 @@ const DYNAMIC_CLIENT_ID: &str = "dynamic_agent_client";
 const RESOURCE: &str = "https://api.openai.com/v1";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 
-fn auth_base() -> String {
-    std::env::var("DOT_CODE_AUTH_BASE")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+fn auth_base(override_base: Option<&str>) -> String {
+    override_base
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("DOT_CODE_AUTH_BASE")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
         .unwrap_or_else(|| "https://auth.openai.com".to_string())
         .trim_end_matches('/')
         .to_string()
@@ -31,8 +37,10 @@ pub fn login(
     home: &Home,
     auth: &mut AuthStore,
     no_browser: bool,
+    override_base: Option<&str>,
     notify: &mut dyn FnMut(&str),
 ) -> Result<OAuthAccount, HostError> {
+    let base = auth_base(override_base);
     let host_id = auth.host_id();
     let verifier = random_urlsafe(32);
     let challenge = base64_url(&Sha256::digest(verifier.as_bytes()));
@@ -57,7 +65,7 @@ pub fn login(
             ("agent_name_hint", "DotCode"),
         ])
         .finish();
-    let url = format!("{}/api/accounts/authorize?{query}", auth_base());
+    let url = format!("{}/api/accounts/authorize?{query}", base);
     notify(&format!("Open this URL to sign in with ChatGPT:\n{url}"));
     if !no_browser {
         let _ = open_browser(&url);
@@ -77,7 +85,7 @@ pub fn login(
         .filter(|client_id| !client_id.is_empty() && client_id.as_str() != DYNAMIC_CLIENT_ID)
         .cloned()
         .ok_or_else(|| HostError::message("OAuth registration did not return a client ID"))?;
-    let token = exchange_code(&issued_client_id, code, &verifier, &redirect_uri)?;
+    let token = exchange_code(&issued_client_id, code, &verifier, &redirect_uri, &base)?;
     let account = account_from_token(&token, &issued_client_id, Some(&nonce), None)?;
     auth.set_oauth("chatgpt", account.clone());
     auth.save(home)?;
@@ -106,7 +114,10 @@ pub fn access_token(
             ("resource", RESOURCE),
         ])
         .finish();
-    let token = post_form(&format!("{}/api/accounts/oauth/token", auth_base()), &body)?;
+    let token = post_form(
+        &format!("{}/api/accounts/oauth/token", auth_base(None)),
+        &body,
+    )?;
     let updated = account_from_token(&token, &account.client_id, None, Some(&account))?;
     auth.set_oauth(service, updated.clone());
     auth.save(home)?;
@@ -118,6 +129,7 @@ fn exchange_code(
     code: &str,
     verifier: &str,
     redirect_uri: &str,
+    base: &str,
 ) -> Result<Value, HostError> {
     let body = url::form_urlencoded::Serializer::new(String::new())
         .extend_pairs([
@@ -129,7 +141,7 @@ fn exchange_code(
             ("resource", RESOURCE),
         ])
         .finish();
-    post_form(&format!("{}/api/accounts/oauth/token", auth_base()), &body)
+    post_form(&format!("{base}/api/accounts/oauth/token"), &body)
 }
 
 fn post_form(url: &str, body: &str) -> Result<Value, HostError> {

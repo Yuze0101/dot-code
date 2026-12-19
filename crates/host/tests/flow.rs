@@ -928,6 +928,149 @@ fn project_instructions_follow_the_trust_decision() {
     assert!(requests[1].body.contains("PROJECT_RULE"));
 }
 
+#[test]
+fn profiles_models_recents_and_model_switching_use_the_host_store() {
+    let server = FakeServer::start(vec![Reply::json(
+        json!({"data": [{"id": "model-b"}, {"id": "model-a"}]}),
+    )]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+
+    let profiles = host.profiles().unwrap();
+    let openai = profiles
+        .iter()
+        .find(|profile| profile.name == "openai")
+        .unwrap();
+    assert!(openai.built_in);
+    assert!(!openai.saved);
+    assert_eq!(openai.default_model.as_deref(), Some("gpt-6.1-sol"));
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert_eq!(zai.credential_kind, "missing");
+    assert!(!zai.credential_ready);
+    assert!(zai.guidance.as_deref().unwrap().contains("ZAI_API_KEY"));
+    let local = profiles
+        .iter()
+        .find(|profile| profile.name == "local")
+        .unwrap();
+    assert!(!local.built_in);
+    assert!(local.saved);
+    assert!(local.default);
+    assert_eq!(local.credential_kind, "saved");
+    assert!(local.credential.contains("DOT_CODE_OFFLINE_TEST_KEY"));
+    assert!(local.guidance.is_none());
+
+    let ids: Vec<String> = host
+        .models(Some("local"))
+        .unwrap()
+        .into_iter()
+        .map(|model| model.id)
+        .collect();
+    assert_eq!(ids, ["model-b", "model-a"]);
+    assert_eq!(server.requests()[0].path, "/v1/models");
+    assert!(host.models(Some("missing")).is_err());
+
+    let message = host.save_api_key("zai", "offline-zai-secret").unwrap();
+    assert!(message.contains("ZAI_API_KEY"));
+    let saved = fs::read_to_string(home.path().join("auth.json")).unwrap();
+    assert!(saved.contains("offline-zai-secret"));
+    let config = fs::read_to_string(home.path().join("config.json")).unwrap();
+    assert!(!config.contains("offline-zai-secret"));
+    let profiles = host.profiles().unwrap();
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert_eq!(zai.credential_kind, "saved");
+    assert_eq!(zai.credential, "saved ZAI_API_KEY");
+    assert!(zai.guidance.is_none());
+    assert!(host.save_api_key("zai", "   ").is_err());
+    assert!(host.save_api_key("missing", "key").is_err());
+
+    host.select_model("zai", "glm-4.6-test", true).unwrap();
+    let profiles = host.profiles().unwrap();
+    let zai = profiles
+        .iter()
+        .find(|profile| profile.name == "zai")
+        .unwrap();
+    assert!(zai.saved);
+    assert!(zai.default);
+    assert_eq!(zai.model, "glm-4.6-test");
+
+    let first = host.create_session(work.path()).unwrap();
+    assert_eq!(first.connection.as_deref(), Some("zai"));
+    assert_eq!(first.model, "glm-4.6-test");
+    let second = host.create_session(other.path()).unwrap();
+    host.create_session(other.path()).unwrap();
+    let recents = host.recent_dirs().unwrap();
+    assert_eq!(recents.len(), 2);
+    assert_eq!(recents[0], second.cwd);
+    assert_eq!(recents[1], first.cwd);
+    assert!(host
+        .create_session(&work.path().join("missing-directory"))
+        .is_err());
+
+    let updated = host
+        .set_session_model(&first.id, "local", "model-a")
+        .unwrap();
+    assert_eq!(updated.connection.as_deref(), Some("local"));
+    assert_eq!(updated.model, "model-a");
+    assert_eq!(updated.api_base, server.v1());
+    assert_eq!(
+        updated.api_key_env.as_deref(),
+        Some("DOT_CODE_OFFLINE_TEST_KEY")
+    );
+    let stored: Value = serde_json::from_str(
+        &fs::read_to_string(
+            home.path()
+                .join("sessions")
+                .join(&first.id)
+                .join("session.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["model"], "model-a");
+    assert_eq!(stored["connection"], "local");
+    assert!(host.set_session_model(&first.id, "local", " ").is_err());
+    assert!(host
+        .set_session_model(&first.id, "missing", "model")
+        .is_err());
+}
+
+#[test]
+fn inspect_project_reports_trust_and_root() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    fs::create_dir_all(work.path().join(".git")).unwrap();
+    fs::create_dir_all(work.path().join("nested")).unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let before = host.inspect_project(&work.path().join("nested")).unwrap();
+    assert!(before.exists);
+    assert!(!before.trusted);
+    assert_eq!(
+        Path::new(&before.root),
+        work.path().canonicalize().unwrap().as_path()
+    );
+    host.set_trust(&work.path().join("nested"), true).unwrap();
+    let after = host.inspect_project(&work.path().join("nested")).unwrap();
+    assert!(after.trusted);
+    let missing = host.inspect_project(&work.path().join("missing")).unwrap();
+    assert!(!missing.exists);
+    assert!(!missing.trusted);
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")

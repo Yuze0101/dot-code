@@ -19,6 +19,8 @@ pub struct Config {
     pub connections: BTreeMap<String, Connection>,
     #[serde(default)]
     pub projects: BTreeMap<String, bool>,
+    #[serde(default)]
+    pub recent_dirs: Vec<String>,
 }
 
 impl Default for Config {
@@ -28,6 +30,7 @@ impl Default for Config {
             default_connection: None,
             connections: BTreeMap::new(),
             projects: BTreeMap::new(),
+            recent_dirs: Vec::new(),
         }
     }
 }
@@ -124,5 +127,15 @@ impl Config {
     pub fn set_project_trusted(&mut self, root: &Path, trusted: bool) {
         self.projects
             .insert(root.to_string_lossy().into_owned(), trusted);
+    }
+
+    pub fn remember_dir(&mut self, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        self.recent_dirs.retain(|existing| existing != dir);
+        self.recent_dirs.insert(0, dir.to_string());
+        self.recent_dirs.truncate(8);
     }
 }
