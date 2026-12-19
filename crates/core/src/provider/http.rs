@@ -2,9 +2,11 @@ use super::{ProviderConfig, ProviderError, ProviderErrorKind};
 use crate::cancel::CancelToken;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type SseCallback<'a> = dyn FnMut(Option<&str>, &str) -> Result<(), ProviderError> + 'a;
+
+const KEEPALIVE_GRACE_CYCLES: u32 = 4;
 
 pub(crate) fn endpoint(config: &ProviderConfig, path: &str) -> String {
     format!(
@@ -31,11 +33,11 @@ pub(crate) fn authorize(mut request: ureq::Request, config: &ProviderConfig) -> 
 
 fn agent(config: &ProviderConfig) -> ureq::Agent {
     let connect = config.request_timeout.max(Duration::from_millis(1));
-    let stream = config.stream_timeout.max(Duration::from_millis(1));
+    let idle = config.stream_timeout.max(Duration::from_millis(1));
     ureq::AgentBuilder::new()
         .timeout_connect(connect)
         .timeout_write(connect)
-        .timeout_read(stream)
+        .timeout_read(idle)
         .build()
 }
 
@@ -62,10 +64,7 @@ pub(crate) fn post_sse(
     let response = match request.send_string(&body.to_string()) {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
+            let retry_after = response.header("retry-after").and_then(parse_retry_after);
             let text = response.into_string().unwrap_or_default();
             return Err(status_error(status, text, retry_after));
         }
@@ -77,16 +76,19 @@ pub(crate) fn post_sse(
         }
     };
     let reader = BufReader::new(response.into_reader());
-    read_sse(reader, cancel, on_event)
+    read_sse(reader, cancel, config.stream_timeout, on_event)
 }
 
 fn read_sse<R: Read>(
     mut reader: BufReader<R>,
     cancel: &CancelToken,
+    idle_timeout: Duration,
     on_event: &mut SseCallback<'_>,
 ) -> Result<(), ProviderError> {
     let mut event_name: Option<String> = None;
     let mut data = String::new();
+    let mut last_data = Instant::now();
+    let grace = idle_timeout.saturating_mul(KEEPALIVE_GRACE_CYCLES);
     loop {
         if cancel.is_cancelled() {
             return Err(ProviderError::cancelled());
@@ -96,10 +98,18 @@ fn read_sse<R: Read>(
             if cancel.is_cancelled() {
                 ProviderError::cancelled()
             } else {
-                ProviderError::new(
-                    ProviderErrorKind::Retryable,
-                    format!("stream read failed: {error}"),
-                )
+                let message = if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    format!(
+                        "stream idle for {:.3}s without data: {error}",
+                        idle_timeout.as_secs_f64()
+                    )
+                } else {
+                    format!("stream read failed: {error}")
+                };
+                ProviderError::new(ProviderErrorKind::Retryable, message).as_stream()
             }
         })?;
         if read == 0 {
@@ -112,6 +122,19 @@ fn read_sse<R: Read>(
             return Ok(());
         }
         let line = line.trim_end_matches(['\r', '\n']);
+        if is_keepalive_line(line) {
+            if last_data.elapsed() >= grace {
+                return Err(ProviderError::new(
+                    ProviderErrorKind::Retryable,
+                    format!(
+                        "stream sent keep-alives for {KEEPALIVE_GRACE_CYCLES} idle cycles without reply data; reconnecting"
+                    ),
+                )
+                .as_stream());
+            }
+        } else {
+            last_data = Instant::now();
+        }
         if line.is_empty() {
             if !data.is_empty() {
                 let payload = data.trim_end_matches('\n');
@@ -143,10 +166,7 @@ pub(crate) fn get_json(config: &ProviderConfig, url: &str) -> Result<Value, Prov
     let response = match request.call() {
         Ok(response) => response,
         Err(ureq::Error::Status(status, response)) => {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|value| value.trim().parse::<u64>().ok())
-                .map(Duration::from_secs);
+            let retry_after = response.header("retry-after").and_then(parse_retry_after);
             let text = response.into_string().unwrap_or_default();
             return Err(status_error(status, text, retry_after));
         }
@@ -180,8 +200,33 @@ pub(crate) fn status_error(
         400 | 404 | 422 => ProviderErrorKind::InvalidRequest,
         _ => ProviderErrorKind::Other,
     };
-    let body = body.trim();
-    let snippet: String = body.chars().take(2000).collect();
+    let trimmed = body.trim();
+    let parsed = serde_json::from_str::<Value>(trimmed).ok();
+    let (payload_message, code, payload_retry) = match &parsed {
+        Some(value) => {
+            let (message, code) = parse_error_payload(value);
+            let retry = value
+                .pointer("/error/retry_after_ms")
+                .or_else(|| value.get("retry_after_ms"))
+                .and_then(Value::as_u64)
+                .map(Duration::from_millis)
+                .or_else(|| {
+                    value
+                        .pointer("/error/retry_after")
+                        .or_else(|| value.get("retry_after"))
+                        .and_then(Value::as_f64)
+                        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                        .map(Duration::from_secs_f64)
+                });
+            (message, code, retry)
+        }
+        None => (None, None, None),
+    };
+    let snippet: String = payload_message
+        .unwrap_or_else(|| trimmed.to_string())
+        .chars()
+        .take(2000)
+        .collect();
     let mut error = ProviderError::new(
         kind,
         if snippet.is_empty() {
@@ -190,8 +235,9 @@ pub(crate) fn status_error(
             format!("HTTP {status}: {snippet}")
         },
     );
-    error.retry_after = retry_after;
+    error.retry_after = retry_after.or(payload_retry);
     error.status = Some(status);
+    error.code = code;
     error
 }
 
@@ -213,24 +259,159 @@ pub(crate) fn parse_error_payload(value: &Value) -> (Option<String>, Option<Stri
 pub(crate) fn error_from_payload(value: &Value) -> ProviderError {
     let (message, code) = parse_error_payload(value);
     let message = message.unwrap_or_else(|| value.to_string());
-    let code_text = code.unwrap_or_default().to_ascii_lowercase();
+    let code_text = code.as_deref().unwrap_or_default().to_ascii_lowercase();
     let kind = if code_text.contains("rate_limit") || code_text.contains("usage_limit") {
         ProviderErrorKind::RateLimit
-    } else if code_text.contains("invalid") || code_text.contains("context_length") {
+    } else if code_text.contains("invalid")
+        || code_text.contains("context_length")
+        || code_text.contains("context_window")
+        || code_text.contains("not_found")
+    {
         ProviderErrorKind::InvalidRequest
-    } else if code_text.contains("authentication") || code_text.contains("permission") {
+    } else if code_text.contains("authentication")
+        || code_text.contains("permission")
+        || code_text.contains("api_key")
+    {
         ProviderErrorKind::Auth
+    } else if code_text.contains("overloaded")
+        || code_text.contains("server_error")
+        || code_text.contains("internal")
+        || code_text.contains("timeout")
+        || code_text.contains("unavailable")
+        || code_text.contains("capacity")
+        || code_text.contains("throttl")
+    {
+        ProviderErrorKind::Retryable
     } else {
         ProviderErrorKind::Other
     };
-    ProviderError::new(kind, message)
+    let error_value = value.get("error").unwrap_or(value);
+    let retry_after = error_value
+        .get("retry_after_ms")
+        .and_then(Value::as_u64)
+        .map(Duration::from_millis)
+        .or_else(|| {
+            error_value
+                .get("retry_after")
+                .and_then(Value::as_f64)
+                .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+                .map(Duration::from_secs_f64)
+        });
+    let mut error = ProviderError::new(kind, message).as_stream();
+    error.code = code;
+    error.retry_after = retry_after;
+    error
 }
 
 pub(crate) fn parse_json(data: &str) -> Result<Value, ProviderError> {
     serde_json::from_str(data).map_err(|error| {
         ProviderError::new(
-            ProviderErrorKind::Other,
+            ProviderErrorKind::Retryable,
             format!("invalid stream JSON: {error}"),
         )
+        .as_stream()
     })
+}
+
+pub(crate) fn parse_retry_after(value: &str) -> Option<Duration> {
+    let seconds = value.trim().parse::<f64>().ok()?;
+    (seconds.is_finite() && seconds >= 0.0).then(|| Duration::from_secs_f64(seconds))
+}
+
+fn is_keepalive_line(line: &str) -> bool {
+    if line.is_empty() || line.starts_with(':') {
+        return true;
+    }
+    if let Some(rest) = line.strip_prefix("event:") {
+        return matches!(rest.trim(), "ping" | "keepalive");
+    }
+    let Some(rest) = line.strip_prefix("data:") else {
+        return false;
+    };
+    let value = rest.trim();
+    if value.eq_ignore_ascii_case("ping") || value.eq_ignore_ascii_case("keepalive") {
+        return true;
+    }
+    serde_json::from_str::<Value>(value)
+        .ok()
+        .and_then(|payload| {
+            payload.get("type").and_then(Value::as_str).map(|kind| {
+                matches!(
+                    kind,
+                    "ping" | "keepalive" | "response.ping" | "response.keepalive"
+                )
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::ProviderErrorKind;
+    use serde_json::json;
+
+    #[test]
+    fn retry_after_accepts_seconds_and_fractional_seconds() {
+        assert_eq!(parse_retry_after("2"), Some(Duration::from_secs(2)));
+        assert_eq!(parse_retry_after("0.25"), Some(Duration::from_millis(250)));
+        assert_eq!(parse_retry_after("later"), None);
+        assert_eq!(parse_retry_after("-1"), None);
+    }
+
+    #[test]
+    fn status_errors_keep_code_retry_after_and_overflow_detection() {
+        let retry = status_error(
+            429,
+            r#"{"error":{"message":"slow down","code":"rate_limit_exceeded","retry_after_ms":750}}"#
+                .to_string(),
+            None,
+        );
+        assert_eq!(retry.kind, ProviderErrorKind::RateLimit);
+        assert_eq!(retry.retry_after, Some(Duration::from_millis(750)));
+        assert_eq!(retry.code.as_deref(), Some("rate_limit_exceeded"));
+        assert!(!retry.is_context_overflow());
+        let overflow = status_error(
+            400,
+            r#"{"error":{"message":"too many tokens","code":"context_length_exceeded"}}"#
+                .to_string(),
+            None,
+        );
+        assert!(overflow.is_context_overflow());
+        assert!(!overflow.is_retryable());
+        let unpaired = status_error(
+            400,
+            r#"{"error":{"message":"No tool output found for function call call_1","code":"invalid_request_error"}}"#
+                .to_string(),
+            None,
+        );
+        assert!(unpaired.is_unpaired_tool_error());
+        assert!(!unpaired.is_retryable());
+    }
+
+    #[test]
+    fn stream_errors_are_marked_as_stream_and_retryable_when_transient() {
+        let transient = error_from_payload(&json!({
+            "error": {"message": "overloaded", "code": "server_overloaded", "retry_after_ms": 200}
+        }));
+        assert!(transient.in_stream());
+        assert!(transient.is_retryable());
+        assert_eq!(transient.retry_after, Some(Duration::from_millis(200)));
+        let invalid = error_from_payload(&json!({
+            "error": {"message": "bad input", "code": "invalid_request_error"}
+        }));
+        assert!(invalid.in_stream());
+        assert!(!invalid.is_retryable());
+    }
+
+    #[test]
+    fn keepalive_lines_are_recognized() {
+        assert!(is_keepalive_line(""));
+        assert!(is_keepalive_line(": ping"));
+        assert!(is_keepalive_line("event: ping"));
+        assert!(is_keepalive_line("data: {\"type\":\"keepalive\"}"));
+        assert!(!is_keepalive_line(
+            "data: {\"type\":\"response.output_text.delta\"}"
+        ));
+    }
 }

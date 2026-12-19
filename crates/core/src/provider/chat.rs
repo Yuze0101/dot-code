@@ -1,7 +1,7 @@
 use super::http;
 use super::{
-    ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind, ProviderOutput,
-    ProviderRequest, StreamEvent,
+    model_info_from_json, ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind,
+    ProviderOutput, ProviderRequest, StreamEvent,
 };
 use crate::context::{assistant_message, function_call, item_text};
 use crate::event::Usage;
@@ -36,18 +36,7 @@ impl Provider for ChatProvider {
         Ok(value
             .get("data")
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let id = item.get("id").and_then(Value::as_str)?.to_string();
-                        Some(ModelInfo {
-                            id,
-                            display_name: None,
-                        })
-                    })
-                    .collect()
-            })
+            .map(|items| items.iter().filter_map(model_info_from_json).collect())
             .unwrap_or_default())
     }
 
@@ -95,7 +84,8 @@ impl Provider for ChatProvider {
         let mut tools: BTreeMap<usize, ToolAccumulator> = BTreeMap::new();
         let mut usage = Usage::default();
         let mut done = false;
-        let mut finished = false;
+        let mut finish_reason: Option<String> = None;
+        let mut refusal_text: Option<String> = None;
         let mut saw_event = false;
         let result = http::post_sse(
             &self.config,
@@ -127,6 +117,18 @@ impl Provider for ChatProvider {
                             }
                         } else if let Some(parts) = content.as_array() {
                             for content_part in parts {
+                                if content_part.get("type").and_then(Value::as_str)
+                                    == Some("refusal")
+                                {
+                                    if let Some(part) = content_part
+                                        .get("refusal")
+                                        .or_else(|| content_part.get("text"))
+                                        .and_then(Value::as_str)
+                                    {
+                                        refusal_text.get_or_insert_with(String::new).push_str(part);
+                                    }
+                                    continue;
+                                }
                                 if let Some(part) = content_part.get("text").and_then(Value::as_str)
                                 {
                                     text.push_str(part);
@@ -135,6 +137,13 @@ impl Provider for ChatProvider {
                                     }
                                 }
                             }
+                        }
+                    }
+                    if let Some(refusal) = delta.get("refusal").filter(|value| !value.is_null()) {
+                        if let Some(part) = refusal.as_str() {
+                            refusal_text.get_or_insert_with(String::new).push_str(part);
+                        } else {
+                            refusal_text.get_or_insert_with(String::new);
                         }
                     }
                     if let Some(reasoning) = delta
@@ -175,12 +184,8 @@ impl Provider for ChatProvider {
                         }
                     }
                 }
-                if choice
-                    .get("finish_reason")
-                    .and_then(Value::as_str)
-                    .is_some()
-                {
-                    finished = true;
+                if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                    finish_reason = Some(reason.to_string());
                 }
                 Ok(())
             },
@@ -193,15 +198,17 @@ impl Provider for ChatProvider {
         }
         if !saw_event && !done {
             return Err(ProviderError::new(
-                ProviderErrorKind::Other,
+                ProviderErrorKind::Retryable,
                 "Chat Completions stream was empty",
-            ));
+            )
+            .as_stream());
         }
-        if !finished && !done && text.is_empty() && tools.is_empty() {
+        if finish_reason.is_none() && !done {
             return Err(ProviderError::new(
-                ProviderErrorKind::Other,
+                ProviderErrorKind::Retryable,
                 "Chat Completions stream ended before completion",
-            ));
+            )
+            .as_stream());
         }
         let mut items = Vec::new();
         if !text.is_empty() {
@@ -227,7 +234,22 @@ impl Provider for ChatProvider {
             };
             items.push(function_call(&call_id, &name, &arguments));
         }
-        let output = ProviderOutput { items, text, usage };
+        let truncated = (finish_reason.as_deref() == Some("length")).then(|| "length".to_string());
+        let refused = if finish_reason.as_deref() == Some("content_filter")
+            || finish_reason.as_deref() == Some("refusal")
+            || refusal_text.is_some()
+        {
+            Some(refusal_text.unwrap_or_else(|| "safety classifier refusal".to_string()))
+        } else {
+            None
+        };
+        let output = ProviderOutput {
+            items,
+            text,
+            usage,
+            truncated,
+            refused,
+        };
         if let Some(trace) = request.trace {
             trace.response(&json!({
                 "status": "completed",

@@ -1,7 +1,7 @@
 use super::http;
 use super::{
-    ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind, ProviderOutput,
-    ProviderRequest, StreamEvent,
+    model_info_from_json, ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind,
+    ProviderOutput, ProviderRequest, StreamEvent,
 };
 use crate::context::{assistant_message, estimate_tokens, function_call};
 use crate::event::Usage;
@@ -28,19 +28,7 @@ impl Provider for ResponsesProvider {
         let models = value
             .get("data")
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let id = item.get("id").and_then(Value::as_str)?.to_string();
-                        let display_name = item
-                            .get("display_name")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string);
-                        Some(ModelInfo { id, display_name })
-                    })
-                    .collect()
-            })
+            .map(|items| items.iter().filter_map(model_info_from_json).collect())
             .unwrap_or_default();
         Ok(models)
     }
@@ -90,7 +78,10 @@ impl Provider for ResponsesProvider {
         let mut text = String::new();
         let mut done_items: Vec<Value> = Vec::new();
         let mut usage = Usage::default();
-        let mut completed = false;
+        let mut finished = false;
+        let mut incomplete: Option<String> = None;
+        let mut refusal_text: Option<String> = None;
+        let mut refusal_flag = false;
         let result = http::post_sse(
             &self.config,
             &url,
@@ -122,6 +113,16 @@ impl Provider for ResponsesProvider {
                             }
                         }
                     }
+                    "response.refusal.delta" => {
+                        refusal_flag = true;
+                        if let Some(delta) = value
+                            .get("delta")
+                            .and_then(Value::as_str)
+                            .filter(|delta| !delta.is_empty())
+                        {
+                            refusal_text.get_or_insert_with(String::new).push_str(delta);
+                        }
+                    }
                     "response.output_item.done" => {
                         if let Some(item) = value.get("item").filter(|item| item.is_object()) {
                             done_items.push(item.clone());
@@ -135,7 +136,24 @@ impl Provider for ResponsesProvider {
                             }
                         }
                         usage = parse_usage(response.get("usage"));
-                        completed = true;
+                        if kind == "response.incomplete"
+                            || response.get("status").and_then(Value::as_str) == Some("incomplete")
+                        {
+                            incomplete = Some(
+                                response
+                                    .get("incomplete_details")
+                                    .filter(|details| !details.is_null())
+                                    .map(Value::to_string)
+                                    .unwrap_or_else(|| "incomplete".to_string()),
+                            );
+                        }
+                        if response
+                            .get("refusal")
+                            .is_some_and(|refusal| !refusal.is_null())
+                        {
+                            refusal_flag = true;
+                        }
+                        finished = true;
                     }
                     "response.failed" => {
                         let error = value
@@ -157,11 +175,12 @@ impl Provider for ResponsesProvider {
             }
             return Err(error);
         }
-        if !completed && text.is_empty() && done_items.is_empty() {
+        if !finished {
             return Err(ProviderError::new(
-                ProviderErrorKind::Other,
+                ProviderErrorKind::Retryable,
                 "response stream ended before completion",
-            ));
+            )
+            .as_stream());
         }
         if text.is_empty() {
             text = output_text(&done_items);
@@ -169,6 +188,7 @@ impl Provider for ResponsesProvider {
                 emit(StreamEvent::TextDelta(text.clone()));
             }
         }
+        let refused = detect_refusal(&done_items, refusal_flag, refusal_text);
         let mut items = Vec::new();
         if !text.is_empty() {
             items.push(assistant_message(&text));
@@ -198,7 +218,13 @@ impl Provider for ResponsesProvider {
                 .unwrap_or_else(|| "{}".to_string());
             items.push(function_call(&call_id, name, &arguments));
         }
-        let output = ProviderOutput { items, text, usage };
+        let output = ProviderOutput {
+            items,
+            text,
+            usage,
+            truncated: incomplete,
+            refused,
+        };
         if let Some(trace) = request.trace {
             trace.response(&json!({
                 "status": "completed",
@@ -210,6 +236,41 @@ impl Provider for ResponsesProvider {
         }
         Ok(output)
     }
+}
+
+fn detect_refusal(
+    items: &[Value],
+    refusal_flag: bool,
+    refusal_text: Option<String>,
+) -> Option<String> {
+    if refusal_flag {
+        return Some(refusal_text.unwrap_or_else(|| "safety classifier refusal".to_string()));
+    }
+    for item in items {
+        if item.get("type").and_then(Value::as_str) == Some("refusal") {
+            return Some(
+                item.get("refusal")
+                    .or_else(|| item.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("safety classifier refusal")
+                    .to_string(),
+            );
+        }
+        if let Some(parts) = item.get("content").and_then(Value::as_array) {
+            for part in parts {
+                if part.get("type").and_then(Value::as_str) == Some("refusal") {
+                    return Some(
+                        part.get("refusal")
+                            .or_else(|| part.get("text"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("safety classifier refusal")
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+    None
 }
 
 fn output_text(items: &[Value]) -> String {

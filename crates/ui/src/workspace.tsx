@@ -127,6 +127,7 @@ export interface ProfileInfo {
 export interface ModelInfo {
   id: string;
   display_name?: string | null;
+  context_window?: number | null;
 }
 
 export interface ModelCatalog {
@@ -173,6 +174,7 @@ export interface Snapshot {
   model: string;
   status: string;
   contextTokens: number;
+  contextWindow?: number | null;
   costUsd: number | null;
   events: EventRow[];
 }
@@ -336,6 +338,7 @@ const EMPTY_SNAPSHOT: Snapshot = {
   model: "NO MODEL",
   status: "idle",
   contextTokens: 0,
+  contextWindow: null,
   costUsd: null,
   events: [],
 };
@@ -505,6 +508,11 @@ function toolCallStatus(
 function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
   const terminal = platform.idiom === "terminal";
   const status = () => props.snapshot().status.toUpperCase();
+  const context = () => {
+    const used = formatTokens(props.snapshot().contextTokens);
+    const window = props.snapshot().contextWindow;
+    return window ? `CTX ${used} / ${formatTokens(window)}` : `CTX ${used}`;
+  };
   return (
     <View
       testID="status-bar"
@@ -540,10 +548,10 @@ function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }
       </View>
       <View
         testID="status-context"
-        class="flex w-24 shrink-0 items-center justify-end border border-border bg-background px-2 py-1"
+        class="flex w-32 shrink-0 items-center justify-end border border-border bg-background px-2 py-1"
       >
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          {`CTX ${formatTokens(props.snapshot().contextTokens)}`}
+          {context()}
         </Text>
       </View>
       <View
@@ -2573,7 +2581,11 @@ function SessionInfoDialog(props: {
                 <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   {`PROJECT ${props.snapshot().trusted ? "TRUSTED" : "UNTRUSTED"} · CTX ${formatTokens(
                     props.snapshot().contextTokens,
-                  )} · COST ${formatCost(props.snapshot().costUsd)}`}
+                  )}${
+                    props.snapshot().contextWindow
+                      ? ` / ${formatTokens(props.snapshot().contextWindow!)}`
+                      : ""
+                  } · COST ${formatCost(props.snapshot().costUsd)}`}
                 </Text>
               </View>
 

@@ -89,6 +89,8 @@ pub enum Event {
         usage: Usage,
         cost_usd: Option<f64>,
         context_tokens: u64,
+        #[serde(default)]
+        context_window: Option<u64>,
     },
     Changes {
         session_id: String,

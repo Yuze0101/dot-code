@@ -1,7 +1,7 @@
 use super::http;
 use super::{
-    ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind, ProviderOutput,
-    ProviderRequest, StreamEvent,
+    model_info_from_json, ModelInfo, Provider, ProviderConfig, ProviderError, ProviderErrorKind,
+    ProviderOutput, ProviderRequest, StreamEvent,
 };
 use crate::context::{assistant_message, function_call, item_text};
 use crate::event::Usage;
@@ -37,19 +37,7 @@ impl Provider for AnthropicProvider {
         Ok(value
             .get("data")
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let id = item.get("id").and_then(Value::as_str)?.to_string();
-                        let display_name = item
-                            .get("display_name")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string);
-                        Some(ModelInfo { id, display_name })
-                    })
-                    .collect()
-            })
+            .map(|items| items.iter().filter_map(model_info_from_json).collect())
             .unwrap_or_default())
     }
 
@@ -85,6 +73,8 @@ impl Provider for AnthropicProvider {
         let mut tools: BTreeMap<usize, ToolAccumulator> = BTreeMap::new();
         let mut usage = Usage::default();
         let mut completed = false;
+        let mut stop_reason: Option<String> = None;
+        let mut refusal_text: Option<String> = None;
         let result = http::post_sse(
             &self.config,
             &url,
@@ -144,6 +134,14 @@ impl Provider for AnthropicProvider {
                                     },
                                 );
                             }
+                            Some("refusal") => {
+                                if let Some(initial) = block.get("refusal").and_then(Value::as_str)
+                                {
+                                    refusal_text
+                                        .get_or_insert_with(String::new)
+                                        .push_str(initial);
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -176,12 +174,26 @@ impl Provider for AnthropicProvider {
                                     }
                                 }
                             }
+                            Some("refusal_delta") => {
+                                if let Some(part) = delta
+                                    .get("refusal")
+                                    .or_else(|| delta.get("text"))
+                                    .and_then(Value::as_str)
+                                {
+                                    refusal_text.get_or_insert_with(String::new).push_str(part);
+                                }
+                            }
                             _ => {}
                         }
                     }
                     "message_delta" => {
                         if let Some(delta_usage) = value.get("usage") {
                             merge_anthropic_usage(&mut usage, delta_usage);
+                        }
+                        if let Some(reason) =
+                            value.pointer("/delta/stop_reason").and_then(Value::as_str)
+                        {
+                            stop_reason = Some(reason.to_string());
                         }
                     }
                     "message_stop" => completed = true,
@@ -197,11 +209,12 @@ impl Provider for AnthropicProvider {
             }
             return Err(error);
         }
-        if !completed && text.is_empty() && tools.is_empty() {
+        if !completed {
             return Err(ProviderError::new(
-                ProviderErrorKind::Other,
+                ProviderErrorKind::Retryable,
                 "Anthropic stream ended before completion",
-            ));
+            )
+            .as_stream());
         }
         let mut items = Vec::new();
         if !text.is_empty() {
@@ -229,7 +242,22 @@ impl Provider for AnthropicProvider {
             };
             items.push(function_call(&call_id, &name, &arguments));
         }
-        let output = ProviderOutput { items, text, usage };
+        let truncated = stop_reason.as_deref().and_then(|reason| {
+            matches!(reason, "max_tokens" | "model_context_window_exceeded")
+                .then(|| reason.to_string())
+        });
+        let refused = if stop_reason.as_deref() == Some("refusal") || refusal_text.is_some() {
+            Some(refusal_text.unwrap_or_else(|| "safety classifier refusal".to_string()))
+        } else {
+            None
+        };
+        let output = ProviderOutput {
+            items,
+            text,
+            usage,
+            truncated,
+            refused,
+        };
         if let Some(trace) = request.trace {
             trace.response(&json!({
                 "status": "completed",

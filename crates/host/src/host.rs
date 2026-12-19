@@ -1,5 +1,5 @@
 use crate::auth::AuthStore;
-use crate::catalog::{preset, presets, Preset};
+use crate::catalog::{context_window as catalog_context_window, preset, presets, Preset};
 use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
@@ -471,9 +471,15 @@ impl Host {
         let provider = build_provider(&provider_config).map_err(|error| {
             HostError::message(format!("failed to configure provider: {}", error.message))
         })?;
-        provider.list_models().map_err(|error| {
+        let mut models = provider.list_models().map_err(|error| {
             HostError::message(format!("failed to list models: {}", error.message))
-        })
+        })?;
+        for model in &mut models {
+            if model.context_window.is_none() {
+                model.context_window = catalog_context_window(&model.id);
+            }
+        }
+        Ok(models)
     }
 
     pub fn skills(&self, cwd: &Path) -> Vec<SkillInfo> {
@@ -1107,6 +1113,11 @@ impl Host {
         meta.api_base = resolved.connection.api_base.clone();
         meta.api_key_env = resolved.api_key_env.clone();
         meta.reasoning_effort = resolved.connection.reasoning_effort.clone();
+        let context_window = resolved
+            .connection
+            .context_window
+            .or_else(|| catalog_context_window(&resolved.connection.model));
+        meta.context_window = context_window;
         if fresh_context || (meta.user_turns == 0 && meta.title == "New chat") {
             meta.title = clean_title(&options.task);
         }
@@ -1183,7 +1194,13 @@ impl Host {
             context: Box::new(DiskContextStore::new(&session_dir)),
             outputs_dir: outputs_dir(&session_dir),
             max_steps: options.max_turns.unwrap_or(1000).max(1),
-            max_retries: 3,
+            request_max_retries: resolved
+                .connection
+                .request_max_retries
+                .unwrap_or(4)
+                .min(100),
+            stream_max_retries: resolved.connection.stream_max_retries.unwrap_or(5).min(100),
+            context_window,
             preview_bytes: 40_000,
             bash_default_timeout_s: 120,
             bash_max_timeout_s: 86_400,
@@ -1293,7 +1310,10 @@ impl Host {
             max_output_tokens: connection.max_output_tokens,
             reasoning_effort: connection.reasoning_effort.clone(),
             request_timeout: Duration::from_secs(connection.request_timeout_s.unwrap_or(60)),
-            stream_timeout: Duration::from_secs(connection.stream_timeout_s.unwrap_or(120)),
+            stream_timeout: connection
+                .stream_idle_timeout_ms
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| Duration::from_secs(connection.stream_timeout_s.unwrap_or(300))),
             extra: connection.request_extra.clone(),
         })
     }

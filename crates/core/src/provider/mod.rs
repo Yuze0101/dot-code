@@ -86,6 +86,30 @@ pub struct ToolSpec {
 pub struct ModelInfo {
     pub id: String,
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+}
+
+pub fn model_info_from_json(item: &Value) -> Option<ModelInfo> {
+    let id = item.get("id").and_then(Value::as_str)?.to_string();
+    let display_name = item
+        .get("display_name")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let context_window = [
+        "context_window",
+        "context_length",
+        "max_context_window",
+        "max_model_len",
+        "input_token_limit",
+    ]
+    .iter()
+    .find_map(|key| item.get(*key).and_then(Value::as_u64));
+    Some(ModelInfo {
+        id,
+        display_name,
+        context_window,
+    })
 }
 
 pub trait TraceSink: Send + Sync {
@@ -112,6 +136,14 @@ pub struct ProviderOutput {
     pub items: Vec<Value>,
     pub text: String,
     pub usage: Usage,
+    pub truncated: Option<String>,
+    pub refused: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorStage {
+    Request,
+    Stream,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +162,8 @@ pub struct ProviderError {
     pub message: String,
     pub retry_after: Option<Duration>,
     pub status: Option<u16>,
+    pub code: Option<String>,
+    pub stage: ErrorStage,
 }
 
 impl ProviderError {
@@ -139,6 +173,8 @@ impl ProviderError {
             message: message.into(),
             retry_after: None,
             status: None,
+            code: None,
+            stage: ErrorStage::Request,
         }
     }
 
@@ -152,6 +188,83 @@ impl ProviderError {
             ProviderErrorKind::RateLimit | ProviderErrorKind::Retryable
         )
     }
+
+    pub fn in_stream(&self) -> bool {
+        self.stage == ErrorStage::Stream
+    }
+
+    pub fn is_context_overflow(&self) -> bool {
+        self.status == Some(413)
+            || self.code.as_deref().is_some_and(is_context_overflow_code)
+            || is_context_overflow_text(&self.message)
+    }
+
+    pub fn is_unpaired_tool_error(&self) -> bool {
+        self.status == Some(400) && is_unpaired_tool_text(&self.message)
+    }
+
+    pub fn as_stream(mut self) -> Self {
+        self.stage = ErrorStage::Stream;
+        self
+    }
+}
+
+pub fn is_context_overflow_code(code: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    code.contains("context_length")
+        || code.contains("context_window")
+        || code.contains("context_window_exceeded")
+        || code.contains("maximum_context")
+        || code.contains("model_context_window")
+}
+
+pub fn is_context_overflow_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("rate limit")
+        || lower.contains("too many requests")
+        || lower.contains("throttl")
+    {
+        return false;
+    }
+    [
+        "context_length_exceeded",
+        "context length exceeded",
+        "context window exceeded",
+        "context window exceeds",
+        "exceeds the available context size",
+        "exceeds the context window",
+        "exceed the context window",
+        "exceeded the model's context size",
+        "exceeded model token limit",
+        "maximum context length",
+        "maximum context",
+        "maximum prompt length",
+        "prompt is too long",
+        "prompt too long",
+        "input token count",
+        "input is too long",
+        "input exceeds",
+        "reduce the length of the messages",
+        "context_length",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+pub fn is_unpaired_tool_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "`tool_use` ids were found without `tool_result` blocks",
+        "no tool output found for function call",
+        "no tool call found for function call output",
+        "must be followed by tool messages responding to each",
+        "number of function response parts",
+        "not the same number of function calls and responses",
+        "tool_use ids were found without tool_result",
+        "tool_result blocks",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 pub trait Provider: Send + Sync {

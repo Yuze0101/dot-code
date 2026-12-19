@@ -35,6 +35,8 @@ pub struct SessionMeta {
     #[serde(default)]
     pub reasoning_effort: Option<String>,
     #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub user_turns: u32,
@@ -72,6 +74,7 @@ impl SessionMeta {
             api_base: String::new(),
             api_key_env: None,
             reasoning_effort: None,
+            context_window: None,
             status: "idle".to_string(),
             user_turns: 0,
             usage: Usage::default(),

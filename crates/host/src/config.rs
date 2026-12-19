@@ -57,6 +57,14 @@ pub struct Connection {
     #[serde(default)]
     pub stream_timeout_s: Option<u64>,
     #[serde(default)]
+    pub stream_idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub context_window: Option<u64>,
+    #[serde(default)]
+    pub request_max_retries: Option<u32>,
+    #[serde(default)]
+    pub stream_max_retries: Option<u32>,
+    #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub request_extra: Option<Value>,
@@ -78,6 +86,10 @@ impl Connection {
             max_output_tokens: None,
             request_timeout_s: None,
             stream_timeout_s: None,
+            stream_idle_timeout_ms: None,
+            context_window: None,
+            request_max_retries: None,
+            stream_max_retries: None,
             headers: BTreeMap::new(),
             request_extra: None,
         }
