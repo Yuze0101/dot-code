@@ -9,6 +9,7 @@ use std::path::Path;
 pub(crate) struct SessionData {
     events: Vec<UiEvent>,
     pub(crate) context_tokens: u64,
+    pub(crate) context_window: Option<u64>,
     pub(crate) cost_usd: Option<f64>,
     pub(crate) error: Option<String>,
 }
@@ -18,6 +19,7 @@ impl SessionData {
         Self {
             events: Vec::new(),
             context_tokens: meta.usage.input_tokens + meta.usage.output_tokens,
+            context_window: meta.context_window,
             cost_usd: meta.cost_usd,
             error: None,
         }
@@ -143,8 +145,13 @@ impl SessionData {
                     self.events.push(tool);
                 }
             }
-            Event::UsageUpdated { context_tokens, .. } => {
+            Event::UsageUpdated {
+                context_tokens,
+                context_window,
+                ..
+            } => {
                 self.context_tokens = *context_tokens;
+                self.context_window = context_window.or(self.context_window);
             }
             Event::TurnFinished {
                 status,
@@ -429,6 +436,7 @@ impl State {
                 .unwrap_or_else(|| "NO MODEL".to_string()),
             status: status.to_string(),
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
+            context_window: active_data.and_then(|data| data.context_window),
             cost_usd: active_data.and_then(|data| data.cost_usd),
             events: active_data
                 .map(|data| data.events.clone())
@@ -525,6 +533,7 @@ struct Snapshot {
     model: String,
     status: String,
     context_tokens: u64,
+    context_window: Option<u64>,
     cost_usd: Option<f64>,
     events: Vec<UiEvent>,
 }
@@ -753,6 +762,7 @@ mod tests {
                 usage: Usage::default(),
                 cost_usd: Some(0.1),
                 context_tokens: 42,
+                context_window: Some(128_000),
             },
             true,
         );
@@ -768,6 +778,7 @@ mod tests {
         assert_eq!(tool.step, 1);
         assert_eq!(tool.patch_path, "/tmp/patch.diff");
         assert_eq!(data.context_tokens, 42);
+        assert_eq!(data.context_window, Some(128_000));
     }
 
     #[test]

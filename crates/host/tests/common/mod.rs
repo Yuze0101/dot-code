@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -13,6 +13,7 @@ pub struct Request {
     pub path: String,
     pub headers: BTreeMap<String, String>,
     pub body: String,
+    pub at: Instant,
 }
 
 #[derive(Clone, Debug)]
@@ -20,6 +21,7 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
+    pub chunks: Option<Vec<(Duration, String)>>,
 }
 
 impl Reply {
@@ -28,6 +30,7 @@ impl Reply {
             status: 200,
             headers: vec![("Content-Type".to_string(), "application/json".to_string())],
             body: body.to_string(),
+            chunks: None,
         }
     }
 
@@ -36,6 +39,17 @@ impl Reply {
             status: 200,
             headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
             body,
+            chunks: None,
+        }
+    }
+
+    pub fn sse_chunks(chunks: Vec<(Duration, String)>) -> Self {
+        let body = chunks.iter().map(|(_, chunk)| chunk.as_str()).collect();
+        Self {
+            status: 200,
+            headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+            body,
+            chunks: Some(chunks),
         }
     }
 }
@@ -65,19 +79,31 @@ impl FakeServer {
                     400 => "Bad Request",
                     401 => "Unauthorized",
                     429 => "Too Many Requests",
+                    500 => "Internal Server Error",
                     _ => "Error",
                 };
+                let chunks = reply
+                    .chunks
+                    .unwrap_or_else(|| vec![(Duration::ZERO, reply.body.clone())]);
+                let length: usize = chunks.iter().map(|(_, chunk)| chunk.len()).sum();
                 let mut response = format!("HTTP/1.1 {} {reason}\r\n", reply.status);
                 for (name, value) in &reply.headers {
                     response.push_str(&format!("{name}: {value}\r\n"));
                 }
                 response.push_str(&format!(
-                    "Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    reply.body.len(),
-                    reply.body
+                    "Content-Length: {length}\r\nConnection: close\r\n\r\n"
                 ));
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
+                for (delay, chunk) in chunks {
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    if stream.write_all(chunk.as_bytes()).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                }
             }
         });
         Self {
@@ -137,6 +163,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Option<Request>> {
         path,
         headers,
         body: String::from_utf8_lossy(&body).into_owned(),
+        at: Instant::now(),
     }))
 }
 

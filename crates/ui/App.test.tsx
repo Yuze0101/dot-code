@@ -165,6 +165,7 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     model: "test-model",
     status: "idle",
     contextTokens: 0,
+    contextWindow: null,
     costUsd: null,
     events: [],
     ...values,
@@ -295,6 +296,21 @@ test("shell shows real session, transcript, and composer structure", async () =>
   expect(app.texts()).toContain("+12 -4");
   expect(app.texts()).toContain(outputPath);
   expect(app.texts()).toContain("SEND");
+});
+
+test("status bar shows the context window when the catalog knows it", async () => {
+  const windowed = session("windowed-session", "Windowed");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [windowed],
+      activeId: windowed.id,
+      title: windowed.title,
+      contextTokens: 3400,
+      contextWindow: 128000,
+    }),
+  });
+  await app.waitFor("id:status-bar");
+  expect(app.texts()).toContain("CTX 3.4K / 128.0K");
 });
 
 test("selecting a session and sending a message updates the shared workspace", async () => {

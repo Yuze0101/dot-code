@@ -100,3 +100,42 @@ pub fn preset(name: &str) -> Option<&'static Preset> {
 pub fn presets() -> &'static [Preset] {
     PRESETS
 }
+
+pub fn context_window(model: &str) -> Option<u64> {
+    let lower = model.to_ascii_lowercase();
+    let slug = lower.rsplit('/').next().unwrap_or(lower.as_str());
+    let table: &[(&str, u64)] = &[
+        ("gpt-6.1", 1_000_000),
+        ("gpt-6", 1_000_000),
+        ("gpt-5", 400_000),
+        ("gpt-4.1", 1_047_576),
+        ("gpt-4o", 128_000),
+        ("gpt-oss", 131_072),
+        ("claude-", 200_000),
+        ("gemini-", 1_048_576),
+        ("deepseek-", 128_000),
+        ("grok-4", 256_000),
+        ("glm-", 202_752),
+        ("minimax-", 204_800),
+        ("mistral-large", 131_072),
+        ("qwen", 262_144),
+        ("kimi-", 262_144),
+        ("openrouter/auto", 128_000),
+    ];
+    table
+        .iter()
+        .find(|(prefix, _)| slug.starts_with(prefix) || lower.starts_with(prefix))
+        .map(|(_, window)| *window)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_knows_context_windows_for_builtin_models() {
+        assert_eq!(context_window("gpt-4o-mini"), Some(128_000));
+        assert_eq!(context_window("claude-opus-5-5"), Some(200_000));
+        assert_eq!(context_window("unknown-model"), None);
+    }
+}

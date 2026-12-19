@@ -1,15 +1,18 @@
 use crate::bash::{execute_bash, parse_bash_arguments, BashOptions};
 use crate::cancel::CancelToken;
+use crate::compaction;
 use crate::context::{
     developer_message, estimate_tokens, function_call, function_call_output, function_calls,
-    repair_open_calls, ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT,
+    repair_open_calls, user_message, ContextFile, ContextStore, ToolCall, INTERRUPTED_TOOL_OUTPUT,
 };
 use crate::event::{Event, Usage};
 use crate::pricing::{estimate_cost, Price};
 use crate::prompt::bash_tool_schema;
 use crate::provider::{
-    Provider, ProviderErrorKind, ProviderRequest, StreamEvent, ToolSpec, TraceSink,
+    ErrorStage, Provider, ProviderError, ProviderErrorKind, ProviderOutput, ProviderRequest,
+    StreamEvent, ToolSpec, TraceSink,
 };
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -29,7 +32,9 @@ pub struct AgentOptions {
     pub context: Box<dyn ContextStore>,
     pub outputs_dir: PathBuf,
     pub max_steps: u32,
-    pub max_retries: u32,
+    pub request_max_retries: u32,
+    pub stream_max_retries: u32,
+    pub context_window: Option<u64>,
     pub preview_bytes: usize,
     pub bash_default_timeout_s: u64,
     pub bash_max_timeout_s: u64,
@@ -41,6 +46,9 @@ pub struct Agent {
     options: AgentOptions,
     current: ContextFile,
     pending_notes: Vec<String>,
+    last_context: Option<u64>,
+    compaction_attempted: bool,
+    compaction_original: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +79,9 @@ impl Agent {
             options,
             current,
             pending_notes: Vec::new(),
+            last_context: None,
+            compaction_attempted: false,
+            compaction_original: None,
         })
     }
 
@@ -148,12 +159,10 @@ impl Agent {
                 ));
             }
             self.reload_context(&session_id, emit)?;
-            self.repair_unfinished_calls(&session_id, emit)?;
             self.flush_notes(&session_id, emit)?;
             steps += 1;
-            let output = match self.call_provider(&tool, cancel, emit) {
-                ProviderOutcome::Output(output) => output,
-                ProviderOutcome::Cancelled => {
+            let output = loop {
+                if cancel.is_cancelled() {
                     return Ok(finish(
                         "cancelled",
                         String::new(),
@@ -163,28 +172,115 @@ impl Agent {
                         emit,
                     ));
                 }
-                ProviderOutcome::Error(message) => {
-                    emit(Event::Error {
-                        session_id: session_id.clone(),
-                        message: message.clone(),
-                    });
-                    let mut outcome =
-                        finish("error", String::new(), steps, usage, self.cost(usage), emit);
-                    outcome.error = Some(message);
-                    return Ok(outcome);
+                if self.over_window() {
+                    let compaction = self.compact_context(&tool, cancel, emit)?;
+                    if let Some(summary_usage) = compaction.usage {
+                        usage.add_assign(summary_usage);
+                        total_usage.add_assign(summary_usage);
+                    }
+                    if !compaction.applied || self.over_window() {
+                        return self.finish_context_full(
+                            &session_id,
+                            steps,
+                            usage,
+                            started.elapsed(),
+                            None,
+                            emit,
+                        );
+                    }
+                    if cancel.is_cancelled() {
+                        return Ok(finish(
+                            "cancelled",
+                            String::new(),
+                            steps,
+                            usage,
+                            self.cost(usage),
+                            emit,
+                        ));
+                    }
+                }
+                match self.call_provider(&tool, cancel, emit) {
+                    ProviderOutcome::Output(output) => break output,
+                    ProviderOutcome::Cancelled => {
+                        return Ok(finish(
+                            "cancelled",
+                            String::new(),
+                            steps,
+                            usage,
+                            self.cost(usage),
+                            emit,
+                        ));
+                    }
+                    ProviderOutcome::Overflow(detail) => {
+                        let compaction = self.compact_context(&tool, cancel, emit)?;
+                        if let Some(summary_usage) = compaction.usage {
+                            usage.add_assign(summary_usage);
+                            total_usage.add_assign(summary_usage);
+                        }
+                        if compaction.applied && !self.over_window() && !cancel.is_cancelled() {
+                            continue;
+                        }
+                        return self.finish_context_full(
+                            &session_id,
+                            steps,
+                            usage,
+                            started.elapsed(),
+                            Some(detail),
+                            emit,
+                        );
+                    }
+                    ProviderOutcome::Error(message) => {
+                        emit(Event::Error {
+                            session_id: session_id.clone(),
+                            message: message.clone(),
+                        });
+                        let mut outcome =
+                            finish("error", String::new(), steps, usage, self.cost(usage), emit);
+                        outcome.error = Some(message);
+                        return Ok(outcome);
+                    }
                 }
             };
             usage.add_assign(output.usage);
             total_usage.add_assign(output.usage);
+            if output.usage.input_tokens > 0 {
+                self.last_context = Some(output.usage.input_tokens);
+            }
             let cost_usd = self.cost(usage);
-            let calls = function_calls(&output.items);
-            if output.text.trim().is_empty() && calls.is_empty() {
-                empty_replies += 1;
+            if output.refused.is_some() {
+                let context_tokens = self.context_tokens();
                 emit(Event::UsageUpdated {
                     session_id: session_id.clone(),
                     usage,
                     cost_usd,
-                    context_tokens: estimate_tokens(&self.current.items),
+                    context_tokens,
+                    context_window: self.options.context_window,
+                });
+                emit(Event::Note {
+                    session_id: session_id.clone(),
+                    message: "refused by safety classifier".to_string(),
+                    error: false,
+                });
+                return Ok(finish(
+                    "refused",
+                    "refused by safety classifier".to_string(),
+                    steps,
+                    usage,
+                    cost_usd,
+                    emit,
+                ));
+            }
+            let calls = function_calls(&output.items);
+            let truncated = output.truncated.clone();
+            if output.text.trim().is_empty() && calls.is_empty() && truncated.is_none() {
+                empty_replies += 1;
+                let context_tokens = self.context_tokens();
+                emit(Event::UsageUpdated {
+                    session_id: session_id.clone(),
+                    usage,
+                    cost_usd,
+                    context_tokens,
+                    context_window: self.options.context_window,
                 });
                 if empty_replies < MAX_EMPTY_REPLIES {
                     emit(Event::Note {
@@ -226,14 +322,28 @@ impl Agent {
                 });
             }
             self.current.items.extend(output.items);
+            if let Some(detail) = truncated.as_deref() {
+                let message = format!("[harness] the model response was truncated: {detail}");
+                self.current.items.push(developer_message(&message));
+                emit(Event::Note {
+                    session_id: session_id.clone(),
+                    message,
+                    error: false,
+                });
+            }
             self.save_context(&session_id, emit)?;
+            let context_tokens = self.context_tokens();
             emit(Event::UsageUpdated {
                 session_id: session_id.clone(),
                 usage,
                 cost_usd,
-                context_tokens: estimate_tokens(&self.current.items),
+                context_tokens,
+                context_window: self.options.context_window,
             });
             if calls.is_empty() {
+                if truncated.is_some() {
+                    continue;
+                }
                 return Ok(finish(
                     "completed",
                     output.text,
@@ -348,17 +458,82 @@ impl Agent {
                     ));
                 }
             }
-            let context_tokens = estimate_tokens(&self.current.items);
             let note = status_message(
                 self.options.turn_number,
                 &total_usage,
-                context_tokens,
+                self.context_tokens(),
+                self.options.context_window,
                 self.cost(total_usage),
                 started.elapsed(),
             );
             self.current.items.push(developer_message(&note));
             self.save_context(&session_id, emit)?;
         }
+    }
+
+    fn context_tokens(&self) -> u64 {
+        self.last_context
+            .unwrap_or_else(|| estimate_tokens(&self.current.items))
+    }
+
+    fn over_window(&self) -> bool {
+        self.options
+            .context_window
+            .is_some_and(|window| estimate_tokens(&self.current.items) >= window.max(1))
+    }
+
+    fn context_full_message(&self, detail: Option<String>) -> String {
+        let window = self
+            .options
+            .context_window
+            .map(|window| format!(" of {window} tokens"))
+            .unwrap_or_default();
+        match detail.filter(|value| !value.trim().is_empty()) {
+            Some(detail) => {
+                format!("the context no longer fits the model's window{window}: {detail}")
+            }
+            None => format!("the context no longer fits the model's window{window}"),
+        }
+    }
+
+    fn finish_context_full(
+        &mut self,
+        session_id: &str,
+        steps: u32,
+        usage: Usage,
+        elapsed: Duration,
+        detail: Option<String>,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<TurnOutcome, AgentError> {
+        if let Some(original) = self.compaction_original.take() {
+            self.current.items = original;
+            self.save_context(session_id, emit)?;
+        }
+        let message = self.context_full_message(detail);
+        emit(Event::Error {
+            session_id: session_id.to_string(),
+            message: message.clone(),
+        });
+        let cost_usd = self.cost(usage);
+        let elapsed_ms = elapsed.as_millis() as u64;
+        emit(Event::TurnFinished {
+            session_id: session_id.to_string(),
+            status: "context_full".to_string(),
+            reply: String::new(),
+            turns: steps,
+            usage,
+            cost_usd,
+            elapsed_ms,
+        });
+        Ok(TurnOutcome {
+            status: "context_full".to_string(),
+            reply: String::new(),
+            steps,
+            usage,
+            cost_usd,
+            elapsed_ms,
+            error: Some(message),
+        })
     }
 
     fn reload_context(
@@ -391,10 +566,21 @@ impl Agent {
             Err(error) => {
                 let items = self.current.items.len();
                 let tokens = self.current.tokens_estimate();
-                let detail: String = error.chars().take(1000).collect();
-                self.pending_notes.push(format!(
-                    "[harness] context edit rejected: {detail}; the previous context stays in use."
-                ));
+                let detail: String = error
+                    .strip_prefix("context edit rejected: ")
+                    .unwrap_or(&error)
+                    .chars()
+                    .take(1000)
+                    .collect();
+                if !self
+                    .pending_notes
+                    .iter()
+                    .any(|note| note.starts_with("[harness] context edit rejected"))
+                {
+                    self.pending_notes.push(format!(
+                        "[harness] context edit rejected: {detail}; the previous context stays in use."
+                    ));
+                }
                 emit(Event::ContextEdited {
                     session_id: session_id.to_string(),
                     accepted: false,
@@ -404,6 +590,7 @@ impl Agent {
                     tokens_after: tokens,
                     error: Some(error),
                 });
+                self.save_context(session_id, emit)?;
             }
         }
         Ok(())
@@ -441,10 +628,10 @@ impl Agent {
         &mut self,
         session_id: &str,
         emit: &mut dyn FnMut(Event),
-    ) -> Result<(), AgentError> {
+    ) -> Result<usize, AgentError> {
         let repaired = repair_open_calls(&mut self.current.items, INTERRUPTED_TOOL_OUTPUT);
         if repaired == 0 {
-            return Ok(());
+            return Ok(0);
         }
         self.current.items.push(developer_message(&format!(
             "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
@@ -454,7 +641,251 @@ impl Agent {
             message: format!("closed {repaired} unfinished tool call(s)"),
             error: false,
         });
-        self.save_context(session_id, emit)
+        self.save_context(session_id, emit)?;
+        Ok(repaired)
+    }
+
+    fn compact_context(
+        &mut self,
+        tool: &ToolSpec,
+        cancel: &CancelToken,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<CompactionOutcome, AgentError> {
+        if self.compaction_attempted {
+            return Ok(CompactionOutcome::not_applied());
+        }
+        self.compaction_attempted = true;
+        let session_id = self.options.session_id.clone();
+        let original = self.current.items.clone();
+        let before = estimate_tokens(&original);
+        let keep_tokens = compaction::keep_recent_tokens(self.options.context_window);
+        let Some(prepared) = compaction::prepare(&original, keep_tokens) else {
+            emit(Event::Note {
+                session_id,
+                message: "[harness] context compaction failed: no earlier history to summarize"
+                    .to_string(),
+                error: false,
+            });
+            return Ok(CompactionOutcome::not_applied());
+        };
+        let previous = compaction::previous_summary(&prepared.history);
+        let prompt = compaction::prompt(&prepared.history, previous.as_deref());
+        let items = vec![user_message(&prompt)];
+        let output = match self.complete_with_retries(
+            compaction::SUMMARY_INSTRUCTIONS,
+            &items,
+            tool,
+            cancel,
+            emit,
+            false,
+        ) {
+            Ok(output) => output,
+            Err(error) => {
+                if error.kind == ProviderErrorKind::Cancelled || cancel.is_cancelled() {
+                    return Ok(CompactionOutcome::not_applied());
+                }
+                emit(Event::Note {
+                    session_id,
+                    message: format!("[harness] context compaction failed: {}", error.message),
+                    error: false,
+                });
+                return Ok(CompactionOutcome::not_applied());
+            }
+        };
+        let usage = Some(output.usage);
+        let reason = if output.refused.is_some() {
+            Some("the summary was refused by the safety classifier")
+        } else if output.truncated.is_some() {
+            Some("the summary was truncated")
+        } else if !function_calls(&output.items).is_empty() {
+            Some("the summary contained tool calls")
+        } else if output.text.trim().is_empty() {
+            Some("the summary was empty")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            emit(Event::Note {
+                session_id,
+                message: format!("[harness] context compaction failed: {reason}"),
+                error: false,
+            });
+            return Ok(CompactionOutcome {
+                applied: false,
+                usage,
+            });
+        }
+        let summary = output.text.trim().to_string();
+        let replacement =
+            compaction::replacement(prepared.original_task.as_ref(), &summary, &prepared.kept);
+        let after = estimate_tokens(&replacement);
+        if after >= before {
+            emit(Event::Note {
+                session_id,
+                message:
+                    "[harness] context compaction failed: the summary would not reduce the context"
+                        .to_string(),
+                error: false,
+            });
+            return Ok(CompactionOutcome {
+                applied: false,
+                usage,
+            });
+        }
+        self.current.items = replacement;
+        if let Err(error) = self.save_context(&session_id, emit) {
+            self.current.items = original;
+            return Err(error);
+        }
+        self.compaction_original = Some(original);
+        emit(Event::Note {
+            session_id,
+            message: format!(
+                "[harness] compacted context from {before} to {after} estimated tokens; the original task and recent messages were kept."
+            ),
+            error: false,
+        });
+        Ok(CompactionOutcome {
+            applied: true,
+            usage,
+        })
+    }
+
+    fn complete_with_retries(
+        &self,
+        instructions: &str,
+        items: &[Value],
+        tool: &ToolSpec,
+        cancel: &CancelToken,
+        emit: &mut dyn FnMut(Event),
+        stream_visible: bool,
+    ) -> Result<ProviderOutput, ProviderError> {
+        let session_id = &self.options.session_id;
+        let mut stream_attempts = 0_u32;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ProviderError::cancelled());
+            }
+            let mut request_attempts = 0_u32;
+            let error = loop {
+                if cancel.is_cancelled() {
+                    return Err(ProviderError::cancelled());
+                }
+                let request = ProviderRequest {
+                    instructions,
+                    items,
+                    tool,
+                    trace: self.options.trace.as_deref(),
+                    cancel,
+                };
+                let result = self.options.provider.complete(&request, &mut |event| {
+                    if !stream_visible {
+                        return;
+                    }
+                    match event {
+                        StreamEvent::TextDelta(delta) => emit(Event::TextDelta {
+                            session_id: session_id.clone(),
+                            delta,
+                        }),
+                        StreamEvent::ReasoningDelta(delta) => emit(Event::ReasoningDelta {
+                            session_id: session_id.clone(),
+                            delta,
+                        }),
+                    }
+                });
+                match result {
+                    Ok(output) => return Ok(output),
+                    Err(error)
+                        if error.kind == ProviderErrorKind::Cancelled || cancel.is_cancelled() =>
+                    {
+                        return Err(ProviderError::cancelled());
+                    }
+                    Err(error)
+                        if error.stage == ErrorStage::Request
+                            && error.is_retryable()
+                            && !error.is_context_overflow()
+                            && !error.is_unpaired_tool_error()
+                            && request_attempts < self.options.request_max_retries =>
+                    {
+                        request_attempts += 1;
+                        emit(Event::Note {
+                            session_id: session_id.clone(),
+                            message: format!(
+                                "retrying model request ({}/{}): {}",
+                                request_attempts, self.options.request_max_retries, error.message
+                            ),
+                            error: false,
+                        });
+                        let delay = retry_delay(request_attempts, error.retry_after);
+                        if sleep_with_cancel(delay, cancel) {
+                            return Err(ProviderError::cancelled());
+                        }
+                    }
+                    Err(error) => break error,
+                }
+            };
+            if error.stage == ErrorStage::Stream
+                && error.is_retryable()
+                && !error.is_context_overflow()
+                && stream_attempts < self.options.stream_max_retries
+            {
+                stream_attempts += 1;
+                emit(Event::Note {
+                    session_id: session_id.clone(),
+                    message: format!(
+                        "reconnecting model stream ({}/{}): {}",
+                        stream_attempts, self.options.stream_max_retries, error.message
+                    ),
+                    error: false,
+                });
+                let delay = retry_delay(stream_attempts, error.retry_after);
+                if sleep_with_cancel(delay, cancel) {
+                    return Err(ProviderError::cancelled());
+                }
+                continue;
+            }
+            return Err(error);
+        }
+    }
+
+    fn call_provider(
+        &mut self,
+        tool: &ToolSpec,
+        cancel: &CancelToken,
+        emit: &mut dyn FnMut(Event),
+    ) -> ProviderOutcome {
+        let mut repaired_unpaired = false;
+        loop {
+            let result = self.complete_with_retries(
+                &self.options.instructions,
+                &self.current.items,
+                tool,
+                cancel,
+                emit,
+                true,
+            );
+            match result {
+                Ok(output) => return ProviderOutcome::Output(output),
+                Err(error)
+                    if error.kind == ProviderErrorKind::Cancelled || cancel.is_cancelled() =>
+                {
+                    return ProviderOutcome::Cancelled;
+                }
+                Err(error) if error.is_context_overflow() => {
+                    return ProviderOutcome::Overflow(error.message);
+                }
+                Err(error) if error.is_unpaired_tool_error() && !repaired_unpaired => {
+                    repaired_unpaired = true;
+                    let session_id = self.options.session_id.clone();
+                    match self.repair_unfinished_calls(&session_id, emit) {
+                        Ok(repaired) if repaired > 0 => continue,
+                        Ok(_) => return ProviderOutcome::Error(error.message),
+                        Err(error) => return ProviderOutcome::Error(error.to_string()),
+                    }
+                }
+                Err(error) => return ProviderOutcome::Error(error.message),
+            }
+        }
     }
 
     fn ensure_call_present(&mut self, call: &ToolCall) {
@@ -472,64 +903,6 @@ impl Agent {
 
     fn cost(&self, usage: Usage) -> Option<f64> {
         self.options.price.map(|price| estimate_cost(price, usage))
-    }
-
-    fn call_provider(
-        &self,
-        tool: &ToolSpec,
-        cancel: &CancelToken,
-        emit: &mut dyn FnMut(Event),
-    ) -> ProviderOutcome {
-        let mut attempt = 0_u32;
-        loop {
-            if cancel.is_cancelled() {
-                return ProviderOutcome::Cancelled;
-            }
-            let request = ProviderRequest {
-                instructions: &self.options.instructions,
-                items: &self.current.items,
-                tool,
-                trace: self.options.trace.as_deref(),
-                cancel,
-            };
-            let session_id = &self.options.session_id;
-            let result = self
-                .options
-                .provider
-                .complete(&request, &mut |event| match event {
-                    StreamEvent::TextDelta(delta) => emit(Event::TextDelta {
-                        session_id: session_id.clone(),
-                        delta,
-                    }),
-                    StreamEvent::ReasoningDelta(delta) => emit(Event::ReasoningDelta {
-                        session_id: session_id.clone(),
-                        delta,
-                    }),
-                });
-            match result {
-                Ok(output) => return ProviderOutcome::Output(output),
-                Err(error)
-                    if error.kind == ProviderErrorKind::Cancelled || cancel.is_cancelled() =>
-                {
-                    return ProviderOutcome::Cancelled;
-                }
-                Err(error) if error.is_retryable() && attempt < self.options.max_retries => {
-                    attempt += 1;
-                    let delay = error.retry_after.unwrap_or_else(|| {
-                        Duration::from_millis(250_u64.saturating_mul(1_u64 << (attempt - 1).min(5)))
-                    });
-                    emit(Event::Note {
-                        session_id: session_id.clone(),
-                        message: format!("retrying model request: {}", error.message),
-                        error: false,
-                    });
-                    if sleep_with_cancel(delay, cancel) {
-                        return ProviderOutcome::Cancelled;
-                    }
-                }
-                Err(error) => return ProviderOutcome::Error(error.message),
-            }
-        }
     }
 
     fn output_path(&self, steps: u32, index: usize, call_id: &str) -> PathBuf {
@@ -555,9 +928,24 @@ impl Agent {
     }
 }
 
+struct CompactionOutcome {
+    applied: bool,
+    usage: Option<Usage>,
+}
+
+impl CompactionOutcome {
+    fn not_applied() -> Self {
+        Self {
+            applied: false,
+            usage: None,
+        }
+    }
+}
+
 enum ProviderOutcome {
-    Output(crate::provider::ProviderOutput),
+    Output(ProviderOutput),
     Cancelled,
+    Overflow(String),
     Error(String),
 }
 
@@ -571,6 +959,13 @@ fn bash_status(result: &crate::bash::BashResult) -> &'static str {
     } else {
         "error"
     }
+}
+
+fn retry_delay(attempt: u32, retry_after: Option<Duration>) -> Duration {
+    retry_after.unwrap_or_else(|| {
+        let exponent = attempt.saturating_sub(1).min(5);
+        Duration::from_millis(200_u64.saturating_mul(1_u64 << exponent))
+    })
 }
 
 fn sleep_with_cancel(duration: Duration, cancel: &CancelToken) -> bool {
@@ -588,14 +983,19 @@ fn status_message(
     turn: u32,
     usage: &Usage,
     context_tokens: u64,
+    context_window: Option<u64>,
     cost_usd: Option<f64>,
     elapsed: Duration,
 ) -> String {
     let cost = cost_usd
         .map(|value| format!(" | ${value:.2}"))
         .unwrap_or_else(|| " | cost unknown".to_string());
+    let context = match context_window {
+        Some(window) => format!("{context_tokens} / {window}"),
+        None => context_tokens.to_string(),
+    };
     format!(
-        "[harness] turn {turn} | context {context_tokens} tokens | total in {} (cached {}) out {} | {:.1}s elapsed{cost}",
+        "[harness] turn {turn} | context {context} tokens | total in {} (cached {}) out {} | {:.1}s elapsed{cost}",
         usage.input_tokens,
         usage.cached_tokens,
         usage.output_tokens,

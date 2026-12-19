@@ -565,6 +565,7 @@ fn rate_limit_is_retried_before_streaming() {
                 ("Retry-After".to_string(), "0".to_string()),
             ],
             body: r#"{"error":{"message":"slow down"}}"#.to_string(),
+            chunks: None,
         },
         Reply::sse(text_reply("After retry")),
     ]);
@@ -1710,4 +1711,970 @@ fn custom_connections_defaults_and_oauth_sign_out_use_host_store() {
     assert!(!fs::read_to_string(oauth_home.path().join("auth.json"))
         .unwrap()
         .contains("dev@example.com"));
+}
+
+fn update_connection(home: &Path, service: &str, patch: Value) {
+    let path = home.join("config.json");
+    let mut config: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let connection = config["connections"][service].as_object_mut().unwrap();
+    for (key, value) in patch.as_object().unwrap() {
+        connection.insert(key.clone(), value.clone());
+    }
+    fs::write(&path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+}
+
+fn read_context(home: &Path, session_id: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(home.join("sessions").join(session_id).join("context.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+fn responses_refusal_reply(text: &str) -> String {
+    let item = json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "refusal", "refusal": text}]
+    });
+    sse_events(&[
+        (
+            "response.output_item.done",
+            json!({"type": "response.output_item.done", "item": item.clone()}),
+        ),
+        (
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [item],
+                    "usage": {"input_tokens": 12, "output_tokens": 0}
+                }
+            }),
+        ),
+    ])
+}
+
+fn responses_incomplete_reply(text: &str) -> String {
+    let item = json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text}]
+    });
+    sse_events(&[
+        (
+            "response.output_text.delta",
+            json!({"type": "response.output_text.delta", "delta": text}),
+        ),
+        (
+            "response.incomplete",
+            json!({
+                "type": "response.incomplete",
+                "response": {
+                    "status": "incomplete",
+                    "incomplete_details": {"reason": "max_output_tokens"},
+                    "output": [item],
+                    "usage": {
+                        "input_tokens": 10,
+                        "output_tokens": 2,
+                        "input_tokens_details": {"cached_tokens": 0}
+                    }
+                }
+            }),
+        ),
+    ])
+}
+
+fn anthropic_reply(text: &str, stop_reason: &str) -> String {
+    sse_events(&[
+        (
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": {"usage": {"input_tokens": 10, "cache_read_input_tokens": 0}}
+            }),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""}
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text}
+            }),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason},
+                "usage": {"output_tokens": 2}
+            }),
+        ),
+        ("message_stop", json!({"type": "message_stop"})),
+    ])
+}
+
+fn chat_reply(text: &str, finish_reason: &str) -> String {
+    sse_data(&[
+        json!({"choices": [{"delta": {"content": text}}]}),
+        json!({
+            "choices": [{"delta": {}, "finish_reason": finish_reason}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2}
+        }),
+    ])
+}
+
+#[test]
+fn incomplete_response_keeps_partial_text_and_appends_truncation_note() {
+    let server = FakeServer::start(vec![
+        Reply::sse(responses_incomplete_reply("Partial answer")),
+        Reply::sse(text_reply("Finished answer.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("truncate this", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Finished answer.");
+    assert_eq!(server.requests().len(), 2);
+    let context = read_context(home.path(), &outcome.session_id);
+    let serialized = context.to_string();
+    assert!(serialized.contains("Partial answer"));
+    assert!(serialized.contains("[harness] the model response was truncated"));
+    assert!(serialized.contains("max_output_tokens"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. }
+            if message.contains("truncated") && message.contains("max_output_tokens")
+    )));
+    let second_request: Value = serde_json::from_str(&server.requests()[1].body).unwrap();
+    assert!(second_request["input"]
+        .to_string()
+        .contains("the model response was truncated"));
+}
+
+#[test]
+fn anthropic_and_chat_length_stops_save_partial_and_note_truncation() {
+    let anthropic_server = FakeServer::start(vec![
+        Reply::sse(anthropic_reply("Cut off Claude", "max_tokens")),
+        Reply::sse(anthropic_reply("Done Claude", "end_turn")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "anthropic",
+        ProviderKind::Anthropic,
+        &anthropic_server.v1(),
+        "claude-test",
+    );
+    let anthropic = host
+        .run(
+            base_options("truncate anthropic", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(anthropic.status, "completed");
+    assert_eq!(anthropic.reply, "Done Claude");
+    assert_eq!(anthropic_server.requests().len(), 2);
+    let anthropic_context = read_context(home.path(), &anthropic.session_id).to_string();
+    assert!(anthropic_context.contains("Cut off Claude"));
+    assert!(anthropic_context.contains("the model response was truncated"));
+    assert!(anthropic_context.contains("max_tokens"));
+
+    let chat_server = FakeServer::start(vec![
+        Reply::sse(chat_reply("Cut off Chat", "length")),
+        Reply::sse(chat_reply("Done Chat", "stop")),
+    ]);
+    let chat_home = tempfile::tempdir().unwrap();
+    let chat_host = Host::at(chat_home.path().to_path_buf()).unwrap();
+    login_local(
+        &chat_host,
+        "chat",
+        ProviderKind::Chat,
+        &chat_server.v1(),
+        "chat-test",
+    );
+    let chat = chat_host
+        .run(
+            base_options("truncate chat", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(chat.status, "completed");
+    assert_eq!(chat.reply, "Done Chat");
+    assert_eq!(chat_server.requests().len(), 2);
+    let chat_context = read_context(chat_home.path(), &chat.session_id).to_string();
+    assert!(chat_context.contains("Cut off Chat"));
+    assert!(chat_context.contains("the model response was truncated"));
+    assert!(chat_context.contains("length"));
+}
+
+#[test]
+fn refusal_discards_the_turn_and_finishes_with_refused_status() {
+    let server = FakeServer::start(vec![
+        Reply::sse(responses_refusal_reply("I cannot help with that.")),
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("refuse this", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "refused");
+    assert_eq!(outcome.reply, "refused by safety classifier");
+    assert!(outcome.error.is_none());
+    assert_eq!(server.requests().len(), 1);
+    let context = read_context(home.path(), &outcome.session_id);
+    assert_eq!(context["items"].as_array().unwrap().len(), 1);
+    assert!(!context.to_string().contains("cannot help"));
+    assert_eq!(host.sessions().unwrap()[0].status, "refused");
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message == "refused by safety classifier"
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::TurnFinished { status, .. } if status == "refused"
+    )));
+}
+
+#[test]
+fn anthropic_refusal_stop_reason_discards_the_turn() {
+    let server = FakeServer::start(vec![
+        Reply::sse(anthropic_reply("I must decline.", "refusal")),
+        Reply::sse(anthropic_reply("Must not be requested.", "end_turn")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "anthropic",
+        ProviderKind::Anthropic,
+        &server.v1(),
+        "claude-test",
+    );
+    let outcome = host
+        .run(
+            base_options("refuse anthropic", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "refused");
+    assert_eq!(outcome.reply, "refused by safety classifier");
+    assert_eq!(server.requests().len(), 1);
+    let context = read_context(home.path(), &outcome.session_id);
+    assert_eq!(context["items"].as_array().unwrap().len(), 1);
+    assert!(!context.to_string().contains("must decline"));
+}
+
+#[test]
+fn chat_content_filter_discards_the_turn() {
+    let server = FakeServer::start(vec![
+        Reply::sse(chat_reply("I cannot help.", "content_filter")),
+        Reply::sse(chat_reply("Must not be requested.", "stop")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(&host, "chat", ProviderKind::Chat, &server.v1(), "chat-test");
+    let outcome = host
+        .run(
+            base_options("refuse chat", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "refused");
+    assert_eq!(outcome.reply, "refused by safety classifier");
+    assert_eq!(server.requests().len(), 1);
+    let context = read_context(home.path(), &outcome.session_id);
+    assert_eq!(context["items"].as_array().unwrap().len(), 1);
+    assert!(!context.to_string().contains("cannot help"));
+}
+
+#[test]
+fn stream_resumes_after_idle_gap_without_reconnecting() {
+    let first_chunk = sse_events(&[(
+        "response.output_text.delta",
+        json!({"type": "response.output_text.delta", "delta": "Hello "}),
+    )]);
+    let second_chunk = sse_events(&[
+        (
+            "response.output_text.delta",
+            json!({"type": "response.output_text.delta", "delta": "world."}),
+        ),
+        (
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "status": "completed",
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Hello world."}]
+                    }],
+                    "usage": {"input_tokens": 9, "output_tokens": 2}
+                }
+            }),
+        ),
+    ]);
+    let reply = Reply::sse_chunks(vec![
+        (Duration::ZERO, first_chunk),
+        (Duration::from_millis(130), second_chunk),
+    ]);
+    let server = FakeServer::start(vec![reply]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    update_connection(home.path(), "local", json!({"stream_idle_timeout_ms": 300}));
+    let outcome = host
+        .run(
+            base_options("resume after pause", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Hello world.");
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[test]
+fn keepalive_only_stream_reconnects() {
+    let mut chunks = Vec::new();
+    chunks.push((Duration::ZERO, ": keepalive\n\n".to_string()));
+    for _ in 0..11 {
+        chunks.push((Duration::from_millis(60), ": keepalive\n\n".to_string()));
+    }
+    let server = FakeServer::start(vec![
+        Reply::sse_chunks(chunks),
+        Reply::sse(text_reply("Recovered after keepalive")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    update_connection(home.path(), "local", json!({"stream_idle_timeout_ms": 100}));
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("keepalive only", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Recovered after keepalive");
+    assert_eq!(server.requests().len(), 2);
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("reconnecting model stream")
+    )));
+}
+
+#[test]
+fn stream_break_and_idle_timeout_reconnect() {
+    let server = FakeServer::start(vec![
+        Reply::sse(sse_events(&[(
+            "response.output_text.delta",
+            json!({"type": "response.output_text.delta", "delta": "Partial"}),
+        )])),
+        Reply::sse(text_reply("Completed after break")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let outcome = host
+        .run(
+            base_options("stream break", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Completed after break");
+    assert_eq!(server.requests().len(), 2);
+
+    let slow = Reply::sse_chunks(vec![
+        (
+            Duration::ZERO,
+            sse_events(&[(
+                "response.output_text.delta",
+                json!({"type": "response.output_text.delta", "delta": "Late"}),
+            )]),
+        ),
+        (
+            Duration::from_millis(250),
+            sse_events(&[(
+                "response.output_text.delta",
+                json!({"type": "response.output_text.delta", "delta": " too late"}),
+            )]),
+        ),
+    ]);
+    let idle_server = FakeServer::start(vec![
+        slow,
+        Reply::sse(text_reply("Completed after idle timeout")),
+    ]);
+    let idle_home = tempfile::tempdir().unwrap();
+    let idle_host = Host::at(idle_home.path().to_path_buf()).unwrap();
+    login_local(
+        &idle_host,
+        "local",
+        ProviderKind::Responses,
+        &idle_server.v1(),
+        "gpt-4o",
+    );
+    update_connection(
+        idle_home.path(),
+        "local",
+        json!({"stream_idle_timeout_ms": 150}),
+    );
+    let idle = idle_host
+        .run(
+            base_options("idle timeout", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(idle.status, "completed");
+    assert_eq!(idle.reply, "Completed after idle timeout");
+    assert_eq!(idle_server.requests().len(), 2);
+}
+
+#[test]
+fn retry_after_controls_request_backoff_and_400_is_not_retried() {
+    let server = FakeServer::start(vec![
+        Reply {
+            status: 500,
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Retry-After".to_string(), "0.3".to_string()),
+            ],
+            body: r#"{"error":{"message":"server error","code":"server_error"}}"#.to_string(),
+            chunks: None,
+        },
+        Reply {
+            status: 429,
+            headers: vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Retry-After".to_string(), "0.25".to_string()),
+            ],
+            body: r#"{"error":{"message":"slow down","code":"rate_limit_exceeded"}}"#.to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Recovered with backoff")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let outcome = host
+        .run(
+            base_options("backoff", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Recovered with backoff");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].at.duration_since(requests[0].at) >= Duration::from_millis(250));
+    assert!(requests[2].at.duration_since(requests[1].at) >= Duration::from_millis(200));
+
+    let bad_server = FakeServer::start(vec![
+        Reply {
+            status: 400,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: r#"{"error":{"message":"invalid schema in edited transcript","code":"invalid_request_error"}}"#
+                .to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let bad_home = tempfile::tempdir().unwrap();
+    let bad_host = Host::at(bad_home.path().to_path_buf()).unwrap();
+    login_local(
+        &bad_host,
+        "local",
+        ProviderKind::Responses,
+        &bad_server.v1(),
+        "gpt-4o",
+    );
+    let bad = bad_host
+        .run(
+            base_options("bad request", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(bad.status, "error");
+    assert_eq!(bad_server.requests().len(), 1);
+}
+
+#[test]
+fn request_and_stream_retry_budgets_are_separate() {
+    let request_server = FakeServer::start(vec![
+        Reply {
+            status: 500,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: r#"{"error":{"message":"still failing","code":"server_error"}}"#.to_string(),
+            chunks: None,
+        },
+        Reply {
+            status: 500,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: r#"{"error":{"message":"still failing","code":"server_error"}}"#.to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &request_server.v1(),
+        "gpt-4o",
+    );
+    update_connection(home.path(), "local", json!({"request_max_retries": 1}));
+    let request_outcome = host
+        .run(
+            base_options("request budget", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(request_outcome.status, "error");
+    assert_eq!(request_server.requests().len(), 2);
+
+    let partial = sse_events(&[(
+        "response.output_text.delta",
+        json!({"type": "response.output_text.delta", "delta": "cut"}),
+    )]);
+    let stream_server = FakeServer::start(vec![
+        Reply::sse(partial.clone()),
+        Reply::sse(partial),
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let stream_home = tempfile::tempdir().unwrap();
+    let stream_host = Host::at(stream_home.path().to_path_buf()).unwrap();
+    login_local(
+        &stream_host,
+        "local",
+        ProviderKind::Responses,
+        &stream_server.v1(),
+        "gpt-4o",
+    );
+    update_connection(
+        stream_home.path(),
+        "local",
+        json!({"stream_max_retries": 1}),
+    );
+    let stream_outcome = stream_host
+        .run(
+            base_options("stream budget", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(stream_outcome.status, "error");
+    assert_eq!(stream_server.requests().len(), 2);
+}
+
+#[test]
+fn context_window_catalog_and_status_line_use_provider_input_tokens() {
+    let server = FakeServer::start(vec![Reply::json(
+        json!({"data": [{"id": "gpt-4o", "display_name": "GPT-4o"}]}),
+    )]);
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let models = host.models(None).unwrap();
+    assert_eq!(models[0].context_window, Some(128_000));
+
+    let status_server = FakeServer::start(vec![
+        Reply::sse(function_call_reply("true", "call_status")),
+        Reply::sse(text_reply("Status recorded.")),
+    ]);
+    let status_home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let status_host = Host::at(status_home.path().to_path_buf()).unwrap();
+    login_local(
+        &status_host,
+        "local",
+        ProviderKind::Responses,
+        &status_server.v1(),
+        "test-model",
+    );
+    update_connection(status_home.path(), "local", json!({"context_window": 5000}));
+    let mut events = Vec::new();
+    let outcome = status_host
+        .run(
+            base_options("status line", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let context = read_context(status_home.path(), &outcome.session_id);
+    assert!(context
+        .to_string()
+        .contains("[harness] turn 1 | context 12 / 5000 tokens"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::UsageUpdated {
+            context_tokens: 12,
+            context_window: Some(5000),
+            ..
+        }
+    )));
+}
+
+#[test]
+fn over_window_session_compacts_with_summary_and_continues() {
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply("seq 1 4000", "call_big")),
+        Reply::sse(text_reply("Summary of early work.")),
+        Reply::sse(text_reply("Finished after summary.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    update_connection(home.path(), "local", json!({"context_window": 500}));
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("original task marker", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Finished after summary.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].body.contains("summarization assistant"));
+    assert!(requests[1].body.contains("seq 1 4000"));
+    let compacted_request: Value = serde_json::from_str(&requests[2].body).unwrap();
+    let compacted_input = compacted_request["input"].to_string();
+    assert!(compacted_input.contains("compacted into the following summary"));
+    assert!(compacted_input.contains("Summary of early work."));
+    assert!(compacted_input.contains("original task marker"));
+    assert!(!compacted_input.contains("seq 1 4000"));
+    let context = read_context(home.path(), &outcome.session_id);
+    assert!(context
+        .to_string()
+        .contains("compacted into the following summary"));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("compacted context")
+    )));
+}
+
+#[test]
+fn overflow_400_compacts_and_continues() {
+    let long_answer = "A".repeat(4000);
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply(&long_answer)),
+        Reply {
+            status: 400,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: json!({
+                "error": {
+                    "message": "This model's maximum context length is exceeded (context_length_exceeded)",
+                    "code": "context_length_exceeded"
+                }
+            })
+            .to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("short summary")),
+        Reply::sse(text_reply("Final after overflow")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let first = host
+        .run(
+            base_options("first task", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(first.status, "completed");
+    let second = host
+        .run(
+            base_options("second task", work.path(), RunSelection::Continue),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.status, "completed");
+    assert_eq!(second.reply, "Final after overflow");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(requests[2].body.contains("summarization assistant"));
+    let final_request: Value = serde_json::from_str(&requests[3].body).unwrap();
+    let final_input = final_request["input"].to_string();
+    assert!(final_input.contains("compacted into the following summary"));
+    assert!(final_input.contains("short summary"));
+    assert!(!final_input.contains(&long_answer));
+}
+
+#[test]
+fn failed_summary_returns_context_full_and_preserves_original_context() {
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply("seq 1 4000", "call_big")),
+        Reply::sse(responses_refusal_reply("I cannot summarize that.")),
+        Reply::sse(text_reply("Must not be requested.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    update_connection(home.path(), "local", json!({"context_window": 500}));
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("keep original task", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "context_full");
+    assert!(outcome
+        .error
+        .as_deref()
+        .is_some_and(|error| error.contains("context")));
+    assert_eq!(server.requests().len(), 2);
+    let context = read_context(home.path(), &outcome.session_id);
+    let serialized = context.to_string();
+    assert!(serialized.contains("keep original task"));
+    assert!(serialized.contains("call_big"));
+    assert!(serialized.contains("function_call_output"));
+    assert!(serialized.contains("seq 1 4000"));
+    assert!(!serialized.contains("compacted into the following summary"));
+    assert_eq!(host.sessions().unwrap()[0].status, "context_full");
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("compaction failed")
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::TurnFinished { status, .. } if status == "context_full"
+    )));
+}
+
+#[test]
+fn corrupt_context_reports_one_rejection_note_and_restores_last_good() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let corrupt = write_context_command(home.path(), "not json");
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply(&corrupt, "call_corrupt")),
+        Reply::sse(function_call_reply("true", "call_after")),
+        Reply::sse(text_reply("Recovered after rejection.")),
+    ]);
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("corrupt context", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Recovered after rejection.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..] {
+        assert_eq!(
+            request.body.matches("context edit rejected").count(),
+            1,
+            "{}",
+            request.body
+        );
+    }
+    let context = read_context(home.path(), &outcome.session_id);
+    assert_eq!(
+        context.to_string().matches("context edit rejected").count(),
+        1
+    );
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let last_good: Value = serde_json::from_str(
+        &fs::read_to_string(session_dir.join("context.last-good.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last_good, context);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|stored| matches!(
+                &stored.event,
+                Event::ContextEdited {
+                    accepted: false,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn unpaired_tool_error_repairs_and_retries_once() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let poisoned = json!({
+        "version": 1,
+        "items": [
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "bash",
+                "arguments": "{\"command\":\"true\"}"
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_2",
+                "name": "bash",
+                "arguments": "{\"command\":\"true\"}"
+            }
+        ]
+    });
+    let command = write_context_command(home.path(), &serde_json::to_string(&poisoned).unwrap());
+    let server = FakeServer::start(vec![
+        Reply::sse(function_calls_reply(&[
+            ("true", "call_1"),
+            (command.as_str(), "call_2"),
+        ])),
+        Reply {
+            status: 400,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: r#"{"error":{"message":"No tool output found for function call call_1","code":"invalid_request_error"}}"#
+                .to_string(),
+            chunks: None,
+        },
+        Reply::sse(text_reply("Repaired and continued.")),
+    ]);
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "gpt-4o",
+    );
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options("remove an output", work.path(), RunSelection::New),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Repaired and continued.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[2]
+        .body
+        .contains("interrupted before this tool call finished"));
+    let context = read_context(home.path(), &outcome.session_id);
+    let items = context["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| {
+        item["type"] == "function_call_output"
+            && item["call_id"] == "call_1"
+            && item["output"]
+                .as_str()
+                .unwrap()
+                .contains("interrupted before this tool call finished")
+    }));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, .. } if message.contains("closed 1 unfinished tool call")
+    )));
 }
