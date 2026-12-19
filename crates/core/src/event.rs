@@ -1,3 +1,4 @@
+use crate::images::ImageSummary;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -874,6 +875,8 @@ pub enum Event {
     UserMessage {
         session_id: String,
         text: String,
+        #[serde(default)]
+        images: Vec<ImageSummary>,
     },
     TurnStarted {
         session_id: String,

@@ -203,6 +203,28 @@ impl ProviderError {
         self.status == Some(400) && is_unpaired_tool_text(&self.message)
     }
 
+    pub fn is_image_rejection(&self) -> bool {
+        let lower = self.message.to_ascii_lowercase();
+        let code = self.code.as_deref().unwrap_or("").to_ascii_lowercase();
+        let named = code.contains("invalid_image")
+            || lower.contains("input_image")
+            || lower.contains("invalid_image")
+            || lower.contains("invalid image")
+            || lower.contains("could not process image")
+            || lower.contains("could not process the image")
+            || (lower.contains("image data")
+                && (lower.contains("invalid")
+                    || lower.contains("decode")
+                    || lower.contains("valid image")));
+        if named {
+            return true;
+        }
+        let image_word = lower
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|word| matches!(word, "image" | "images" | "vision" | "multimodal"));
+        image_word && matches!(self.status, Some(400 | 422))
+    }
+
     pub fn as_stream(mut self) -> Self {
         self.stage = ErrorStage::Stream;
         self

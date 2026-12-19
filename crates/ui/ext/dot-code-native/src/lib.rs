@@ -5,7 +5,7 @@ use dot_code_host::{
     SessionMeta, clean_title,
 };
 use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
-use nsh_core::file_dialog::OpenDialog;
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -628,6 +628,48 @@ impl Workbench {
         }
     }
 
+    pub async fn choose_images(this: Instance<Self>, initial: String) -> String {
+        let _ = &this;
+        let mut dialog = OpenDialog::files()
+            .multiple(true)
+            .button_label("Attach")
+            .title("Attach images")
+            .filter(FileFilter::new(
+                "Images",
+                ["png", "jpg", "jpeg", "gif", "webp"],
+            ));
+        let initial = initial.trim();
+        if !initial.is_empty() && Path::new(initial).is_dir() {
+            dialog = dialog.directory(initial);
+        }
+        match pick_paths(dialog).await {
+            Ok(Some(paths)) => {
+                let paths: Vec<String> = paths
+                    .into_iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                json!({"ok": true, "paths": paths}).to_string()
+            }
+            Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn inspect_image(&mut self, path: String) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        let resolved = {
+            let state = lock_state(&self.state);
+            resolve_image_path(&state, &path)
+        };
+        match host.inspect_image(&resolved) {
+            Ok(info) => json!({"ok": true, "image": info}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn archive_session(&mut self, id: String) -> bool {
         self.set_session_archived(&id, true)
     }
@@ -948,7 +990,7 @@ impl Workbench {
         let Some(text) = text else {
             return false;
         };
-        self.send(text)
+        self.send(text, Vec::new())
     }
 
     pub fn shutdown(&mut self) -> bool {
@@ -967,9 +1009,9 @@ impl Workbench {
         true
     }
 
-    pub fn send(&mut self, text: String) -> bool {
+    pub fn send(&mut self, text: String, images: Vec<String>) -> bool {
         let text = text.trim().to_string();
-        if text.is_empty() || lock_state(&self.state).running.is_some() {
+        if (text.is_empty() && images.is_empty()) || lock_state(&self.state).running.is_some() {
             return false;
         }
         let host = match &self.host {
@@ -989,7 +1031,12 @@ impl Workbench {
                 state.revision = state.revision.wrapping_add(1);
                 return false;
             }
-            if let Err(error) = open_session(&host, &self.state, Path::new(&project), Some(&text)) {
+            let title = if text.is_empty() {
+                "Image attachment"
+            } else {
+                text.as_str()
+            };
+            if let Err(error) = open_session(&host, &self.state, Path::new(&project), Some(title)) {
                 let mut state = lock_state(&self.state);
                 state.error = Some(error);
                 state.revision = state.revision.wrapping_add(1);
@@ -1012,6 +1059,17 @@ impl Workbench {
             (session_id, meta)
         };
         let cwd = PathBuf::from(&meta.cwd);
+        let image_paths: Vec<PathBuf> = images
+            .into_iter()
+            .map(|raw| {
+                let path = PathBuf::from(raw);
+                if path.is_absolute() {
+                    path
+                } else {
+                    cwd.join(path)
+                }
+            })
+            .collect();
         let token = CancelToken::new();
         {
             let mut state = lock_state(&self.state);
@@ -1052,6 +1110,7 @@ impl Workbench {
             session_id,
             cwd,
             text,
+            images: image_paths,
             cancel: token,
             run_id,
         });
@@ -1359,6 +1418,26 @@ fn lock_run(run: &Mutex<Option<ActiveRun>>) -> MutexGuard<'_, Option<ActiveRun>>
     run.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+fn resolve_image_path(state: &State, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw.trim());
+    if path.is_absolute() {
+        return path;
+    }
+    let base = state
+        .active
+        .as_deref()
+        .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+        .map(|meta| meta.cwd.clone())
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| (!state.current_project.is_empty()).then(|| state.current_project.clone()))
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default()
+        });
+    PathBuf::from(base).join(path)
+}
+
 struct RunJob {
     host: Host,
     state: Arc<Mutex<State>>,
@@ -1366,6 +1445,7 @@ struct RunJob {
     session_id: String,
     cwd: PathBuf,
     text: String,
+    images: Vec<PathBuf>,
     cancel: CancelToken,
     run_id: u64,
 }
@@ -1379,12 +1459,14 @@ fn spawn_run(job: RunJob) {
         session_id,
         cwd,
         text,
+        images,
         cancel,
         run_id,
     } = job;
     run_blocking(move || {
         let options = RunOptions {
             task: text,
+            images,
             cwd,
             selection: RunSelection::Resume(Some(session_id.clone())),
             fork: false,
@@ -1744,7 +1826,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(workbench.send("First project task".to_string()));
+        assert!(workbench.send("First project task".to_string(), Vec::new()));
         let sent = wait_for(&workbench, |snapshot| {
             snapshot["running"] == false && snapshot["sessions"].as_array().unwrap().len() == 1
         });
@@ -1980,7 +2062,7 @@ mod tests {
         );
     }
 
-    fn read_request(stream: &mut std::net::TcpStream) {
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let mut data = Vec::new();
         let mut buffer = [0_u8; 4096];
@@ -2012,6 +2094,12 @@ mod tests {
                 break;
             }
         }
+        body_start
+            .map(|start| {
+                let end = (start + content_length).min(data.len());
+                String::from_utf8_lossy(&data[start..end]).into_owned()
+            })
+            .unwrap_or_default()
     }
 
     fn start_sleep_server(requests: usize) -> (String, thread::JoinHandle<()>) {
@@ -2082,6 +2170,88 @@ mod tests {
         (format!("http://{address}/v1"), handle)
     }
 
+    const PNG_BYTES: [u8; 68] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 96, 0, 0, 0, 6, 0,
+        2, 48, 129, 208, 47, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    #[test]
+    fn attached_images_are_inspected_and_sent_through_the_host() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(String::new()));
+        let captured = Arc::clone(&recorded);
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            *captured.lock().unwrap() = read_request(&mut stream);
+            let body = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Image described\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::write(work.path().join("shot.png"), PNG_BYTES).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "test-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(format!("http://{address}/v1")),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+
+        let inspected: Value =
+            serde_json::from_str(&workbench.inspect_image("shot.png".to_string())).unwrap();
+        assert_eq!(inspected["ok"], true);
+        assert_eq!(inspected["image"]["name"], "shot.png");
+        assert_eq!(inspected["image"]["mime"], "image/png");
+        assert_eq!(inspected["image"]["bytes"], 68);
+        assert_eq!(inspected["image"]["resized"], false);
+        assert!(
+            inspected["image"]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("shot.png")
+        );
+        let missing: Value =
+            serde_json::from_str(&workbench.inspect_image("missing.png".to_string())).unwrap();
+        assert_eq!(missing["ok"], false);
+
+        assert!(workbench.send("describe this".to_string(), vec!["shot.png".to_string()]));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["status"] == "completed" && snapshot["running"] == false
+        });
+        let user = done["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["kind"] == "user")
+            .unwrap();
+        assert_eq!(user["images"].as_array().unwrap().len(), 1);
+        assert_eq!(user["images"][0]["name"], "shot.png");
+        assert_eq!(user["images"][0]["mime"], "image/png");
+        let body = recorded.lock().unwrap().clone();
+        assert!(body.contains("\"input_image\""));
+        assert!(body.contains("data:image/png;base64,"));
+        handle.join().unwrap();
+    }
+
     #[test]
     fn cancellation_stops_the_host_run_and_reports_cancelled() {
         let (api_base, server) = start_sleep_server(1);
@@ -2101,7 +2271,7 @@ mod tests {
         let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
         assert!(workbench.new_chat(work.path().display().to_string()));
-        assert!(workbench.send("run a long command".to_string()));
+        assert!(workbench.send("run a long command".to_string(), Vec::new()));
 
         let started = wait_for(&workbench, |snapshot| {
             snapshot["events"].as_array().unwrap().iter().any(|event| {
@@ -2482,7 +2652,7 @@ mod tests {
         let mut workbench = Workbench::with_host(Ok(host));
         assert!(workbench.refresh().starts_with('{'));
         assert!(workbench.new_chat(work.path().display().to_string()));
-        assert!(workbench.send("first task".to_string()));
+        assert!(workbench.send("first task".to_string(), Vec::new()));
         wait_for(&workbench, |snapshot| {
             snapshot["running"] == true
                 && snapshot["events"]

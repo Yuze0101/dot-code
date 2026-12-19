@@ -1,9 +1,12 @@
+use crate::images;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub const CONTEXT_VERSION: u32 = 1;
 pub const INTERRUPTED_TOOL_OUTPUT: &str = "[interrupted before this tool call finished]";
+pub const REJECTED_IMAGE_NOTE: &str =
+    "[harness] an attached image was removed because the API rejected it as invalid image data";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContextFile {
@@ -61,6 +64,7 @@ pub trait ContextStore {
 }
 
 pub fn validate_items(items: &[Value]) -> Result<(), String> {
+    let mut images_count = 0usize;
     for (index, item) in items.iter().enumerate() {
         let object = item
             .as_object()
@@ -82,13 +86,31 @@ pub fn validate_items(items: &[Value]) -> Result<(), String> {
                             format!("item {index} content part {part_index} is not an object")
                         })?;
                         let part_type = part_object.get("type").and_then(Value::as_str);
-                        if !matches!(part_type, Some("input_text" | "output_text" | "text")) {
-                            return Err(format!("item {index} has an unsupported content part"));
-                        }
-                        if part_object.get("text").and_then(Value::as_str).is_none() {
-                            return Err(format!(
-                                "item {index} content part {part_index} has no text"
-                            ));
+                        match part_type {
+                            Some("input_text" | "output_text" | "text") => {
+                                if part_object.get("text").and_then(Value::as_str).is_none() {
+                                    return Err(format!(
+                                        "item {index} content part {part_index} has no text"
+                                    ));
+                                }
+                            }
+                            Some("input_image") => {
+                                images_count += 1;
+                                if images_count > images::MAX_IMAGES {
+                                    return Err(format!(
+                                        "context has more than {} images",
+                                        images::MAX_IMAGES
+                                    ));
+                                }
+                                validate_image_part(part_object).map_err(|reason| {
+                                    format!("item {index} content part {part_index}: {reason}")
+                                })?;
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "item {index} has an unsupported content part"
+                                ));
+                            }
                         }
                     }
                 } else {
@@ -130,12 +152,97 @@ pub fn validate_items(items: &[Value]) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_image_part(part: &serde_json::Map<String, Value>) -> Result<(), String> {
+    if let Some(detail) = part.get("detail").and_then(Value::as_str) {
+        validate_detail(detail)?;
+    }
+    match part.get("image_url") {
+        Some(Value::String(url)) => inspect_image_url(url),
+        Some(Value::Object(source)) => {
+            if let Some(detail) = source.get("detail").and_then(Value::as_str) {
+                validate_detail(detail)?;
+            }
+            let url = source
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "image_url object has no url".to_string())?;
+            inspect_image_url(url)
+        }
+        Some(_) => Err("image_url must be a string or object".to_string()),
+        None => Err("image part has no image_url".to_string()),
+    }
+}
+
+fn validate_detail(detail: &str) -> Result<(), String> {
+    if matches!(detail, "auto" | "low" | "high") {
+        Ok(())
+    } else {
+        Err(format!("unsupported image detail {detail}"))
+    }
+}
+
+fn inspect_image_url(url: &str) -> Result<(), String> {
+    images::parse_image_url(url).map(|_| ())
+}
+
 pub fn user_message(text: &str) -> Value {
     json!({
         "type": "message",
         "role": "user",
         "content": [{"type": "input_text", "text": text}]
     })
+}
+
+pub fn user_message_with_images(text: &str, image_urls: &[String]) -> Value {
+    let mut content = Vec::with_capacity(image_urls.len() + 1);
+    if !text.is_empty() {
+        content.push(json!({"type": "input_text", "text": text}));
+    }
+    for url in image_urls {
+        content.push(json!({
+            "type": "input_image",
+            "image_url": url,
+            "detail": "auto"
+        }));
+    }
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": content
+    })
+}
+
+pub fn remove_image_parts(item: &mut Value) -> usize {
+    let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) else {
+        return 0;
+    };
+    let before = parts.len();
+    parts.retain(|part| part.get("type").and_then(Value::as_str) != Some("input_image"));
+    let removed = before - parts.len();
+    if removed > 0 && parts.is_empty() {
+        parts.push(json!({"type": "input_text", "text": "(see the image)"}));
+    }
+    removed
+}
+
+pub fn replace_image_parts(items: &mut [Value], note: &str) -> usize {
+    let mut removed = 0usize;
+    for item in items {
+        let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for part in parts {
+            if part.get("type").and_then(Value::as_str) == Some("input_image") {
+                *part = json!({"type": "input_text", "text": note});
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+pub fn image_count(items: &[Value]) -> usize {
+    images::image_count(items)
 }
 
 pub fn assistant_message(text: &str) -> Value {
@@ -252,11 +359,47 @@ pub fn function_calls(items: &[Value]) -> Vec<ToolCall> {
         .collect()
 }
 
-pub fn estimate_tokens(items: &[Value]) -> u64 {
-    let bytes = serde_json::to_vec(items)
+fn strip_images(value: &Value, images: &mut u64) -> Value {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("input_image") {
+                *images += 1;
+                return json!({"type": "input_image"});
+            }
+            Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), strip_images(item, images)))
+                    .collect(),
+            )
+        }
+        Value::Array(values) => Value::Array(
+            values
+                .iter()
+                .map(|item| strip_images(item, images))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn image_aware_tokens(stripped: &Value, images: u64) -> u64 {
+    let bytes = serde_json::to_vec(stripped)
         .map(|bytes| bytes.len())
         .unwrap_or(0);
-    (bytes as u64).div_ceil(4)
+    (bytes as u64)
+        .div_ceil(4)
+        .saturating_add(images.saturating_mul(images::IMAGE_TOKENS_ESTIMATE))
+}
+
+pub fn estimate_tokens(items: &[Value]) -> u64 {
+    let mut image_total = 0u64;
+    let stripped = Value::Array(
+        items
+            .iter()
+            .map(|item| strip_images(item, &mut image_total))
+            .collect(),
+    );
+    image_aware_tokens(&stripped, image_total)
 }
 
 pub fn estimate_text_tokens(text: &str) -> u64 {
@@ -264,22 +407,22 @@ pub fn estimate_text_tokens(text: &str) -> u64 {
 }
 
 pub fn classify_item_tokens(items: &[Value]) -> (u64, u64) {
-    let mut tool_bytes = 0_u64;
-    let mut message_bytes = 0_u64;
+    let mut tool_tokens = 0_u64;
+    let mut message_tokens = 0_u64;
     for item in items {
-        let bytes = serde_json::to_vec(item)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(0);
+        let mut image_total = 0_u64;
+        let stripped = strip_images(item, &mut image_total);
+        let tokens = image_aware_tokens(&stripped, image_total);
         if matches!(
             item.get("type").and_then(Value::as_str),
             Some("function_call" | "function_call_output")
         ) {
-            tool_bytes += bytes;
+            tool_tokens = tool_tokens.saturating_add(tokens);
         } else {
-            message_bytes += bytes;
+            message_tokens = message_tokens.saturating_add(tokens);
         }
     }
-    (tool_bytes.div_ceil(4), message_bytes.div_ceil(4))
+    (tool_tokens, message_tokens)
 }
 
 #[cfg(test)]
@@ -370,5 +513,97 @@ mod tests {
         assert!(messages > 0);
         assert_eq!(estimate_text_tokens("abcdefgh"), 2);
         assert_eq!(estimate_text_tokens("abcdefghi"), 3);
+    }
+
+    const PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    #[test]
+    fn image_blocks_round_trip_through_context_validation() {
+        let mut context = ContextFile::empty();
+        context.items.push(user_message_with_images(
+            "see this",
+            &[PNG_DATA_URL.to_string()],
+        ));
+        let bytes = context.to_bytes().unwrap();
+        let parsed = ContextFile::parse(&bytes).unwrap();
+        assert_eq!(parsed, context);
+        assert_eq!(image_count(&parsed.items), 1);
+        assert_eq!(item_text(&parsed.items[0]), "see this");
+    }
+
+    #[test]
+    fn invalid_image_blocks_are_rejected() {
+        let mut context = ContextFile::empty();
+        context.items.push(json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "see"},
+                {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}
+            ]
+        }));
+        assert!(context.validate().is_err());
+
+        let mut bad_detail = ContextFile::empty();
+        bad_detail.items.push(json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_image", "image_url": PNG_DATA_URL, "detail": "huge"}
+            ]
+        }));
+        assert!(bad_detail.validate().is_err());
+
+        let mut missing = ContextFile::empty();
+        missing.items.push(json!({
+            "type": "message",
+            "role": "user",
+            "content": [{"type": "input_image"}]
+        }));
+        assert!(missing.validate().is_err());
+    }
+
+    #[test]
+    fn contexts_accept_at_most_eight_images() {
+        let mut context = ContextFile::empty();
+        let urls = vec![PNG_DATA_URL.to_string(); 8];
+        context.items.push(user_message_with_images("eight", &urls));
+        assert!(context.validate().is_ok());
+        let nine = vec![PNG_DATA_URL.to_string(); 9];
+        context.items.push(user_message_with_images("nine", &nine));
+        assert!(context
+            .validate()
+            .unwrap_err()
+            .contains("more than 8 images"));
+    }
+
+    #[test]
+    fn image_placeholders_are_stripped_or_replaced() {
+        let mut item = user_message_with_images("look", &[PNG_DATA_URL.to_string()]);
+        assert_eq!(remove_image_parts(&mut item), 1);
+        assert_eq!(image_count(std::slice::from_ref(&item)), 0);
+        assert_eq!(item_text(&item), "look");
+
+        let mut items = vec![user_message_with_images(
+            "look",
+            &[PNG_DATA_URL.to_string()],
+        )];
+        assert_eq!(replace_image_parts(&mut items, "[removed]"), 1);
+        assert_eq!(image_count(&items), 0);
+        assert!(items[0].to_string().contains("[removed]"));
+    }
+
+    #[test]
+    fn token_estimate_counts_images_without_base64_bytes() {
+        let text_only = vec![user_message("hello")];
+        let with_image = vec![user_message_with_images(
+            "hello",
+            &[PNG_DATA_URL.to_string()],
+        )];
+        let delta = estimate_tokens(&with_image) - estimate_tokens(&text_only);
+        assert!(delta >= images::IMAGE_TOKENS_ESTIMATE);
+        assert!(delta < images::IMAGE_TOKENS_ESTIMATE + 100);
+        let (_, messages) = classify_item_tokens(&with_image);
+        assert!(messages < images::IMAGE_TOKENS_ESTIMATE + 100);
     }
 }

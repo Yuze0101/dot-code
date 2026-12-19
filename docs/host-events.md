@@ -320,8 +320,10 @@ host.update_plan(session_id, Plan)?;
 
 `context_tokens` is the provider's latest `input_tokens`, so it is the value
 used for the meter and percentage. `context.breakdown` and
-`context.estimated_tokens` are local four-bytes-per-token estimates split by
-category; they are not presented as an exact tokenizer result.
+`context.estimated_tokens` are local estimates split by category: serialized
+text and JSON use four bytes per token, while attached images use the fixed
+per-image estimate from the context implementation instead of their base64
+size. They are not presented as an exact tokenizer result.
 `free_tokens` is `context_window - context_tokens` and saturates at zero.
 `cache_read_tokens` is the latest request's provider cache count, so the
 project computes cache hit as `cache_read_tokens / context_tokens`.
@@ -411,7 +413,9 @@ read through the existing chunked patch APIs.
 `CheckpointActions`, `CheckpointTimeline`, `UndoPreviewDialog`, and
 `RewindButton` use `id`, `turn`, `created_at`, `turn_status`, `steps`, and
 `files` to render the snapshot and diff preview. The host records the snapshot
-data; permission and confirmation rules remain project behavior.
+data; permission and confirmation rules remain project behavior. Undo remains
+the existing whole-step `revert_step`; a per-file dry-run preview API is not
+part of this contract yet.
 
 ## Scope boundary
 

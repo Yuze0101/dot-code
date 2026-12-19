@@ -4,6 +4,7 @@ pub mod cancel;
 pub mod compaction;
 pub mod context;
 pub mod event;
+pub mod images;
 pub mod pricing;
 pub mod progress;
 pub mod prompt;

@@ -4,6 +4,7 @@ import { Button } from "nsh-glyph";
 import {
   type EventRow,
   type ModelInfo,
+  type PreparedImage,
   type ProfileInfo,
   type ProjectRow,
   type SessionRow,
@@ -56,6 +57,11 @@ interface Fixture {
   oauthStartError?: string;
   testUnmount?: boolean;
   pickedFolder?: string;
+  pickedImages?: string[];
+  images?: Record<
+    string,
+    Partial<PreparedImage> & { error?: string }
+  >;
 }
 
 const fallback: Fixture = {
@@ -128,6 +134,7 @@ function blankEvent(kind: EventRow["kind"]): EventRow {
   return {
     kind,
     text: "",
+    images: [],
     streaming: false,
     callId: "",
     command: "",
@@ -148,6 +155,7 @@ function blankEvent(kind: EventRow["kind"]): EventRow {
 function copyEvent(event: EventRow): EventRow {
   return {
     ...event,
+    images: event.images.map((image) => ({ ...image })),
     files: event.files.map((file) => ({ ...file })),
   };
 }
@@ -243,6 +251,9 @@ class FakeWorkbench implements WorkbenchClient {
   sessionMeta: Record<string, SessionMetaFixture>;
   oauthStartError?: string;
   pickedFolder?: string;
+  pickedImages?: string[];
+  imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
+  lastSentImages: string[] = [];
   shutdownCount = 0;
   onChange?: () => void;
 
@@ -420,6 +431,8 @@ class FakeWorkbench implements WorkbenchClient {
     this.sessionMeta = fixture.sessionMeta ?? {};
     this.oauthStartError = fixture.oauthStartError;
     this.pickedFolder = fixture.pickedFolder;
+    this.pickedImages = fixture.pickedImages;
+    this.imageFiles = fixture.images ?? {};
     this.publish();
   }
 
@@ -859,6 +872,54 @@ class FakeWorkbench implements WorkbenchClient {
     return JSON.stringify({ ok: true, cancelled: true });
   }
 
+  chooseImages(_initial: string): string {
+    if (!this.pickedImages || this.pickedImages.length === 0) {
+      return JSON.stringify({ ok: true, cancelled: true });
+    }
+    return JSON.stringify({ ok: true, paths: [...this.pickedImages] });
+  }
+
+  inspectImage(path: string): string {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "Image path is required." });
+    }
+    const override = this.imageFiles[trimmed];
+    if (override?.error) {
+      return JSON.stringify({ ok: false, error: override.error });
+    }
+    const name = trimmed.split("/").filter(Boolean).pop() ?? "image";
+    const lower = name.toLowerCase();
+    const extension = /\.(png|jpe?g|gif|webp)$/.exec(lower)?.[1];
+    if (!extension && !override) {
+      return JSON.stringify({
+        ok: false,
+        error: `${name}: not a supported PNG, JPEG, GIF, or WEBP image`,
+      });
+    }
+    const mime =
+      override?.mime ??
+      (extension === "jpg" || extension === "jpeg"
+        ? "image/jpeg"
+        : extension === "gif"
+          ? "image/gif"
+          : extension === "webp"
+            ? "image/webp"
+            : "image/png");
+    const bytes = override?.bytes ?? 2048;
+    const image: PreparedImage = {
+      name: override?.name ?? name,
+      path: override?.path ?? (trimmed.startsWith("/") ? trimmed : `/work/current/${trimmed}`),
+      mime,
+      bytes,
+      originalBytes: override?.originalBytes ?? bytes,
+      width: override?.width ?? 64,
+      height: override?.height ?? 48,
+      resized: override?.resized ?? false,
+    };
+    return JSON.stringify({ ok: true, image });
+  }
+
   createSessionForSend(text: string): string | null {
     const target = this.currentProjectCwd;
     if (!target) {
@@ -1219,12 +1280,16 @@ class FakeWorkbench implements WorkbenchClient {
     return true;
   }
 
-  send(text: string): boolean {
+  send(text: string, images: string[] = []): boolean {
     if (this.runningSession !== null) {
       return false;
     }
+    const prompt = text.trim() || (images.length > 0 ? "(see the image)" : "");
+    if (!prompt) {
+      return false;
+    }
     if (!this.current.activeId) {
-      const created = this.createSessionForSend(text);
+      const created = this.createSessionForSend(prompt);
       if (!created) {
         return false;
       }
@@ -1238,14 +1303,37 @@ class FakeWorkbench implements WorkbenchClient {
       return false;
     }
     const user = blankEvent("user");
-    user.text = text;
+    user.text = prompt;
+    user.images = images.map((path) => {
+      const inspected = JSON.parse(this.inspectImage(path)) as {
+        ok: boolean;
+        image?: PreparedImage;
+      };
+      if (!inspected.ok || !inspected.image) {
+        return {
+          name: path.split("/").filter(Boolean).pop() ?? "image",
+          mime: "image/png",
+          bytes: 0,
+          originalBytes: 0,
+          resized: false,
+        };
+      }
+      return {
+        name: inspected.image.name,
+        mime: inspected.image.mime,
+        bytes: inspected.image.bytes,
+        originalBytes: inspected.image.originalBytes,
+        resized: inspected.image.resized,
+      };
+    });
+    this.lastSentImages = [...images];
     const assistant = blankEvent("assistant");
-    assistant.text = this.holdRun ? "" : `ECHO ${text}`;
+    assistant.text = this.holdRun ? "" : `ECHO ${prompt}`;
     assistant.streaming = this.holdRun;
     const events = [...this.copyEvents(activeId), user, assistant];
     const title =
       session.title === "New chat" || session.title === "NEW CHAT"
-        ? cleanTitle(text)
+        ? cleanTitle(prompt)
         : session.title;
     this.eventsBySession[activeId] = events;
     this.setSession(activeId, {
@@ -1273,7 +1361,7 @@ class FakeWorkbench implements WorkbenchClient {
       return false;
     }
     this.current = { ...this.current, retryText: null };
-    return this.send(text);
+    return this.send(text, []);
   }
 
   cancel(): boolean {
