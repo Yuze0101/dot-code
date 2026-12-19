@@ -416,6 +416,24 @@ impl Host {
         list_sessions(&self.home)
     }
 
+    pub fn create_session(&self, cwd: &Path) -> Result<SessionMeta, HostError> {
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let config = Config::load(&self.home)?;
+        let (id, dir) = new_session_dir(&self.home)?;
+        let mut meta = SessionMeta::new(id, canonical_string(&cwd));
+        if let Some((name, connection)) = config.select_default() {
+            meta.connection = Some(name);
+            meta.provider = connection.provider;
+            meta.model = connection.model;
+            meta.api_base = connection.api_base;
+            meta.api_key_env = connection.api_key_env;
+            meta.reasoning_effort = connection.reasoning_effort;
+        }
+        DiskContextStore::initialize(&dir, &ContextFile::empty())?;
+        save_session(&dir, &meta)?;
+        Ok(meta)
+    }
+
     pub fn export_session(&self, id: &str) -> Result<String, HostError> {
         let (meta, dir) = find_session(&self.home, id)?;
         let _lock = SessionLock::acquire(&dir, &meta.id)?;
@@ -586,7 +604,7 @@ impl Host {
         meta.api_base = resolved.connection.api_base.clone();
         meta.api_key_env = resolved.api_key_env.clone();
         meta.reasoning_effort = resolved.connection.reasoning_effort.clone();
-        if fresh_context {
+        if fresh_context || (meta.user_turns == 0 && meta.title == "New chat") {
             meta.title = clean_title(&options.task);
         }
         meta.status = "running".to_string();

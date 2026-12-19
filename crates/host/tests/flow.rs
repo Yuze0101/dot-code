@@ -517,6 +517,45 @@ fn sessions_continue_fork_export_and_remove() {
 }
 
 #[test]
+fn created_session_accepts_its_first_message_and_takes_its_title() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (host, _server) = host_with_server(home.path(), vec![Reply::sse(text_reply("Ready"))]);
+
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.title, "New chat");
+    assert!(home
+        .path()
+        .join("sessions")
+        .join(&created.id)
+        .join("context.json")
+        .is_file());
+    assert!(host.events(&created.id).unwrap().is_empty());
+
+    let outcome = host
+        .run(
+            base_options(
+                "Inspect the workspace",
+                work.path(),
+                RunSelection::Resume(Some(created.id.clone())),
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.session_id, created.id);
+
+    let sessions = host.sessions().unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].title, "Inspect the workspace");
+    assert_eq!(sessions[0].user_turns, 1);
+    assert!(host
+        .events(&created.id)
+        .unwrap()
+        .iter()
+        .any(|stored| matches!(&stored.event, Event::UserMessage { text, .. } if text == "Inspect the workspace")));
+}
+
+#[test]
 fn rate_limit_is_retried_before_streaming() {
     let server = FakeServer::start(vec![
         Reply {
