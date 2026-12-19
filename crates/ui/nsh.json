@@ -8,9 +8,7 @@
     "dot-code-native": {
       "path": "ext/dot-code-native"
     },
-    "nsh-glyph": {
-      "path": "/Users/gengyuan/orca/workspaces/nsh-ascii/porbeagle"
-    }
+    "nsh-glyph": "0.2"
   },
   "window": {
     "title": "Dot Code",

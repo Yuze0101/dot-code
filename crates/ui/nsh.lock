@@ -9,8 +9,10 @@
     },
     {
       "name": "nsh-glyph",
-      "version": "0.1.0",
-      "path": "/Users/gengyuan/orca/workspaces/nsh-ascii/porbeagle",
+      "version": "0.2.0",
+      "source": "crates.io",
+      "checksum": "sha256-51a523e52e38121634659568ac2a4be512ff20bdcd09c0f163e876544c5b3a16",
+      "dir": "nsh-glyph/0.2.0",
       "module": "nsh-glyph"
     }
   ]
