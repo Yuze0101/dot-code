@@ -1,7 +1,10 @@
-import { host, mount } from "nsh";
+import { host, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
+import { Button } from "nsh-glyph";
 import {
   type EventRow,
+  type ModelInfo,
+  type ProfileInfo,
   type SessionRow,
   type Snapshot,
   type WorkbenchClient,
@@ -13,6 +16,19 @@ interface StreamChunk {
   text: string;
 }
 
+interface DirectoryState {
+  exists?: boolean;
+  trusted?: boolean;
+  root?: string;
+}
+
+interface SessionMetaFixture {
+  cwd?: string;
+  projectRoot?: string;
+  trusted?: boolean;
+  connection?: string;
+}
+
 interface Fixture {
   snapshot: Snapshot;
   eventsBySession?: Record<string, EventRow[]>;
@@ -20,6 +36,12 @@ interface Fixture {
   outputChunkSize?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
+  directories?: Record<string, DirectoryState>;
+  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  newSessionEvents?: EventRow[];
+  sessionMeta?: Record<string, SessionMetaFixture>;
+  oauthStartError?: string;
+  testUnmount?: boolean;
 }
 
 const fallback: Fixture = {
@@ -34,6 +56,25 @@ const fallback: Fixture = {
     totalSessions: 0,
     query: "",
     activeId: null,
+    connection: "",
+    cwd: "",
+    projectRoot: "",
+    trusted: false,
+    recentDirs: [],
+    profiles: [],
+    models: {
+      connection: "",
+      loading: false,
+      models: [],
+      error: null,
+    },
+    oauth: {
+      pending: false,
+      url: null,
+      message: null,
+      error: null,
+    },
+    retryText: null,
     title: "NO SESSION",
     model: "NO MODEL",
     status: "idle",
@@ -73,6 +114,13 @@ function blankEvent(kind: EventRow["kind"]): EventRow {
   };
 }
 
+function copyEvent(event: EventRow): EventRow {
+  return {
+    ...event,
+    files: event.files.map((file) => ({ ...file })),
+  };
+}
+
 function filterSessions(sessions: SessionRow[], query: string): SessionRow[] {
   const needle = query.trim().toLowerCase();
   if (!needle) {
@@ -83,6 +131,29 @@ function filterSessions(sessions: SessionRow[], query: string): SessionRow[] {
       value.toLowerCase().includes(needle),
     ),
   );
+}
+
+function retryFromEvents(events: EventRow[]): string | null {
+  let cancelledIndex = -1;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    if (events[index].kind === "cancelled") {
+      cancelledIndex = index;
+      break;
+    }
+  }
+  if (cancelledIndex < 0) {
+    return null;
+  }
+  for (let index = cancelledIndex - 1; index >= 0; index -= 1) {
+    if (events[index].kind === "user") {
+      return events[index].text;
+    }
+  }
+  return null;
+}
+
+function computeRetry(events: EventRow[], status: string): string | null {
+  return status === "cancelled" ? retryFromEvents(events) : null;
 }
 
 class FakeWorkbench implements WorkbenchClient {
@@ -97,24 +168,39 @@ class FakeWorkbench implements WorkbenchClient {
   pollCount = 0;
   runningSession: string | null;
   revision: number;
-  nextSession = 1;
+  directories: Record<string, DirectoryState>;
+  modelCatalog: Record<string, ModelInfo[] | { error: string }>;
+  newSessionEvents: EventRow[];
+  sessionMeta: Record<string, SessionMetaFixture>;
+  oauthStartError?: string;
+  shutdownCount = 0;
+  onChange?: () => void;
 
   constructor(fixture: Fixture) {
     this.current = {
+      ...fallback.snapshot,
       ...fixture.snapshot,
       query: fixture.snapshot.query ?? "",
       totalSessions: fixture.snapshot.sessions.length,
+      recentDirs: [...(fixture.snapshot.recentDirs ?? [])],
+      profiles: (fixture.snapshot.profiles ?? []).map((profile) => ({ ...profile })),
+      models: {
+        ...fallback.snapshot.models,
+        ...(fixture.snapshot.models ?? {}),
+        models: (fixture.snapshot.models?.models ?? []).map((model) => ({ ...model })),
+      },
+      oauth: {
+        ...fallback.snapshot.oauth,
+        ...(fixture.snapshot.oauth ?? {}),
+      },
     };
     this.allSessions = fixture.snapshot.sessions.map((session) => ({ ...session }));
     this.eventsBySession = {};
     for (const [id, events] of Object.entries(fixture.eventsBySession ?? {})) {
-      this.eventsBySession[id] = events.map((event) => ({ ...event, files: event.files.map((file) => ({ ...file })) }));
+      this.eventsBySession[id] = events.map(copyEvent);
     }
     if (this.current.activeId) {
-      this.eventsBySession[this.current.activeId] = this.current.events.map((event) => ({
-        ...event,
-        files: event.files.map((file) => ({ ...file })),
-      }));
+      this.eventsBySession[this.current.activeId] = this.current.events.map(copyEvent);
     }
     this.outputs = fixture.outputs ?? {};
     this.outputChunkSize = fixture.outputChunkSize;
@@ -123,6 +209,11 @@ class FakeWorkbench implements WorkbenchClient {
     this.revision = fixture.snapshot.revision;
     this.runningSession =
       fixture.snapshot.busy && fixture.snapshot.activeId ? fixture.snapshot.activeId : null;
+    this.directories = { ...(fixture.directories ?? {}) };
+    this.modelCatalog = fixture.modelCatalog ?? {};
+    this.newSessionEvents = (fixture.newSessionEvents ?? []).map(copyEvent);
+    this.sessionMeta = fixture.sessionMeta ?? {};
+    this.oauthStartError = fixture.oauthStartError;
   }
 
   refresh(): string {
@@ -151,44 +242,273 @@ class FakeWorkbench implements WorkbenchClient {
     if (!session) {
       return false;
     }
+    const events = this.copyEvents(id);
+    const meta = this.sessionMeta[id];
     this.current = {
       ...this.current,
       activeId: id,
       title: session.title,
       model: session.model,
-      events: this.copyEvents(id),
+      events,
       loading: false,
       error: null,
+      retryText: computeRetry(events, session.status),
+      cwd: meta?.cwd ?? this.current.cwd,
+      projectRoot: meta?.projectRoot ?? (meta?.cwd ?? this.current.projectRoot),
+      trusted: meta?.trusted ?? this.current.trusted,
+      connection: meta?.connection ?? this.current.connection,
     };
     this.publish();
     return true;
   }
 
-  newSession(): boolean {
-    if (this.runningSession !== null) {
-      return false;
+  resolveDir(raw: string) {
+    const path = raw.trim();
+    const configured = this.directories[path];
+    const exists = configured?.exists ?? true;
+    const root = configured?.root ?? path;
+    const rootEntry = this.directories[root];
+    const trusted =
+      exists &&
+      (configured?.trusted ??
+        rootEntry?.trusted ??
+        (this.current.trusted &&
+          (this.current.cwd === path || this.current.projectRoot === root)));
+    return { exists, cwd: path, root, trusted };
+  }
+
+  inspectDir(path: string): string {
+    const target = path.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "working directory is required" });
     }
-    const id = `session-new-${this.nextSession}`;
-    this.nextSession += 1;
+    const info = this.resolveDir(target);
+    return JSON.stringify({ ok: true, ...info });
+  }
+
+  trustProject(path: string): string {
+    const target = path.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "working directory is required" });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    this.directories[target] = { exists: true, root: info.root, trusted: true };
+    this.directories[info.cwd] = { exists: true, root: info.root, trusted: true };
+    for (const [dir, state] of Object.entries(this.directories)) {
+      if ((state.root ?? dir) === info.root && state.exists !== false) {
+        this.directories[dir] = { ...state, trusted: true, root: info.root };
+      }
+    }
+    if (
+      this.current.cwd === info.cwd ||
+      this.current.projectRoot === info.root ||
+      this.current.cwd === target
+    ) {
+      this.current = { ...this.current, trusted: true };
+    }
+    this.publish();
+    return JSON.stringify({ ok: true, root: info.root });
+  }
+
+  createSession(cwd: string): string {
+    if (this.runningSession !== null) {
+      return JSON.stringify({
+        ok: false,
+        error: "a run is active; wait for it to finish or cancel it",
+      });
+    }
+    const target = cwd.trim();
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "working directory is required" });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({
+        ok: false,
+        error: `working directory not found: ${info.cwd}`,
+      });
+    }
+    let index = 1;
+    while (this.allSessions.some((item) => item.id === `session-new-${index}`)) {
+      index += 1;
+    }
+    const id = `session-new-${index}`;
     const row: SessionRow = {
       id,
       title: "New chat",
-      model: this.current.model,
+      model: this.current.model === "NO MODEL" ? "test-model" : this.current.model,
       status: "idle",
       updatedAt: "now",
       running: false,
     };
+    const events = this.newSessionEvents.map(copyEvent);
     this.allSessions = [row, ...this.allSessions];
-    this.eventsBySession[id] = [];
+    this.eventsBySession[id] = events;
+    this.directories[info.cwd] = {
+      ...(this.directories[info.cwd] ?? {}),
+      exists: true,
+      root: info.root,
+      trusted: info.trusted,
+    };
     this.current = {
       ...this.current,
       activeId: id,
       title: row.title,
-      events: [],
+      model: row.model,
+      events,
+      cwd: info.cwd,
+      projectRoot: info.root,
+      trusted: info.trusted,
+      recentDirs: [info.cwd, ...this.current.recentDirs.filter((dir) => dir !== info.cwd)].slice(
+        0,
+        8,
+      ),
+      retryText: computeRetry(events, row.status),
       contextTokens: 0,
       costUsd: null,
       loading: false,
       error: null,
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, cwd: info.cwd });
+  }
+
+  loadModels(connection: string): boolean {
+    const name = connection.trim();
+    if (!name) {
+      return false;
+    }
+    const entry = this.modelCatalog[name];
+    if (entry && !Array.isArray(entry)) {
+      this.current = {
+        ...this.current,
+        models: { connection: name, loading: false, models: [], error: entry.error },
+      };
+      this.publish();
+      return true;
+    }
+    const profile = this.current.profiles.find((item) => item.name === name);
+    const models = entry ?? (profile ? [{ id: profile.model }] : []);
+    this.current = {
+      ...this.current,
+      models: {
+        connection: name,
+        loading: false,
+        models: models.map((model) => ({ ...model })),
+        error: profile || entry ? null : `unknown connection: ${name}`,
+      },
+    };
+    this.publish();
+    return true;
+  }
+
+  saveApiKey(service: string, key: string): string {
+    const trimmed = key.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "API key is empty" });
+    }
+    const index = this.current.profiles.findIndex((item) => item.name === service);
+    if (index < 0) {
+      return JSON.stringify({ ok: false, error: `unknown connection or profile: ${service}` });
+    }
+    const profile = this.current.profiles[index];
+    if (profile.oauth) {
+      return JSON.stringify({
+        ok: false,
+        error: `${service} uses OAuth; sign in instead of saving an API key`,
+      });
+    }
+    const envName = profile.apiKeyEnv ?? `${service.toUpperCase()}_API_KEY`;
+    const updated: ProfileInfo = {
+      ...profile,
+      saved: true,
+      credential: `saved ${envName}`,
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    };
+    const profiles = this.current.profiles.map((item, itemIndex) =>
+      itemIndex === index ? updated : item,
+    );
+    this.current = { ...this.current, profiles };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Saved API key for ${service} (${envName}).`,
+    });
+  }
+
+  selectModel(connection: string, model: string): string {
+    if (this.runningSession !== null) {
+      return JSON.stringify({
+        ok: false,
+        error: "cannot switch models while a run is active",
+      });
+    }
+    const trimmed = model.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "model is empty" });
+    }
+    if (!this.current.profiles.some((item) => item.name === connection)) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${connection}`,
+      });
+    }
+    const profiles = this.current.profiles.map((item) =>
+      item.name === connection
+        ? { ...item, model: trimmed, saved: true, default: true }
+        : { ...item, default: false },
+    );
+    const activeId = this.current.activeId;
+    if (activeId) {
+      this.setSession(activeId, { model: trimmed });
+    }
+    this.current = {
+      ...this.current,
+      profiles,
+      connection,
+      model: trimmed,
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Model set to ${trimmed} on ${connection}.`,
+    });
+  }
+
+  startOauth(noBrowser: boolean): boolean {
+    if (this.current.oauth.pending) {
+      return false;
+    }
+    if (this.oauthStartError) {
+      this.current = {
+        ...this.current,
+        oauth: {
+          pending: false,
+          url: null,
+          message: null,
+          error: this.oauthStartError,
+        },
+      };
+      this.publish();
+      return false;
+    }
+    const url = "https://auth.example.test/api/accounts/authorize?client_id=offline";
+    this.current = {
+      ...this.current,
+      oauth: {
+        pending: true,
+        url,
+        message: noBrowser ? `Open this URL to sign in with ChatGPT:\n${url}` : "Opening browser...",
+        error: null,
+      },
     };
     this.publish();
     return true;
@@ -198,8 +518,13 @@ class FakeWorkbench implements WorkbenchClient {
     if (this.runningSession !== null) {
       return false;
     }
-    if (!this.current.activeId && !this.newSession()) {
-      return false;
+    if (!this.current.activeId) {
+      const created = JSON.parse(this.createSession(this.current.cwd || "/tmp")) as {
+        ok: boolean;
+      };
+      if (!created.ok) {
+        return false;
+      }
     }
     const activeId = this.current.activeId;
     if (!activeId) {
@@ -227,11 +552,21 @@ class FakeWorkbench implements WorkbenchClient {
       ...this.current,
       events,
       title,
+      retryText: null,
       loading: false,
       error: null,
     };
     this.publish();
     return true;
+  }
+
+  retry(): boolean {
+    const text = this.current.retryText;
+    if (!text || this.runningSession !== null) {
+      return false;
+    }
+    this.current = { ...this.current, retryText: null };
+    return this.send(text);
   }
 
   cancel(): boolean {
@@ -248,12 +583,31 @@ class FakeWorkbench implements WorkbenchClient {
       }
       return event;
     });
-    this.eventsBySession[id] = events;
+    const divider = blankEvent("cancelled");
+    divider.text = "Turn cancelled";
+    const withDivider = [...events, divider];
+    this.eventsBySession[id] = withDivider;
     this.setSession(id, { status: "cancelled" });
     this.runningSession = null;
-    this.current = { ...this.current, events, cancelling: false, error: null };
+    this.current = {
+      ...this.current,
+      events: withDivider,
+      cancelling: false,
+      error: null,
+      retryText: retryFromEvents(withDivider),
+    };
     this.publish();
     return true;
+  }
+
+  shutdown(): boolean {
+    this.shutdownCount += 1;
+    const hadRun = this.runningSession !== null;
+    if (hadRun) {
+      this.cancel();
+    }
+    this.onChange?.();
+    return hadRun;
   }
 
   setQuery(query: string): boolean {
@@ -283,14 +637,16 @@ class FakeWorkbench implements WorkbenchClient {
     delete this.eventsBySession[id];
     if (this.current.activeId === id) {
       const next = this.allSessions[0] ?? null;
+      const events = next ? this.copyEvents(next.id) : [];
       this.current = {
         ...this.current,
         activeId: next?.id ?? null,
         title: next?.title ?? "NO SESSION",
         model: next?.model ?? this.current.model,
-        events: next ? this.copyEvents(next.id) : [],
+        events,
         contextTokens: 0,
         costUsd: null,
+        retryText: next ? computeRetry(events, next.status) : null,
       };
     }
     this.publish();
@@ -318,10 +674,7 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   copyEvents(id: string): EventRow[] {
-    return (this.eventsBySession[id] ?? []).map((event) => ({
-      ...event,
-      files: event.files.map((file) => ({ ...file })),
-    }));
+    return (this.eventsBySession[id] ?? []).map(copyEvent);
   }
 
   setSession(id: string, patch: Partial<SessionRow>) {
@@ -366,7 +719,7 @@ class FakeWorkbench implements WorkbenchClient {
     this.eventsBySession[activeId] = events;
     this.setSession(activeId, { status: "completed" });
     this.runningSession = null;
-    this.current = { ...this.current, events };
+    this.current = { ...this.current, events, retryText: null };
     this.publish();
   }
 
@@ -393,12 +746,44 @@ class FakeWorkbench implements WorkbenchClient {
       running: activeRunning,
       status,
     };
+    this.onChange?.();
   }
 }
 
-const client = new FakeWorkbench(readFixture());
+const fixture = readFixture();
+const client = new FakeWorkbench(fixture);
+
+function UnmountProbe() {
+  const mounted = signal(true);
+  const probe = signal(0);
+  client.onChange = () => probe.update((value) => value + 1);
+  const statusLine = () => {
+    probe();
+    return `SHUTDOWNS ${client.shutdownCount} STATUS ${client.current.status}`;
+  };
+  return (
+    <View class="flex h-full min-h-0 w-full flex-1 flex-col">
+      <If when={mounted()} else={<Text testID="unmounted">WORKSPACE UNMOUNTED</Text>}>
+        <WorkspaceView client={client} />
+      </If>
+      <View class="flex w-full shrink-0 flex-row items-center gap-2 p-2">
+        <Button
+          label="UNMOUNT"
+          accessibilityLabel="Unmount workspace"
+          onPress={() => mounted.set(false)}
+        />
+        <Text testID="shutdown-status" class="font-mono text-[10px]">
+          {statusLine()}
+        </Text>
+      </View>
+    </View>
+  );
+}
 
 function Harness() {
+  if (fixture.testUnmount) {
+    return <UnmountProbe />;
+  }
   return <WorkspaceView client={client} />;
 }
 

@@ -3,6 +3,7 @@ import {
   computed,
   effect,
   keymap,
+  linkedSignal,
   List,
   platform,
   Scroll,
@@ -10,7 +11,9 @@ import {
   Text,
   View,
   type ListRef,
+  type ScrollRef,
   type ScrollEvent,
+  type Signal,
 } from "nsh";
 import { Input as BaseInput } from "nsh/base";
 import {
@@ -23,10 +26,12 @@ import {
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
+  AsciiRule,
   Badge,
   Button,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -49,7 +54,7 @@ export interface FileChangeRow {
 }
 
 export interface EventRow {
-  kind: "user" | "assistant" | "tool" | "note";
+  kind: "user" | "assistant" | "tool" | "note" | "cancelled";
   text: string;
   streaming: boolean;
   callId: string;
@@ -73,6 +78,45 @@ export interface SessionRow {
   running: boolean;
 }
 
+export interface ProfileInfo {
+  name: string;
+  label: string;
+  builtIn: boolean;
+  saved: boolean;
+  default: boolean;
+  provider: string;
+  apiBase: string;
+  model: string;
+  defaultModel: string | null;
+  apiKeyEnv: string | null;
+  credential: string;
+  credentialKind: string;
+  credentialReady: boolean;
+  oauth: boolean;
+  oauthAccount: string | null;
+  oauthExpiresAt: number | null;
+  guidance: string | null;
+}
+
+export interface ModelInfo {
+  id: string;
+  display_name?: string | null;
+}
+
+export interface ModelCatalog {
+  connection: string;
+  loading: boolean;
+  models: ModelInfo[];
+  error: string | null;
+}
+
+export interface OAuthState {
+  pending: boolean;
+  url: string | null;
+  message: string | null;
+  error: string | null;
+}
+
 export interface Snapshot {
   revision: number;
   loading: boolean;
@@ -84,6 +128,15 @@ export interface Snapshot {
   totalSessions: number;
   query: string;
   activeId: string | null;
+  connection: string;
+  cwd: string;
+  projectRoot: string;
+  trusted: boolean;
+  recentDirs: string[];
+  profiles: ProfileInfo[];
+  models: ModelCatalog;
+  oauth: OAuthState;
+  retryText: string | null;
   title: string;
   model: string;
   status: string;
@@ -101,18 +154,43 @@ export interface OutputChunk {
   error?: string;
 }
 
+export interface ActionResult {
+  ok: boolean;
+  error?: string;
+  message?: string;
+  cwd?: string;
+  root?: string;
+  trusted?: boolean;
+  exists?: boolean;
+}
+
+export interface DirInfo {
+  cwd: string;
+  root: string;
+  trusted: boolean;
+  exists: boolean;
+}
+
 export interface WorkbenchClient {
   refresh(): string;
   poll(since: number): string | null;
   select(id: string): boolean;
-  newSession(): boolean;
+  createSession(cwd: string): string;
+  inspectDir(path: string): string;
+  trustProject(path: string): string;
   send(text: string): boolean;
+  retry(): boolean;
   cancel(): boolean;
+  shutdown(): boolean;
   setQuery(query: string): boolean;
   renameSession(id: string, title: string): boolean;
   deleteSession(id: string): boolean;
   loadOutput(path: string, offset: number, limit: number): string;
   openOutput(path: string): boolean;
+  loadModels(connection: string): boolean;
+  saveApiKey(service: string, key: string): string;
+  selectModel(connection: string, model: string): string;
+  startOauth(noBrowser: boolean): boolean;
 }
 
 interface ToolOutputView {
@@ -140,6 +218,25 @@ const EMPTY_SNAPSHOT: Snapshot = {
   totalSessions: 0,
   query: "",
   activeId: null,
+  connection: "",
+  cwd: "",
+  projectRoot: "",
+  trusted: false,
+  recentDirs: [],
+  profiles: [],
+  models: {
+    connection: "",
+    loading: false,
+    models: [],
+    error: null,
+  },
+  oauth: {
+    pending: false,
+    url: null,
+    message: null,
+    error: null,
+  },
+  retryText: null,
   title: "NO SESSION",
   model: "NO MODEL",
   status: "idle",
@@ -177,6 +274,15 @@ export function parseSnapshot(raw: string): Snapshot {
       query: value.query ?? "",
       cancelling: value.cancelling ?? false,
       status: value.status ?? "idle",
+      connection: value.connection ?? "",
+      cwd: value.cwd ?? "",
+      projectRoot: value.projectRoot ?? "",
+      trusted: value.trusted ?? false,
+      recentDirs: Array.isArray(value.recentDirs) ? value.recentDirs : [],
+      profiles: Array.isArray(value.profiles) ? value.profiles : [],
+      models: value.models ?? EMPTY_SNAPSHOT.models,
+      oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
+      retryText: value.retryText ?? null,
       sessions: value.sessions,
       events: value.events,
     };
@@ -190,6 +296,33 @@ function parseOutputChunk(raw: string): OutputChunk {
     return JSON.parse(raw) as OutputChunk;
   } catch {
     return { ok: false, error: "invalid output response" };
+  }
+}
+
+export function parseActionResult(raw: string): ActionResult {
+  try {
+    const value = JSON.parse(raw) as ActionResult;
+    if (!value || typeof value.ok !== "boolean") {
+      return { ok: false, error: "invalid host response" };
+    }
+    return value;
+  } catch {
+    return { ok: false, error: "invalid host response" };
+  }
+}
+
+function parseDirInfo(raw: string): ActionResult {
+  return parseActionResult(raw);
+}
+
+function formatExpiry(value: number | null): string {
+  if (value === null || value <= 0) {
+    return "";
+  }
+  try {
+    return `${new Date(value * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  } catch {
+    return "";
   }
 }
 
@@ -299,7 +432,7 @@ function toolStatusVariant(status: string): "accent" | "outline" | "destructive"
   return "destructive";
 }
 
-function StatusBar(props: { snapshot: () => Snapshot }) {
+function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
   const status = () => props.snapshot().status.toUpperCase();
   return (
     <View
@@ -315,11 +448,15 @@ function StatusBar(props: { snapshot: () => Snapshot }) {
       </Text>
       <View
         testID="status-model"
-        class="flex w-40 shrink-0 items-center overflow-hidden border border-border bg-background px-2 py-1"
+        role="button"
+        accessibilityLabel="Open model and connection settings"
+        onPress={props.onModelPress}
+        class="flex w-40 shrink-0 cursor-pointer flex-row items-center gap-1 overflow-hidden border border-border bg-background px-2 py-1 hover:border-primary"
       >
-        <Text class="w-full truncate font-mono text-[10px] font-bold text-muted-foreground">
+        <Text class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground">
           {props.snapshot().model}
         </Text>
+        <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
       </View>
       <View
         testID="status-context"
@@ -666,21 +803,45 @@ function EventView(props: {
           </Text>
         </View>
       </If>
+      <If when={props.event().kind === "cancelled"}>
+        <View testID="cancelled-divider" class="flex w-full min-w-0 items-center py-2">
+          <AsciiRule label="TURN CANCELLED" length={16} class="w-full justify-center" />
+        </View>
+      </If>
     </View>
   );
 }
 
 function Transcript(props: {
   snapshot: () => Snapshot;
+  activeId: Signal<string | null>;
   client: WorkbenchClient;
-  onRetry: () => void;
+  outputs: Signal<Record<string, ToolOutputView>>;
+  onRefresh: () => void;
 }) {
   const events = () => props.snapshot().events;
-  const outputs = signal<Record<string, ToolOutputView>>({});
-  const following = signal(true);
+  const outputs = props.outputs;
+  const following = linkedSignal(() => {
+    props.activeId();
+    return true;
+  });
   const list = signal<ListRef | undefined>(undefined);
   const outputKey = (event: EventRow) =>
-    `${props.snapshot().activeId ?? ""}:${event.callId || event.outputPath || event.command}`;
+    `${props.activeId() ?? ""}:${event.callId || event.outputPath || event.command}`;
+
+  let lastActive = props.activeId();
+  effect(() => {
+    const active = props.activeId();
+    if (active === lastActive) {
+      return;
+    }
+    lastActive = active;
+    list()?.scrollToEnd({ animated: false });
+    const timer = setTimeout(() => {
+      list()?.scrollToEnd({ animated: false });
+    }, 0);
+    return () => clearTimeout(timer);
+  });
 
   const updateOutput = (key: string, patch: (current: ToolOutputView) => ToolOutputView) => {
     outputs.update((current) => ({
@@ -835,7 +996,7 @@ function Transcript(props: {
                     {props.snapshot().error ?? ""}
                   </Text>
                   <View class="flex w-full flex-row gap-2 pt-1">
-                    <Button label="RETRY" variant="outline" size="xs" onPress={props.onRetry} />
+                    <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
                   </View>
                 </Alert>
               </View>
@@ -866,6 +1027,8 @@ function Composer(props: {
   onDraft: (value: string) => void;
   onSend: () => void;
   onCancel: () => void;
+  onRetry: () => void;
+  onTrust: () => void;
 }) {
   const statusLabel = () => {
     if (props.snapshot().running) {
@@ -882,6 +1045,13 @@ function Composer(props: {
     }
     return "outline";
   };
+  const sessionLabel = () =>
+    props.snapshot().activeId === null
+      ? "NEW SESSION"
+      : `SESSION ${shortId(props.snapshot().activeId ?? "")}`;
+  const currentDir = () => props.snapshot().cwd || "NO DIRECTORY";
+  const canRetry = () => !props.snapshot().running && props.snapshot().retryText !== null;
+  const showTrust = () => props.snapshot().activeId !== null && !props.snapshot().trusted;
   return (
     <View
       testID="composer"
@@ -889,11 +1059,23 @@ function Composer(props: {
     >
       <View class="flex w-full flex-row items-center gap-2">
         <Text class="font-mono text-sm font-bold text-primary">{">"}</Text>
-        <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
-          {props.snapshot().activeId === null
-            ? "NEW SESSION"
-            : `SESSION ${shortId(props.snapshot().activeId ?? "")}`}
+        <Text
+          testID="composer-cwd"
+          class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground"
+        >
+          {`${sessionLabel()} · ${currentDir()}`}
         </Text>
+        <If when={showTrust()}>
+          <Badge testID="composer-untrusted" label="UNTRUSTED" variant="outline" />
+          <Button
+            label="TRUST"
+            variant="outline"
+            size="xs"
+            accessibilityLabel="Trust current project"
+            disabled={props.snapshot().busy}
+            onPress={props.onTrust}
+          />
+        </If>
         <Badge
           testID="composer-status"
           label={statusLabel()}
@@ -914,6 +1096,16 @@ function Composer(props: {
           onChange={(event) => props.onDraft(event.value)}
           onSubmit={() => props.onSend()}
         />
+        <If when={canRetry()}>
+          <Button
+            label="RETRY"
+            variant="outline"
+            size="sm"
+            accessibilityLabel="Retry cancelled turn"
+            disabled={props.snapshot().busy}
+            onPress={props.onRetry}
+          />
+        </If>
         <If
           when={props.snapshot().running}
           else={
@@ -939,19 +1131,569 @@ function Composer(props: {
   );
 }
 
+function ModelDialog(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  snapshot: () => Snapshot;
+  client: WorkbenchClient;
+}) {
+  const terminal = platform.idiom === "terminal";
+  const chosen = signal("");
+  const apiKey = signal("");
+  const message = signal<string | null>(null);
+  const error = signal<string | null>(null);
+  const scroll = signal<ScrollRef | undefined>(undefined);
+
+  const selectedName = () =>
+    chosen() ||
+    props.snapshot().connection ||
+    props.snapshot().profiles.find((item) => item.default)?.name ||
+    props.snapshot().profiles[0]?.name ||
+    "";
+
+  const profile = () =>
+    props.snapshot().profiles.find((item) => item.name === selectedName()) ?? null;
+
+  const oauthProfile = () =>
+    props.snapshot().profiles.find((item) => item.name === "chatgpt") ?? null;
+
+  const modelsForSelected = () => {
+    const catalog = props.snapshot().models;
+    return catalog.connection === selectedName() ? catalog.models : [];
+  };
+
+  const oauthStatus = () => {
+    const account = oauthProfile();
+    if (!account) {
+      return "Not signed in. Sign in with ChatGPT to connect an OpenAI account.";
+    }
+    if (account.oauthAccount) {
+      const expiry = formatExpiry(account.oauthExpiresAt);
+      return expiry
+        ? `Signed in as ${account.oauthAccount} (expires ${expiry}).`
+        : `Signed in as ${account.oauthAccount}.`;
+    }
+    return account.guidance ?? "ChatGPT OAuth is configured.";
+  };
+
+  const chooseProfile = (name: string) => {
+    chosen.set(name);
+    apiKey.set("");
+    message.set(null);
+    error.set(null);
+    props.client.loadModels(name);
+    scroll()?.scrollTo({ y: 0, animated: false });
+  };
+
+  const reloadModels = () => {
+    const name = selectedName();
+    if (!name) {
+      return;
+    }
+    props.client.loadModels(name);
+  };
+
+  const saveKey = () => {
+    const current = profile();
+    const key = apiKey().trim();
+    if (!current || !key) {
+      return;
+    }
+    const result = parseActionResult(props.client.saveApiKey(current.name, key));
+    if (!result.ok) {
+      message.set(null);
+      error.set(result.error ?? `Could not save API key for ${current.name}.`);
+      return;
+    }
+    apiKey.set("");
+    error.set(null);
+    message.set(result.message ?? `Saved API key for ${current.name}.`);
+    props.client.loadModels(current.name);
+  };
+
+  const chooseModel = (connection: string, modelId: string) => {
+    const result = parseActionResult(props.client.selectModel(connection, modelId));
+    if (!result.ok) {
+      message.set(null);
+      error.set(result.error ?? `Could not switch to ${modelId}.`);
+      return;
+    }
+    error.set(null);
+    message.set(result.message ?? `Model set to ${modelId} on ${connection}.`);
+  };
+
+  const startOAuth = () => {
+    message.set(null);
+    error.set(null);
+    const started = props.client.startOauth(terminal);
+    if (!started && !props.snapshot().oauth.pending) {
+      const failure = props.snapshot().oauth.error;
+      error.set(failure ?? "Could not start ChatGPT sign-in.");
+    }
+  };
+
+  const setOpen = (open: boolean) => {
+    if (!open) {
+      chosen.set("");
+      apiKey.set("");
+      message.set(null);
+      error.set(null);
+    }
+    props.onOpenChange(open);
+  };
+
+  return (
+    <Dialog open={props.open()} onOpenChange={({ open }) => setOpen(open)}>
+      <DialogContent showCloseButton={false} class="max-w-[760px]">
+        <DialogHeader>
+          <DialogTitle text="Model and connections" />
+          <DialogDescription text="Pick a provider, check credentials, and switch the active model." />
+        </DialogHeader>
+        <Scroll
+          testID="model-panel"
+          class="max-h-[500px] min-h-0 w-full"
+          ref={(node) => scroll.set(node)}
+        >
+          <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
+            <View
+              testID="connection-summary"
+              class="flex w-full flex-row flex-wrap items-center gap-2 border border-border bg-background px-3 py-2"
+            >
+              <Text class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground">
+                {`CURRENT ${props.snapshot().connection || "none"} · ${props.snapshot().model}`}
+              </Text>
+            </View>
+
+            <If when={message() !== null}>
+              <Alert title="CONNECTION UPDATED" tone="success" class="w-full">
+                <Text testID="model-message" class="w-full font-mono text-[10px] text-foreground">
+                  {message() ?? ""}
+                </Text>
+              </Alert>
+            </If>
+            <If when={error() !== null}>
+              <Alert title="ACTION FAILED" tone="danger" class="w-full">
+                <Text testID="model-error" class="w-full font-mono text-[10px] text-foreground">
+                  {error() ?? ""}
+                </Text>
+              </Alert>
+            </If>
+
+            <View
+              testID="oauth-section"
+              class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+            >
+              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                CHATGPT OAUTH
+              </Text>
+              <Text testID="oauth-status" class="w-full font-mono text-[10px] text-foreground">
+                {oauthStatus()}
+              </Text>
+              <View class="flex w-full flex-row flex-wrap items-center gap-2">
+                <Button
+                  label={props.snapshot().oauth.pending ? "SIGNING IN..." : "SIGN IN WITH CHATGPT"}
+                  variant="outline"
+                  size="sm"
+                  accessibilityLabel="Sign in with ChatGPT"
+                  disabled={props.snapshot().oauth.pending}
+                  onPress={startOAuth}
+                />
+              </View>
+              <If when={props.snapshot().oauth.url !== null}>
+                <Text testID="oauth-url" class="w-full font-mono text-[10px] text-primary">
+                  {props.snapshot().oauth.url ?? ""}
+                </Text>
+              </If>
+              <If when={props.snapshot().oauth.message !== null}>
+                <Text testID="oauth-message" class="w-full font-mono text-[10px] text-muted-foreground">
+                  {props.snapshot().oauth.message ?? ""}
+                </Text>
+              </If>
+              <If when={props.snapshot().oauth.error !== null}>
+                <Alert title="SIGN-IN FAILED" tone="danger" class="w-full">
+                  <Text testID="oauth-error" class="w-full font-mono text-[10px] text-foreground">
+                    {props.snapshot().oauth.error ?? ""}
+                  </Text>
+                </Alert>
+              </If>
+            </View>
+
+            <If when={profile() !== null}>
+              <View
+                testID="profile-detail"
+                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+              >
+                <Text class="font-mono text-xs font-bold text-foreground">
+                  {profile()?.label === profile()?.name
+                    ? (profile()?.label ?? "")
+                    : `${profile()?.label ?? ""} · ${profile()?.name ?? ""}`}
+                </Text>
+                <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                  {`API ${profile()?.apiBase ?? ""}`}
+                </Text>
+                <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                  {`MODEL ${profile()?.model ?? ""}`}
+                </Text>
+                <Text testID="profile-credential" class="w-full font-mono text-[10px] font-bold text-foreground">
+                  {`CREDENTIAL ${profile()?.credential ?? ""}`}
+                </Text>
+                <If when={(profile()?.guidance ?? "") !== ""}>
+                  <Alert title="CREDENTIAL REQUIRED" tone="warning" class="w-full">
+                    <Text testID="credential-guidance" class="w-full font-mono text-[10px] text-foreground">
+                      {profile()?.guidance ?? ""}
+                    </Text>
+                  </Alert>
+                </If>
+                <If when={profile()?.oauth !== true}>
+                  <View class="flex w-full flex-row items-center gap-2">
+                    <Input
+                      testID="api-key-input"
+                      value={apiKey()}
+                      masked
+                      placeholder={
+                        profile()?.apiKeyEnv ? `Save ${profile()?.apiKeyEnv}` : "Save API key"
+                      }
+                      accessibilityLabel="API key"
+                      autoCorrect={false}
+                      autoCapitalize="none"
+                      submitBehavior="submit"
+                      class="min-w-0 flex-1"
+                      onChange={(event) => apiKey.set(event.value)}
+                      onSubmit={() => saveKey()}
+                    />
+                    <Button
+                      label="SAVE KEY"
+                      size="sm"
+                      accessibilityLabel="Save API key"
+                      disabled={apiKey().trim().length === 0}
+                      onPress={saveKey}
+                    />
+                  </View>
+                </If>
+                <If when={profile()?.oauth === true}>
+                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                    {`OAUTH ${profile()?.oauthAccount ?? "not signed in"}`}
+                  </Text>
+                </If>
+              </View>
+            </If>
+
+            <View testID="model-catalog" class="flex w-full min-w-0 flex-col gap-1">
+              <View class="flex w-full flex-row items-center gap-2">
+                <Text class="min-w-0 flex-1 truncate font-mono text-[10px] font-bold text-muted-foreground">
+                  {`MODELS · ${selectedName() || "none"}`}
+                </Text>
+                <Button
+                  label="REFRESH"
+                  variant="ghost"
+                  size="xs"
+                  accessibilityLabel="Refresh models"
+                  disabled={!selectedName()}
+                  onPress={reloadModels}
+                />
+              </View>
+              <If
+                when={
+                  props.snapshot().models.loading &&
+                  props.snapshot().models.connection === selectedName()
+                }
+              >
+                <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
+                  <Spinner variant="matrix" size="sm" label="Loading models" />
+                  <Text class="font-mono text-[10px] text-muted-foreground">LOADING MODELS...</Text>
+                </View>
+              </If>
+              <If
+                when={
+                  props.snapshot().models.error !== null &&
+                  props.snapshot().models.connection === selectedName()
+                }
+              >
+                <Alert title="MODEL CATALOG UNAVAILABLE" tone="danger" class="w-full">
+                  <Text testID="model-catalog-error" class="w-full font-mono text-[10px] text-foreground">
+                    {props.snapshot().models.error ?? ""}
+                  </Text>
+                </Alert>
+              </If>
+              {modelsForSelected().map((model) => (
+                <View
+                  testID={`model-${selectedName()}-${model.id}`}
+                  role="button"
+                  accessibilityLabel={`Select model ${model.id}`}
+                  onPress={() => chooseModel(selectedName(), model.id)}
+                  class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 border px-2 py-1.5 ${
+                    model.id === profile()?.model
+                      ? "border-primary bg-secondary"
+                      : "border-border bg-card"
+                  }`}
+                >
+                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    {model.display_name ? `${model.id} · ${model.display_name}` : model.id}
+                  </Text>
+                  <If when={model.id === profile()?.model}>
+                    <Badge label="CURRENT" variant="accent" />
+                  </If>
+                </View>
+              ))}
+              <If
+                when={
+                  props.snapshot().models.connection === selectedName() &&
+                  !props.snapshot().models.loading &&
+                  props.snapshot().models.error === null &&
+                  modelsForSelected().length === 0
+                }
+              >
+                <Text class="p-2 font-mono text-[10px] text-muted-foreground">
+                  NO MODELS REPORTED
+                </Text>
+              </If>
+            </View>
+
+            <View class="flex w-full min-w-0 flex-col gap-1">
+              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                CONNECTIONS
+              </Text>
+              {props.snapshot().profiles.map((item) => (
+                <View
+                  testID={`profile-${item.name}`}
+                  role="button"
+                  accessibilityLabel={`Select connection ${item.label}`}
+                  onPress={() => chooseProfile(item.name)}
+                  class={`flex w-full min-w-0 cursor-pointer flex-col gap-1 border p-2 ${
+                    item.name === selectedName()
+                      ? "border-primary bg-secondary"
+                      : "border-border bg-card"
+                  }`}
+                >
+                  <View class="flex w-full flex-row flex-wrap items-center gap-1">
+                    <Text class="font-mono text-xs font-bold text-foreground">{item.label}</Text>
+                    {item.default ? <Badge label="DEFAULT" variant="accent" /> : null}
+                    <Badge label={item.builtIn ? "BUILT-IN" : "SAVED"} variant="outline" />
+                    {item.oauth ? <Badge label="OAUTH" variant="outline" /> : null}
+                    <Badge
+                      label={item.credentialReady ? "READY" : "MISSING"}
+                      variant={item.credentialReady ? "accent" : "destructive"}
+                    />
+                  </View>
+                  <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                    {`${item.name} · ${item.provider} · ${item.model}`}
+                  </Text>
+                  <Text class="w-full truncate font-mono text-[10px] text-muted-foreground">
+                    {item.credential}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        </Scroll>
+        <DialogFooter>
+          <Button
+            label="CLOSE"
+            variant="ghost"
+            size="sm"
+            accessibilityLabel="Close model settings"
+            onPress={() => setOpen(false)}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function NewSessionDialog(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  snapshot: () => Snapshot;
+  path: Signal<string>;
+  info: Signal<DirInfo | null>;
+  error: Signal<string | null>;
+  notice: Signal<string | null>;
+  onInspect: (raw: string) => void;
+  onTrust: (target: string) => void;
+  onCreate: (target: string) => void;
+}) {
+  const choosePath = (value: string) => {
+    props.path.set(value);
+    props.info.set(null);
+    props.error.set(null);
+    props.notice.set(null);
+  };
+
+  const chooseRecent = (dir: string) => {
+    props.path.set(dir);
+    props.notice.set(null);
+    props.onInspect(dir);
+  };
+
+  const canCreate = () =>
+    props.path().trim().length > 0 &&
+    props.info()?.exists !== false &&
+    !props.snapshot().busy;
+
+  return (
+    <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
+      <DialogContent showCloseButton={false} class="max-w-[720px]">
+        <DialogHeader>
+          <DialogTitle text="New session" />
+          <DialogDescription text="Choose the working directory for this coding session." />
+        </DialogHeader>
+        <Scroll testID="new-session-panel" class="max-h-[360px] min-h-0 w-full">
+          <View class="flex w-full min-w-0 flex-col gap-3 pr-1">
+            <View class="flex w-full min-w-0 flex-col gap-1">
+              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                WORKING DIRECTORY
+              </Text>
+              <View class="flex w-full flex-row items-center gap-2">
+                <Input
+                  testID="new-session-path"
+                  value={props.path()}
+                  placeholder="/path/to/project"
+                  accessibilityLabel="Working directory"
+                  autoCorrect={false}
+                  autoCapitalize="none"
+                  submitBehavior="submit"
+                  class="min-w-0 flex-1"
+                  onChange={(event) => choosePath(event.value)}
+                  onSubmit={() => props.onInspect(props.path())}
+                />
+                <Button
+                  label="CHECK"
+                  variant="outline"
+                  size="sm"
+                  accessibilityLabel="Check directory"
+                  disabled={props.path().trim().length === 0}
+                  onPress={() => props.onInspect(props.path())}
+                />
+              </View>
+            </View>
+
+            <If when={props.snapshot().recentDirs.length > 0}>
+              <View class="flex w-full min-w-0 flex-col gap-1">
+                <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  RECENT DIRECTORIES
+                </Text>
+                {props.snapshot().recentDirs.map((dir, index) => (
+                  <View
+                    testID={`recent-dir-${index}`}
+                    role="button"
+                    accessibilityLabel={`Use recent directory ${dir}`}
+                    onPress={() => chooseRecent(dir)}
+                    class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 border border-border bg-card px-2 py-1.5"
+                  >
+                    <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-foreground">
+                      {dir}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </If>
+
+            <If when={props.info() !== null}>
+              <View
+                testID="new-session-info"
+                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3"
+              >
+                <Text testID="new-session-cwd" class="w-full font-mono text-[10px] text-foreground">
+                  {`DIR ${props.info()?.cwd ?? ""}`}
+                </Text>
+                <If when={(props.info()?.root ?? "") !== (props.info()?.cwd ?? "")}>
+                  <Text class="w-full font-mono text-[10px] text-muted-foreground">
+                    {`ROOT ${props.info()?.root ?? ""}`}
+                  </Text>
+                </If>
+                <If when={props.info()?.exists === false}>
+                  <Alert title="DIRECTORY NOT FOUND" tone="danger" class="w-full">
+                    <Text testID="new-session-missing" class="w-full font-mono text-[10px] text-foreground">
+                      {`No directory exists at ${props.info()?.cwd ?? ""}.`}
+                    </Text>
+                  </Alert>
+                </If>
+                <If when={props.info()?.exists === true}>
+                  <If when={props.info()?.trusted === true}>
+                    <Badge testID="new-session-trusted" label="TRUSTED PROJECT" variant="accent" />
+                  </If>
+                  <If when={props.info()?.trusted === false}>
+                    <Alert title="PROJECT NOT TRUSTED" tone="warning" class="w-full">
+                      <Text class="w-full font-mono text-[10px] text-foreground">
+                        Project instructions and skills stay disabled until this directory is trusted.
+                      </Text>
+                      <View class="flex w-full flex-row gap-2 pt-2">
+                        <Button
+                          label="TRUST PROJECT"
+                          variant="outline"
+                          size="xs"
+                          accessibilityLabel="Trust project"
+                          disabled={props.snapshot().busy}
+                          onPress={() =>
+                            props.onTrust(props.info()?.cwd ?? props.path().trim())
+                          }
+                        />
+                      </View>
+                    </Alert>
+                  </If>
+                </If>
+              </View>
+            </If>
+
+            <If when={props.notice() !== null}>
+              <Text testID="new-session-notice" class="w-full font-mono text-[10px] text-primary">
+                {props.notice() ?? ""}
+              </Text>
+            </If>
+            <If when={props.error() !== null}>
+              <Alert title="SESSION ERROR" tone="danger" class="w-full">
+                <Text testID="new-session-error" class="w-full font-mono text-[10px] text-foreground">
+                  {props.error() ?? ""}
+                </Text>
+              </Alert>
+            </If>
+          </View>
+        </Scroll>
+        <DialogFooter>
+          <Button
+            label="CANCEL"
+            variant="ghost"
+            size="sm"
+            accessibilityLabel="Cancel new session"
+            onPress={() => props.onOpenChange(false)}
+          />
+          <Button
+            label="CREATE SESSION"
+            size="sm"
+            accessibilityLabel="Create session"
+            disabled={!canCreate()}
+            onPress={() => props.onCreate(props.path().trim())}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function WorkspaceView(props: { client: WorkbenchClient }) {
   const state = signal<Snapshot>(parseSnapshot(props.client.refresh()));
+  const activeId = signal<string | null>(state().activeId);
   let seen = state().revision;
   const draft = signal("");
   const query = signal(state().query);
   const renaming = signal<string | null>(null);
   const renameDraft = signal("");
   const pendingDelete = signal<string | null>(null);
+  const modelOpen = signal(false);
+  const newOpen = signal(false);
+  const newPath = signal("");
+  const newInfo = signal<DirInfo | null>(null);
+  const newError = signal<string | null>(null);
+  const newNotice = signal<string | null>(null);
+  const outputs = signal<Record<string, ToolOutputView>>({});
 
   const applySnapshot = (next: Snapshot) => {
     seen = next.revision;
     state.set(next);
     query.set(next.query);
+    if (activeId() !== next.activeId) {
+      activeId.set(next.activeId);
+    }
   };
 
   const timer = setInterval(() => {
@@ -960,16 +1702,92 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       applySnapshot(parseSnapshot(raw));
     }
   }, 80);
-  cleanup(() => clearInterval(timer));
+  cleanup(() => {
+    clearInterval(timer);
+    props.client.shutdown();
+  });
 
   const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
   const select = (id: string) => {
     props.client.select(id);
   };
-  const newSession = () => {
-    if (props.client.newSession()) {
-      draft.set("");
+  const inspectNewPath = (raw: string) => {
+    const target = raw.trim();
+    if (!target) {
+      newInfo.set(null);
+      newNotice.set(null);
+      newError.set("Working directory is required.");
+      return;
     }
+    const result = parseDirInfo(props.client.inspectDir(target));
+    if (!result.ok) {
+      newInfo.set(null);
+      newError.set(result.error ?? "Could not inspect directory.");
+      return;
+    }
+    newError.set(null);
+    newInfo.set({
+      cwd: result.cwd ?? target,
+      root: result.root ?? result.cwd ?? target,
+      trusted: result.trusted ?? false,
+      exists: result.exists ?? true,
+    });
+  };
+  const newSession = () => {
+    if (state().busy) {
+      return;
+    }
+    const initial = state().cwd || "";
+    newPath.set(initial);
+    newInfo.set(null);
+    newError.set(null);
+    newNotice.set(null);
+    if (initial) {
+      inspectNewPath(initial);
+    }
+    newOpen.set(true);
+  };
+  const trustNewProject = (target: string) => {
+    if (!target) {
+      return;
+    }
+    const result = parseActionResult(props.client.trustProject(target));
+    if (!result.ok) {
+      newNotice.set(null);
+      newError.set(result.error ?? "Could not trust project.");
+      return;
+    }
+    newNotice.set(null);
+    inspectNewPath(target);
+    newNotice.set(`Trusted ${result.root ?? target}.`);
+  };
+  const createNewSession = (target: string) => {
+    if (!target) {
+      newError.set("Working directory is required.");
+      return;
+    }
+    const result = parseActionResult(props.client.createSession(target));
+    if (!result.ok) {
+      newNotice.set(null);
+      newError.set(result.error ?? "Could not create session.");
+      return;
+    }
+    newError.set(null);
+    newNotice.set(null);
+    newOpen.set(false);
+    draft.set("");
+    refresh();
+  };
+  const openModelDialog = () => {
+    const snapshot = state();
+    const name =
+      snapshot.connection ||
+      snapshot.profiles.find((item) => item.default)?.name ||
+      snapshot.profiles[0]?.name;
+    if (name) {
+      props.client.loadModels(name);
+    }
+    modelOpen.set(true);
   };
   const changeQuery = (value: string) => {
     query.set(value);
@@ -988,6 +1806,31 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (state().running && !state().cancelling) {
       props.client.cancel();
     }
+  };
+  const retryRun = () => {
+    if (!state().running && state().retryText !== null) {
+      props.client.retry();
+    }
+  };
+  const trustCurrent = () => {
+    const dir = state().cwd;
+    if (!dir) {
+      return;
+    }
+    if (parseActionResult(props.client.trustProject(dir)).ok) {
+      refresh();
+    }
+  };
+  const pruneOutputs = (id: string) => {
+    outputs.update((current) => {
+      const next: Record<string, ToolOutputView> = {};
+      for (const [key, value] of Object.entries(current)) {
+        if (!key.startsWith(`${id}:`)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
   };
   const startRename = () => {
     const id = state().activeId;
@@ -1020,6 +1863,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (props.client.deleteSession(id)) {
+      pruneOutputs(id);
       pendingDelete.set(null);
       if (state().activeId === id) {
         draft.set("");
@@ -1035,7 +1879,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       state().running &&
       !state().cancelling &&
       renaming() === null &&
-      pendingDelete() === null,
+      pendingDelete() === null &&
+      !modelOpen() &&
+      !newOpen(),
   );
 
   effect(() => {
@@ -1050,7 +1896,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
       class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
     >
-      <StatusBar snapshot={state} />
+      <StatusBar snapshot={state} onModelPress={openModelDialog} />
       <View class="flex min-h-0 flex-1 flex-row">
         <SessionRail
           snapshot={state}
@@ -1062,16 +1908,44 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onDelete={requestDelete}
         />
         <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
-          <Transcript snapshot={state} client={props.client} onRetry={refresh} />
+          <Transcript
+            snapshot={state}
+            activeId={activeId}
+            client={props.client}
+            outputs={outputs}
+            onRefresh={refresh}
+          />
           <Composer
             snapshot={state}
             draft={draft}
             onDraft={(value) => draft.set(value)}
             onSend={send}
             onCancel={cancelRun}
+            onRetry={retryRun}
+            onTrust={trustCurrent}
           />
         </View>
       </View>
+
+      <ModelDialog
+        open={modelOpen}
+        onOpenChange={(open) => modelOpen.set(open)}
+        snapshot={state}
+        client={props.client}
+      />
+
+      <NewSessionDialog
+        open={newOpen}
+        onOpenChange={(open) => newOpen.set(open)}
+        snapshot={state}
+        path={newPath}
+        info={newInfo}
+        error={newError}
+        notice={newNotice}
+        onInspect={inspectNewPath}
+        onTrust={trustNewProject}
+        onCreate={createNewSession}
+      />
 
       <Dialog
         open={renaming() !== null}

@@ -1,5 +1,11 @@
 import { expect, open, test } from "nsh/test";
-import type { EventRow, SessionRow, Snapshot } from "./src/workspace";
+import type {
+  EventRow,
+  ModelInfo,
+  ProfileInfo,
+  SessionRow,
+  Snapshot,
+} from "./src/workspace";
 
 type App = Awaited<ReturnType<typeof open>>;
 
@@ -15,6 +21,11 @@ interface Fixture {
   outputChunkSize?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
+  directories?: Record<string, { exists?: boolean; trusted?: boolean; root?: string }>;
+  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  newSessionEvents?: EventRow[];
+  oauthStartError?: string;
+  testUnmount?: boolean;
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -53,6 +64,34 @@ function session(
   };
 }
 
+function profile(
+  name: string,
+  label: string,
+  values: Partial<ProfileInfo> = {},
+): ProfileInfo {
+  const env = `${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
+  return {
+    name,
+    label,
+    builtIn: true,
+    saved: false,
+    default: false,
+    provider: "openai-responses",
+    apiBase: "https://api.example.test/v1",
+    model: `${name}-model`,
+    defaultModel: `${name}-model`,
+    apiKeyEnv: env,
+    credential: `missing ${env}`,
+    credentialKind: "missing",
+    credentialReady: false,
+    oauth: false,
+    oauthAccount: null,
+    oauthExpiresAt: null,
+    guidance: `Missing ${env}. Export ${env} in your shell or save an API key for ${name}.`,
+    ...values,
+  };
+}
+
 function snapshot(values: Partial<Snapshot>): Snapshot {
   return {
     revision: 1,
@@ -65,6 +104,25 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     totalSessions: 0,
     query: "",
     activeId: null,
+    connection: "",
+    cwd: "",
+    projectRoot: "",
+    trusted: false,
+    recentDirs: [],
+    profiles: [],
+    models: {
+      connection: "",
+      loading: false,
+      models: [],
+      error: null,
+    },
+    oauth: {
+      pending: false,
+      url: null,
+      message: null,
+      error: null,
+    },
+    retryText: null,
     title: "NO SESSION",
     model: "test-model",
     status: "idle",
@@ -599,6 +657,402 @@ test("loading, empty, and host error states are explicit", async () => {
   expect(failed.texts()).toContain("RETRY");
 });
 
+test("model panel lists profiles, credentials, OAuth, and switches models", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      provider: "openai-responses",
+      apiBase: "http://127.0.0.1:9000/v1",
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("openai", "OpenAI", {
+      model: "gpt-6.1-sol",
+      defaultModel: "gpt-6.1-sol",
+      guidance:
+        "Missing OPENAI_API_KEY. Export OPENAI_API_KEY in your shell or save an API key for openai.",
+    }),
+    profile("chatgpt", "ChatGPT", {
+      builtIn: false,
+      saved: true,
+      oauth: true,
+      oauthAccount: "dev@example.com",
+      oauthExpiresAt: 1_800_000_000,
+      credential: "oauth (dev@example.com)",
+      credentialKind: "oauth",
+      credentialReady: true,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      guidance: null,
+    }),
+  ];
+  const modelCatalog: Record<string, ModelInfo[] | { error: string }> = {
+    local: [
+      { id: "local-a", display_name: "Local A" },
+      { id: "local-b", display_name: "Local B" },
+    ],
+    openai: {
+      error: "no credential for OPENAI_API_KEY; run dot-code login or export OPENAI_API_KEY",
+    },
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog,
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(app.texts()).toContain("CHATGPT OAUTH");
+  expect(containsText(app, "Signed in as dev@example.com")).toBe(true);
+  expect(app.texts()).toContain("MISSING");
+  expect(containsText(app, "saved DOT_CODE_LOCAL_API_KEY")).toBe(true);
+  await app.waitUntil(() => containsText(app, "local-b"));
+  expect(containsText(app, "Local B")).toBe(true);
+
+  await app.press("label:Select connection OpenAI");
+  await app.waitFor("CREDENTIAL REQUIRED");
+  expect(containsText(app, "Missing OPENAI_API_KEY")).toBe(true);
+  await app.waitUntil(() => containsText(app, "no credential for OPENAI_API_KEY"));
+  expect(containsText(app, "no credential for OPENAI_API_KEY")).toBe(true);
+
+  await app.type("id:api-key-input", "sk-offline-secret");
+  await app.press("label:Save API key");
+  await app.waitUntil(() => containsText(app, "Saved API key for openai"));
+  await app.waitUntil(() => containsText(app, "saved OPENAI_API_KEY"));
+  expect(app.texts().join("\n")).not.toContain("sk-offline-secret");
+  expect(app.value("id:api-key-input")).toBe("");
+
+  await app.press("label:Select connection Local");
+  await app.waitUntil(() => containsText(app, "local-b"));
+  await app.press("label:Select model local-b");
+  await app.waitUntil(() => containsText(app, "Model set to local-b on local."));
+  expect(containsText(app, "local-b")).toBe(true);
+});
+
+test("model switch failures are reported instead of silently ignored", async () => {
+  const running = session("running-session", "Working", true);
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }, { id: "local-b" }] },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  await app.waitUntil(() => containsText(app, "local-b"));
+  await app.press("label:Select model local-b");
+  await app.waitUntil(() => containsText(app, "cannot switch models while a run is active"));
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
+});
+
+test("oauth sign-in starts from the model panel and failures are explicit", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+  });
+  await app.press("id:status-model");
+  await app.waitFor("CHATGPT OAUTH");
+  expect(containsText(app, "Not signed in")).toBe(true);
+  await app.press("label:Sign in with ChatGPT");
+  await app.waitFor("id:oauth-url");
+  expect(app.texts().join("\n")).toContain("https://auth.example.test");
+  expect(app.enabled("label:Sign in with ChatGPT")).toBe(false);
+
+  const failed = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+    oauthStartError: "ChatGPT sign-in failed: network unavailable",
+  });
+  await failed.press("id:status-model");
+  await failed.waitFor("CHATGPT OAUTH");
+  await failed.press("label:Sign in with ChatGPT");
+  await failed.waitUntil(() => containsText(failed, "ChatGPT sign-in failed"));
+  expect(containsText(failed, "SIGN-IN FAILED")).toBe(true);
+});
+
+test("new session chooses a directory, remembers recents, and trusts projects", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: false,
+      recentDirs: ["/work/current", "/work/other"],
+    }),
+    directories: {
+      "/work/current": { exists: true, trusted: false, root: "/work/current" },
+      "/work/other": { exists: true, trusted: true, root: "/work/other" },
+      "/work/missing": { exists: false },
+    },
+  });
+  await app.waitFor("id:composer-cwd");
+  expect(containsText(app, "/work/current")).toBe(true);
+  expect(app.texts()).toContain("UNTRUSTED");
+  expect(app.shows("label:Trust current project")).toBe(true);
+
+  await app.press("New session");
+  await app.waitFor("id:new-session-path");
+  expect(app.value("id:new-session-path")).toBe("/work/current");
+  await app.waitFor("PROJECT NOT TRUSTED");
+  expect(app.texts()).toContain("RECENT DIRECTORIES");
+  await app.press("label:Trust project");
+  await app.waitUntil(() => containsText(app, "TRUSTED PROJECT"));
+  expect(containsText(app, "Trusted /work/current")).toBe(true);
+  await app.press("label:Use recent directory /work/other");
+  await app.waitUntil(() => app.value("id:new-session-path") === "/work/other");
+  await app.waitFor("TRUSTED PROJECT");
+  await app.press("label:Cancel new session");
+  await app.waitFor("id:new-session-path", { state: "gone" });
+  expect(app.texts()).not.toContain("UNTRUSTED");
+
+  await app.press("New session");
+  await app.waitFor("id:new-session-path");
+  await app.clear("id:new-session-path");
+  await app.type("id:new-session-path", "/work/missing");
+  await app.press("label:Check directory");
+  await app.waitFor("DIRECTORY NOT FOUND");
+  expect(app.enabled("label:Create session")).toBe(false);
+
+  await app.clear("id:new-session-path");
+  await app.type("id:new-session-path", "/work/other");
+  await app.press("label:Create session");
+  await app.waitUntil(() => containsText(app, "New chat"));
+  await app.waitUntil(() => containsText(app, "/work/other"));
+  expect(app.shows("id:new-session-path")).toBe(false);
+});
+
+test("cancelled turns insert a divider and retry resends the original message", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Start a long task" }),
+        event("assistant", { text: "Working on it", streaming: true }),
+      ],
+    }),
+  });
+
+  await app.waitFor("label:Cancel run");
+  await app.press("label:Cancel run");
+  await app.waitFor("id:cancelled-divider");
+  expect(containsText(app, "TURN CANCELLED")).toBe(true);
+  expect(app.texts()).toContain("CANCELLED");
+  expect(app.texts()).not.toContain("HOST ERROR");
+  await app.waitFor("label:Retry cancelled turn");
+  await app.press("label:Retry cancelled turn");
+  await app.waitFor("ECHO Start a long task");
+  await app.waitFor("label:Retry cancelled turn", { state: "gone" });
+  const occurrences = app.texts().filter((text) => text === "Start a long task").length;
+  expect(occurrences).toBeGreaterThanOrEqual(2);
+});
+
+test("switching sessions resets following and scrolls to the new bottom", async () => {
+  const longHistory = (prefix: string) => {
+    const history: EventRow[] = [];
+    for (let index = 1; index <= 12; index += 1) {
+      history.push(
+        event("user", { text: `${prefix} question ${index}\n${"context ".repeat(8)}` }),
+        event("assistant", { text: `${prefix} answer ${index}\n${"details ".repeat(10)}` }),
+      );
+    }
+    history.push(event("assistant", { text: `${prefix} FINAL ANSWER` }));
+    return history;
+  };
+  const historyA = longHistory("ALPHA");
+  const historyB = longHistory("BETA");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: historyA,
+    }),
+    eventsBySession: {
+      [sessions[0].id]: historyA,
+      [sessions[1].id]: historyB,
+    },
+  });
+
+  await app.waitFor("ALPHA FINAL ANSWER");
+  await app.scroll("label:Conversation", -400);
+  await app.waitFor("PAUSED");
+  await app.press("Session B");
+  await app.waitUntil(() => containsText(app, "BETA FINAL ANSWER"));
+  await app.waitFor("FOLLOWING");
+  const list = app.layout("id:transcript-list");
+  const last = app.layout("id:last-event");
+  expect(list).not.toBeNull();
+  expect(last).not.toBeNull();
+  expect(last!.clipped).toBe(false);
+  expect(last!.y + last!.height).toBeGreaterThan(list!.y);
+  expect(last!.y).toBeLessThan(list!.y + list!.height);
+});
+
+test("deleting a session clears its cached tool output", async () => {
+  const cacheOutputPath = "/tmp/dot-code/session/outputs/bash-cache.txt";
+  const cachedTool = event("tool", {
+    callId: "call-cache",
+    command: "echo cache",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 5,
+    outputPath: cacheOutputPath,
+    outputPreview: "CACHED LINE 1",
+  });
+  const cachedSession = session("session-new-1", "Cache test");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [cachedSession],
+      totalSessions: 1,
+      activeId: cachedSession.id,
+      title: cachedSession.title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Run cache" }), cachedTool],
+    }),
+    outputs: { [cacheOutputPath]: "CACHED LINE 1\nCACHED LINE 2\nCACHED END" },
+    newSessionEvents: [cachedTool],
+  });
+
+  await app.waitFor("id:tool-call");
+  await app.press("label:Expand output");
+  await app.waitUntil(() => containsText(app, "CACHED END"));
+  expect(app.texts()).toContain("COLLAPSE");
+
+  await app.press("label:Delete session");
+  await app.waitFor("text:Delete session?");
+  await app.press("label:Confirm delete session");
+  await app.waitFor(`id:session-row-${cachedSession.id}`, { state: "gone" });
+
+  await app.press("New session");
+  await app.waitFor("id:new-session-path");
+  await app.press("label:Create session");
+  await app.waitFor("id:tool-call");
+  expect(app.texts()).toContain("EXPAND");
+  expect(app.texts()).not.toContain("COLLAPSE");
+  expect(containsText(app, "CACHED END")).toBe(false);
+});
+
+test("unmounting the workspace cancels an active run", async () => {
+  const running = session("running-session", "Working", true);
+  const app = await openHarness({
+    testUnmount: true,
+    snapshot: snapshot({
+      sessions: [running],
+      totalSessions: 1,
+      activeId: running.id,
+      title: running.title,
+      cwd: "/work/current",
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [
+        event("user", { text: "Long task" }),
+        event("assistant", { text: "Working", streaming: true }),
+      ],
+    }),
+  });
+
+  await app.waitFor("id:shutdown-status");
+  expect(containsText(app, "SHUTDOWNS 0 STATUS running")).toBe(true);
+  await app.press("label:Unmount workspace");
+  await app.waitFor("id:unmounted");
+  await app.waitUntil(() => containsText(app, "SHUTDOWNS 1 STATUS cancelled"));
+});
+
 test("tui: shared shell stays navigable and sendable", async () => {
   const app = await openHarness({
     snapshot: snapshot({
@@ -606,6 +1060,9 @@ test("tui: shared shell stays navigable and sendable", async () => {
       totalSessions: 2,
       activeId: sessions[0].id,
       title: "Fix login",
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
       events: [event("assistant", { text: "Terminal session ready" })],
     }),
   });
@@ -619,6 +1076,8 @@ test("tui: shared shell stays navigable and sendable", async () => {
   expect(app.texts()).toContain("Terminal session ready");
 
   await app.press("New session");
+  await app.waitFor("id:new-session-path");
+  await app.press("label:Create session");
   await app.waitFor("New chat");
   expect(app.texts()).toContain("New chat");
 });

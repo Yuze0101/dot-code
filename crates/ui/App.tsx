@@ -1,9 +1,13 @@
 import { mount } from "nsh";
-import { Window } from "nsh/desktop";
+import { Application, Window } from "nsh/desktop";
 import { Workbench } from "dot-code-native";
 import { WorkspaceView } from "./src/workspace";
 
 const workbench = new Workbench();
+
+Application.on("quit", () => {
+  workbench.shutdown();
+});
 
 function App() {
   return <WorkspaceView client={workbench} />;

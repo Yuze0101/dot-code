@@ -1,4 +1,6 @@
-use dot_code_host::{ChangeStatus, Event, FileChange, SessionMeta, StoredEvent};
+use dot_code_host::{
+    ChangeStatus, Event, FileChange, ModelInfo, ProfileInfo, SessionMeta, StoredEvent,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -134,13 +136,19 @@ impl SessionData {
                 self.context_tokens = *context_tokens;
             }
             Event::TurnFinished {
-                usage, cost_usd, ..
+                status,
+                usage,
+                cost_usd,
+                ..
             } => {
                 if self.context_tokens == 0 {
                     self.context_tokens = usage.input_tokens + usage.output_tokens;
                 }
                 if let (true, Some(cost)) = (live, *cost_usd) {
                     self.cost_usd = Some(self.cost_usd.unwrap_or(0.0) + cost);
+                }
+                if status == "cancelled" {
+                    self.events.push(UiEvent::cancelled());
                 }
             }
             Event::Note { message, error, .. } => {
@@ -163,6 +171,39 @@ impl SessionData {
             }
         }
     }
+
+    pub(crate) fn retry_text(&self, status: &str) -> Option<String> {
+        if status != "cancelled" {
+            return None;
+        }
+        let index = self
+            .events
+            .iter()
+            .rposition(|event| event.kind == "cancelled")?;
+        self.events[..index]
+            .iter()
+            .rev()
+            .find(|event| event.kind == "user")
+            .map(|event| event.text.clone())
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelCatalog {
+    pub(crate) connection: String,
+    pub(crate) loading: bool,
+    pub(crate) models: Vec<ModelInfo>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OAuthState {
+    pub(crate) pending: bool,
+    pub(crate) url: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,12 +212,20 @@ pub(crate) struct State {
     pub(crate) loading: bool,
     pub(crate) error: Option<String>,
     pub(crate) default_model: String,
+    pub(crate) default_connection: Option<String>,
     pub(crate) sessions: Vec<SessionMeta>,
     pub(crate) active: Option<String>,
     pub(crate) cache: BTreeMap<String, SessionData>,
     pub(crate) running: Option<String>,
     pub(crate) cancelling: bool,
     pub(crate) query: String,
+    pub(crate) profiles: Vec<ProfileInfo>,
+    pub(crate) recent_dirs: Vec<String>,
+    pub(crate) cwd: String,
+    pub(crate) project_root: String,
+    pub(crate) trusted: bool,
+    pub(crate) models: ModelCatalog,
+    pub(crate) oauth: OAuthState,
 }
 
 impl State {
@@ -223,6 +272,11 @@ impl State {
                 .map(|meta| meta.status.as_str())
                 .unwrap_or("idle")
         };
+        let retry_text = if active_running {
+            None
+        } else {
+            active_data.and_then(|data| data.retry_text(status))
+        };
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -252,6 +306,21 @@ impl State {
             total_sessions: self.sessions.len(),
             query: self.query.clone(),
             active_id: self.active.clone(),
+            connection: active_meta
+                .and_then(|meta| meta.connection.clone())
+                .or_else(|| self.default_connection.clone())
+                .unwrap_or_default(),
+            cwd: active_meta
+                .map(|meta| meta.cwd.clone())
+                .filter(|cwd| !cwd.is_empty())
+                .unwrap_or_else(|| self.cwd.clone()),
+            project_root: self.project_root.clone(),
+            trusted: self.trusted,
+            recent_dirs: self.recent_dirs.clone(),
+            profiles: self.profiles.clone(),
+            models: self.models.clone(),
+            oauth: self.oauth.clone(),
+            retry_text,
             title: active_meta
                 .map(|meta| meta.title.clone())
                 .unwrap_or_else(|| "NO SESSION".to_string()),
@@ -264,6 +333,7 @@ impl State {
                     }
                 })
                 .filter(|model| !model.is_empty())
+                .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
                 .unwrap_or_else(|| "NO MODEL".to_string()),
             status: status.to_string(),
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
@@ -272,6 +342,15 @@ impl State {
                 .map(|data| data.events.clone())
                 .unwrap_or_default(),
         }
+    }
+
+    pub(crate) fn retry_text_for_active(&self) -> Option<String> {
+        let active = self.active.as_deref()?;
+        if self.running.is_some() {
+            return None;
+        }
+        let meta = self.sessions.iter().find(|meta| meta.id == active)?;
+        self.cache.get(active)?.retry_text(&meta.status)
     }
 }
 
@@ -307,6 +386,15 @@ struct Snapshot {
     total_sessions: usize,
     query: String,
     active_id: Option<String>,
+    connection: String,
+    cwd: String,
+    project_root: String,
+    trusted: bool,
+    recent_dirs: Vec<String>,
+    profiles: Vec<ProfileInfo>,
+    models: ModelCatalog,
+    oauth: OAuthState,
+    retry_text: Option<String>,
     title: String,
     model: String,
     status: String,
@@ -388,6 +476,12 @@ impl UiEvent {
         let mut event = Self::new("note");
         event.text = text.to_string();
         event.error = error;
+        event
+    }
+
+    fn cancelled() -> Self {
+        let mut event = Self::new("cancelled");
+        event.text = "Turn cancelled".to_string();
         event
     }
 }
@@ -585,6 +679,40 @@ mod tests {
         state.running = None;
         assert_eq!(state.snapshot().status, "cancelled");
         assert!(state.snapshot().error.is_none());
+    }
+
+    #[test]
+    fn cancelled_turn_appends_a_divider_and_exposes_retry_text() {
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::UserMessage {
+                session_id: "session".to_string(),
+                text: "Retry this turn".to_string(),
+            },
+            true,
+        );
+        data.apply(
+            &Event::TurnFinished {
+                session_id: "session".to_string(),
+                status: "cancelled".to_string(),
+                reply: String::new(),
+                turns: 1,
+                usage: Usage::default(),
+                cost_usd: None,
+                elapsed_ms: 1,
+            },
+            true,
+        );
+        assert_eq!(data.events.len(), 2);
+        assert_eq!(data.events[0].kind, "user");
+        assert_eq!(data.events[1].kind, "cancelled");
+        assert_eq!(data.events[1].text, "Turn cancelled");
+        assert_eq!(
+            data.retry_text("cancelled").as_deref(),
+            Some("Retry this turn")
+        );
+        assert!(data.retry_text("completed").is_none());
+        assert!(data.retry_text("running").is_none());
     }
 
     #[test]
