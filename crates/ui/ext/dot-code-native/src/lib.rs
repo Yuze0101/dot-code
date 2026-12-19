@@ -216,6 +216,49 @@ impl Workbench {
             .is_ok_and(|host| host.open_output(Path::new(&path)).is_ok())
     }
 
+    pub fn load_patch(&self, session_id: String, step: u32, offset: u64, limit: u32) -> String {
+        let result = match &self.host {
+            Ok(host) => host.read_patch(&session_id, step, offset, limit as usize),
+            Err(error) => Err(HostError::message(error.clone())),
+        };
+        match result {
+            Ok(chunk) => json!({
+                "ok": true,
+                "text": chunk.text,
+                "nextOffset": chunk.next_offset,
+                "eof": chunk.eof,
+                "size": chunk.size,
+            })
+            .to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn open_patch(&self, session_id: String, step: u32) -> bool {
+        self.host
+            .as_ref()
+            .is_ok_and(|host| host.open_patch(&session_id, step).is_ok())
+    }
+
+    pub fn load_context(&self, session_id: String, offset: u64, limit: u32) -> String {
+        let result = match &self.host {
+            Ok(host) => host.read_context(&session_id, offset, limit as usize),
+            Err(error) => Err(HostError::message(error.clone())),
+        };
+        match result {
+            Ok(chunk) => json!({
+                "ok": true,
+                "path": chunk.path,
+                "text": chunk.text,
+                "nextOffset": chunk.next_offset,
+                "eof": chunk.eof,
+                "size": chunk.size,
+            })
+            .to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn select(&mut self, id: String) -> bool {
         let already_live = {
             let state = lock_state(&self.state);
@@ -402,46 +445,94 @@ impl Workbench {
         }
     }
 
-    pub fn select_model(&mut self, connection: String, model: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("cannot switch models while a run is active");
-        }
+    pub fn set_default_connection(&mut self, connection: String) -> String {
         let host = match &self.host {
             Ok(host) => host.clone(),
             Err(error) => return error_json(error.clone()),
         };
-        let active_id = lock_state(&self.state).active.clone();
-        if let Err(error) = host.select_model(&connection, &model, true) {
-            return error_json(error.to_string());
-        }
-        let updated = match active_id.as_deref() {
-            Some(id) => match host.set_session_model(id, &connection, &model) {
-                Ok(meta) => Some(meta),
-                Err(error) => {
-                    let mut state = lock_state(&self.state);
-                    refresh_metadata(&host, &mut state);
-                    state.revision = state.revision.wrapping_add(1);
-                    return error_json(error.to_string());
-                }
-            },
-            None => None,
-        };
-        let mut state = lock_state(&self.state);
-        if let Some(updated_meta) = updated {
-            if let Some(existing) = state
-                .sessions
-                .iter_mut()
-                .find(|existing| existing.id == updated_meta.id)
-            {
-                *existing = updated_meta;
+        match host.set_default_connection(&connection) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
             }
-            state.error = None;
+            Err(error) => error_json(error.to_string()),
         }
-        refresh_metadata(&host, &mut state);
-        state.default_connection = Some(connection.clone());
-        state.default_model = model.clone();
-        state.revision = state.revision.wrapping_add(1);
-        json!({"ok": true, "message": format!("Model set to {model} on {connection}.")}).to_string()
+    }
+
+    pub fn save_custom_connection(
+        &mut self,
+        name: String,
+        api_base: String,
+        api_key_env: String,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.save_custom_connection(&name, &api_base, &api_key_env) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn sign_out(&mut self, service: String) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.logout(Some(&service)) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                if state.models.connection == service {
+                    state.models = ModelCatalog::default();
+                }
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn select_model(&mut self, connection: String, model: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("cannot switch models while a run is active");
+        }
+        let active_id = lock_state(&self.state).active.clone();
+        let Some(active_id) = active_id else {
+            return error_json("select a session before choosing a model");
+        };
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.set_session_model(&active_id, &connection, &model) {
+            Ok(updated_meta) => {
+                let message = format!(
+                    "Model set to {} for this session on {connection}.",
+                    updated_meta.model
+                );
+                let mut state = lock_state(&self.state);
+                if let Some(existing) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|existing| existing.id == updated_meta.id)
+                {
+                    *existing = updated_meta;
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
     }
 
     pub fn start_oauth(&mut self, no_browser: bool) -> bool {
@@ -1023,12 +1114,9 @@ mod tests {
         assert_eq!(openai["credentialReady"], true);
         assert!(!after_key.to_string().contains("offline-openai-key"));
 
-        let switched: Value = serde_json::from_str(
-            &workbench.select_model("openai".to_string(), "gpt-test-model".to_string()),
-        )
-        .unwrap();
-        assert_eq!(switched["ok"], true);
-        assert_eq!(read_snapshot(&workbench)["model"], "gpt-test-model");
+        let defaulted: Value =
+            serde_json::from_str(&workbench.set_default_connection("openai".to_string())).unwrap();
+        assert_eq!(defaulted["ok"], true);
         assert_eq!(
             read_snapshot(&workbench)["profiles"]
                 .as_array()
@@ -1045,10 +1133,18 @@ mod tests {
         assert_eq!(created["ok"], true);
         let initial = read_snapshot(&workbench);
         assert_eq!(initial["trusted"], true);
-        assert_eq!(initial["model"], "gpt-test-model");
+        assert_eq!(initial["model"], "gpt-6.1-sol");
         assert_eq!(initial["connection"], "openai");
         assert_eq!(initial["recentDirs"][0], created["cwd"]);
         let id = initial["activeId"].as_str().unwrap().to_string();
+        let switched: Value = serde_json::from_str(
+            &workbench.select_model("openai".to_string(), "gpt-test-model".to_string()),
+        )
+        .unwrap();
+        assert_eq!(switched["ok"], true);
+        let updated = read_snapshot(&workbench);
+        assert_eq!(updated["model"], "gpt-test-model");
+        assert_eq!(updated["sessions"][0]["model"], "gpt-test-model");
         let output = home
             .path()
             .join("sessions")
@@ -1281,6 +1377,222 @@ mod tests {
         assert_eq!(updated["sessions"][0]["model"], "model-b");
         assert_eq!(updated["connection"], "local");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn custom_connections_explicit_defaults_and_sign_out_refresh_profiles() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        assert!(workbench.refresh().starts_with('{'));
+        let added: Value = serde_json::from_str(&workbench.save_custom_connection(
+            "alpha".to_string(),
+            "http://127.0.0.1:9000/v1".to_string(),
+            "ALPHA_API_KEY".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(added["ok"], true);
+        let added: Value = serde_json::from_str(&workbench.save_custom_connection(
+            "beta".to_string(),
+            "http://127.0.0.1:9000/v2".to_string(),
+            "BETA_API_KEY".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(added["ok"], true);
+        let defaulted: Value =
+            serde_json::from_str(&workbench.set_default_connection("alpha".to_string())).unwrap();
+        assert_eq!(defaulted["ok"], true);
+        let created: Value =
+            serde_json::from_str(&workbench.create_session(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(created["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["connection"], "alpha");
+
+        let selected: Value = serde_json::from_str(
+            &workbench.select_model("beta".to_string(), "beta-model".to_string()),
+        )
+        .unwrap();
+        assert_eq!(selected["ok"], true);
+        let after_select = read_snapshot(&workbench);
+        assert_eq!(after_select["connection"], "beta");
+        assert_eq!(after_select["model"], "beta-model");
+        assert_eq!(
+            after_select["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|profile| profile["name"] == "alpha")
+                .unwrap()["default"],
+            true
+        );
+        assert_eq!(
+            workbench
+                .host
+                .as_ref()
+                .unwrap()
+                .status()
+                .unwrap()
+                .default_connection
+                .as_deref(),
+            Some("alpha")
+        );
+
+        let defaulted: Value =
+            serde_json::from_str(&workbench.set_default_connection("beta".to_string())).unwrap();
+        assert_eq!(defaulted["ok"], true);
+        let after_default = read_snapshot(&workbench);
+        assert_eq!(after_default["model"], "beta-model");
+        assert_eq!(
+            after_default["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|profile| profile["name"] == "beta")
+                .unwrap()["default"],
+            true
+        );
+        let key: Value = serde_json::from_str(
+            &workbench.save_api_key("beta".to_string(), "offline-beta-secret".to_string()),
+        )
+        .unwrap();
+        assert_eq!(key["ok"], true);
+        let signed_out: Value =
+            serde_json::from_str(&workbench.sign_out("beta".to_string())).unwrap();
+        assert_eq!(signed_out["ok"], true);
+        assert!(
+            read_snapshot(&workbench)["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|profile| profile["name"] != "beta")
+        );
+        assert!(
+            !fs::read_to_string(home.path().join("auth.json"))
+                .unwrap()
+                .contains("offline-beta-secret")
+        );
+    }
+
+    #[test]
+    fn patches_and_context_are_loaded_from_the_session_store() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let meta = host.create_session(work.path()).unwrap();
+        let session_dir = home.path().join("sessions").join(&meta.id);
+        let changes_dir = session_dir.join("changes");
+        fs::create_dir_all(&changes_dir).unwrap();
+        let patch =
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        fs::write(changes_dir.join("0001.patch"), patch).unwrap();
+        let context = "{\n  \"items\": [\n    {\n      \"role\": \"user\"\n    }\n  ]\n}\n";
+        fs::write(session_dir.join("context.json"), context).unwrap();
+
+        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.select(meta.id.clone()));
+
+        let mut patch_text = String::new();
+        let mut offset = 0;
+        loop {
+            let raw = workbench.load_patch(meta.id.clone(), 1, offset, 12);
+            let chunk: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(chunk["ok"], true);
+            patch_text.push_str(chunk["text"].as_str().unwrap());
+            offset = chunk["nextOffset"].as_u64().unwrap();
+            if chunk["eof"].as_bool().unwrap() {
+                break;
+            }
+        }
+        assert_eq!(patch_text, patch);
+        let missing: Value =
+            serde_json::from_str(&workbench.load_patch(meta.id.clone(), 2, 0, 64)).unwrap();
+        assert_eq!(missing["ok"], false);
+        assert!(!workbench.open_patch(meta.id.clone(), 2));
+
+        let mut context_text = String::new();
+        let mut offset = 0;
+        let context_path = loop {
+            let raw = workbench.load_context(meta.id.clone(), offset, 10);
+            let chunk: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(chunk["ok"], true);
+            context_text.push_str(chunk["text"].as_str().unwrap());
+            offset = chunk["nextOffset"].as_u64().unwrap();
+            if chunk["eof"].as_bool().unwrap() {
+                break chunk["path"].as_str().unwrap().to_string();
+            }
+        };
+        assert_eq!(context_text, context);
+        assert!(Path::new(&context_path).ends_with("context.json"));
+    }
+
+    #[test]
+    fn oauth_sign_out_disconnects_the_account_and_removes_the_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        fs::write(
+            home.path().join("config.json"),
+            serde_json::to_vec_pretty(&json!({
+                "version": 1,
+                "default_connection": "chatgpt",
+                "connections": {
+                    "chatgpt": {
+                        "provider": "openai-responses",
+                        "api_base": "https://api.openai.com/v1",
+                        "model": "gpt-chat",
+                        "oauth": "chatgpt"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            home.path().join("auth.json"),
+            serde_json::to_vec_pretty(&json!({
+                "version": 1,
+                "oauth": {
+                    "chatgpt": {
+                        "access_token": "offline-access",
+                        "refresh_token": "offline-refresh",
+                        "expires_at": 4_000_000_000_i64,
+                        "client_id": "offline-client",
+                        "account_id": "offline-account",
+                        "email": "dev@example.com"
+                    }
+                },
+                "active_oauth": "chatgpt"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host), work.path().to_path_buf());
+        assert!(workbench.refresh().starts_with('{'));
+        let before = read_snapshot(&workbench);
+        let chatgpt = before["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|profile| profile["name"] == "chatgpt")
+            .unwrap();
+        assert_eq!(chatgpt["oauthAccount"], "dev@example.com");
+        let result: Value =
+            serde_json::from_str(&workbench.sign_out("chatgpt".to_string())).unwrap();
+        assert_eq!(result["ok"], true);
+        assert!(
+            read_snapshot(&workbench)["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|profile| profile["name"] != "chatgpt")
+        );
+        assert!(
+            !fs::read_to_string(home.path().join("auth.json"))
+                .unwrap()
+                .contains("dev@example.com")
+        );
     }
 
     #[test]

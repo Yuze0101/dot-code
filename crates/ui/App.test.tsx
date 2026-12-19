@@ -19,6 +19,10 @@ interface Fixture {
   eventsBySession?: Record<string, EventRow[]>;
   outputs?: Record<string, string>;
   outputChunkSize?: number;
+  patches?: Record<string, string>;
+  patchChunkSize?: number;
+  contexts?: Record<string, string>;
+  contextChunkSize?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
   directories?: Record<string, { exists?: boolean; trusted?: boolean; root?: string }>;
@@ -41,6 +45,8 @@ function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
     durationMs: 0,
     outputPath: "",
     outputPreview: "",
+    step: 0,
+    patchPath: "",
     files: [],
     error: false,
     ...values,
@@ -192,6 +198,8 @@ const toolEvents = [
     durationMs: 1240,
     outputPath,
     outputPreview: longPreview,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
     files: [{ path: "src/app.ts", status: "modified", added: 12, removed: 4, binary: false }],
   }),
 ];
@@ -743,7 +751,7 @@ test("model panel lists profiles, credentials, OAuth, and switches models", asyn
   await app.press("label:Select connection Local");
   await app.waitUntil(() => containsText(app, "local-b"));
   await app.press("label:Select model local-b");
-  await app.waitUntil(() => containsText(app, "Model set to local-b on local."));
+  await app.waitUntil(() => containsText(app, "Model set to local-b for this session on local."));
   expect(containsText(app, "local-b")).toBe(true);
 });
 
@@ -1051,6 +1059,283 @@ test("unmounting the workspace cancels an active run", async () => {
   await app.press("label:Unmount workspace");
   await app.waitFor("id:unmounted");
   await app.waitUntil(() => containsText(app, "SHUTDOWNS 1 STATUS cancelled"));
+});
+
+test("bash changes open a bounded diff and expand on demand", async () => {
+  const longAdditions = Array.from(
+    { length: 14 },
+    (_, index) => `+export const line${index + 1} = ${index + 1};`,
+  );
+  const patch = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -1,3 +1,17 @@",
+    " export function run() {",
+    "-  return false;",
+    "+  return true;",
+    ...longAdditions,
+    " }",
+    "diff --git a/src/new.ts b/src/new.ts",
+    "index 0000000..3333333",
+    "--- /dev/null",
+    "+++ b/src/new.ts",
+    "@@ -0,0 +1,2 @@",
+    "+export const added = true;",
+    "+export const two = 2;",
+    "",
+  ].join("\n");
+  const diffTool = event("tool", {
+    callId: "call-diff",
+    command: "edit two files",
+    status: "ok",
+    exitCode: 0,
+    durationMs: 12,
+    step: 1,
+    patchPath: "/tmp/dot-code/session/changes/0001.patch",
+    files: [
+      { path: "src/app.ts", status: "modified", added: 17, removed: 1, binary: false },
+      { path: "src/new.ts", status: "added", added: 2, removed: 0, binary: false },
+    ],
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("user", { text: "Edit both files" }), diffTool],
+    }),
+    patches: { [`${sessions[0].id}:1`]: patch },
+    patchChunkSize: 120,
+  });
+
+  await app.waitFor("id:tool-call");
+  expect(app.texts()).toContain("DIFF · 2 FILES · +19 -1");
+  expect(app.shows("id:diff-section")).toBe(false);
+
+  await app.press("label:Show diff");
+  await app.waitFor("id:diff-view");
+  await app.waitUntil(() => containsText(app, `DIFF LOADED · ${patch.length} BYTES`));
+  expect(app.shows("label:Expand diff view")).toBe(true);
+  expect(containsText(app, "src/app.ts")).toBe(true);
+  expect(containsText(app, "return true")).toBe(true);
+  const preview = app.layout("id:diff-viewport");
+  expect(preview).not.toBeNull();
+  expect(preview!.height).toBeLessThanOrEqual(240);
+
+  await app.press("label:Expand diff view");
+  await app.waitUntil(() => containsText(app, "DIFF VIEW EXPANDED"));
+  expect(app.shows("label:Collapse diff view")).toBe(true);
+  const full = app.layout("id:diff-viewport");
+  expect(full).not.toBeNull();
+  expect(full!.height).toBeGreaterThan(preview!.height);
+  expect(containsText(app, "export const two = 2;")).toBe(true);
+
+  await app.press("label:Open patch file");
+  await app.waitFor("OPENED PATCH FILE");
+  await app.press("label:Hide diff");
+  await app.waitFor("id:diff-section", { state: "gone" });
+});
+
+test("session info opens the model-maintained context file read-only", async () => {
+  const contextText = JSON.stringify(
+    {
+      items: [
+        { role: "user", content: "hello from context" },
+        { role: "assistant", content: "ready" },
+      ],
+    },
+    null,
+    2,
+  );
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      cwd: "/work/current",
+      trusted: true,
+      events: [event("assistant", { text: "Context ready" })],
+    }),
+    contexts: { [sessions[0].id]: contextText },
+    contextChunkSize: 24,
+  });
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-context-entry");
+  expect(containsText(app, "MODEL-MAINTAINED")).toBe(true);
+  expect(containsText(app, "READ ONLY")).toBe(true);
+  expect(app.shows("id:context-viewer")).toBe(false);
+
+  await app.press("label:View context file");
+  await app.waitFor("id:context-text");
+  expect(containsText(app, "PREVIEW")).toBe(true);
+  expect(app.shows("label:Load more context")).toBe(true);
+  for (let index = 0; index < 12; index += 1) {
+    if (!app.shows("label:Load more context")) {
+      break;
+    }
+    await app.press("label:Load more context");
+  }
+  await app.waitUntil(() => containsText(app, "FULL ·"));
+  expect(containsText(app, "hello from context")).toBe(true);
+  expect(app.texts().join("\n")).toContain("/tmp/dot-code/");
+  expect(app.shows("label:Save context")).toBe(false);
+
+  await app.press("label:Back to session info");
+  await app.waitFor("id:session-info-card");
+  await app.press("label:Close session info");
+  await app.waitFor("id:session-info-card", { state: "gone" });
+});
+
+test("model selection is session-local and SET DEFAULT is explicit", async () => {
+  const profiles = [
+    profile("alpha", "Alpha", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "alpha-model",
+      defaultModel: null,
+      credential: "saved ALPHA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("beta", "Beta", {
+      builtIn: false,
+      saved: true,
+      model: "beta-model",
+      defaultModel: null,
+      credential: "saved BETA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("gamma", "Gamma", {
+      builtIn: false,
+      saved: true,
+      model: "gamma-model",
+      defaultModel: null,
+      credential: "saved GAMMA_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "alpha-model",
+      connection: "alpha",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: {
+      alpha: [{ id: "alpha-model" }, { id: "alpha-two" }],
+      beta: [{ id: "beta-model" }],
+      gamma: [{ id: "gamma-model" }],
+    },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  await app.press("label:Select connection Beta");
+  await app.waitFor("label:Select model beta-model");
+  await app.press("label:Select model beta-model");
+  await app.waitUntil(() => containsText(app, "Model set to beta-model for this session on beta."));
+  expect(containsText(app, "SESSION beta · beta-model")).toBe(true);
+  expect(containsText(app, "DEFAULT alpha")).toBe(true);
+  expect(app.shows("label:Set Beta as default connection")).toBe(true);
+
+  await app.press("label:Set Gamma as default connection");
+  await app.waitUntil(() => containsText(app, "Default connection set to gamma."));
+  expect(containsText(app, "DEFAULT gamma")).toBe(true);
+  expect(containsText(app, "SESSION beta · beta-model")).toBe(true);
+});
+
+test("oauth account state can be signed out and custom connections use the host store", async () => {
+  const profiles = [
+    profile("local", "Local", {
+      builtIn: false,
+      saved: true,
+      default: true,
+      model: "local-a",
+      defaultModel: null,
+      credential: "saved DOT_CODE_LOCAL_API_KEY",
+      credentialKind: "saved",
+      credentialReady: true,
+      guidance: null,
+    }),
+    profile("chatgpt", "ChatGPT", {
+      builtIn: false,
+      saved: true,
+      oauth: true,
+      oauthAccount: "dev@example.com",
+      oauthExpiresAt: 1_800_000_000,
+      credential: "oauth (dev@example.com)",
+      credentialKind: "oauth",
+      credentialReady: true,
+      apiKeyEnv: null,
+      apiBase: "https://api.openai.com/v1",
+      model: "gpt-chat",
+      guidance: null,
+    }),
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: "Fix login",
+      model: "local-a",
+      connection: "local",
+      cwd: "/work/current",
+      trusted: true,
+      profiles,
+    }),
+    modelCatalog: { local: [{ id: "local-a" }] },
+  });
+
+  await app.press("id:status-model");
+  await app.waitFor("Model and connections");
+  expect(containsText(app, "ACCOUNT dev@example.com · SIGNED IN")).toBe(true);
+  await app.press("label:Sign out of ChatGPT");
+  await app.waitUntil(() => containsText(app, "ACCOUNT NONE · NOT SIGNED IN"));
+  expect(containsText(app, "Removed saved credentials for chatgpt.")).toBe(true);
+  expect(app.shows("label:Sign out of ChatGPT")).toBe(false);
+
+  await app.press("label:Add custom connection");
+  await app.waitFor("id:custom-connection-form");
+  await app.type("id:custom-connection-name", "gateway");
+  await app.type("id:custom-connection-base", "http://127.0.0.1:9000/v1");
+  await app.type("id:custom-connection-env", "GATEWAY_API_KEY");
+  await app.press("label:Create connection");
+  await app.waitUntil(() =>
+    containsText(app, "Added custom connection gateway (openai-chat, GATEWAY_API_KEY)."),
+  );
+  await app.waitFor("id:profile-gateway");
+  expect(containsText(app, "missing GATEWAY_API_KEY")).toBe(true);
+  expect(app.texts()).toContain("MISSING");
+  expect(app.shows("id:custom-connection-form")).toBe(false);
+
+  await app.press("label:Add custom connection");
+  await app.waitFor("id:custom-connection-form");
+  await app.type("id:custom-connection-name", "gateway");
+  await app.type("id:custom-connection-base", "http://127.0.0.1:9000/v1");
+  await app.type("id:custom-connection-env", "GATEWAY_API_KEY");
+  await app.press("label:Create connection");
+  await app.waitUntil(() => containsText(app, "connection gateway already exists"));
+  expect(containsText(app, "ACTION FAILED")).toBe(true);
 });
 
 test("tui: shared shell stays navigable and sendable", async () => {

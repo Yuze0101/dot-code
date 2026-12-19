@@ -115,7 +115,13 @@ impl SessionData {
                     self.events.push(tool);
                 }
             }
-            Event::Changes { call_id, files, .. } => {
+            Event::Changes {
+                call_id,
+                step,
+                patch_path,
+                files,
+                ..
+            } => {
                 let changed = files.iter().map(UiFileChange::from).collect::<Vec<_>>();
                 if let Some(tool) = self
                     .events
@@ -123,11 +129,15 @@ impl SessionData {
                     .rev()
                     .find(|event| event.kind == "tool" && event.call_id == *call_id)
                 {
+                    tool.step = *step;
+                    tool.patch_path = patch_path.clone();
                     tool.files.extend(changed);
                 } else {
                     let mut tool = UiEvent::tool(call_id, "");
                     tool.running = false;
                     tool.status = "changed".to_string();
+                    tool.step = *step;
+                    tool.patch_path = patch_path.clone();
                     tool.files = changed;
                     self.events.push(tool);
                 }
@@ -428,6 +438,8 @@ struct UiEvent {
     duration_ms: u64,
     output_path: String,
     output_preview: String,
+    step: u32,
+    patch_path: String,
     files: Vec<UiFileChange>,
     error: bool,
 }
@@ -446,6 +458,8 @@ impl UiEvent {
             duration_ms: 0,
             output_path: String::new(),
             output_preview: String::new(),
+            step: 0,
+            patch_path: String::new(),
             files: Vec::new(),
             error: false,
         }
@@ -611,6 +625,8 @@ mod tests {
         assert_eq!(tool.exit_code, Some(0));
         assert_eq!(tool.files.len(), 1);
         assert_eq!(tool.files[0].path, "src/lib.rs");
+        assert_eq!(tool.step, 1);
+        assert_eq!(tool.patch_path, "/tmp/patch.diff");
         assert_eq!(data.context_tokens, 42);
     }
 

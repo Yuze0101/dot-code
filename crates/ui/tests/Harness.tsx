@@ -34,6 +34,10 @@ interface Fixture {
   eventsBySession?: Record<string, EventRow[]>;
   outputs?: Record<string, string>;
   outputChunkSize?: number;
+  patches?: Record<string, string>;
+  patchChunkSize?: number;
+  contexts?: Record<string, string>;
+  contextChunkSize?: number;
   holdRun?: boolean;
   stream?: StreamChunk[];
   directories?: Record<string, DirectoryState>;
@@ -109,6 +113,8 @@ function blankEvent(kind: EventRow["kind"]): EventRow {
     durationMs: 0,
     outputPath: "",
     outputPreview: "",
+    step: 0,
+    patchPath: "",
     files: [],
     error: false,
   };
@@ -162,6 +168,10 @@ class FakeWorkbench implements WorkbenchClient {
   eventsBySession: Record<string, EventRow[]>;
   outputs: Record<string, string>;
   outputChunkSize?: number;
+  patches: Record<string, string>;
+  patchChunkSize?: number;
+  contexts: Record<string, string>;
+  contextChunkSize?: number;
   holdRun: boolean;
   stream: StreamChunk[];
   streamIndex = 0;
@@ -204,6 +214,10 @@ class FakeWorkbench implements WorkbenchClient {
     }
     this.outputs = fixture.outputs ?? {};
     this.outputChunkSize = fixture.outputChunkSize;
+    this.patches = fixture.patches ?? {};
+    this.patchChunkSize = fixture.patchChunkSize;
+    this.contexts = fixture.contexts ?? {};
+    this.contextChunkSize = fixture.contextChunkSize;
     this.holdRun = fixture.holdRun ?? false;
     this.stream = fixture.stream ?? [];
     this.revision = fixture.snapshot.revision;
@@ -451,6 +465,13 @@ class FakeWorkbench implements WorkbenchClient {
         error: "cannot switch models while a run is active",
       });
     }
+    const activeId = this.current.activeId;
+    if (!activeId) {
+      return JSON.stringify({
+        ok: false,
+        error: "select a session before choosing a model",
+      });
+    }
     const trimmed = model.trim();
     if (!trimmed) {
       return JSON.stringify({ ok: false, error: "model is empty" });
@@ -461,25 +482,139 @@ class FakeWorkbench implements WorkbenchClient {
         error: `unknown connection: ${connection}`,
       });
     }
-    const profiles = this.current.profiles.map((item) =>
-      item.name === connection
-        ? { ...item, model: trimmed, saved: true, default: true }
-        : { ...item, default: false },
-    );
-    const activeId = this.current.activeId;
-    if (activeId) {
-      this.setSession(activeId, { model: trimmed });
-    }
+    this.setSession(activeId, { model: trimmed });
     this.current = {
       ...this.current,
-      profiles,
       connection,
       model: trimmed,
     };
     this.publish();
     return JSON.stringify({
       ok: true,
-      message: `Model set to ${trimmed} on ${connection}.`,
+      message: `Model set to ${trimmed} for this session on ${connection}.`,
+    });
+  }
+
+  setDefaultConnection(connection: string): string {
+    const profile = this.current.profiles.find((item) => item.name === connection);
+    if (!profile) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${connection}`,
+      });
+    }
+    const profiles = this.current.profiles.map((item) => ({
+      ...item,
+      default: item.name === connection,
+    }));
+    this.current = {
+      ...this.current,
+      profiles,
+      ...(this.current.activeId === null
+        ? { connection, model: profile.model || this.current.model }
+        : {}),
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Default connection set to ${connection}.`,
+    });
+  }
+
+  saveCustomConnection(name: string, apiBase: string, apiKeyEnv: string): string {
+    const trimmedName = name.trim();
+    const trimmedBase = apiBase.trim();
+    const trimmedEnv = apiKeyEnv.trim();
+    if (!trimmedName) {
+      return JSON.stringify({ ok: false, error: "connection name is required" });
+    }
+    if (!/^[A-Za-z0-9_-]+$/.test(trimmedName)) {
+      return JSON.stringify({
+        ok: false,
+        error: "connection name may contain only letters, digits, '-' and '_'",
+      });
+    }
+    if (this.current.profiles.some((item) => item.name === trimmedName)) {
+      return JSON.stringify({
+        ok: false,
+        error: `connection ${trimmedName} already exists`,
+      });
+    }
+    if (!/^https?:\/\/\S+/i.test(trimmedBase)) {
+      return JSON.stringify({
+        ok: false,
+        error: "base URL must be a valid http:// or https:// URL",
+      });
+    }
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(trimmedEnv)) {
+      return JSON.stringify({
+        ok: false,
+        error:
+          "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+      });
+    }
+    const created: ProfileInfo = {
+      name: trimmedName,
+      label: trimmedName,
+      builtIn: false,
+      saved: true,
+      default: false,
+      provider: "openai-chat",
+      apiBase: trimmedBase,
+      model: "",
+      defaultModel: null,
+      apiKeyEnv: trimmedEnv,
+      credential: `missing ${trimmedEnv}`,
+      credentialKind: "missing",
+      credentialReady: false,
+      oauth: false,
+      oauthAccount: null,
+      oauthExpiresAt: null,
+      guidance: `Missing ${trimmedEnv}. Export ${trimmedEnv} in your shell or save an API key for ${trimmedName}.`,
+    };
+    this.current = {
+      ...this.current,
+      profiles: [...this.current.profiles, created],
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Added custom connection ${trimmedName} (openai-chat, ${trimmedEnv}).`,
+    });
+  }
+
+  signOut(service: string): string {
+    const existing = this.current.profiles.find((item) => item.name === service);
+    if (!existing) {
+      return JSON.stringify({
+        ok: true,
+        message: `No saved credentials found for ${service}.`,
+      });
+    }
+    const remaining = this.current.profiles
+      .filter((item) => item.name !== service)
+      .map((item) => ({ ...item }));
+    if (!remaining.some((item) => item.default) && remaining.length === 1) {
+      remaining[0] = { ...remaining[0], default: true };
+    }
+    const models =
+      this.current.models.connection === service
+        ? { connection: "", loading: false, models: [], error: null }
+        : this.current.models;
+    const nextConnection =
+      this.current.activeId === null && this.current.connection === service
+        ? (remaining.find((item) => item.default)?.name ?? "")
+        : this.current.connection;
+    this.current = {
+      ...this.current,
+      profiles: remaining,
+      models,
+      connection: nextConnection,
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Removed saved credentials for ${service}.`,
     });
   }
 
@@ -671,6 +806,43 @@ class FakeWorkbench implements WorkbenchClient {
 
   openOutput(path: string): boolean {
     return this.outputs[path] !== undefined;
+  }
+
+  loadPatch(sessionId: string, step: number, offset: number, limit: number): string {
+    const patch = this.patches[`${sessionId}:${step}`];
+    if (patch === undefined) {
+      return JSON.stringify({ ok: false, error: `step ${step} has no recorded changes` });
+    }
+    const chunkSize = Math.min(limit, this.patchChunkSize ?? limit);
+    const end = Math.min(patch.length, offset + Math.max(1, chunkSize));
+    return JSON.stringify({
+      ok: true,
+      text: patch.slice(offset, end),
+      nextOffset: end,
+      eof: end >= patch.length,
+      size: patch.length,
+    });
+  }
+
+  openPatch(sessionId: string, step: number): boolean {
+    return this.patches[`${sessionId}:${step}`] !== undefined;
+  }
+
+  loadContext(sessionId: string, offset: number, limit: number): string {
+    const context = this.contexts[sessionId];
+    if (context === undefined) {
+      return JSON.stringify({ ok: false, error: "context file unavailable" });
+    }
+    const chunkSize = Math.min(limit, this.contextChunkSize ?? limit);
+    const end = Math.min(context.length, offset + Math.max(1, chunkSize));
+    return JSON.stringify({
+      ok: true,
+      path: `/tmp/dot-code/${sessionId}/context.json`,
+      text: context.slice(offset, end),
+      nextOffset: end,
+      eof: end >= context.length,
+      size: context.length,
+    });
   }
 
   copyEvents(id: string): EventRow[] {
