@@ -36,8 +36,10 @@ import {
 } from "nsh-glyph";
 import {
   CheckpointActions,
+  HighlightsDialog,
   PlanCard,
   ProviderNotice,
+  RecoveryCard,
   SettingsWindow,
   TurnDoneToast,
   TurnStatsRow,
@@ -45,6 +47,8 @@ import {
   UsageLimitBanner,
   type CheckpointActionState,
   type ProviderNoticeView,
+  type RecoveryState,
+  type RecoveryView,
   type SettingsApplyResult,
   type SettingsColorScheme,
   type SettingsPage,
@@ -64,6 +68,7 @@ import {
 import type {
   DirInfo,
   EventRow,
+  PermissionEffectRow,
   PreparedImage,
   Snapshot,
   ToolDiffView,
@@ -72,7 +77,9 @@ import type {
 } from "./workspace-types";
 import {
   AttachDialog,
+  InboxDialog,
   ModelDialog,
+  ProjectGitDialog,
   ProjectDialog,
   SessionInfoHost,
 } from "./workspace-dialogs";
@@ -144,6 +151,24 @@ function firstLine(text: string): string {
   );
 }
 
+function highlightsReady(snapshot: Snapshot): boolean {
+  const highlights = snapshot.highlights;
+  return (
+    highlights.available ||
+    (highlights.reason !== null &&
+      highlights.reason !== "Release highlights have not been loaded.")
+  );
+}
+
+function shouldPromptHighlights(snapshot: Snapshot): boolean {
+  const highlights = snapshot.highlights;
+  return (
+    highlights.available &&
+    highlights.releases.length > 0 &&
+    !highlights.hideCurrent
+  );
+}
+
 export function WorkspaceView(props: { client: WorkbenchClient }) {
   const initialSnapshot = parseSnapshot(props.client.refresh());
   const state = signal<Snapshot>(initialSnapshot);
@@ -164,6 +189,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const modelOpen = signal(false);
   const settingsOpen = signal(false);
   const settingsPage = signal<SettingsPage>("general");
+  const gitOpen = signal(false);
+  const inboxOpen = signal(false);
+  let highlightsChecked = highlightsReady(initialSnapshot);
+  const highlightsOpen = signal(
+    highlightsChecked && shouldPromptHighlights(initialSnapshot),
+  );
+  const recoveryOpState = signal<RecoveryState>("idle");
+  const recoveryOpError = signal<string | null>(null);
+  const recoveryNotice = signal<string | null>(null);
+  const toolPermissionSaving = signal<string | null>(null);
+  const toolPermissionErrors = signal<Record<string, string>>({});
   const paletteOpen = signal(false);
   const paletteQuery = signal("");
   const baseTheme = signal(
@@ -288,6 +324,52 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     return hints;
   });
+  const recoveryView = computed<RecoveryView | null>(() => {
+    const recovery = state().recovery;
+    if (!recovery.needsRecovery) {
+      return null;
+    }
+    const summary = [...recovery.summary];
+    if (
+      !summary.some((item) => item.label.toLowerCase().includes("backup"))
+    ) {
+      summary.push({
+        label: "Config backup",
+        value: recovery.configBackupAvailable
+          ? (recovery.configBackupPath ?? "Available")
+          : (recovery.backupReason ??
+            recovery.reason ??
+            "No valid config.json backup is available."),
+      });
+    }
+    const opState = recoveryOpState();
+    return {
+      state: opState === "idle" ? recovery.state : opState,
+      tone: recovery.tone ?? undefined,
+      title:
+        recovery.title || (opState === "failed" ? "恢复失败" : "需要恢复"),
+      detail: recovery.detail || recovery.reason || "",
+      summary,
+      backupAvailable: recovery.backupAvailable,
+      backupReason: recovery.backupReason ?? recovery.reason,
+      dataDirAvailable: recovery.dataDirAvailable,
+      dataDirReason: recovery.reason,
+      diagnosticsAvailable: recovery.diagnosticsAvailable,
+      diagnosticsReason: recovery.reason,
+      error: recoveryOpError() ?? recovery.error,
+      recoveredLabel: recovery.recoveredLabel,
+    };
+  });
+  const toolPermissionRows = () =>
+    state().toolPermissions.rows.map((row) => ({
+      ...row,
+      saving: toolPermissionSaving() === row.tool,
+      error: toolPermissionErrors()[row.tool] ?? null,
+    }));
+  const toolPermissionsReason = () =>
+    state().toolPermissions.available
+      ? null
+      : (state().toolPermissions.reason ?? "宿主未提供工具权限清单。");
   const turnSessionTitle = (snapshot: Snapshot, sessionId: string) => {
     const session = snapshot.sessions.find((item) => item.id === sessionId);
     const title =
@@ -528,6 +610,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       turnNotices.update((list) =>
         list.filter((notice) => notice.sessionId !== next.activeId),
       );
+    }
+    if (!highlightsChecked && highlightsReady(next)) {
+      highlightsChecked = true;
+      if (shouldPromptHighlights(next)) {
+        highlightsOpen.set(true);
+      }
     }
     observeTurns(previous, next);
   };
@@ -912,13 +1000,101 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         actionError.set(error instanceof Error ? error.message : String(error));
       });
   };
-  const exportDiagnostics = () => {
-    const result = parseActionResult(props.client.exportDiagnostics());
+  const hideHighlightsVersion = (version: string) => {
+    const result = parseActionResult(
+      props.client.setHighlightsHidden(version, true),
+    );
     if (!result.ok) {
-      actionError.set(result.error ?? "Could not export diagnostics.");
+      actionError.set(result.error ?? "无法保存版本亮点设置。");
       return;
     }
     actionError.set(null);
+    refresh();
+  };
+  const runRecovery = (kind: "recover" | "reset" | "export") => {
+    recoveryOpError.set(null);
+    recoveryNotice.set(null);
+    if (kind === "export") {
+      recoveryOpState.set("exporting");
+      const result = parseActionResult(props.client.exportDiagnostics());
+      recoveryOpState.set("idle");
+      if (!result.ok) {
+        recoveryOpState.set("failed");
+        recoveryOpError.set(result.error ?? "导出诊断失败。");
+        return;
+      }
+      recoveryNotice.set(result.message ?? "诊断已导出。");
+      return;
+    }
+    recoveryOpState.set("recovering");
+    const result = parseActionResult(
+      kind === "recover"
+        ? props.client.recoverFromBackup()
+        : props.client.resetConfig(),
+    );
+    if (!result.ok) {
+      recoveryOpState.set("failed");
+      recoveryOpError.set(
+        result.error ??
+          (kind === "recover" ? "从备份恢复失败。" : "重置配置失败。"),
+      );
+      return;
+    }
+    recoveryOpState.set("idle");
+    recoveryNotice.set(
+      result.message ??
+        (kind === "recover" ? "已从备份恢复。" : "已重置配置。"),
+    );
+    refresh();
+  };
+  const openRecoveryDataDir = () => {
+    if (props.client.openDataDir()) {
+      recoveryOpState.set("idle");
+      recoveryOpError.set(null);
+      return;
+    }
+    recoveryOpState.set("failed");
+    recoveryOpError.set("无法打开数据目录。");
+  };
+  const openGitDialog = () => {
+    const current = state();
+    if (
+      (current.currentProject.cwd || current.cwd).length === 0 ||
+      !current.git.available ||
+      !current.git.isRepo
+    ) {
+      return;
+    }
+    gitOpen.set(true);
+  };
+  const openInboxDialog = () => {
+    inboxOpen.set(true);
+  };
+  const changeToolPermission = (
+    tool: string,
+    effect: PermissionEffectRow,
+  ) => {
+    toolPermissionSaving.set(tool);
+    toolPermissionErrors.update((current) => {
+      const next = { ...current };
+      delete next[tool];
+      return next;
+    });
+    const result = parseActionResult(
+      props.client.setToolPermission(tool, effect),
+    );
+    toolPermissionSaving.set(null);
+    if (!result.ok) {
+      toolPermissionErrors.update((current) => ({
+        ...current,
+        [tool]: result.error ?? "保存工具权限失败。",
+      }));
+      return;
+    }
+    refresh();
+  };
+  const exportDiagnostics = () => {
+    runRecovery("export");
   };
   const openDataDirectory = () => {
     if (!props.client.openDataDir()) {
@@ -1245,6 +1421,24 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         : current.cancelling
           ? "正在停止"
           : null;
+    const inboxReason = current.inbox.available
+      ? current.inbox.messages.length === 0
+        ? "没有跨会话消息"
+        : null
+      : (current.inbox.reason ?? "宿主未提供跨会话消息");
+    const highlightsReason = current.highlights.available
+      ? current.highlights.releases.length === 0
+        ? (current.highlights.reason ?? "当前版本没有亮点内容")
+        : null
+      : (current.highlights.reason ?? "宿主未提供版本亮点");
+    const gitReason =
+      projectCwd.length === 0
+        ? "没有当前项目"
+        : !current.git.available
+          ? (current.git.reason ?? "Git 状态不可用")
+          : !current.git.isRepo
+            ? (current.git.reason ?? "当前目录不是 Git 仓库")
+            : null;
     const retryReason =
       current.running
         ? "当前轮次仍在运行"
@@ -1307,6 +1501,42 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           group: "会话",
         },
         attachReason,
+      ),
+      paletteItem(
+        {
+          id: "git",
+          label: "Git 与工作树",
+          keywords: ["git", "pr", "commit", "worktree", "提交", "工作树"],
+          group: "工作区",
+        },
+        gitReason,
+      ),
+      paletteItem(
+        {
+          id: "inbox",
+          label: "跨会话消息",
+          keywords: ["inbox", "messages", "unread", "未读", "消息"],
+          group: "工作区",
+        },
+        inboxReason,
+      ),
+      paletteItem(
+        {
+          id: "highlights",
+          label: "新版本亮点",
+          keywords: ["highlights", "whats new", "更新", "亮点"],
+          group: "帮助",
+        },
+        highlightsReason,
+      ),
+      paletteItem(
+        {
+          id: "fork_session",
+          label: "分叉会话",
+          keywords: ["fork", "branch", "分叉"],
+          group: "会话",
+        },
+        "当前 native 宿主未暴露 session fork 命令",
       ),
       paletteItem(
         {
@@ -1506,6 +1736,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         break;
       case "attach_image":
         openAttachDialog();
+        break;
+      case "git":
+        openGitDialog();
+        break;
+      case "inbox":
+        openInboxDialog();
+        break;
+      case "highlights":
+        highlightsOpen.set(true);
         break;
       case "rename_session":
         startRename();
@@ -1742,6 +1981,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       modelOpen() ||
       settingsOpen() ||
       paletteOpen() ||
+      highlightsOpen() ||
+      gitOpen() ||
+      inboxOpen() ||
       sessionInfoOpen() ||
       projectOpen() ||
       attachOpen() ||
@@ -1756,6 +1998,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     if (settingsOpen()) {
       settingsOpen.set(false);
+      return true;
+    }
+    if (highlightsOpen()) {
+      highlightsOpen.set(false);
+      return true;
+    }
+    if (gitOpen()) {
+      gitOpen.set(false);
+      return true;
+    }
+    if (inboxOpen()) {
+      inboxOpen.set(false);
       return true;
     }
     if (undoOpen()) {
@@ -1970,6 +2224,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onArchive={archiveActive}
           onRestore={restoreActive}
           onDelete={requestDelete}
+          onGit={openGitDialog}
+          onInbox={openInboxDialog}
           onSearchRef={(node) => searchRef.set(node)}
         />
         <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -1997,6 +2253,37 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
                   {reconnectMessage()}
                 </Text>
               </Alert>
+            </View>
+          </If>
+          <If when={recoveryNotice() !== null}>
+            <View
+              testID="recovery-notice"
+              class="flex w-full min-w-0 shrink-0 flex-row items-center gap-2 px-3 pt-2"
+            >
+              <Text class="min-w-0 flex-1 font-mono text-[11px] font-bold text-primary">
+                {`[OK] ${recoveryNotice() ?? ""}`}
+              </Text>
+              <Button
+                label="DISMISS"
+                variant="ghost"
+                size="xs"
+                accessibilityLabel="Dismiss recovery notice"
+                onPress={() => recoveryNotice.set(null)}
+              />
+            </View>
+          </If>
+          <If when={recoveryView() !== null}>
+            <View
+              testID="recovery-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col px-3 pt-2"
+            >
+              <RecoveryCard
+                view={recoveryView}
+                onRecover={() => runRecovery("recover")}
+                onReset={() => runRecovery("reset")}
+                onExport={() => runRecovery("export")}
+                onOpenDataDir={openRecoveryDataDir}
+              />
             </View>
           </If>
           <If when={providerNotice() !== null}>
@@ -2152,6 +2439,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         onArchivedViewChange={settingsArchivedView}
         onArchiveSession={settingsArchiveSession}
         onRestoreSession={settingsRestoreSession}
+        toolPermissions={toolPermissionRows}
+        toolPermissionsReason={toolPermissionsReason}
+        onToolPermissionChange={changeToolPermission}
         onNewChat={() => {
           const cwd = state().currentProject.cwd || state().cwd;
           if (cwd) {
@@ -2163,6 +2453,52 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           settingsOpen.set(false);
           openModelDialog();
         }}
+      />
+
+      <HighlightsDialog
+        open={highlightsOpen}
+        releases={() =>
+          state().highlights.releases.map((release) => ({
+            ...release,
+            id: release.id ?? undefined,
+          }))
+        }
+        hideVersion={() => state().highlights.hideCurrent}
+        onOpenChange={(open) => {
+          if (!open) {
+            highlightsOpen.set(false);
+          }
+        }}
+        onHideVersion={hideHighlightsVersion}
+        onDismiss={() => highlightsOpen.set(false)}
+      />
+
+      <ProjectGitDialog
+        open={gitOpen}
+        onOpenChange={(open) => {
+          gitOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
+        snapshot={state}
+        client={props.client}
+        onRefresh={refresh}
+      />
+
+      <InboxDialog
+        open={inboxOpen}
+        onOpenChange={(open) => {
+          inboxOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
+        snapshot={state}
+        client={props.client}
+        onRefresh={refresh}
+        onSelectSession={select}
+        onError={(message) => actionError.set(message)}
       />
 
       <Dialog

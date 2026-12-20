@@ -47,6 +47,7 @@ interface Fixture {
   pickedImages?: string[];
   images?: Record<string, Partial<PreparedImage> & { error?: string }>;
   reverts?: Record<string, unknown>;
+  reviewOnLoad?: Snapshot["review"];
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -234,6 +235,74 @@ async function tuiTextUnderlined(app: App, text: string): Promise<boolean> {
 
 function containsText(app: App, needle: string): boolean {
   return app.texts().some((text) => text.includes(needle));
+}
+
+interface AccessibilityNode {
+  role?: string | null;
+  label?: string | null;
+  name?: string;
+  checked?: string | null;
+  children: AccessibilityNode[];
+}
+
+function findAccessibilityNode(
+  node: AccessibilityNode | null,
+  prefix: string,
+): AccessibilityNode | null {
+  if (!node) {
+    return null;
+  }
+  let best: AccessibilityNode | null = null;
+  const visit = (current: AccessibilityNode) => {
+    if (
+      current.label?.startsWith(prefix) ||
+      current.name?.startsWith(prefix)
+    ) {
+      const rank =
+        current.role === "menuitem"
+          ? 0
+          : current.role === "menu"
+            ? 2
+            : 1;
+      const bestRank = best
+        ? best.role === "menuitem"
+          ? 0
+          : best.role === "menu"
+            ? 2
+            : 1
+        : Number.POSITIVE_INFINITY;
+      if (
+        rank < bestRank ||
+        (rank === bestRank &&
+          (current.name?.length ?? Number.POSITIVE_INFINITY) <
+            (best?.name?.length ?? Number.POSITIVE_INFINITY))
+      ) {
+        best = current;
+      }
+    }
+    for (const child of current.children) {
+      visit(child);
+    }
+  };
+  visit(node);
+  return best;
+}
+
+function findAccessibilityLabel(
+  node: AccessibilityNode | null,
+  prefix: string,
+): string {
+  return findAccessibilityNode(node, prefix)?.label ?? "";
+}
+
+function accessibilitySelector(node: AccessibilityNode): string {
+  if (node.role && node.name) {
+    return `role:${node.role}[${node.name}]`;
+  }
+  if (node.label) {
+    return `label:${node.label}`;
+  }
+  return node.name ?? "";
 }
 
 const sessions = [
@@ -3462,4 +3531,473 @@ test("checkpoint discard previews before reverting the whole step", async () => 
   await app.waitFor("id:undo-preview-body", { state: "gone" });
   await app.waitUntil(() => containsText(app, "Discarded checkpoint"));
   expect(app.shows("id:checkpoint-strip")).toBe(true);
+});
+
+test("startup highlights and recovery actions use host state", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      git: {
+        ...EMPTY_SNAPSHOT.git,
+        available: true,
+        reason: "Current directory is not a Git repository.",
+        isRepo: false,
+      },
+      highlights: {
+        available: true,
+        reason: null,
+        currentVersion: "1.0.0",
+        source: "/tmp/dot-code/highlights.json",
+        releases: [
+          {
+            id: "release-1",
+            version: "1.0.0",
+            title: "Workbench wiring",
+            body: "P2 components now use host state.",
+            icon: null,
+            imageSrc: null,
+          },
+        ],
+        hiddenVersions: [],
+        hideCurrent: false,
+      },
+      recovery: {
+        available: true,
+        reason: null,
+        needsRecovery: true,
+        state: "idle",
+        tone: "warning",
+        title: "Interrupted sessions detected",
+        detail: "1 session(s) stopped before their turn finished.",
+        summary: [{ label: "Interrupted sessions", value: "1" }],
+        backupAvailable: true,
+        backupReason: null,
+        backupPath: null,
+        configBackupAvailable: true,
+        configBackupPath: "/tmp/dot-code/config.backup.json",
+        dataDirAvailable: true,
+        diagnosticsAvailable: true,
+        recoveredLabel: null,
+        error: null,
+        issues: [],
+      },
+    }),
+  });
+
+  await app.waitFor("id:highlights-dialog");
+  expect(containsText(app, "Workbench wiring")).toBe(true);
+  await app.press("label:不再显示 v1.0.0");
+  await app.waitFor("id:highlights-dialog", { state: "gone" });
+
+  await app.waitFor("id:recovery-card");
+  expect(containsText(app, "Interrupted sessions detected")).toBe(true);
+  await app.press("label:从备份恢复");
+  await app.waitFor("id:recovery-card", { state: "gone" });
+  await app.waitFor("id:recovery-notice");
+  expect(containsText(app, "Restored 1 file(s) from backup")).toBe(true);
+  expect(app.enabled("label:打开 Git 与工作树")).toBe(false);
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  await app.type("id:command-palette", "Git");
+  await app.waitUntil(() =>
+    containsText(
+      app,
+      "Git 与工作树（Current directory is not a Git repository.）",
+    ),
+  );
+  await app.keyboard.press("escape");
+});
+
+test("git dialog wires review, actions, commits, worktrees, and tool permissions", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      git: {
+        available: true,
+        reason: null,
+        isRepo: true,
+        root: "/work/current",
+        branch: "main",
+        detached: false,
+        head: "abc1234",
+        ahead: 1,
+        behind: 1,
+        dirty: true,
+        stagedCount: 1,
+        unstagedCount: 1,
+        untrackedCount: 1,
+        conflictCount: 0,
+        hasRemote: true,
+        remote: "origin",
+        remoteUrl: "https://example.test/repo.git",
+        upstream: "origin/main",
+        canFastForwardPull: false,
+        pullReason:
+          "Current branch has diverged from upstream; fast-forward pull is unavailable.",
+        stashCount: 0,
+      },
+      commit: {
+        available: true,
+        reason: null,
+        isRepo: true,
+        stagedCount: 1,
+        unstagedCount: 1,
+        untrackedCount: 1,
+        additions: 12,
+        deletions: 3,
+        binaryCount: 1,
+        conflict: false,
+        canCommit: true,
+        commitReason: null,
+        canUndo: false,
+        undoExpired: false,
+        undoReason: "No commit to undo.",
+        lastCommit: null,
+      },
+      worktrees: {
+        available: true,
+        reason: null,
+        repositoryRoot: "/work/current",
+        mainPath: "/work/current",
+        currentPath: "/work/current",
+        worktrees: [
+          {
+            path: "/work/current",
+            shortPath: "current",
+            head: "abc1234",
+            branch: "main",
+            bare: false,
+            detached: false,
+            locked: false,
+            lockReason: null,
+            prunable: false,
+            prunableReason: null,
+            isMain: true,
+            isCurrent: true,
+            dirty: false,
+            dirtyReason: null,
+            runningSessions: 0,
+            canMerge: false,
+            mergeReason: "The main worktree cannot be merged into itself.",
+            canRemove: false,
+            removeReason: "The main worktree cannot be removed.",
+          },
+          {
+            path: "/tmp/worktrees/feature",
+            shortPath: "feature",
+            head: "def5678",
+            branch: "feature",
+            bare: false,
+            detached: false,
+            locked: false,
+            lockReason: null,
+            prunable: false,
+            prunableReason: null,
+            isMain: false,
+            isCurrent: false,
+            dirty: false,
+            dirtyReason: null,
+            runningSessions: 0,
+            canMerge: true,
+            mergeReason: null,
+            canRemove: true,
+            removeReason: null,
+          },
+        ],
+      },
+      review: {
+        loading: false,
+        cwd: "",
+        status: {
+          available: false,
+          reason: "PR status has not been loaded.",
+          noPrReason: null,
+          repository: null,
+          pr: null,
+        },
+        error: null,
+      },
+      toolPermissions: {
+        available: true,
+        reason: null,
+        rows: [
+          {
+            tool: "bash",
+            label: "Bash",
+            dangerous: true,
+            effect: "allow",
+            locked: false,
+            lockedReason: null,
+          },
+          {
+            tool: "read",
+            label: "Read files",
+            dangerous: false,
+            effect: "allow",
+            locked: true,
+            lockedReason:
+              "Reads run inside Bash and follow the Bash permission.",
+          },
+          {
+            tool: "write",
+            label: "Write files",
+            dangerous: true,
+            effect: "allow",
+            locked: true,
+            lockedReason:
+              "Writes run inside Bash and follow the Bash permission.",
+          },
+          {
+            tool: "network",
+            label: "Network access",
+            dangerous: true,
+            effect: "allow",
+            locked: true,
+            lockedReason:
+              "Network commands run inside Bash and follow the Bash permission.",
+          },
+          {
+            tool: "mcp",
+            label: "MCP tools",
+            dangerous: false,
+            effect: "deny",
+            locked: true,
+            lockedReason: "MCP tools are not supported by this host.",
+          },
+        ],
+      },
+    }),
+    reviewOnLoad: {
+      loading: false,
+      cwd: "/work/current",
+      status: {
+        available: true,
+        reason: null,
+        noPrReason: null,
+        repository: "example/repo",
+        pr: {
+          number: 42,
+          title: "Wire P2 components",
+          author: "alice",
+          headBranch: "feature",
+          baseBranch: "main",
+          additions: 120,
+          deletions: 8,
+          mergeable: "mergeable",
+          mergeStateStatus: "CLEAN",
+          checks: {
+            state: "passed",
+            passed: 3,
+            total: 3,
+            failedName: null,
+          },
+          url: "https://example.test/pr/42",
+          state: "OPEN",
+          draft: false,
+          reviewDecision: null,
+          reviewers: [],
+        },
+      },
+      error: null,
+    },
+  });
+
+  await app.waitFor("id:session-rail");
+  await app.press("label:打开 Git 与工作树");
+  await app.waitFor("id:project-git-dialog");
+  const gitDialog = app.layout("id:project-git-dialog")!;
+  expect(Math.round(gitDialog.width)).toBe(960);
+  expect(gitDialog.x).toBeGreaterThanOrEqual(0);
+  expect(gitDialog.x + gitDialog.width).toBeLessThanOrEqual(1280);
+  await app.waitUntil(() => containsText(app, "Wire P2 components"));
+  expect(app.shows("id:review-header")).toBe(true);
+  expect(app.shows("id:git-action-menu")).toBe(true);
+  expect(app.shows("id:commit-box")).toBe(true);
+  expect(app.shows("id:worktree-badge")).toBe(true);
+
+  await app.press("label:打开 Git 动作菜单");
+  await app.waitUntil(
+    () => findAccessibilityNode(app.accessibility(), "Fetch") !== null,
+  );
+  const fetchNode = findAccessibilityNode(app.accessibility(), "Fetch");
+  expect(fetchNode).not.toBeNull();
+  expect(containsText(app, "fast-forward pull is unavailable")).toBe(true);
+  await app.press(accessibilitySelector(fetchNode!));
+  await app.waitUntil(() => containsText(app, "Fetched from origin."));
+
+  await app.type("label:提交信息", "Wire P2");
+  await app.press("label:提交");
+  await app.waitUntil(() => containsText(app, "Committed 0123456: Wire P2"));
+  await app.waitFor("id:last-commit");
+  expect(containsText(app, "0123456 Wire P2")).toBe(true);
+  await app.press("label:撤销提交");
+  await app.waitUntil(() => containsText(app, "Undid commit 0123456"));
+  await app.press("label:取消全部暂存");
+  await app.waitUntil(() => containsText(app, "Unstaged 1 path(s)."));
+
+  await app.type("label:工作树分支", "release");
+  await app.press("label:创建工作树");
+  await app.waitUntil(() =>
+    containsText(app, "Created worktree at /tmp/dot-code-worktrees/release"),
+  );
+  await app.press(
+    "label:工作树 feature · /tmp/worktrees/feature。打开工作树菜单。",
+  );
+  await app.waitFor("label:合并回主分支");
+  await app.press("label:合并回主分支");
+  await app.waitUntil(() => containsText(app, "Merged feature into main."));
+  await app.press(
+    "label:工作树 feature · /tmp/worktrees/feature。打开工作树菜单。",
+  );
+  await app.waitFor("label:移除工作树");
+  await app.press("label:移除工作树");
+  await app.waitFor("label:确认移除工作树");
+  await app.press("label:确认移除工作树");
+  await app.waitUntil(() => !containsText(app, "/tmp/worktrees/feature"));
+
+  await app.press("label:关闭 Git 与工作树");
+  await app.waitFor("id:project-git-dialog", { state: "gone" });
+
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-window");
+  await app.press("label:设置页面：工具");
+  await app.waitFor("id:tool-permissions-table");
+  expect(
+    containsText(
+      app,
+      "Reads run inside Bash and follow the Bash permission.",
+    ),
+  ).toBe(true);
+  await app.press("label:Bash：ask");
+  await app.waitUntil(
+    () => findAccessibilityNode(app.accessibility(), "Bash：ask")?.checked === "true",
+  );
+});
+
+test("inbox rows mark messages read and open the source session", async () => {
+  const message = {
+    id: `inbox-${sessions[1].id}-7`,
+    sessionId: sessions[1].id,
+    sender: sessions[1].title,
+    body: "Background session finished.",
+    time: "2026-12-19T10:05:00Z",
+    unread: true,
+    kind: "assistant" as const,
+    eventSeq: 7,
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions,
+      totalSessions: sessions.length,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      inbox: {
+        available: true,
+        reason: null,
+        unreadCount: 1,
+        messages: [message],
+      },
+    }),
+  });
+
+  await app.waitFor("id:session-rail");
+  await app.press("label:打开跨会话消息");
+  await app.waitFor("id:inbox-dialog");
+  const inboxDialog = app.layout("id:inbox-dialog")!;
+  expect(Math.round(inboxDialog.width)).toBe(760);
+  expect(inboxDialog.x).toBeGreaterThanOrEqual(0);
+  expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(1280);
+  await app.waitFor(`id:inbox-message-${message.id}`);
+  expect(containsText(app, "Message from @Session B")).toBe(true);
+  expect(containsText(app, "ASSISTANT · #7")).toBe(true);
+
+  const rowLabel = findAccessibilityLabel(
+    app.accessibility(),
+    "来自 @Session B 的消息",
+  );
+  expect(rowLabel.length).toBeGreaterThan(0);
+  await app.press(`label:${rowLabel}`);
+  await app.waitFor("label:打开 @Session B 的会话");
+  expect(containsText(app, "Background session finished.")).toBe(true);
+  await app.press("label:打开 @Session B 的会话");
+  await app.waitFor("id:inbox-dialog", { state: "gone" });
+  await app.waitUntil(() =>
+    containsText(app, `ACTIVE ${sessions[1].id.slice(-8)}`),
+  );
+});
+
+test("project git and inbox dialogs fit a narrow window", async () => {
+  const message = {
+    id: "inbox-narrow-1",
+    sessionId: sessions[1].id,
+    sender: sessions[1].title,
+    body: "Narrow inbox message.",
+    time: "2026-12-19T10:05:00Z",
+    unread: true,
+    kind: "assistant" as const,
+    eventSeq: 1,
+  };
+  const app = await openHarness(
+    {
+      snapshot: snapshot({
+        sessions,
+        totalSessions: sessions.length,
+        activeId: sessions[0].id,
+        title: sessions[0].title,
+        cwd: "/work/current",
+        projectRoot: "/work/current",
+        trusted: true,
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          reason: null,
+          isRepo: true,
+          root: "/work/current",
+          branch: "main",
+        },
+        inbox: {
+          available: true,
+          reason: null,
+          unreadCount: 1,
+          messages: [message],
+        },
+      }),
+    },
+    { width: 600, height: 640 },
+  );
+
+  await app.waitFor("id:session-rail");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:打开 Git 与工作树");
+  await app.waitFor("id:project-git-dialog");
+  const gitDialog = app.layout("id:project-git-dialog")!;
+  expect(gitDialog.x).toBeGreaterThanOrEqual(terminal ? 0 : 16);
+  expect(gitDialog.x + gitDialog.width).toBeLessThanOrEqual(600);
+  expect(gitDialog.y).toBeGreaterThanOrEqual(0);
+  expect(gitDialog.y + gitDialog.height).toBeLessThanOrEqual(640);
+
+  await app.press("label:关闭 Git 与工作树");
+  await app.waitFor("id:project-git-dialog", { state: "gone" });
+  await app.press("label:打开跨会话消息");
+  await app.waitFor("id:inbox-dialog");
+  const inboxDialog = app.layout("id:inbox-dialog")!;
+  expect(inboxDialog.x).toBeGreaterThanOrEqual(terminal ? 0 : 16);
+  expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(600);
+  expect(inboxDialog.y).toBeGreaterThanOrEqual(0);
+  expect(inboxDialog.y + inboxDialog.height).toBeLessThanOrEqual(640);
 });

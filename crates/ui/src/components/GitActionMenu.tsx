@@ -29,6 +29,7 @@ export interface GitMenuView {
   pullReason?: string | null;
   running?: GitAction | null;
   readOnly?: boolean;
+  readOnlyReason?: string | null;
   pushCommits?: number;
   stashOverwrite?: boolean;
   notice?: string | null;
@@ -79,7 +80,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   const remote = () => view().remoteLabel ?? "origin";
   const fetchReason = () => {
     if (readOnly()) {
-      return "只读 · 无可用操作";
+      return view().readOnlyReason ?? "只读 · 无可用操作";
     }
     if (!view().hasRemote) {
       return "未配置远程";
@@ -94,7 +95,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const pullReason = () => {
     if (readOnly()) {
-      return "只读 · 无可用操作";
+      return view().readOnlyReason ?? "只读 · 无可用操作";
     }
     if (!view().hasRemote) {
       return "未配置远程";
@@ -115,7 +116,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const pushReason = () => {
     if (readOnly()) {
-      return "只读 · 无可用操作";
+      return view().readOnlyReason ?? "只读 · 无可用操作";
     }
     if (!view().hasRemote) {
       return "未配置远程";
@@ -130,7 +131,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const stashReason = () => {
     if (readOnly()) {
-      return "只读 · 无可用操作";
+      return view().readOnlyReason ?? "只读 · 无可用操作";
     }
     if (running() !== null) {
       return "执行中…";

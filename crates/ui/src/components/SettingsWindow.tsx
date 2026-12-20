@@ -25,6 +25,11 @@ import {
   type IntegrationItem,
   type IntegrationListProps,
 } from "./IntegrationList";
+import {
+  ToolPermissionsTable,
+  type PermissionEffect,
+  type ToolPermissionRow,
+} from "./ToolPermissionsTable";
 import { formatTokens, read, type Readable } from "./shared";
 
 export type SettingsPage =
@@ -186,6 +191,12 @@ export interface SettingsWindowProps {
   onIntegrationConnect?: (id: string) => void;
   onIntegrationRetry?: (id: string) => void;
   onIntegrationAdd?: () => void;
+  toolPermissions?: Readable<ToolPermissionRow[]>;
+  toolPermissionsReason?: Readable<string | null>;
+  onToolPermissionChange?: (
+    tool: string,
+    effect: PermissionEffect,
+  ) => void;
   onCopy?: (text: string) => SettingsApplyResult | Promise<SettingsApplyResult>;
 }
 
@@ -1337,6 +1348,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
   const renderTools = () => {
     const current = snapshot();
     const integrations = current.integrations ?? [];
+    const toolPermissions = () => read(props.toolPermissions ?? []);
+    const toolPermissionsReason = () =>
+      read(props.toolPermissionsReason ?? null);
     const groups: SettingsGroup[] = [
       {
         title: "审批",
@@ -1406,6 +1420,22 @@ export function SettingsWindow(props: SettingsWindowProps) {
     ];
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
+        <If when={props.toolPermissions !== undefined}>
+          <View class="flex w-full min-w-0 flex-col gap-1">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              :: 工具权限
+            </Text>
+            <If when={toolPermissionsReason() !== null}>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {`不可用 · ${toolPermissionsReason() ?? ""}`}
+              </Text>
+            </If>
+            <ToolPermissionsTable
+              rows={toolPermissions}
+              onChange={props.onToolPermissionChange}
+            />
+          </View>
+        </If>
         <SettingsList
           title={null}
           purpose={null}

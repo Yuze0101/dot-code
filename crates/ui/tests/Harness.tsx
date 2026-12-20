@@ -64,6 +64,7 @@ interface Fixture {
     Partial<PreparedImage> & { error?: string }
   >;
   reverts?: Record<string, unknown>;
+  reviewOnLoad?: Snapshot["review"];
 }
 
 const fallback: Fixture = {
@@ -277,6 +278,7 @@ class FakeWorkbench implements WorkbenchClient {
   pickedImages?: string[];
   imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
   reverts: Record<string, unknown>;
+  reviewOnLoad?: Snapshot["review"];
   lastSentImages: string[] = [];
   shutdownCount = 0;
   onChange?: () => void;
@@ -458,6 +460,7 @@ class FakeWorkbench implements WorkbenchClient {
     this.pickedImages = fixture.pickedImages;
     this.imageFiles = fixture.images ?? {};
     this.reverts = fixture.reverts ?? {};
+    this.reviewOnLoad = fixture.reviewOnLoad;
     this.publish();
   }
 
@@ -1434,64 +1437,465 @@ class FakeWorkbench implements WorkbenchClient {
     return JSON.stringify({ ok: true, message: `Approval policy set to ${policy}.` });
   }
 
-  gitAction(_cwd: string, _action: string): string {
-    return JSON.stringify({ ok: false, error: "git actions are unavailable in this harness" });
+  gitAction(_cwd: string, action: string): string {
+    const git = this.current.git;
+    if (!git.available || !git.isRepo) {
+      return JSON.stringify({
+        ok: false,
+        error: git.reason ?? "Current directory is not a Git repository.",
+      });
+    }
+    if (this.current.busy) {
+      return JSON.stringify({
+        ok: false,
+        error: "Cannot run git actions while a session is running.",
+      });
+    }
+    if (action === "fetch" && !git.hasRemote) {
+      return JSON.stringify({ ok: false, error: "No git remote is configured." });
+    }
+    if (action === "pull" && git.canFastForwardPull === false) {
+      return JSON.stringify({
+        ok: false,
+        error: git.pullReason ?? "Fast-forward pull is unavailable.",
+      });
+    }
+    if (action === "stash" && !git.dirty) {
+      return JSON.stringify({ ok: false, error: "There are no changes to stash." });
+    }
+    this.current = {
+      ...this.current,
+      git: {
+        ...git,
+        ahead: action === "push" ? git.ahead + 1 : git.ahead,
+        behind: action === "pull" ? 0 : git.behind,
+        dirty: action === "stash" ? false : git.dirty,
+        stashCount: action === "stash" ? git.stashCount + 1 : git.stashCount,
+      },
+    };
+    this.publish();
+    const message =
+      action === "fetch"
+        ? `Fetched from ${git.remote ?? "origin"}.`
+        : action === "pull"
+          ? "Pulled with fast-forward only."
+          : action === "push"
+            ? `Pushed ${git.branch ?? "branch"} to ${git.remote ?? "origin"}.`
+            : "Stashed changes.";
+    return JSON.stringify({ ok: true, message });
   }
 
-  commit(_cwd: string, _message: string): string {
-    return JSON.stringify({ ok: false, error: "commits are unavailable in this harness" });
+  commit(_cwd: string, message: string): string {
+    const commit = this.current.commit;
+    if (!commit.available || !commit.isRepo) {
+      return JSON.stringify({
+        ok: false,
+        error: commit.reason ?? "Current directory is not a Git repository.",
+      });
+    }
+    const trimmed = message.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "Commit message cannot be empty." });
+    }
+    if (!commit.canCommit || commit.conflict || commit.stagedCount <= 0) {
+      return JSON.stringify({
+        ok: false,
+        error: commit.commitReason ?? "No staged changes to commit.",
+      });
+    }
+    const subject = trimmed.split(/\r?\n/)[0] ?? trimmed;
+    this.current = {
+      ...this.current,
+      commit: {
+        ...commit,
+        stagedCount: 0,
+        additions: 0,
+        deletions: 0,
+        binaryCount: 0,
+        canCommit: false,
+        commitReason: "No staged changes to commit.",
+        canUndo: true,
+        undoExpired: false,
+        undoReason: null,
+        lastCommit: {
+          hash: "0123456789abcdef",
+          shortHash: "0123456",
+          subject,
+          author: "Test User",
+          timestamp: "2026-12-21T10:00:00Z",
+        },
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Committed 0123456: ${subject}`,
+    });
   }
 
   unstage(_cwd: string, _paths: string[]): string {
-    return JSON.stringify({ ok: false, error: "unstage is unavailable in this harness" });
+    const commit = this.current.commit;
+    if (!commit.available || commit.stagedCount <= 0) {
+      return JSON.stringify({
+        ok: false,
+        error: "There are no staged changes to unstage.",
+      });
+    }
+    this.current = {
+      ...this.current,
+      commit: {
+        ...commit,
+        stagedCount: 0,
+        additions: 0,
+        deletions: 0,
+        binaryCount: 0,
+        canCommit: false,
+        commitReason: "No staged changes to commit.",
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Unstaged ${commit.stagedCount} path(s).`,
+    });
   }
 
   undoCommit(_cwd: string): string {
-    return JSON.stringify({ ok: false, error: "undo is unavailable in this harness" });
+    const commit = this.current.commit;
+    if (!commit.canUndo) {
+      return JSON.stringify({
+        ok: false,
+        error: commit.undoReason ?? "The last commit cannot be undone.",
+      });
+    }
+    const short = commit.lastCommit?.shortHash ?? "HEAD";
+    this.current = {
+      ...this.current,
+      commit: {
+        ...commit,
+        stagedCount: 1,
+        additions: 1,
+        canCommit: true,
+        commitReason: null,
+        canUndo: false,
+        undoExpired: false,
+        undoReason: "The undo window has already been used.",
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Undid commit ${short}; its changes remain staged.`,
+    });
   }
 
-  createWorktree(_cwd: string, _branch: string, _path: string | null): string {
-    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  createWorktree(_cwd: string, branch: string, path: string | null): string {
+    const list = this.current.worktrees;
+    if (!list.available) {
+      return JSON.stringify({
+        ok: false,
+        error: list.reason ?? "Worktrees are unavailable.",
+      });
+    }
+    const trimmed = branch.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "A valid branch name is required." });
+    }
+    const target = path?.trim() || `/tmp/dot-code-worktrees/${trimmed}`;
+    if (list.worktrees.some((item) => item.path === target)) {
+      return JSON.stringify({
+        ok: false,
+        error: `Worktree path already exists: ${target}`,
+      });
+    }
+    const main = list.worktrees.find((item) => item.isMain);
+    const mergeBlocked = main?.dirty === true;
+    const created = {
+      path: target,
+      shortPath: target.split("/").filter(Boolean).pop() ?? target,
+      head: "abcdef1",
+      branch: trimmed,
+      bare: false,
+      detached: false,
+      locked: false,
+      lockReason: null,
+      prunable: false,
+      prunableReason: null,
+      isMain: false,
+      isCurrent: false,
+      dirty: false,
+      dirtyReason: null,
+      runningSessions: 0,
+      canMerge: !mergeBlocked,
+      mergeReason: mergeBlocked
+        ? "The main worktree has uncommitted changes."
+        : null,
+      canRemove: true,
+      removeReason: null,
+    };
+    this.current = {
+      ...this.current,
+      worktrees: {
+        ...list,
+        worktrees: [...list.worktrees, created],
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Created worktree at ${target}`,
+      worktree: created,
+    });
   }
 
-  mergeWorktree(_cwd: string, _worktreePath: string): string {
-    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  mergeWorktree(_cwd: string, worktreePath: string): string {
+    const list = this.current.worktrees;
+    if (!list.available) {
+      return JSON.stringify({
+        ok: false,
+        error: list.reason ?? "Worktrees are unavailable.",
+      });
+    }
+    const target = list.worktrees.find((item) => item.path === worktreePath);
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "Worktree not found." });
+    }
+    if (!target.canMerge) {
+      return JSON.stringify({
+        ok: false,
+        error: target.mergeReason ?? "Worktree cannot be merged.",
+      });
+    }
+    this.current = {
+      ...this.current,
+      worktrees: {
+        ...list,
+        worktrees: list.worktrees.map((item) =>
+          item.path === worktreePath
+            ? {
+                ...item,
+                canMerge: false,
+                mergeReason:
+                  "The worktree branch is already checked out in the main worktree.",
+              }
+            : item,
+        ),
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Merged ${target.branch ?? "worktree"} into main.`,
+    });
   }
 
-  removeWorktree(_cwd: string, _worktreePath: string): string {
-    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  removeWorktree(_cwd: string, worktreePath: string): string {
+    const list = this.current.worktrees;
+    if (!list.available) {
+      return JSON.stringify({
+        ok: false,
+        error: list.reason ?? "Worktrees are unavailable.",
+      });
+    }
+    const target = list.worktrees.find((item) => item.path === worktreePath);
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "Worktree not found." });
+    }
+    if (!target.canRemove) {
+      return JSON.stringify({
+        ok: false,
+        error: target.removeReason ?? "Worktree cannot be removed.",
+      });
+    }
+    this.current = {
+      ...this.current,
+      worktrees: {
+        ...list,
+        worktrees: list.worktrees.filter((item) => item.path !== worktreePath),
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Removed worktree ${worktreePath}.`,
+    });
   }
 
   loadReview(_cwd: string): boolean {
+    if (this.reviewOnLoad) {
+      this.current = { ...this.current, review: this.reviewOnLoad };
+      this.reviewOnLoad = undefined;
+      this.publish();
+      return true;
+    }
+    if (this.current.review.status.pr !== null) {
+      this.current = {
+        ...this.current,
+        review: { ...this.current.review, loading: false },
+      };
+      this.publish();
+      return true;
+    }
     return false;
   }
 
-  setToolPermission(_tool: string, _effect: string): string {
-    return JSON.stringify({ ok: false, error: "permissions are unavailable in this harness" });
+  setToolPermission(tool: string, effect: string): string {
+    const matrix = this.current.toolPermissions;
+    if (!matrix.available) {
+      return JSON.stringify({
+        ok: false,
+        error: matrix.reason ?? "Tool permissions are unavailable.",
+      });
+    }
+    const row = matrix.rows.find((item) => item.tool === tool);
+    if (!row) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown tool domain: ${tool}`,
+      });
+    }
+    if (row.locked) {
+      return JSON.stringify({
+        ok: false,
+        error: row.lockedReason ?? "Tool permission is locked.",
+      });
+    }
+    if (!["allow", "ask", "deny"].includes(effect)) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown permission effect ${effect}`,
+      });
+    }
+    const rows = matrix.rows.map((item) =>
+      item.tool === tool
+        ? { ...item, effect: effect as "allow" | "ask" | "deny" }
+        : item,
+    );
+    this.current = {
+      ...this.current,
+      approvalPolicy: effect === "allow" ? "allow_all" : "ask",
+      toolPermissions: { ...matrix, rows },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Permission for ${tool} set to ${effect}.`,
+    });
   }
 
-  markMessageRead(_sessionId: string): string {
+  markMessageRead(sessionId: string): string {
+    const inbox = this.current.inbox;
+    if (!inbox.available) {
+      return JSON.stringify({
+        ok: false,
+        error: inbox.reason ?? "Cross-session read state is unavailable.",
+      });
+    }
+    const messages = inbox.messages.map((message) =>
+      message.sessionId === sessionId
+        ? { ...message, unread: false }
+        : message,
+    );
+    this.current = {
+      ...this.current,
+      inbox: {
+        ...inbox,
+        messages,
+        unreadCount: messages.filter((message) => message.unread).length,
+      },
+    };
+    this.publish();
     return JSON.stringify({ ok: true });
   }
 
   recoverFromBackup(): string {
-    return JSON.stringify({ ok: false, error: "recovery is unavailable in this harness" });
+    const recovery = this.current.recovery;
+    if (!recovery.available || !recovery.needsRecovery) {
+      return JSON.stringify({
+        ok: false,
+        error: "No recovery is needed.",
+      });
+    }
+    if (!recovery.backupAvailable) {
+      return JSON.stringify({
+        ok: false,
+        error: recovery.backupReason ?? "No valid backup is available to restore.",
+      });
+    }
+    this.current = {
+      ...this.current,
+      recovery: {
+        ...recovery,
+        needsRecovery: false,
+        state: "idle",
+        title: "",
+        detail: "",
+        error: null,
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: "Restored 1 file(s) from backup: config.json",
+    });
   }
 
   resetConfig(): string {
-    return JSON.stringify({ ok: false, error: "reset is unavailable in this harness" });
+    const recovery = this.current.recovery;
+    this.current = {
+      ...this.current,
+      recovery: {
+        ...recovery,
+        needsRecovery: false,
+        state: "idle",
+        title: "",
+        detail: "",
+        error: null,
+      },
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: "Reset config.json to defaults.",
+    });
   }
 
   exportDiagnostics(): string {
-    return JSON.stringify({ ok: false, error: "diagnostics are unavailable in this harness" });
+    if (!this.current.recovery.diagnosticsAvailable) {
+      return JSON.stringify({
+        ok: false,
+        error: "Diagnostics export is unavailable.",
+      });
+    }
+    return JSON.stringify({
+      ok: true,
+      message: "Exported diagnostics to /tmp/dot-code/diagnostics/report.json",
+    });
   }
 
   openDataDir(): boolean {
-    return false;
+    return this.current.recovery.dataDirAvailable;
   }
 
-  setHighlightsHidden(_version: string, _hidden: boolean): string {
-    return JSON.stringify({ ok: false, error: "highlights are unavailable in this harness" });
+  setHighlightsHidden(version: string, hidden: boolean): string {
+    const trimmed = version.trim();
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "Release version is required." });
+    }
+    const highlights = this.current.highlights;
+    const hiddenVersions = hidden
+      ? Array.from(new Set([...highlights.hiddenVersions, trimmed]))
+      : highlights.hiddenVersions.filter((value) => value !== trimmed);
+    this.current = {
+      ...this.current,
+      highlights: {
+        ...highlights,
+        hiddenVersions,
+        hideCurrent: hiddenVersions.includes(highlights.currentVersion),
+      },
+    };
+    this.publish();
+    return JSON.stringify({ ok: true });
   }
 
   send(text: string, images: string[] = []): boolean {

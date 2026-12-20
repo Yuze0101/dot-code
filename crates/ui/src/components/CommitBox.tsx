@@ -24,6 +24,7 @@ export interface CommitBoxProps {
   onMessageChange?: (value: string) => void;
   onSubmit?: (message: string) => void;
   onUndo?: () => void;
+  onUnstage?: () => void;
   onViewUnstaged?: () => void;
 }
 
@@ -114,6 +115,16 @@ export function CommitBox(props: CommitBoxProps) {
             <Text class="font-mono text-[11px] tabular-nums text-destructive">
               {`−${view().deletions}`}
             </Text>
+            <If when={props.onUnstage !== undefined && view().stagedCount > 0}>
+              <Button
+                label="取消暂存"
+                variant="ghost"
+                size="xs"
+                disabled={submitting()}
+                accessibilityLabel="取消全部暂存"
+                onPress={props.onUnstage}
+              />
+            </If>
           </View>
 
           <Textarea
