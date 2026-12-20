@@ -1191,32 +1191,38 @@ test("projects add from directories, trust from headers, and create chats on fir
   await app.waitFor("id:project-header-0");
   expect(containsText(app, "/work/current")).toBe(true);
   expect(containsText(app, "BRANCH feature/current")).toBe(true);
-  expect(app.texts()).toContain("UNTRUSTED");
-  expect(app.shows("label:Trust project /work/current")).toBe(true);
+  expect(containsText(app, "Trust current?")).toBe(true);
+  expect(app.shows("label:Trust project and continue")).toBe(true);
+  expect(app.shows("label:Do not trust project")).toBe(true);
+  expect(app.shows("label:Cancel trust prompt")).toBe(false);
+  expect(containsText(app, "Trust enables this project's AGENTS.md instructions")).toBe(false);
   expect(app.shows("label:Trust current project")).toBe(false);
-  await app.press("label:Trust project /work/current");
-  await app.waitUntil(() => app.texts().includes("TRUSTED"));
-  expect(app.texts()).not.toContain("UNTRUSTED");
+  await app.press("label:Trust project and continue");
+  await app.waitUntil(() => containsText(app, "Project instructions enabled"));
+  expect(containsText(app, "Trust current?")).toBe(false);
+  expect(app.shows("label:Revoke project trust")).toBe(false);
 
   await app.press("label:Add or switch project");
-  await app.waitFor("id:project-path");
-  expect(app.value("id:project-path")).toBe("/work/current");
-  expect(app.texts()).toContain("RECENT DIRECTORIES");
+  await app.waitFor("id:project-picker-path");
+  expect(app.value("id:project-picker-path")).toBe("/work/current");
+  expect(app.texts()).toContain("RECENT PROJECTS");
 
-  await app.clear("id:project-path");
-  await app.type("id:project-path", "/work/missing");
+  await app.clear("id:project-picker-path");
+  await app.type("id:project-picker-path", "/work/missing");
   await app.press("label:Check directory");
-  await app.waitFor("DIRECTORY NOT FOUND");
-  expect(app.enabled("label:Add or switch to project")).toBe(false);
+  await app.waitUntil(() => containsText(app, "directory does not exist"));
+  expect(app.enabled("label:Add project")).toBe(false);
 
-  await app.press("label:Use recent directory /work/other");
-  await app.waitUntil(() => app.value("id:project-path") === "/work/other");
-  await app.waitFor("TRUSTED PROJECT");
-  expect(containsText(app, "BRANCH release/other")).toBe(true);
-  await app.press("label:Add or switch to project");
-  await app.waitFor("id:project-path", { state: "gone" });
+  if (app.shows("id:terminal-shell")) {
+    await app.type("label:Filter choices", "other");
+    await app.keyboard.press("enter");
+  } else {
+    await app.press("role:option[other]");
+  }
+  await app.waitFor("id:project-picker-path", { state: "gone" });
 
   await app.waitUntil(() => containsText(app, "other · /work/other"));
+  expect(containsText(app, "BRANCH release/other")).toBe(true);
   expect(app.shows(`id:session-row-${sessions[0].id}`)).toBe(false);
   expect(app.texts()).toContain("NO SESSIONS");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
@@ -2149,29 +2155,30 @@ test("project dialog offers a native folder picker on desktop and path entry in 
   });
   await app.waitFor("id:session-rail");
   await app.press("label:Add or switch project");
-  await app.waitFor("id:project-path");
+  await app.waitFor("id:project-picker-path");
   await app.keyboard.press("escape");
-  await app.waitFor("id:project-path", { state: "gone" });
+  await app.waitFor("id:project-picker-path", { state: "gone" });
   await app.keyboard.press("e");
   await app.waitUntil(() => app.value("id:composer-input") === "e");
   await app.clear("id:composer-input");
   await app.press("label:Add or switch project");
-  await app.waitFor("id:project-path");
+  await app.waitFor("id:project-picker-path");
   if (app.shows("id:terminal-shell")) {
-    expect(app.shows("label:Choose folder with system picker")).toBe(false);
-    await app.clear("id:project-path");
-    await app.type("id:project-path", "/work/picked");
+    expect(app.shows("label:Choose folder")).toBe(false);
+    expect(containsText(app, "System folder picker is unavailable in the TUI")).toBe(true);
+    await app.clear("id:project-picker-path");
+    await app.type("id:project-picker-path", "/work/picked");
     await app.press("label:Check directory");
-    await app.waitFor("TRUSTED PROJECT");
+    await app.waitUntil(() => app.enabled("label:Add project"));
   } else {
-    expect(app.shows("label:Choose folder with system picker")).toBe(true);
-    await app.press("label:Choose folder with system picker");
-    await app.waitUntil(() => app.value("id:project-path") === "/work/picked");
-    await app.waitFor("TRUSTED PROJECT");
+    expect(app.shows("label:Choose folder")).toBe(true);
+    await app.press("label:Choose folder");
+    await app.waitUntil(() => app.value("id:project-picker-path") === "/work/picked");
+    await app.waitUntil(() => app.enabled("label:Add project"));
   }
-  expect(app.value("id:project-path")).toBe("/work/picked");
-  await app.press("label:Add or switch to project");
-  await app.waitFor("id:project-path", { state: "gone" });
+  expect(app.value("id:project-picker-path")).toBe("/work/picked");
+  await app.press("label:Add project");
+  await app.waitFor("id:project-picker-path", { state: "gone" });
   await app.waitUntil(() => containsText(app, "picked · /work/picked"));
   expect(containsText(app, "BRANCH feature/picked")).toBe(true);
 });
@@ -2865,7 +2872,7 @@ test("glyph dialogs, alerts, rules, and badge dots stay usable", async () => {
 
   await app.waitFor("id:cancelled-divider");
   await app.press("label:Show all sessions");
-  await app.waitFor("label:Trust project /work/untrusted");
+  await app.waitFor("label:Trust project and continue");
   expect(containsText(app, "[ TURN CANCELLED ]")).toBe(true);
   if (app.shows("id:terminal-shell")) {
     const rows = await tuiRows(app);
@@ -2875,7 +2882,7 @@ test("glyph dialogs, alerts, rules, and badge dots stay usable", async () => {
     expect(divider!.indexOf("─")).toBeGreaterThanOrEqual(0);
     expect(divider!.indexOf("─")).toBeLessThan(label);
     expect(divider!.lastIndexOf("─")).toBeGreaterThan(label);
-    expect(rows.some((row) => row.includes("■") && row.includes("UNTRUSTED"))).toBe(true);
+    expect(rows.some((row) => row.includes("Trust untrusted?"))).toBe(true);
   }
 
   await app.press("id:status-model");
@@ -3207,9 +3214,10 @@ test("project action failures surface a dismissible error banner", async () => {
   await app.press("label:Dismiss action error");
   await app.waitFor("id:action-error", { state: "gone" });
 
-  await app.press("label:Trust project /work/alpha");
+  await app.press("label:Trust project and continue");
   await app.waitFor("id:action-error");
   expect(containsText(app, "could not save trust for /work/alpha")).toBe(true);
+  await app.waitFor("TRUST UPDATE FAILED");
   await app.press("label:Dismiss action error");
   await app.waitFor("id:action-error", { state: "gone" });
 });
@@ -4076,4 +4084,15 @@ test("project git and inbox dialogs fit a narrow window", async () => {
   expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(600);
   expect(inboxDialog.y).toBeGreaterThanOrEqual(0);
   expect(inboxDialog.y + inboxDialog.height).toBeLessThanOrEqual(640);
+
+  await app.keyboard.press("escape");
+  await app.waitFor("id:inbox-dialog", { state: "gone" });
+  await app.press("label:Add or switch project");
+  await app.waitFor("id:project-panel");
+  const projectDialog = app.layout("id:project-dialog")!;
+  expect(projectDialog.x).toBeGreaterThanOrEqual(terminal ? 0 : 16);
+  expect(projectDialog.x + projectDialog.width).toBeLessThanOrEqual(600);
+  expect(projectDialog.y).toBeGreaterThanOrEqual(0);
+  expect(projectDialog.y + projectDialog.height).toBeLessThanOrEqual(640);
+  expect(app.layout("id:project-panel")!.clipped).toBe(false);
 });

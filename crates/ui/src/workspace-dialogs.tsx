@@ -36,12 +36,15 @@ import {
   CommitBox,
   GitActionMenu,
   IncomingMessageRow,
+  ProjectPicker,
   ReviewHeader,
   SessionInfoPanel,
   WorktreeBadge,
   type CommitView,
   type GitAction,
   type GitMenuView,
+  type ProjectInspection,
+  type ProjectPickerProject,
   type ReviewHeaderView,
   type SessionInfoView,
   type WorktreeView,
@@ -1058,166 +1061,140 @@ export function ProjectDialog(props: {
   error: Signal<string | null>;
   onInspect: (raw: string) => void;
   onAdd: (target: string) => void;
+  onSelect: (cwd: string) => boolean;
+  onTrust: (cwd: string) => string | null;
   onChooseFolder: () => void;
 }) {
   const terminal = platform.idiom === "terminal";
-  const choosePath = (value: string) => {
-    props.path.set(value);
-    props.info.set(null);
+  const busyReason = "Host is busy; finish or cancel the running turn first.";
+  const projects = () => {
+    const recent = new Set(props.snapshot().recentDirs);
+    const rows = [...props.snapshot().projects];
+    for (const project of props.snapshot().projectCatalog) {
+      if (!rows.some((existing) => existing.cwd === project.cwd)) {
+        rows.push(project);
+      }
+    }
+    return rows.map((project) => ({
+      cwd: project.cwd,
+      name: project.name || project.cwd,
+      root: project.root,
+      branch: project.branch,
+      trusted: project.trusted,
+      exists: project.exists,
+      recent: recent.has(project.cwd),
+    }));
+  };
+  const inspection = (): ProjectInspection | null => props.info();
+  const inspect = (raw: string) => {
     props.error.set(null);
+    props.onInspect(raw);
   };
-
-  const chooseRecent = (dir: string) => {
-    props.path.set(dir);
-    props.onInspect(dir);
+  const add = (target: string) => {
+    if (props.snapshot().busy) {
+      props.error.set(busyReason);
+      return;
+    }
+    props.onAdd(target);
   };
-
-  const canAdd = () =>
-    props.path().trim().length > 0 &&
-    props.info()?.exists === true &&
-    !props.snapshot().busy;
+  const select = (project: ProjectPickerProject) => {
+    if (props.snapshot().busy) {
+      props.error.set(busyReason);
+      return;
+    }
+    if (props.onSelect(project.cwd)) {
+      props.onOpenChange(false);
+      return;
+    }
+    props.error.set(`Could not switch to ${project.cwd}.`);
+  };
+  const trust = (project: ProjectPickerProject) => {
+    if (props.snapshot().busy) {
+      props.error.set(busyReason);
+      return;
+    }
+    const error = props.onTrust(project.cwd);
+    if (error) {
+      props.error.set(error);
+      return;
+    }
+    props.error.set(null);
+    props.onInspect(project.cwd);
+  };
+  const chooseFolder = () => {
+    if (props.snapshot().busy) {
+      props.error.set(busyReason);
+      return;
+    }
+    props.onChooseFolder();
+  };
 
   return (
-    <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
-      <DialogContent showCloseButton={false} class="max-w-[720px]">
-        <DialogHeader>
-          <DialogTitle text="Add or switch project" />
-          <DialogDescription text="Choose a directory to add to the project list and make current." />
-        </DialogHeader>
-        <DialogBody
-          testID="project-panel"
-          size="md"
-          accessibilityLabel="Add or switch project"
-        >
-          <View class="flex w-full min-w-0 flex-col gap-3">
-            <View class="flex w-full min-w-0 flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                PROJECT DIRECTORY
+    <ModalDialog
+      open={props.open()}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="Add or switch project"
+      accessibilityDescription="Inspect a directory, add it to the project list, or switch to a recent project."
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
+      onOpenChange={({ open }) => props.onOpenChange(open)}
+    >
+      <View
+        testID="project-dialog"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[720px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-3">
+          <DialogHeader>
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+              Add or switch project
+            </Text>
+            <Text class="text-sm leading-relaxed text-muted-foreground">
+              Inspect a directory, add it to the project list, or switch to a recent project.
+            </Text>
+          </DialogHeader>
+          <DialogBody
+            testID="project-panel"
+            size="md"
+            accessibilityLabel="Add or switch project"
+          >
+            <ProjectPicker
+              projects={projects}
+              recentDirs={() => props.snapshot().recentDirs}
+              currentCwd={() => props.snapshot().currentProject.cwd || null}
+              query={() => props.path()}
+              inspection={inspection}
+              error={() => props.error()}
+              placeholder="/path/to/project"
+              onQueryChange={(value) => {
+                props.path.set(value);
+                props.info.set(null);
+                props.error.set(null);
+              }}
+              onInspect={inspect}
+              onChooseFolder={terminal ? undefined : chooseFolder}
+              onAdd={add}
+              onSelect={select}
+              onTrust={trust}
+            />
+            <If when={terminal}>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                System folder picker is unavailable in the TUI; enter a directory path above.
               </Text>
-              <View class="flex w-full flex-row items-center gap-2">
-                <Input
-                  testID="project-path"
-                  value={props.path()}
-                  placeholder="/path/to/project"
-                  accessibilityLabel="Project directory"
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  submitBehavior="submit"
-                  class="min-w-0 flex-1"
-                  onChange={(event) => choosePath(event.value)}
-                  onSubmit={() => props.onInspect(props.path())}
-                />
-                <Button
-                  label="CHECK"
-                  variant="outline"
-                  size="sm"
-                  accessibilityLabel="Check directory"
-                  disabled={props.path().trim().length === 0}
-                  onPress={() => props.onInspect(props.path())}
-                />
-                <If when={!terminal}>
-                  <Button
-                    label="CHOOSE FOLDER"
-                    variant="outline"
-                    size="sm"
-                    accessibilityLabel="Choose folder with system picker"
-                    disabled={props.snapshot().busy}
-                    onPress={props.onChooseFolder}
-                  />
-                </If>
-              </View>
-            </View>
-
-            <If when={props.snapshot().recentDirs.length > 0}>
-              <View class="flex w-full min-w-0 flex-col gap-1">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  RECENT DIRECTORIES
-                </Text>
-                {props.snapshot().recentDirs.map((dir, index) => (
-                  <Item
-                    testID={`recent-dir-${index}`}
-                    variant="row"
-                    density="compact"
-                    pressable
-                    accessibilityLabel={`Use recent directory ${dir}`}
-                    onPress={() => chooseRecent(dir)}
-                  >
-                    <ItemContent>
-                      <ItemTitle text={dir} truncate class="text-[11px]" />
-                    </ItemContent>
-                  </Item>
-                ))}
-              </View>
             </If>
-
-            <If when={props.info() !== null}>
-              <View
-                testID="project-info"
-                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3"
-              >
-                <Text testID="project-cwd" class="w-full font-mono text-[11px] text-foreground">
-                  {`DIR ${props.info()?.cwd ?? ""}`}
-                </Text>
-                <If when={(props.info()?.root ?? "") !== (props.info()?.cwd ?? "")}>
-                  <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                    {`ROOT ${props.info()?.root ?? ""}`}
-                  </Text>
-                </If>
-                <If when={(props.info()?.branch ?? "").length > 0}>
-                  <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                    {`BRANCH ${props.info()?.branch ?? ""}`}
-                  </Text>
-                </If>
-                <If when={props.info()?.exists === false}>
-                  <Alert title="DIRECTORY NOT FOUND" tone="danger" class="w-full">
-                    <Text testID="project-missing" class="w-full font-mono text-[11px] text-foreground">
-                      {`No directory exists at ${props.info()?.cwd ?? ""}.`}
-                    </Text>
-                  </Alert>
-                </If>
-                <If when={props.info()?.exists === true}>
-                  <If when={props.info()?.trusted === true}>
-                    <Badge testID="project-trusted" label="TRUSTED PROJECT" variant="accent" />
-                  </If>
-                  <If when={props.info()?.trusted === false}>
-                    <Alert title="PROJECT NOT TRUSTED" tone="warning" class="w-full">
-                      <Text class="w-full font-mono text-[11px] text-foreground">
-                        Trust this project from its header after adding it; instructions and skills
-                        stay disabled until then.
-                      </Text>
-                    </Alert>
-                  </If>
-                </If>
-              </View>
-            </If>
-
-            <If when={props.error() !== null}>
-              <Alert title="PROJECT ERROR" tone="danger" class="w-full">
-                <Text testID="project-error" class="w-full font-mono text-[11px] text-foreground">
-                  {props.error() ?? ""}
-                </Text>
-              </Alert>
-            </If>
-          </View>
-        </DialogBody>
-        <DialogFooter>
-          <Button
-            label="CANCEL"
-            variant="ghost"
-            size="sm"
-            accessibilityLabel="Cancel project dialog"
-            onPress={() => props.onOpenChange(false)}
-          />
-          <Button
-            label="ADD PROJECT"
-            size="sm"
-            accessibilityLabel="Add or switch to project"
-            disabled={!canAdd()}
-            onPress={() => props.onAdd(props.info()?.cwd ?? props.path().trim())}
-          />
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              label="CANCEL"
+              variant="ghost"
+              size="sm"
+              accessibilityLabel="Cancel project dialog"
+              onPress={() => props.onOpenChange(false)}
+            />
+          </DialogFooter>
+        </View>
+      </View>
+    </ModalDialog>
   );
 }
 

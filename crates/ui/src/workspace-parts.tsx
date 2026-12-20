@@ -42,9 +42,11 @@ import {
   HomeStart,
   QuestionCard,
   ThinkingBlock,
+  TrustPrompt,
   type HomeProject,
   type HomeSample,
   type QuestionCardResponse,
+  type TrustPromptState,
 } from "./components";
 import {
   DIFF_EXPANDED_HEIGHT,
@@ -169,7 +171,7 @@ export function SessionRail(props: {
   onRemoveProject: (cwd: string) => void;
   onAllSessions: (enabled: boolean) => void;
   onArchived: (enabled: boolean) => void;
-  onTrustProject: (cwd: string) => void;
+  onTrustProject: (cwd: string) => string | null;
   onInfo: () => void;
   onRename: () => void;
   onArchive: () => void;
@@ -183,9 +185,54 @@ export function SessionRail(props: {
   const collapsed = signal<Record<string, boolean>>({});
   const focusedKey = signal<string | null>(null);
   const sidebarFocused = signal(false);
+  const trustStates = signal<Record<string, TrustPromptState>>({});
+  const trustErrors = signal<Record<string, string | null>>({});
+  const trustingCwd = signal<string | null>(null);
   const itemRefs = new Map<string, ViewRef>();
   const projectKey = (cwd: string) => `project:${cwd}`;
   const sessionKey = (id: string) => `session:${id}`;
+  const trustState = (project: { cwd: string; trusted: boolean }): TrustPromptState => {
+    if (project.trusted) {
+      return "trusted";
+    }
+    if (trustingCwd() === project.cwd) {
+      return "submitting";
+    }
+    return trustStates()[project.cwd] ?? "pending";
+  };
+  const setTrustError = (cwd: string, error: string | null) => {
+    trustErrors.update((current) => ({ ...current, [cwd]: error }));
+  };
+  const setTrustState = (cwd: string, state: TrustPromptState) => {
+    trustStates.update((current) => ({ ...current, [cwd]: state }));
+  };
+  const trust = (cwd: string) => {
+    if (trustingCwd() === cwd) {
+      return;
+    }
+    if (props.snapshot().busy) {
+      setTrustError(cwd, "Host is busy; finish or cancel the running turn first.");
+      return;
+    }
+    trustingCwd.set(cwd);
+    setTrustError(cwd, null);
+    const error = props.onTrustProject(cwd);
+    trustingCwd.set(null);
+    if (error) {
+      setTrustError(cwd, error);
+      return;
+    }
+    setTrustError(cwd, null);
+    trustStates.update((current) => {
+      const next = { ...current };
+      delete next[cwd];
+      return next;
+    });
+  };
+  const declineTrust = (cwd: string) => {
+    setTrustError(cwd, null);
+    setTrustState(cwd, "revoked");
+  };
   const isCollapsed = (cwd: string) => collapsed()[cwd] === true;
   const toggleCollapsed = (cwd: string) => {
     collapsed.update((current) => ({ ...current, [cwd]: !current[cwd] }));
@@ -442,40 +489,29 @@ export function SessionRail(props: {
                     <If when={!project.exists}>
                       <Badge label="MISSING" variant="outline" dot />
                     </If>
-                    <If when={project.exists && project.trusted}>
-                      <Badge label="TRUSTED" variant="outline" />
-                    </If>
-                    <If when={project.exists && !project.trusted}>
-                      <Badge label="UNTRUSTED" variant="outline" dot />
-                    </If>
                   </View>
-                  <If
-                    when={
-                      (project.exists && !project.trusted) ||
-                      props.snapshot().recentDirs.includes(project.cwd)
-                    }
-                  >
+                  <If when={project.exists}>
+                    <TrustPrompt
+                      compact
+                      projectPath={() => project.cwd}
+                      projectName={() => project.name || null}
+                      state={() => trustState(project)}
+                      error={() => trustErrors()[project.cwd] ?? null}
+                      onTrust={() => trust(project.cwd)}
+                      onDecline={() => declineTrust(project.cwd)}
+                      onTrustAgain={() => trust(project.cwd)}
+                    />
+                  </If>
+                  <If when={props.snapshot().recentDirs.includes(project.cwd)}>
                     <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-1">
-                      <If when={project.exists && !project.trusted}>
-                        <Button
-                          label="TRUST"
-                          variant="outline"
-                          size="xs"
-                          accessibilityLabel={`Trust project ${project.cwd}`}
-                          disabled={props.snapshot().busy}
-                          onPress={() => props.onTrustProject(project.cwd)}
-                        />
-                      </If>
-                      <If when={props.snapshot().recentDirs.includes(project.cwd)}>
-                        <Button
-                          label="REMOVE"
-                          variant="ghost"
-                          size="xs"
-                          accessibilityLabel={`Remove recent project ${project.cwd}`}
-                          disabled={props.snapshot().busy}
-                          onPress={() => props.onRemoveProject(project.cwd)}
-                        />
-                      </If>
+                      <Button
+                        label="REMOVE"
+                        variant="ghost"
+                        size="xs"
+                        accessibilityLabel={`Remove recent project ${project.cwd}`}
+                        disabled={props.snapshot().busy}
+                        onPress={() => props.onRemoveProject(project.cwd)}
+                      />
                     </View>
                   </If>
                 </Item>
