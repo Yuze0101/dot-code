@@ -1,0 +1,228 @@
+use crate::model::{SessionData, State};
+use crate::run::{ActiveRun, run_blocking};
+use dot_code_host::{Host, OAuthOptions, ProfileInfo, ProjectInfo, SessionMeta, clean_title};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub(crate) fn project_for(host: &Result<Host, String>, cwd: &str) -> Option<ProjectInfo> {
+    let host = host.as_ref().ok()?;
+    host.inspect_project(Path::new(cwd)).ok()
+}
+
+pub(crate) fn apply_project(state: &mut State, project: ProjectInfo) {
+    state.cwd = project.cwd;
+    state.project_root = project.root;
+    state.trusted = project.trusted;
+}
+
+pub(crate) fn host_metadata(host: &Host) -> (Option<String>, String, Vec<ProfileInfo>) {
+    let status = host.status().ok();
+    let default_connection = status
+        .as_ref()
+        .and_then(|report| report.default_connection.clone());
+    let default_model = status
+        .as_ref()
+        .and_then(|report| {
+            let name = report.default_connection.as_deref()?;
+            report
+                .connections
+                .iter()
+                .find(|connection| connection.name == name)
+                .map(|connection| connection.model.clone())
+        })
+        .unwrap_or_default();
+    (
+        default_connection,
+        default_model,
+        host.profiles().unwrap_or_default(),
+    )
+}
+
+pub(crate) fn refresh_metadata(host: &Host, state: &mut State) {
+    let (default_connection, default_model, profiles) = host_metadata(host);
+    state.default_connection = default_connection;
+    state.default_model = default_model;
+    state.profiles = profiles;
+    refresh_projects(host, state);
+}
+
+pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
+    let mut projects = std::collections::BTreeMap::new();
+    let mut recent_dirs = Vec::new();
+    for dir in host.recent_dirs().unwrap_or_default() {
+        let info = host.inspect_project(Path::new(&dir)).ok();
+        let key = info
+            .as_ref()
+            .filter(|project| project.exists)
+            .map(|project| project.cwd.clone())
+            .unwrap_or(dir);
+        if !key.is_empty() && !recent_dirs.contains(&key) {
+            recent_dirs.push(key);
+        }
+        if let Some(info) = info {
+            projects.insert(info.cwd.clone(), info);
+        }
+    }
+    for session in &state.sessions {
+        if let Ok(info) = host.inspect_project(Path::new(&session.cwd)) {
+            projects.insert(info.cwd.clone(), info);
+        }
+    }
+    if !state.current_project.is_empty()
+        && let Ok(info) = host.inspect_project(Path::new(&state.current_project))
+    {
+        let key = if info.exists {
+            info.cwd.clone()
+        } else {
+            state.current_project.clone()
+        };
+        state.current_project = key.clone();
+        projects.insert(key, info);
+    }
+    state.recent_dirs = recent_dirs;
+    state.project_meta = projects;
+}
+
+pub(crate) fn open_session(
+    host: &Host,
+    state: &Mutex<State>,
+    cwd: &Path,
+    title: Option<&str>,
+) -> Result<SessionMeta, String> {
+    let mut meta = host
+        .create_session(cwd)
+        .map_err(|error| error.to_string())?;
+    if let Some(title) = title {
+        meta.title = clean_title(title);
+    }
+    let (default_connection, default_model, profiles) = host_metadata(host);
+    let mut state = lock_state(state);
+    let id = meta.id.clone();
+    state
+        .cache
+        .insert(id.clone(), SessionData::from_meta(&meta));
+    state.sessions.insert(0, meta.clone());
+    state.active = Some(id);
+    state.current_project = meta.cwd.clone();
+    state.archived_view = false;
+    state.cwd = meta.cwd.clone();
+    state.default_connection = default_connection;
+    state.default_model = default_model;
+    state.profiles = profiles;
+    refresh_projects(host, &mut state);
+    if let Some(project) = state.project_meta.get(&meta.cwd).cloned() {
+        apply_project(&mut state, project);
+    }
+    state.error = None;
+    state.loading = false;
+    state.initialized = true;
+    state.revision = state.revision.wrapping_add(1);
+    Ok(meta)
+}
+
+pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: String) {
+    run_blocking(move || {
+        let result = host.models(Some(&connection));
+        let mut state = lock_state(&state);
+        if state.models.connection != connection {
+            return;
+        }
+        state.models.loading = false;
+        match result {
+            Ok(models) => {
+                state.models.models = models;
+                state.models.error = None;
+            }
+            Err(error) => {
+                state.models.models = Vec::new();
+                state.models.error = Some(error.to_string());
+            }
+        }
+        state.revision = state.revision.wrapping_add(1);
+    });
+}
+
+pub(crate) fn spawn_oauth(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    no_browser: bool,
+    auth_base: Option<String>,
+) {
+    run_blocking(move || {
+        let options = OAuthOptions {
+            default: true,
+            no_browser,
+            auth_base,
+        };
+        let result = host.login_chatgpt(&options, &mut |line| {
+            let mut state = lock_state(&state);
+            if let Some(url) = line.lines().find(|line| line.starts_with("http")) {
+                state.oauth.url = Some(url.to_string());
+            }
+            state.oauth.message = Some(line.to_string());
+            state.revision = state.revision.wrapping_add(1);
+        });
+        let metadata = result.is_ok().then(|| host_metadata(&host));
+        let mut state = lock_state(&state);
+        state.oauth.pending = false;
+        match result {
+            Ok(outcome) => {
+                state.oauth.url = None;
+                state.oauth.error = None;
+                state.oauth.message = Some(outcome.message);
+                if let Some((default_connection, default_model, profiles)) = metadata {
+                    state.default_connection = default_connection;
+                    state.default_model = default_model;
+                    state.profiles = profiles;
+                }
+            }
+            Err(error) => {
+                state.oauth.message = None;
+                state.oauth.error = Some(error.to_string());
+            }
+        }
+        state.revision = state.revision.wrapping_add(1);
+    });
+}
+
+pub(crate) fn read_session(host: &Host, id: &str) -> Result<(SessionMeta, SessionData), String> {
+    let meta = host
+        .sessions()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|meta| meta.id == id)
+        .ok_or_else(|| format!("session not found: {id}"))?;
+    let events = host.events(&meta.id).map_err(|error| error.to_string())?;
+    let data = SessionData::from_events(&meta, &events);
+    Ok((meta, data))
+}
+
+pub(crate) fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
+    state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn lock_run(run: &Mutex<Option<ActiveRun>>) -> MutexGuard<'_, Option<ActiveRun>> {
+    run.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+pub(crate) fn resolve_image_path(state: &State, raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw.trim());
+    if path.is_absolute() {
+        return path;
+    }
+    let base = state
+        .active
+        .as_deref()
+        .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+        .map(|meta| meta.cwd.clone())
+        .filter(|cwd| !cwd.is_empty())
+        .or_else(|| (!state.current_project.is_empty()).then(|| state.current_project.clone()))
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|dir| dir.display().to_string())
+                .unwrap_or_default()
+        });
+    PathBuf::from(base).join(path)
+}

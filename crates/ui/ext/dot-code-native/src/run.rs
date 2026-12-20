@@ -1,0 +1,140 @@
+use crate::model::State;
+use crate::sync::{lock_run, lock_state};
+use dot_code_host::{CancelToken, Host, RunOptions, RunSelection};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub(crate) struct ActiveRun {
+    pub session_id: String,
+    pub run_id: u64,
+    pub cancel: CancelToken,
+}
+
+pub(crate) struct RunJob {
+    pub host: Host,
+    pub state: Arc<Mutex<State>>,
+    pub active_run: Arc<Mutex<Option<ActiveRun>>>,
+    pub session_id: String,
+    pub cwd: PathBuf,
+    pub text: String,
+    pub images: Vec<PathBuf>,
+    pub cancel: CancelToken,
+    pub run_id: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn spawn_run(job: RunJob) {
+    let RunJob {
+        host,
+        state,
+        active_run,
+        session_id,
+        cwd,
+        text,
+        images,
+        cancel,
+        run_id,
+    } = job;
+    run_blocking(move || {
+        let options = RunOptions {
+            task: text,
+            images,
+            cwd,
+            selection: RunSelection::Resume(Some(session_id.clone())),
+            fork: false,
+            model: None,
+            provider: None,
+            api_base: None,
+            api_key_env: None,
+            reasoning_effort: None,
+            max_turns: None,
+            interactive: true,
+            cancel,
+        };
+        let result = host.run(options, &mut |stored| {
+            let mut state = lock_state(&state);
+            state.apply_stored(&session_id, &stored, true);
+        });
+        let sessions = host.sessions().ok();
+        let (outcome_status, error) = match result {
+            Ok(outcome) => (Some(outcome.status), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        let mut state = lock_state(&state);
+        match (sessions, outcome_status) {
+            (Some(sessions), _) => {
+                let session_cost = sessions
+                    .iter()
+                    .find(|meta| meta.id == session_id)
+                    .and_then(|meta| meta.cost_usd);
+                if let Some(data) = state.cache.get_mut(&session_id) {
+                    data.cost_usd = session_cost.or(data.cost_usd);
+                }
+                state.sessions = sessions;
+            }
+            (None, Some(status)) => {
+                if let Some(meta) = state.sessions.iter_mut().find(|meta| meta.id == session_id) {
+                    meta.status = status;
+                }
+            }
+            (None, None) => {}
+        }
+        if let Some(data) = state.cache.get_mut(&session_id) {
+            match error {
+                Some(error) if data.error.is_none() => data.error = Some(error),
+                Some(_) => {}
+                None => data.finish_live(),
+            }
+        }
+        if state.running.as_deref() == Some(session_id.as_str()) {
+            state.running = None;
+        }
+        state.cancelling = false;
+        state.loading = false;
+        state.revision = state.revision.wrapping_add(1);
+        drop(state);
+        let mut run = lock_run(&active_run);
+        if run.as_ref().is_some_and(|active| active.run_id == run_id) {
+            *run = None;
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn run_blocking(f: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(f);
+}
+
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+pub(crate) fn run_blocking(f: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::spawn(f);
+}
+
+#[cfg(all(not(test), target_arch = "wasm32"))]
+pub(crate) fn run_blocking(_f: impl FnOnce() + Send + 'static) {}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn spawn_run(job: RunJob) {
+    let RunJob {
+        state,
+        active_run,
+        session_id,
+        run_id,
+        ..
+    } = job;
+    let mut state = lock_state(&state);
+    if let Some(data) = state.cache.get_mut(&session_id) {
+        data.error = Some("host runs are unavailable in the browser".to_string());
+    }
+    if state.running.as_deref() == Some(session_id.as_str()) {
+        state.running = None;
+    }
+    state.cancelling = false;
+    state.loading = false;
+    state.revision = state.revision.wrapping_add(1);
+    drop(state);
+    let mut run = lock_run(&active_run);
+    if run.as_ref().is_some_and(|active| active.run_id == run_id) {
+        *run = None;
+    }
+}

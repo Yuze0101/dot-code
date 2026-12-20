@@ -1,16 +1,23 @@
+mod accounts;
+mod attachment;
 mod auth;
 mod catalog;
 mod changes;
 mod config;
 mod error;
+mod files;
 mod home;
 mod host;
 mod interaction;
 mod oauth;
-mod session;
+mod project;
+mod revert;
+mod session_store;
+mod sessions;
 mod skills;
 mod trace;
 
+pub use attachment::ImageInfo;
 pub use catalog::{preset, presets, Preset};
 pub use dot_code_core::cancel::CancelToken;
 pub use dot_code_core::event::{
@@ -25,10 +32,11 @@ pub use dot_code_core::images::ImageSummary;
 pub use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
+pub use files::{ContextChunk, OutputChunk};
 pub use host::{
-    ApiLogin, ContextChunk, Host, ImageInfo, LoginOutcome, OAuthOptions, OutputChunk, ProfileInfo,
-    ProjectInfo, RevertFilePreview, RevertPreview, RunOptions, RunOutcome, RunSelection,
-    StatusReport, TraceOptions, TraceReport,
+    ApiLogin, Host, LoginOutcome, OAuthOptions, ProfileInfo, ProjectInfo, RunOptions, RunOutcome,
+    RunSelection, StatusReport, TraceOptions, TraceReport,
 };
-pub use session::{clean_title, SessionMeta, StoredEvent};
+pub use revert::{RevertFilePreview, RevertPreview};
+pub use session_store::{clean_title, SessionMeta, StoredEvent};
 pub use skills::SkillInfo;

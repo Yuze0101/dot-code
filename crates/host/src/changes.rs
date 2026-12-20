@@ -162,8 +162,8 @@ impl ChangeTracker {
         files.push(FileChange {
             path: self.display_path(path),
             status,
-            added: count_hunk_lines(&text, b'+'),
-            removed: count_hunk_lines(&text, b'-'),
+            added: count_patch_lines(&text, b'+'),
+            removed: count_patch_lines(&text, b'-'),
             binary: text
                 .split(|byte| *byte == b'\n')
                 .any(|line| line.starts_with(b"Binary files ")),
@@ -270,6 +270,24 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
     let output = git(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     let branch = String::from_utf8(output).ok()?.trim().to_string();
     (!branch.is_empty()).then_some(branch)
+}
+
+pub fn apply_check(root: &Path, patch: &Path, reverse: bool) -> bool {
+    let mut command = Command::new("git");
+    command
+        .arg("--no-optional-locks")
+        .args(["-c", "core.fileMode=false"])
+        .arg("-C")
+        .arg(root)
+        .arg("apply");
+    if reverse {
+        command.arg("--reverse");
+    }
+    command
+        .arg("--check")
+        .arg(patch)
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 pub fn apply_reverse(root: &Path, patch: &Path) -> Result<(), String> {
@@ -409,7 +427,7 @@ fn quoted_path(path: &str, prefix: &str) -> String {
     }
 }
 
-fn count_hunk_lines(text: &[u8], sign: u8) -> u32 {
+pub fn count_patch_lines(text: &[u8], sign: u8) -> u32 {
     let mut in_hunk = false;
     let mut count = 0;
     for line in text.split(|byte| *byte == b'\n') {
@@ -472,8 +490,8 @@ mod tests {
     #[test]
     fn hunk_lines_are_counted_without_file_headers() {
         let text = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
-        assert_eq!(count_hunk_lines(text, b'+'), 1);
-        assert_eq!(count_hunk_lines(text, b'-'), 1);
+        assert_eq!(count_patch_lines(text, b'+'), 1);
+        assert_eq!(count_patch_lines(text, b'-'), 1);
     }
 
     #[test]

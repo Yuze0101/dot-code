@@ -209,6 +209,32 @@ pub fn read_request(dir: &Path, entry: &TraceEntry) -> Result<Value, HostError> 
     Ok(serde_json::from_str(&text)?)
 }
 
+pub fn render_entry(entry: &TraceEntry) -> String {
+    let usage = entry
+        .usage
+        .as_ref()
+        .map(|usage| {
+            let input = usage
+                .get("input_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = usage
+                .get("output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            format!("input={input} output={output}")
+        })
+        .unwrap_or_else(|| "usage=none".to_string());
+    format!(
+        "{:06}\t{}\t{}\t{}\t{}\n",
+        entry.seq,
+        entry.status.as_deref().unwrap_or("unknown"),
+        entry.provider.as_deref().unwrap_or("unknown"),
+        entry.model.as_deref().unwrap_or("unknown"),
+        usage
+    )
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut output = String::with_capacity(64);
