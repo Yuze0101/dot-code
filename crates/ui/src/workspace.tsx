@@ -846,15 +846,20 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const switchProject = (cwd: string) => {
     const target = cwd.trim();
     if (!target) {
-      return;
+      return false;
+    }
+    if (state().busy) {
+      actionError.set("Host is busy; finish or cancel the running turn first.");
+      return false;
     }
     const result = parseActionResult(props.client.selectProject(target));
     if (!result.ok) {
       actionError.set(result.error ?? `Could not switch to ${target}.`);
-      return;
+      return false;
     }
     actionError.set(null);
     refresh();
+    return true;
   };
   const removeProject = (cwd: string) => {
     if (!cwd) {
@@ -920,17 +925,24 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     refresh();
   };
-  const trustProject = (cwd: string) => {
+  const trustProject = (cwd: string): string | null => {
     if (!cwd) {
-      return;
+      return "Project directory is required.";
+    }
+    if (state().busy) {
+      const message = "Host is busy; finish or cancel the running turn first.";
+      actionError.set(message);
+      return message;
     }
     const result = parseActionResult(props.client.trustProject(cwd));
     if (!result.ok) {
-      actionError.set(result.error ?? `Could not trust ${cwd}.`);
-      return;
+      const message = result.error ?? `Could not trust ${cwd}.`;
+      actionError.set(message);
+      return message;
     }
     actionError.set(null);
     refresh();
+    return null;
   };
   const openModelDialog = () => {
     const snapshot = state();
@@ -2712,6 +2724,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         error={projectError}
         onInspect={inspectProjectPath}
         onAdd={addProject}
+        onSelect={switchProject}
+        onTrust={trustProject}
         onChooseFolder={chooseProjectFolder}
       />
 
