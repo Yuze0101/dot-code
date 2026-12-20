@@ -1,4 +1,5 @@
 import {
+  Clipboard,
   cleanup,
   colorScheme,
   computed,
@@ -36,20 +37,27 @@ import {
 import {
   CheckpointActions,
   PlanCard,
+  ProviderNotice,
   SettingsWindow,
+  TurnDoneToast,
   UndoPreviewDialog,
+  UsageLimitBanner,
   type CheckpointActionState,
+  type ProviderNoticeView,
   type SettingsApplyResult,
   type SettingsColorScheme,
   type SettingsPage,
   type SettingsShortcut,
   type SettingsSnapshot,
+  type TurnDoneNotice,
   type UndoPreviewView,
+  type UsageLimitView,
 } from "./components";
 import {
   formatTokens,
   parseActionResult,
   parseDirInfo,
+  parseOutputChunk,
   parseSnapshot,
 } from "./workspace-state";
 import type {
@@ -80,8 +88,62 @@ export { parseActionResult, parseSnapshot } from "./workspace-state";
 
 Theme.selectTheme("ascii");
 
+type TurnPhase =
+  | "idle"
+  | "running"
+  | "waiting"
+  | "cancelling"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+interface TurnObservation {
+  phase: TurnPhase;
+  signature: string;
+}
+
+type WorkspaceSnapshot = Snapshot & {
+  providerNotice?: ProviderNoticeView | null;
+  provider_notice?: ProviderNoticeView | null;
+};
+
+function normalizeTurnStatus(status: string): TurnPhase {
+  switch (status.trim().toLowerCase()) {
+    case "running":
+      return "running";
+    case "waiting":
+      return "waiting";
+    case "cancelling":
+      return "cancelling";
+    case "completed":
+    case "ok":
+    case "changed":
+      return "completed";
+    case "error":
+    case "failed":
+      return "failed";
+    case "cancelled":
+    case "stopped":
+    case "interrupted":
+      return "cancelled";
+    default:
+      return "idle";
+  }
+}
+
+function firstLine(text: string): string {
+  return (
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0)
+      ?.slice(0, 120) ?? ""
+  );
+}
+
 export function WorkspaceView(props: { client: WorkbenchClient }) {
-  const state = signal<Snapshot>(parseSnapshot(props.client.refresh()));
+  const initialSnapshot = parseSnapshot(props.client.refresh());
+  const state = signal<Snapshot>(initialSnapshot);
   const activeId = signal<string | null>(state().activeId);
   let seen = state().revision;
   const draft = signal("");
@@ -128,6 +190,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const undoError = signal<string | null>(null);
   const undoStep = signal<number | null>(null);
   const undoConfirming = signal(false);
+  const turnNotices = signal<TurnDoneNotice[]>([]);
+  const turnObservations = new Map<string, TurnObservation>();
+  let turnNoticeSeq = 0;
 
   const pendingApprovals = () =>
     state().approvals.filter((approval) => approval.resolution === null);
@@ -142,6 +207,222 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const latestCheckpoint = () => {
     const list = state().checkpoints;
     return list.length > 0 ? list[list.length - 1] : null;
+  };
+  const providerNotice = computed<ProviderNoticeView | null>(() => {
+    const current = state() as WorkspaceSnapshot;
+    const notice = current.providerNotice ?? current.provider_notice ?? null;
+    if (!notice) {
+      return null;
+    }
+    if (notice.canSwitchBack === false || current.connection.length > 0) {
+      return notice;
+    }
+    return {
+      ...notice,
+      canSwitchBack: false,
+      switchBackReason:
+        notice.switchBackReason ??
+        "当前会话没有可用的模型连接，无法切回主模型。",
+    };
+  });
+  const usageLimit = computed<UsageLimitView | null>(() => {
+    const limit = state().usageLimit;
+    if (limit.available === false && limit.state === "unsupported") {
+      return null;
+    }
+    return {
+      state: limit.state,
+      resetAt: limit.resetAt,
+      remainingLabel: limit.remainingLabel,
+      remainingSeconds: limit.remainingSeconds,
+      remainingPercent: limit.remainingPercent,
+      canSwitchModel: limit.canSwitchModel,
+      switchModelReason: limit.switchModelReason,
+      modelLabel: limit.modelLabel,
+      message: limit.message,
+      autoResumeSupported: false,
+      autoResumeReason:
+        limit.autoResumeReason ??
+        (limit.autoResumeSupported === true
+          ? "宿主未提供等待重置回调，当前构建不能等待后自动续跑。"
+          : undefined),
+      extraTimeSupported: false,
+    };
+  });
+  const statusEmptyHints = computed(() => {
+    const current = state();
+    const hints: string[] = [];
+    if (current.model === "NO MODEL") {
+      hints.push("未配置模型：点击 NO MODEL 或「模型设置」选择连接与模型。");
+    }
+    if (current.costUsd === null) {
+      hints.push("$-- 暂无费用数据");
+    }
+    if (current.contextDetails === null && current.contextTokens === 0) {
+      hints.push("CTX 0 尚无上下文数据");
+    }
+    return hints;
+  });
+  const turnSessionTitle = (snapshot: Snapshot, sessionId: string) => {
+    const session = snapshot.sessions.find((item) => item.id === sessionId);
+    const title =
+      session?.title ??
+      (snapshot.activeId === sessionId ? snapshot.title : "") ??
+      "";
+    return title.trim().length > 0 ? title : "会话";
+  };
+  const turnPhase = (snapshot: Snapshot, sessionId: string): TurnPhase => {
+    if (sessionId === snapshot.activeId) {
+      if (snapshot.cancelling) {
+        return "cancelling";
+      }
+      if (
+        snapshot.approvals.some((approval) => approval.resolution === null) ||
+        snapshot.questions.some((question) => question.response === null)
+      ) {
+        return "waiting";
+      }
+      if (snapshot.running) {
+        return "running";
+      }
+      return normalizeTurnStatus(snapshot.status);
+    }
+    const session = snapshot.sessions.find((item) => item.id === sessionId);
+    if (!session) {
+      return "idle";
+    }
+    return session.running ? "running" : normalizeTurnStatus(session.status);
+  };
+  const turnSignature = (snapshot: Snapshot, sessionId: string) => {
+    if (snapshot.activeId !== sessionId) {
+      return "";
+    }
+    const last = snapshot.events[snapshot.events.length - 1];
+    return `${snapshot.events.length}:${last?.kind ?? ""}:${
+      last?.text.length ?? 0
+    }:${last?.streaming === true ? 1 : 0}`;
+  };
+  const removeTurnNotice = (id: string) => {
+    turnNotices.update((list) => list.filter((notice) => notice.id !== id));
+  };
+  const pushTurnNotice = (
+    snapshot: Snapshot,
+    sessionId: string,
+    phase: TurnPhase,
+  ) => {
+    const session = snapshot.sessions.find((item) => item.id === sessionId);
+    const events = snapshot.activeId === sessionId ? snapshot.events : [];
+    const lastUser = firstLine(
+      [...events].reverse().find((event) => event.kind === "user")?.text ?? "",
+    );
+    const lastAssistant = firstLine(
+      [...events].reverse().find((event) => event.kind === "assistant")?.text ?? "",
+    );
+    const approvalTitle = firstLine(
+      snapshot.approvals.find((approval) => approval.resolution === null)?.request
+        .title ?? "",
+    );
+    const questionTitle = firstLine(
+      snapshot.questions.find((question) => question.response === null)?.request
+        .title ?? "",
+    );
+    const waitingText =
+      approvalTitle.length > 0
+        ? `等待审批：${approvalTitle}`
+        : questionTitle.length > 0
+          ? `等待回答：${questionTitle}`
+          : "等待你处理审批或问题";
+    const failureText =
+      sessionId === snapshot.activeId ? firstLine(snapshot.error ?? "") : "";
+    const summary =
+      phase === "waiting"
+        ? waitingText
+        : phase === "failed"
+          ? failureText ||
+            (sessionId === snapshot.activeId ? snapshot.status.toUpperCase() : "运行失败")
+          : lastUser || lastAssistant || "轮次结束";
+    const result =
+      phase === "waiting"
+        ? "需处理"
+        : phase === "failed"
+          ? "失败"
+          : lastAssistant.length > 0 && lastAssistant !== summary
+            ? lastAssistant
+            : "完成";
+    const notice: TurnDoneNotice = {
+      id: `turn-${sessionId}-${snapshot.revision}-${turnNoticeSeq + 1}`,
+      sessionId,
+      sessionName: session?.title || turnSessionTitle(snapshot, sessionId),
+      kind:
+        phase === "waiting"
+          ? "needs_you"
+          : phase === "failed"
+            ? "failed"
+            : "completed",
+      summary,
+      result,
+      at: Date.now(),
+    };
+    turnNoticeSeq += 1;
+    turnNotices.update((list) => [
+      ...list.filter((item) => item.sessionId !== sessionId),
+      notice,
+    ]);
+  };
+  const observeTurns = (previous: Snapshot, next: Snapshot) => {
+    const activeChanged = previous.activeId !== next.activeId;
+    const ids = new Set(next.sessions.map((session) => session.id));
+    if (next.activeId !== null) {
+      ids.add(next.activeId);
+    }
+    for (const sessionId of ids) {
+      const phase = turnPhase(next, sessionId);
+      const signature = turnSignature(next, sessionId);
+      const prior = turnObservations.get(sessionId);
+      if (!prior) {
+        turnObservations.set(sessionId, { phase, signature });
+        if (
+          activeChanged &&
+          next.activeId === sessionId &&
+          next.events.length > 0 &&
+          (phase === "completed" || phase === "failed")
+        ) {
+          pushTurnNotice(next, sessionId, phase);
+        }
+        continue;
+      }
+      const activePhase =
+        prior.phase === "running" ||
+        prior.phase === "waiting" ||
+        prior.phase === "cancelling";
+      const selectedNow = activeChanged && next.activeId === sessionId;
+      const eventChanged = signature.length > 0 && signature !== prior.signature;
+      const enteredWaiting =
+        phase === "waiting" &&
+        prior.phase !== "waiting" &&
+        !selectedNow &&
+        (activePhase || eventChanged);
+      const finished =
+        (phase === "completed" || phase === "failed") &&
+        !selectedNow &&
+        (activePhase || eventChanged);
+      if (enteredWaiting || finished) {
+        pushTurnNotice(next, sessionId, phase);
+      }
+      turnObservations.set(sessionId, { phase, signature });
+    }
+  };
+  const seedTurns = (snapshot: Snapshot) => {
+    const ids = new Set(snapshot.sessions.map((session) => session.id));
+    if (snapshot.activeId !== null) {
+      ids.add(snapshot.activeId);
+    }
+    for (const sessionId of ids) {
+      turnObservations.set(sessionId, {
+        phase: turnPhase(snapshot, sessionId),
+        signature: turnSignature(snapshot, sessionId),
+      });
+    }
   };
   const checkpointActionState = (): CheckpointActionState => {
     const checkpoint = latestCheckpoint();
@@ -203,13 +484,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const applySnapshot = (next: Snapshot) => {
+    const previous = state();
     seen = next.revision;
     state.set(next);
     query.set(next.query);
     if (activeId() !== next.activeId) {
       activeId.set(next.activeId);
+      turnNotices.update((list) =>
+        list.filter((notice) => notice.sessionId !== next.activeId),
+      );
     }
+    observeTurns(previous, next);
   };
+  seedTurns(initialSnapshot);
 
   const timer = setInterval(() => {
     const raw = props.client.poll(seen);
@@ -304,6 +591,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const select = (id: string) => {
     if (props.client.select(id)) {
       actionError.set(null);
+      turnNotices.update((list) =>
+        list.filter((notice) => notice.sessionId !== id),
+      );
     }
   };
   const inspectProjectPath = (raw: string) => {
@@ -534,6 +824,62 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         props.client.loadModels(name);
       }
     }
+  };
+  const switchToPrimaryModel = () => {
+    const notice = providerNotice();
+    const connection = state().connection;
+    if (!notice || !connection || notice.canSwitchBack === false) {
+      return;
+    }
+    const result = parseActionResult(
+      props.client.selectModel(connection, notice.primaryModel),
+    );
+    if (!result.ok) {
+      actionError.set(
+        result.error ?? `Could not switch back to ${notice.primaryModel}.`,
+      );
+      return;
+    }
+    actionError.set(null);
+    refresh();
+  };
+  const copyContextPath = () => {
+    const sessionId = state().activeId;
+    if (!sessionId) {
+      actionError.set("Select a session before copying its context path.");
+      return;
+    }
+    const chunk = parseOutputChunk(props.client.loadContext(sessionId, 0, 1));
+    if (!chunk.ok || !chunk.path) {
+      actionError.set(chunk.error ?? "Context file path is unavailable.");
+      return;
+    }
+    Promise.resolve(Clipboard.writeText(chunk.path))
+      .then((result) => {
+        if (result === "failed") {
+          actionError.set("Could not copy the context path.");
+        } else {
+          actionError.set(null);
+        }
+      })
+      .catch((error) => {
+        actionError.set(error instanceof Error ? error.message : String(error));
+      });
+  };
+  const exportDiagnostics = () => {
+    const result = parseActionResult(props.client.exportDiagnostics());
+    if (!result.ok) {
+      actionError.set(result.error ?? "Could not export diagnostics.");
+      return;
+    }
+    actionError.set(null);
+  };
+  const openDataDirectory = () => {
+    if (!props.client.openDataDir()) {
+      actionError.set("Could not open the data directory.");
+      return;
+    }
+    actionError.set(null);
   };
   const openSessionInfo = () => {
     if (state().activeId) {
@@ -804,63 +1150,272 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     runtime: "nsh 0.10.1",
     license: null as string | null,
   }));
-  const paletteItems = computed(() => [
-    {
-      id: "settings",
-      label: "设置",
-      keywords: ["settings", "preferences", "配置"],
-      group: "应用",
-      shortcut: "mod+,",
+  const paletteItem = (
+    item: {
+      id: string;
+      label: string;
+      keywords?: string[];
+      group?: string;
+      shortcut?: string;
     },
-    {
-      id: "models",
-      label: "模型设置",
-      keywords: ["model", "connection", "oauth", "api"],
-      group: "应用",
-    },
-    {
-      id: "appearance",
-      label: "外观设置",
-      keywords: ["theme", "appearance", "主题", "明暗"],
-      group: "应用",
-    },
-    {
-      id: "shortcuts",
-      label: "快捷键设置",
-      keywords: ["keyboard", "shortcut"],
-      group: "应用",
-    },
-    {
-      id: "new_chat",
-      label: "新建对话",
-      keywords: ["new", "chat", "conversation"],
-      group: "会话",
-      shortcut: "mod+n",
-    },
-    {
-      id: "session_info",
-      label: "会话信息",
-      keywords: ["info", "session", "context"],
-      group: "会话",
-      shortcut: "mod+i",
-    },
-    {
-      id: "search",
-      label: "搜索会话",
-      keywords: ["search", "find"],
-      group: "导航",
-      shortcut: "mod+f",
-    },
-    {
-      id: "open_project",
-      label: "打开或切换项目",
-      keywords: ["project", "folder", "workspace"],
-      group: "项目",
-    },
-  ]);
+    unavailableReason: string | null = null,
+  ) => ({
+    ...item,
+    label:
+      unavailableReason === null
+        ? item.label
+        : `${item.label}（${unavailableReason}）`,
+    keywords: [
+      ...(item.keywords ?? []),
+      ...(unavailableReason === null ? [] : [unavailableReason]),
+    ],
+    disabled: unavailableReason !== null,
+  });
+  const paletteItems = computed(() => {
+    const current = state();
+    const projectCwd = current.currentProject.cwd || current.cwd;
+    const noSession = current.activeId === null ? "没有活动会话" : null;
+    const busy = current.busy ? "当前有轮次在运行" : null;
+    const newChatReason =
+      current.busy
+        ? "当前有轮次在运行"
+        : projectCwd.length === 0
+          ? "没有当前项目"
+          : null;
+    const attachReason =
+      current.currentProject.cwd === ""
+        ? "没有当前项目"
+        : waiting()
+          ? "正在等待你的处理"
+          : current.running
+            ? "当前轮次运行中"
+            : pendingImages().length >= 8
+              ? "最多 8 张图片"
+              : null;
+    const sessionActionReason = noSession ?? busy;
+    const stopReason =
+      !current.running
+        ? "当前没有运行中的轮次"
+        : current.cancelling
+          ? "正在停止"
+          : null;
+    const retryReason =
+      current.running
+        ? "当前轮次仍在运行"
+        : current.retryText === null
+          ? "没有可重试的已取消轮次"
+          : null;
+    const projectItems = current.projectCatalog.map((project) => {
+      const isCurrent = project.cwd === projectCwd;
+      const reason = isCurrent
+        ? "已是当前项目"
+        : current.busy
+          ? "当前有轮次在运行"
+          : !project.exists
+            ? "项目目录不存在"
+            : null;
+      return paletteItem(
+        {
+          id: `project:${project.cwd}`,
+          label: isCurrent
+            ? `当前项目 ${project.name || project.cwd}`
+            : `切换到项目 ${project.name || project.cwd}`,
+          keywords: [
+            "project",
+            "switch",
+            "切换项目",
+            project.name,
+            project.cwd,
+          ],
+          group: "导航",
+        },
+        reason,
+      );
+    });
+    return [
+      paletteItem(
+        {
+          id: "new_chat",
+          label: "新建对话",
+          keywords: ["new", "chat", "conversation"],
+          group: "会话",
+          shortcut: "mod+n",
+        },
+        newChatReason,
+      ),
+      paletteItem(
+        {
+          id: "session_info",
+          label: "会话信息",
+          keywords: ["info", "session", "context"],
+          group: "会话",
+          shortcut: "mod+i",
+        },
+        noSession,
+      ),
+      paletteItem(
+        {
+          id: "attach_image",
+          label: "附加图片",
+          keywords: ["attach", "image", "attachment", "图片", "附件"],
+          group: "会话",
+        },
+        attachReason,
+      ),
+      paletteItem(
+        {
+          id: "rename_session",
+          label: "重命名会话",
+          keywords: ["rename", "title", "名称"],
+          group: "会话",
+        },
+        sessionActionReason,
+      ),
+      paletteItem(
+        {
+          id: current.activeArchived ? "restore_session" : "archive_session",
+          label: current.activeArchived ? "恢复会话" : "归档会话",
+          keywords: ["archive", "restore", "归档", "恢复"],
+          group: "会话",
+        },
+        sessionActionReason,
+      ),
+      paletteItem(
+        {
+          id: "stop_run",
+          label: "停止当前轮次",
+          keywords: ["stop", "cancel", "停止", "取消"],
+          group: "运行",
+        },
+        stopReason,
+      ),
+      paletteItem(
+        {
+          id: "retry_run",
+          label: "重试已取消的轮次",
+          keywords: ["retry", "again", "重试"],
+          group: "运行",
+        },
+        retryReason,
+      ),
+      {
+        id: "search",
+        label: "搜索会话",
+        keywords: ["search", "find", "过滤"],
+        group: "导航",
+        shortcut: "mod+f",
+      },
+      paletteItem(
+        {
+          id: "switch_project",
+          label: "切换项目",
+          keywords: ["project", "folder", "workspace", "打开项目"],
+          group: "导航",
+        },
+        busy,
+      ),
+      ...projectItems,
+      {
+        id: "all_sessions",
+        label: current.allSessions ? "只看当前项目" : "查看全部会话",
+        keywords: ["sessions", "projects", "全部会话"],
+        group: "导航",
+      },
+      {
+        id: "archived_view",
+        label: current.archivedView ? "返回活动会话" : "查看归档会话",
+        keywords: ["archived", "archive", "归档"],
+        group: "导航",
+      },
+      paletteItem(
+        {
+          id: "copy_context_path",
+          label: "复制上下文路径",
+          keywords: ["copy", "context", "path", "上下文", "路径"],
+          group: "上下文",
+        },
+        noSession,
+      ),
+      {
+        id: "settings",
+        label: "打开设置",
+        keywords: ["settings", "preferences", "配置", "通用"],
+        group: "设置",
+        shortcut: "mod+,",
+      },
+      {
+        id: "models",
+        label: "模型设置",
+        keywords: ["model", "connection", "oauth", "api"],
+        group: "设置",
+      },
+      {
+        id: "appearance",
+        label: "外观设置",
+        keywords: ["theme", "appearance", "主题", "明暗"],
+        group: "设置",
+      },
+      {
+        id: "context_settings",
+        label: "上下文设置",
+        keywords: ["context", "usage", "上下文"],
+        group: "设置",
+      },
+      {
+        id: "shortcuts",
+        label: "快捷键设置",
+        keywords: ["keyboard", "shortcut", "快捷键"],
+        group: "设置",
+      },
+      {
+        id: "tools_settings",
+        label: "工具设置",
+        keywords: ["tools", "approval", "工具", "权限"],
+        group: "设置",
+      },
+      {
+        id: "data_settings",
+        label: "数据设置",
+        keywords: ["data", "sessions", "archive", "数据"],
+        group: "设置",
+      },
+      {
+        id: "about_settings",
+        label: "关于 Dot Code",
+        keywords: ["about", "version", "关于", "版本"],
+        group: "设置",
+      },
+      paletteItem(
+        {
+          id: "diagnostics",
+          label: "导出诊断报告",
+          keywords: ["diagnostics", "debug", "诊断", "调试"],
+          group: "诊断",
+        },
+        current.recovery.diagnosticsAvailable
+          ? null
+          : (current.recovery.reason ?? "当前宿主不提供诊断导出"),
+      ),
+      paletteItem(
+        {
+          id: "open_data_dir",
+          label: "打开数据目录",
+          keywords: ["data", "directory", "diagnostics", "数据", "目录"],
+          group: "诊断",
+        },
+        current.recovery.dataDirAvailable
+          ? null
+          : (current.recovery.reason ?? "当前宿主不提供数据目录"),
+      ),
+    ];
+  });
   const runPaletteCommand = (id: string) => {
     paletteOpen.set(false);
     paletteQuery.set("");
+    if (id.startsWith("project:")) {
+      switchProject(id.slice("project:".length));
+      return;
+    }
     switch (id) {
       case "settings":
         openSettings("general");
@@ -871,8 +1426,20 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       case "appearance":
         openSettings("appearance");
         break;
+      case "context_settings":
+        openSettings("context");
+        break;
       case "shortcuts":
         openSettings("shortcuts");
+        break;
+      case "tools_settings":
+        openSettings("tools");
+        break;
+      case "data_settings":
+        openSettings("data");
+        break;
+      case "about_settings":
+        openSettings("about");
         break;
       case "new_chat": {
         const cwd = state().currentProject.cwd || state().cwd;
@@ -887,8 +1454,42 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       case "search":
         focusSearch();
         break;
+      case "switch_project":
       case "open_project":
         openProjectDialog();
+        break;
+      case "attach_image":
+        openAttachDialog();
+        break;
+      case "rename_session":
+        startRename();
+        break;
+      case "archive_session":
+        archiveActive();
+        break;
+      case "restore_session":
+        restoreActive();
+        break;
+      case "stop_run":
+        cancelRun();
+        break;
+      case "retry_run":
+        retryRun();
+        break;
+      case "copy_context_path":
+        copyContextPath();
+        break;
+      case "all_sessions":
+        setAllSessions(!state().allSessions);
+        break;
+      case "archived_view":
+        setArchivedView(!state().archivedView);
+        break;
+      case "diagnostics":
+        exportDiagnostics();
+        break;
+      case "open_data_dir":
+        openDataDirectory();
         break;
     }
   };
@@ -1276,7 +1877,35 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
       class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
     >
-      <StatusBar snapshot={state} onModelPress={openModelDialog} />
+      <StatusBar
+        snapshot={state}
+        onModelPress={() => {
+          if (state().model === "NO MODEL") {
+            openSettings("models");
+          } else {
+            openModelDialog();
+          }
+        }}
+      />
+      <If when={statusEmptyHints().length > 0}>
+        <View
+          testID="status-empty-hints"
+          class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-background px-3 py-1.5"
+        >
+          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+            {statusEmptyHints().join(" · ")}
+          </Text>
+          <If when={state().model === "NO MODEL"}>
+            <Button
+              label="模型设置"
+              variant="ghost"
+              size="xs"
+              accessibilityLabel="打开模型设置"
+              onPress={() => openSettings("models")}
+            />
+          </If>
+        </View>
+      </If>
       <View class="flex min-h-0 flex-1 flex-row">
         <SessionRail
           snapshot={state}
@@ -1322,6 +1951,28 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
                   {reconnectMessage()}
                 </Text>
               </Alert>
+            </View>
+          </If>
+          <If when={providerNotice() !== null}>
+            <View
+              testID="provider-notice-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col gap-2 px-3 pt-2"
+            >
+              <ProviderNotice
+                notice={() => providerNotice()!}
+                onSwitchBack={switchToPrimaryModel}
+              />
+            </View>
+          </If>
+          <If when={usageLimit() !== null}>
+            <View
+              testID="usage-limit-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col gap-2 px-3 pt-2"
+            >
+              <UsageLimitBanner
+                limit={() => usageLimit()!}
+                onSwitchModel={openModelDialog}
+              />
             </View>
           </If>
           <If when={latestPlan() !== null}>
@@ -1407,6 +2058,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         </View>
       </View>
 
+      <TurnDoneToast
+        notices={turnNotices}
+        activeSessionId={() => state().activeId}
+        foreground={() => false}
+        onOpen={(notice) => {
+          removeTurnNotice(notice.id);
+          select(notice.sessionId);
+        }}
+        onMarkRead={(notice) => removeTurnNotice(notice.id)}
+        onGoApprove={(notice) => {
+          removeTurnNotice(notice.id);
+          select(notice.sessionId);
+        }}
+        onDismiss={(notice) => removeTurnNotice(notice.id)}
+      />
+
       <SettingsWindow
         open={settingsOpen}
         onOpenChange={(open) => {
@@ -1459,7 +2126,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         <DialogContent showCloseButton={false} class="max-w-[560px]">
           <DialogHeader>
             <DialogTitle text="命令面板" />
-            <DialogDescription text="搜索并执行命令；选择「设置」打开设置窗口。" />
+            <DialogDescription text="搜索并执行命令；不可用命令会显示原因，选择「打开设置」进入设置窗口。" />
           </DialogHeader>
           <DialogBody
             testID="command-palette"
