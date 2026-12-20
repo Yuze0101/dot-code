@@ -1,0 +1,254 @@
+import { Image, linkedSignal, signal, Text, View } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
+import {
+  Badge,
+  Button,
+  Carousel,
+  CarouselContent,
+  CarouselItem,
+  Checkbox,
+  DialogBody,
+  DialogFooter,
+  DialogHeader,
+  PixelIcon,
+} from "nsh-glyph";
+import { read, type Readable } from "./shared";
+
+export interface HighlightRelease {
+  id?: string;
+  version: string;
+  title: string;
+  body: string;
+  icon?: string | null;
+  imageSrc?: string | null;
+}
+
+export interface HighlightsDialogProps {
+  open: Readable<boolean>;
+  releases: Readable<HighlightRelease[]>;
+  index?: Readable<number>;
+  hideVersion?: Readable<boolean>;
+  onIndexChange?: (index: number) => void;
+  onHideVersion?: (version: string) => void;
+  onDismiss?: (version: string) => void;
+  onOpenChange?: (open: boolean) => void;
+}
+
+export function HighlightsDialog(props: HighlightsDialogProps) {
+  const open = () => read(props.open);
+  const pages = () =>
+    read(props.releases).filter(
+      (entry) => entry.title.length > 0 || entry.body.length > 0,
+    );
+  const ownIndex = signal(0);
+  const index = () => {
+    const count = pages().length;
+    if (count === 0) {
+      return 0;
+    }
+    const requested = read(props.index ?? ownIndex());
+    return Math.max(0, Math.min(requested, count - 1));
+  };
+  const version = () => pages()[0]?.version ?? "";
+  const hideChecked = linkedSignal(() => {
+    open();
+    return read(props.hideVersion ?? false);
+  });
+  const setIndex = (next: number) => {
+    const count = pages().length;
+    if (count === 0) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(next, count - 1));
+    if (props.index === undefined) {
+      ownIndex.set(clamped);
+    }
+    if (clamped !== index()) {
+      props.onIndexChange?.(clamped);
+    }
+  };
+  const dismiss = () => {
+    props.onDismiss?.(version());
+    props.onOpenChange?.(false);
+  };
+  const previousReason = () => (index() <= 0 ? "上一页不可用：已是第一页" : null);
+  const nextReason = () =>
+    index() >= pages().length - 1 ? "下一页不可用：已是最后一页" : null;
+
+  return (
+    <If when={pages().length > 0}>
+      <ModalDialog
+        open={open()}
+        animation="fade"
+        role="dialog"
+        accessibilityLabel={`新版本亮点 · v${version()}`}
+        accessibilityDescription="查看本版本亮点；可关闭或选择不再显示这一版。"
+        class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+        backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
+        onOpenChange={(event) => {
+          if (!event.open) {
+            dismiss();
+          }
+        }}
+      >
+        <View
+          testID="highlights-dialog"
+          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[640px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+        >
+          <View
+            class="flex w-full min-w-0 flex-col gap-3"
+            onKeyDown={(event) => {
+              if (
+                event.isComposing ||
+                event.modifiers.control ||
+                event.modifiers.platform ||
+                event.modifiers.alt
+              ) {
+                return;
+              }
+              if (event.key === "ArrowLeft") {
+                setIndex(index() - 1);
+              } else if (event.key === "ArrowRight") {
+                setIndex(index() + 1);
+              }
+            }}
+          >
+            <DialogHeader>
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+                  {`新版本亮点 · v${version()}`}
+                </Text>
+                <Badge label="What's new" variant="outline" />
+              </View>
+              <Text class="text-sm leading-relaxed text-muted-foreground">
+                查看本版本亮点；可关闭或选择不再显示这一版。
+              </Text>
+            </DialogHeader>
+            <DialogBody size="md" accessibilityLabel="新版本亮点分页">
+              <Carousel
+                index={index()}
+                looping={false}
+                accessibilityLabel="新版本亮点"
+                onChange={(event) => setIndex(event.index)}
+              >
+                <CarouselContent>
+                  {pages().map((entry, page) => (
+                    <CarouselItem
+                      accessibilityLabel={`第 ${page + 1} 页：${entry.title}`}
+                    >
+                      <View class="flex w-full min-w-0 flex-col gap-2 bg-card p-3">
+                        <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                          <If when={(entry.icon ?? "").length > 0}>
+                            <PixelIcon
+                              name={entry.icon ?? "info-box"}
+                              size="sm"
+                              tone="primary"
+                              accessibilityLabel={`${entry.title} 图标`}
+                            />
+                          </If>
+                          <If when={(entry.icon ?? "").length === 0}>
+                            <Text class="shrink-0 font-mono text-[13px] font-bold text-primary">
+                              [i]
+                            </Text>
+                          </If>
+                          <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold text-foreground">
+                            {entry.title}
+                          </Text>
+                          <Badge label={`v${entry.version}`} variant="outline" />
+                        </View>
+                        <Text class="w-full font-mono text-[13px] leading-relaxed text-foreground">
+                          {entry.body}
+                        </Text>
+                        <If when={(entry.imageSrc ?? "").length > 0}>
+                          <Image
+                            src={entry.imageSrc ?? ""}
+                            accessibilityLabel={entry.title}
+                            class="max-h-[180px] w-full object-contain"
+                          />
+                        </If>
+                      </View>
+                    </CarouselItem>
+                  ))}
+                </CarouselContent>
+              </Carousel>
+            </DialogBody>
+            <View class="flex w-full min-w-0 flex-col gap-1">
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                <Button
+                  label="上一页"
+                  icon="chevron-left"
+                  variant="outline"
+                  size="xs"
+                  disabled={index() <= 0}
+                  accessibilityLabel="上一页"
+                  accessibilityHint={previousReason() ?? undefined}
+                  onPress={() => setIndex(index() - 1)}
+                />
+                <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center justify-center gap-1">
+                  {pages().map((entry, page) => (
+                    <Button
+                      label={page === index() ? `▸ ${page + 1}` : `${page + 1}`}
+                      variant={page === index() ? "default" : "outline"}
+                      size="xs"
+                      accessibilityLabel={
+                        page === index()
+                          ? `第 ${page + 1} 页，当前页`
+                          : `跳转到第 ${page + 1} 页`
+                      }
+                      onPress={() => setIndex(page)}
+                    />
+                  ))}
+                </View>
+                <Text
+                  testID="highlights-page-count"
+                  class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+                >
+                  {`${index() + 1}/${pages().length}`}
+                </Text>
+                <Button
+                  label="下一页"
+                  icon="chevron-right"
+                  variant="outline"
+                  size="xs"
+                  disabled={index() >= pages().length - 1}
+                  accessibilityLabel="下一页"
+                  accessibilityHint={nextReason() ?? undefined}
+                  onPress={() => setIndex(index() + 1)}
+                />
+              </View>
+              <If when={previousReason() !== null || nextReason() !== null}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {[previousReason(), nextReason()].filter((part) => part !== null).join(" · ")}
+                </Text>
+              </If>
+            </View>
+            <DialogFooter>
+              <View class="flex min-w-0 flex-1 flex-row items-center">
+                <Checkbox
+                  checked={hideChecked()}
+                  label="不再显示这一版"
+                  accessibilityLabel={`不再显示 v${version()}`}
+                  onCheckedChange={(event) => {
+                    if (!event.checked) {
+                      hideChecked.set(false);
+                      return;
+                    }
+                    hideChecked.set(true);
+                    props.onHideVersion?.(version());
+                    dismiss();
+                  }}
+                />
+              </View>
+              <Button
+                label="知道了"
+                size="sm"
+                accessibilityLabel="知道了，关闭新版本亮点"
+                onPress={dismiss}
+              />
+            </DialogFooter>
+          </View>
+        </View>
+      </ModalDialog>
+    </If>
+  );
+}

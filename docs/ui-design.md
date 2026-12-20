@@ -355,7 +355,7 @@ monochrome. TUI dark support is required, not optional.
 
 ## 10. Showcase and acceptance
 
-The primary UI acceptance surface is the P0 + P1 showcase page in `crates/ui`:
+The primary UI acceptance surface is the P0 + P1 + P2 showcase page in `crates/ui`:
 
 ```sh
 nsh run crates/ui/Showcase.tsx
@@ -364,10 +364,14 @@ nsh check crates/ui/Showcase.tsx
 ```
 
 The showcase renders the state matrices for all 13 P0 project components plus
-`QuestionCard`, the 21 P1 project components and `SettingsWindow`, with real
-theme tokens, light/dark/system switching, ASCII / Amber / Monochrome themes,
-and live local interactions for the states that need them. It also shows the
-library `ReconnectBar` next to the explicit host-degradation note.
+`QuestionCard`, the 21 P1 project components, the 9 P2 project components
+(`HighlightsDialog`, `RecoveryCard`, `IncomingMessageRow`, `ReviewHeader`,
+`SessionForkDialog`, `WorktreeBadge`, `GitActionMenu`, `CommitBox`,
+`ToolPermissionsTable`) and `SettingsWindow`, with real theme tokens,
+light/dark/system switching, ASCII / Amber / Monochrome themes, and live local
+interactions for the states that need them. It also shows the library
+`ReconnectBar` next to the explicit host-degradation note. P2 uses
+`nsh-glyph` 0.5.0 from crates.io; no local path dependency is committed.
 
 Review checklist:
 
@@ -406,7 +410,7 @@ horizontally, and Shortcuts filters rows live.
 
 Dot Code's `SettingsWindow` composes `SettingsList`, `ThemeSwatches`,
 `Switch`, `ToggleGroup`, `Input`, `ListPicker`, `Kbd`, `KeyValueList` and
-`NoticeBanner` from `nsh-glyph` 0.4.0. The workspace wires its pages to real
+`NoticeBanner` from `nsh-glyph` 0.5.0. The workspace wires its pages to real
 host state and callbacks for theme/scheme, approval policy, connections,
 models, defaults, credentials, OAuth, session visibility, archive/restore and
 project actions; capabilities the host does not expose render disabled with

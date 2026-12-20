@@ -49,6 +49,15 @@ test("showcase renders every project component state matrix", async () => {
     "terminal-tabs",
     "integration-list",
     "settings-window",
+    "highlights-dialog",
+    "recovery-card",
+    "incoming-message-row",
+    "review-header",
+    "session-fork-dialog",
+    "worktree-badge",
+    "git-action-menu",
+    "commit-box",
+    "tool-permissions-table",
   ]) {
     expect(app.shows(`id:showcase-${section}`)).toBe(true);
   }
@@ -106,6 +115,54 @@ test("settings window is wide at desktop and wraps navigation when narrow", asyn
   }
 }, 90000);
 
+test("highlights and session fork dialogs reach their desktop widths and fit narrow windows", async () => {
+  const wide = await open("./Showcase.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+  });
+  await wide.waitFor("id:showcase");
+
+  await wide.press("label:打开新版本亮点第 1 页");
+  await wide.waitFor("id:highlights-dialog");
+  const highlights = wide.layout("id:highlights-dialog")!;
+  expect(highlights.width).toBeGreaterThanOrEqual(600);
+  expect(highlights.width).toBeLessThanOrEqual(640);
+  await wide.press("label:知道了，关闭新版本亮点");
+  await wide.waitFor("id:highlights-dialog", { state: "gone" });
+
+  await wide.press("label:分叉弹窗：默认");
+  await wide.waitFor("id:session-fork-dialog");
+  const fork = wide.layout("id:session-fork-dialog")!;
+  expect(fork.width).toBeGreaterThanOrEqual(600);
+  expect(fork.width).toBeLessThanOrEqual(620);
+  await wide.press("label:取消分叉");
+  await wide.waitFor("id:session-fork-dialog", { state: "gone" });
+
+  const narrow = await open("./Showcase.tsx", {
+    width: 600,
+    height: 640,
+    platform: "macos",
+  });
+  await narrow.waitFor("id:showcase");
+
+  await narrow.press("label:打开新版本亮点第 1 页");
+  await narrow.waitFor("id:highlights-dialog");
+  const narrowHighlights = narrow.layout("id:highlights-dialog")!;
+  expect(narrowHighlights.x).toBeGreaterThanOrEqual(0);
+  expect(narrowHighlights.x + narrowHighlights.width).toBeLessThanOrEqual(600);
+  expect(narrow.shows("label:知道了，关闭新版本亮点")).toBe(true);
+  await narrow.press("label:知道了，关闭新版本亮点");
+  await narrow.waitFor("id:highlights-dialog", { state: "gone" });
+
+  await narrow.press("label:分叉弹窗：默认");
+  await narrow.waitFor("id:session-fork-dialog");
+  const narrowFork = narrow.layout("id:session-fork-dialog")!;
+  expect(narrowFork.x).toBeGreaterThanOrEqual(0);
+  expect(narrowFork.x + narrowFork.width).toBeLessThanOrEqual(600);
+  expect(narrow.shows("label:创建分叉")).toBe(true);
+}, 120000);
+
 test("showcase approval and undo preview interactions stay truthfully wired", async () => {
   const app = await open("./Showcase.tsx", {
     width: 1280,
@@ -124,3 +181,56 @@ test("showcase approval and undo preview interactions stay truthfully wired", as
     contains(app, "CONFIRMED / step 3 / overwrite=yes"),
   );
 });
+
+test("highlights dialog pages, closes on the last page and records hide version", async () => {
+  const app = await open("./Showcase.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+  });
+  await app.waitFor("id:showcase");
+  await app.press("label:打开新版本亮点第 1 页");
+  await app.waitFor("id:highlights-dialog");
+  expect(contains(app, "1/4")).toBe(true);
+  await app.keyboard.press("right");
+  await app.waitUntil(() => contains(app, "2/4"));
+  await app.keyboard.press("left");
+  await app.waitUntil(() => contains(app, "1/4"));
+  await app.press("label:下一页");
+  await app.waitUntil(() => contains(app, "2/4"));
+  await app.press("label:跳转到第 4 页");
+  await app.waitUntil(() => contains(app, "4/4"));
+  expect(app.enabled("label:下一页")).toBe(false);
+  await app.press("label:知道了，关闭新版本亮点");
+  await app.waitFor("id:highlights-dialog", { state: "gone" });
+  await app.press("label:打开新版本亮点第 1 页");
+  await app.waitFor("id:highlights-dialog");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:highlights-dialog", { state: "gone" });
+  await app.press("label:打开新版本亮点第 1 页");
+  await app.waitFor("id:highlights-dialog");
+  await app.press("label:不再显示 v0.5.0");
+  await app.waitFor("id:highlights-dialog", { state: "gone" });
+  await app.waitUntil(() => contains(app, "已勾选不再显示"));
+}, 120000);
+
+test("commit box submits with undo and keeps failures visible", async () => {
+  const app = await open("./Showcase.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+  });
+  await app.waitFor("id:showcase");
+  await app.press("label:提交框：可提交");
+  await app.press("label:提交");
+  await app.waitUntil(() => contains(app, "已提交 abc1234"));
+  await app.press("label:撤销提交");
+  await app.waitUntil(() => contains(app, "撤销已过期"));
+  await app.press("label:提交框：可提交");
+  await app.press("label:切换提交结果");
+  await app.press("label:提交");
+  await app.waitUntil(() =>
+    contains(app, "pre-commit hook 失败：cargo fmt --check"),
+  );
+  expect(app.value("label:提交信息")).toBe("fix(ui): add P2 project components");
+}, 120000);

@@ -42,6 +42,7 @@ import {
   type UndoPreviewView,
 } from "./components";
 import { ShowcaseP1 } from "./showcase-p1";
+import { ShowcaseP2 } from "./showcase-p2";
 
 Theme.selectTheme("ascii");
 setColorScheme("light");
@@ -1707,9 +1708,9 @@ export function Showcase() {
     >
       <View class="flex w-full shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-3">
         <Text class="font-mono text-sm font-bold text-foreground">
-          DOT CODE · P0 + P1 SHOWCASE
+          DOT CODE · P0 + P1 + P2 SHOWCASE
         </Text>
-        <Badge label="35 PROJECT COMPONENTS + SETTINGSWINDOW" variant="accent" />
+        <Badge label="44 PROJECT COMPONENTS + SETTINGSWINDOW" variant="accent" />
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
           State matrices · theme tokens only · desktop and TUI share one tree
         </Text>
@@ -1872,6 +1873,7 @@ export function Showcase() {
             <ReconnectDemo />
           </Section>
           <ShowcaseP1 />
+          <ShowcaseP2 />
         </View>
       </Scroll>
     </View>
