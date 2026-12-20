@@ -9,6 +9,7 @@ export interface TrustPromptProps {
   projectName?: Readable<string | null>;
   state?: Readable<TrustPromptState>;
   error?: Readable<string | null>;
+  compact?: boolean;
   onTrust?: () => void;
   onDecline?: () => void;
   onCancel?: () => void;
@@ -20,6 +21,7 @@ export function TrustPrompt(props: TrustPromptProps) {
   const state = () => read(props.state ?? "pending");
   const name = () => read(props.projectName ?? null) || read(props.projectPath);
   const error = () => read(props.error ?? null);
+  const compact = props.compact === true;
 
   return (
     <View testID="trust-prompt" class="flex w-full min-w-0 flex-col gap-2">
@@ -33,13 +35,15 @@ export function TrustPrompt(props: TrustPromptProps) {
           <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
             {`Project instructions enabled · ${name()}`}
           </Text>
-          <Button
-            label="REVOKE"
-            variant="ghost"
-            size="xs"
-            accessibilityLabel="Revoke project trust"
-            onPress={props.onRevoke}
-          />
+          <If when={props.onRevoke !== undefined}>
+            <Button
+              label="REVOKE"
+              variant="ghost"
+              size="xs"
+              accessibilityLabel="Revoke project trust"
+              onPress={props.onRevoke}
+            />
+          </If>
         </View>
       </If>
 
@@ -59,7 +63,33 @@ export function TrustPrompt(props: TrustPromptProps) {
         </View>
       </If>
 
-      <If when={state() === "pending" || state() === "submitting"}>
+      <If when={compact && (state() === "pending" || state() === "submitting")}>
+        <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
+          <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+            {`Trust ${name()}?`}
+          </Text>
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
+            <Button
+              label={state() === "submitting" ? "Saving..." : "Trust"}
+              size="xs"
+              loading={state() === "submitting"}
+              disabled={state() === "submitting"}
+              accessibilityLabel="Trust project and continue"
+              onPress={props.onTrust}
+            />
+            <Button
+              label="Do not trust"
+              variant="outline"
+              size="xs"
+              disabled={state() === "submitting"}
+              accessibilityLabel="Do not trust project"
+              onPress={props.onDecline}
+            />
+          </View>
+        </View>
+      </If>
+
+      <If when={!compact && (state() === "pending" || state() === "submitting")}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Text class="font-mono text-xs font-bold text-foreground">

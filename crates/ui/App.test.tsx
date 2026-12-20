@@ -513,7 +513,6 @@ test("long session titles ellipsize inside the rail with right padding", async (
       totalSessions: 1,
       activeId: "long-session",
       title: longTitle,
-      trusted: true,
     }),
   });
   await app.waitFor("id:session-rail");
@@ -1194,10 +1193,14 @@ test("projects add from directories, trust from headers, and create chats on fir
   expect(containsText(app, "BRANCH feature/current")).toBe(true);
   expect(containsText(app, "Trust current?")).toBe(true);
   expect(app.shows("label:Trust project and continue")).toBe(true);
+  expect(app.shows("label:Do not trust project")).toBe(true);
+  expect(app.shows("label:Cancel trust prompt")).toBe(false);
+  expect(containsText(app, "Trust enables this project's AGENTS.md instructions")).toBe(false);
   expect(app.shows("label:Trust current project")).toBe(false);
   await app.press("label:Trust project and continue");
   await app.waitUntil(() => containsText(app, "Project instructions enabled"));
   expect(containsText(app, "Trust current?")).toBe(false);
+  expect(app.shows("label:Revoke project trust")).toBe(false);
 
   await app.press("label:Add or switch project");
   await app.waitFor("id:project-picker-path");

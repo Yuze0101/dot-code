@@ -492,6 +492,7 @@ export function SessionRail(props: {
                   </View>
                   <If when={project.exists}>
                     <TrustPrompt
+                      compact
                       projectPath={() => project.cwd}
                       projectName={() => project.name || null}
                       state={() => trustState(project)}
