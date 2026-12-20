@@ -37,7 +37,7 @@ import {
   type MessageScrollerRef,
 } from "nsh-glyph";
 import {
-  ApprovalCard,
+  ApprovalQueue,
   ContextMeter,
   HomeStart,
   QuestionCard,
@@ -1400,15 +1400,13 @@ export function InteractionGate(props: {
           {`:: WAITING FOR YOUR DECISION · ${pending()}`}
         </Text>
       </If>
-      {pendingApprovals().map((approval) => (
-        <ApprovalCard
-          approval={() => approval}
-          submitting={submitting}
-          onDecide={(decision) =>
-            decide(decision.requestId, decision.optionId, decision.note)
-          }
-        />
-      ))}
+      <ApprovalQueue
+        approvals={() => props.snapshot().approvals}
+        submitting={submitting}
+        onDecide={(decision) =>
+          decide(decision.requestId, decision.optionId, decision.note)
+        }
+      />
       {pendingQuestions().map((question) => (
         <QuestionCard
           question={() => question}
