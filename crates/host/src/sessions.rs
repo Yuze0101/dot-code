@@ -1,0 +1,491 @@
+use crate::attachment::{self, ImageInfo};
+use crate::changes;
+use crate::config::Config;
+use crate::error::HostError;
+use crate::files::{self, ContextChunk, OutputChunk};
+use crate::host::{Host, TraceOptions, TraceReport};
+use crate::revert::{self, RevertPreview};
+use crate::session::{
+    canonical_string, export_markdown, find_session, fork_session, list_sessions, new_session_dir,
+    now_string, read_events, remove_session, rename_session, save_session, try_load_session,
+    DiskContextStore, EventLog, SessionLock, SessionMeta, StoredEvent,
+};
+use crate::trace;
+use dot_code_core::context::ContextFile;
+use dot_code_core::event::{
+    ApprovalRequest, ApprovalResolution, Event, Plan, QuestionRequest, QuestionResponse, TaskList,
+};
+use std::path::{Path, PathBuf};
+
+impl Host {
+    pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
+        list_sessions(&self.home)
+    }
+
+    pub fn archive_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, true)
+    }
+
+    pub fn restore_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        self.set_session_archived(id, false)
+    }
+
+    fn set_session_archived(&self, id: &str, archived: bool) -> Result<SessionMeta, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        meta.archived = archived;
+        save_session(&dir, &meta)?;
+        Ok(meta)
+    }
+
+    pub fn create_session(&self, cwd: &Path) -> Result<SessionMeta, HostError> {
+        if !cwd.is_dir() {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                cwd.display()
+            )));
+        }
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let mut config = Config::load(&self.home)?;
+        let (id, dir) = new_session_dir(&self.home)?;
+        let mut meta = SessionMeta::new(id, canonical_string(&cwd));
+        if let Some((name, connection)) = config.select_default() {
+            meta.connection = Some(name);
+            meta.provider = connection.provider;
+            meta.model = connection.model;
+            meta.api_base = connection.api_base;
+            meta.api_key_env = connection.api_key_env;
+            meta.reasoning_effort = connection.reasoning_effort;
+        }
+        DiskContextStore::initialize(&dir, &ContextFile::empty())?;
+        save_session(&dir, &meta)?;
+        config.remember_dir(&meta.cwd);
+        config.save(&self.home)?;
+        Ok(meta)
+    }
+
+    pub fn export_session(&self, id: &str) -> Result<String, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let meta = try_load_session(&dir)?.unwrap_or(meta);
+        let events = read_events(&dir)?;
+        Ok(export_markdown(&meta, &events))
+    }
+
+    pub fn remove_session(&self, id: &str) -> Result<(), HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        remove_session(&self.home, &meta.id)
+    }
+
+    pub fn fork_session(&self, id: &str) -> Result<SessionMeta, HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        let (forked, _) = fork_session(&self.home, &meta)?;
+        Ok(forked)
+    }
+
+    pub fn rename_session(&self, id: &str, title: &str) -> Result<SessionMeta, HostError> {
+        let (meta, _) = find_session(&self.home, id)?;
+        rename_session(&self.home, &meta.id, title)
+    }
+
+    pub fn events(&self, id: &str) -> Result<Vec<StoredEvent>, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        read_events(&dir)
+    }
+
+    pub fn request_approval(
+        &self,
+        id: &str,
+        request: ApprovalRequest,
+    ) -> Result<StoredEvent, HostError> {
+        request.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::ApprovalRequested { request: existing, .. }
+                        if existing.id == request.id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "duplicate approval request: {}",
+                    request.id
+                )));
+            }
+            Ok(Event::ApprovalRequested {
+                session_id: meta.id.clone(),
+                request,
+            })
+        })
+    }
+
+    pub fn resolve_approval(
+        &self,
+        id: &str,
+        resolution: ApprovalResolution,
+    ) -> Result<StoredEvent, HostError> {
+        if let Some(stored) = self.interactions.resolve_approval(id, &resolution)? {
+            return Ok(stored);
+        }
+        self.append_session_event(id, |meta, events| {
+            let request = events
+                .iter()
+                .find_map(|stored| match &stored.event {
+                    Event::ApprovalRequested { request, .. }
+                        if request.id == resolution.request_id =>
+                    {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    HostError::message(format!(
+                        "unknown approval request: {}",
+                        resolution.request_id
+                    ))
+                })?;
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::ApprovalResolved { resolution: existing, .. }
+                        if existing.request_id == resolution.request_id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "approval request {} is already resolved",
+                    resolution.request_id
+                )));
+            }
+            request
+                .validate_resolution(&resolution)
+                .map_err(HostError::message)?;
+            Ok(Event::ApprovalResolved {
+                session_id: meta.id.clone(),
+                resolution,
+            })
+        })
+    }
+
+    pub fn request_question(
+        &self,
+        id: &str,
+        request: QuestionRequest,
+    ) -> Result<StoredEvent, HostError> {
+        request.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::QuestionRequested { request: existing, .. }
+                        if existing.id == request.id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "duplicate question request: {}",
+                    request.id
+                )));
+            }
+            Ok(Event::QuestionRequested {
+                session_id: meta.id.clone(),
+                request,
+            })
+        })
+    }
+
+    pub fn resolve_question(
+        &self,
+        id: &str,
+        response: QuestionResponse,
+    ) -> Result<StoredEvent, HostError> {
+        if let Some(stored) = self.interactions.resolve_question(id, &response)? {
+            return Ok(stored);
+        }
+        self.append_session_event(id, |meta, events| {
+            let request = events
+                .iter()
+                .find_map(|stored| match &stored.event {
+                    Event::QuestionRequested { request, .. }
+                        if request.id == response.request_id =>
+                    {
+                        Some(request)
+                    }
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    HostError::message(format!("unknown question request: {}", response.request_id))
+                })?;
+            if events.iter().any(|stored| {
+                matches!(
+                    &stored.event,
+                    Event::QuestionResolved { response: existing, .. }
+                        if existing.request_id == response.request_id
+                )
+            }) {
+                return Err(HostError::message(format!(
+                    "question request {} is already resolved",
+                    response.request_id
+                )));
+            }
+            request
+                .validate_response(&response)
+                .map_err(HostError::message)?;
+            Ok(Event::QuestionResolved {
+                session_id: meta.id.clone(),
+                response,
+            })
+        })
+    }
+
+    pub fn update_tasks(&self, id: &str, tasks: TaskList) -> Result<StoredEvent, HostError> {
+        tasks.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, _| {
+            Ok(Event::TasksUpdated {
+                session_id: meta.id.clone(),
+                tasks,
+            })
+        })
+    }
+
+    pub fn update_plan(&self, id: &str, plan: Plan) -> Result<StoredEvent, HostError> {
+        plan.validate().map_err(HostError::message)?;
+        self.append_session_event(id, |meta, events| {
+            let previous = events.iter().rev().find_map(|stored| match &stored.event {
+                Event::PlanUpdated { plan: existing, .. } if existing.id == plan.id => {
+                    Some(existing)
+                }
+                _ => None,
+            });
+            if let Some(previous) = previous {
+                if plan.revision.number <= previous.revision.number {
+                    return Err(HostError::message(format!(
+                        "plan {} revision {} must be greater than revision {}",
+                        plan.id, plan.revision.number, previous.revision.number
+                    )));
+                }
+            }
+            Ok(Event::PlanUpdated {
+                session_id: meta.id.clone(),
+                plan,
+            })
+        })
+    }
+
+    fn append_session_event(
+        &self,
+        id: &str,
+        build: impl FnOnce(&SessionMeta, &[StoredEvent]) -> Result<Event, HostError>,
+    ) -> Result<StoredEvent, HostError> {
+        let (mut meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let events = read_events(&dir)?;
+        let event = build(&meta, &events)?;
+        let mut log = EventLog::open(&dir)?;
+        let stored = log.append(event);
+        if let Some(error) = log.write_error() {
+            return Err(HostError::message(format!(
+                "failed to write the session event log: {error}"
+            )));
+        }
+        meta.updated_at = now_string();
+        save_session(&dir, &meta)?;
+        Ok(stored)
+    }
+
+    pub fn read_output(
+        &self,
+        path: &Path,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let path = self.session_output_path(path)?;
+        files::read_chunk(&path, offset, limit, false)
+    }
+
+    pub fn open_output(&self, path: &Path) -> Result<(), HostError> {
+        let path = self.session_output_path(path)?;
+        let mut command = files::open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open output file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open output file"))
+        }
+    }
+
+    pub fn read_patch(
+        &self,
+        id: &str,
+        step: u32,
+        offset: u64,
+        limit: usize,
+    ) -> Result<OutputChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = files::checked_patch_path(&dir, step)?;
+        files::read_chunk(&path, offset, limit, true)
+    }
+
+    pub fn open_patch(&self, id: &str, step: u32) -> Result<(), HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let path = files::checked_patch_path(&dir, step)?;
+        let mut command = files::open_command(&path);
+        let status = command
+            .status()
+            .map_err(|error| HostError::message(format!("failed to open patch file: {error}")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(HostError::message("failed to open patch file"))
+        }
+    }
+
+    pub fn read_context(
+        &self,
+        id: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<ContextChunk, HostError> {
+        let (_, dir) = find_session(&self.home, id)?;
+        let root = dir.canonicalize().map_err(|error| {
+            HostError::message(format!("session directory is unavailable: {error}"))
+        })?;
+        let real = root
+            .join("context.json")
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("context file is unavailable: {error}")))?;
+        if real.parent() != Some(root.as_path()) || !real.is_file() {
+            return Err(HostError::message("invalid context file path"));
+        }
+        let chunk = files::read_chunk(&real, offset, limit, false)?;
+        Ok(ContextChunk {
+            path: real.display().to_string(),
+            text: chunk.text,
+            next_offset: chunk.next_offset,
+            eof: chunk.eof,
+            size: chunk.size,
+        })
+    }
+
+    pub fn inspect_image(&self, path: &Path) -> Result<ImageInfo, HostError> {
+        Ok(attachment::prepare(path)?.info)
+    }
+
+    fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
+        let root = self.home.sessions_dir().canonicalize()?;
+        let real = path
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("output file is unavailable: {error}")))?;
+        let relative = real
+            .strip_prefix(&root)
+            .map_err(|_| HostError::message("output path is outside the session store"))?;
+        let mut parts = relative.components();
+        let Some(std::path::Component::Normal(_)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        let Some(std::path::Component::Normal(outputs)) = parts.next() else {
+            return Err(HostError::message("invalid session output path"));
+        };
+        if outputs != "outputs" || parts.next().is_none() {
+            return Err(HostError::message("invalid session output path"));
+        }
+        if !real.is_file() {
+            return Err(HostError::message("session output is not a file"));
+        }
+        Ok(real)
+    }
+
+    pub fn revert_step(&self, id: &str, step: u32) -> Result<(), HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let patch = changes::patch_file(&dir.join("changes"), step);
+        if !patch.is_file() {
+            return Err(HostError::message(format!(
+                "step {step} has no recorded changes"
+            )));
+        }
+        let root = changes::repository_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        changes::apply_reverse(&root, &patch).map_err(HostError::message)?;
+        let mut log = EventLog::open(&dir)?;
+        log.append(Event::Note {
+            session_id: meta.id.clone(),
+            message: format!("reverted step {step}"),
+            error: false,
+        });
+        Ok(())
+    }
+
+    pub fn preview_revert(&self, id: &str, step: u32) -> Result<RevertPreview, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let patch = changes::patch_file(&dir.join("changes"), step);
+        if !patch.is_file() {
+            return Err(HostError::message(format!(
+                "step {step} has no recorded changes"
+            )));
+        }
+        let root = changes::repository_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        revert::preview(&meta.id, step, &root, &patch)
+    }
+
+    pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
+        let (meta, _) =
+            if let Some(session) = options.session.as_deref().filter(|value| !value.is_empty()) {
+                find_session(&self.home, session)?
+            } else {
+                let mut sessions = list_sessions(&self.home)?;
+                if sessions.is_empty() {
+                    return Err(HostError::message("no sessions found"));
+                }
+                let meta = sessions.remove(0);
+                let dir = self.home.session_dir(&meta.id);
+                (meta, dir)
+            };
+        let session_dir = self.home.session_dir(&meta.id);
+        let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
+        let dir = self.home.trace_dir().join(&meta.id);
+        let entries = trace::read_index(&dir)?;
+        if entries.is_empty() {
+            return Ok(TraceReport {
+                session_id: meta.id,
+                text: "No model calls were traced for this session.\n".to_string(),
+                verified: true,
+            });
+        }
+        let mut verified = true;
+        let mut text = String::new();
+        if options.verify {
+            let problems = trace::verify(&dir)?;
+            if problems.is_empty() {
+                text.push_str("Trace verification passed.\n");
+            } else {
+                verified = false;
+                text.push_str("Trace verification failed:\n");
+                for problem in problems {
+                    text.push_str(&format!("- {problem}\n"));
+                }
+            }
+        }
+        if options.request {
+            for entry in &entries {
+                let request = trace::read_request(&dir, entry)?;
+                text.push_str(&format!(
+                    "## call {}\n```json\n{}\n```\n",
+                    entry.seq,
+                    serde_json::to_string_pretty(&request)?
+                ));
+            }
+        } else {
+            for entry in &entries {
+                text.push_str(&trace::render_entry(entry));
+            }
+        }
+        Ok(TraceReport {
+            session_id: meta.id,
+            text,
+            verified,
+        })
+    }
+}

@@ -1,4 +1,8 @@
+use crate::changes;
+use crate::config::Config;
+use crate::error::HostError;
 use crate::home::Home;
+use crate::host::{Host, ProjectInfo};
 use crate::skills::{discover_skills, SkillInfo};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -83,6 +87,70 @@ fn push_instructions(blocks: &mut Vec<String>, path: &Path, tag: &str) {
 
 pub fn initial_message(home: &Home, cwd: &Path, task: &str, trusted_project: bool) -> String {
     format!("{}\n\n{task}", project_context(home, cwd, trusted_project))
+}
+
+impl Host {
+    pub fn skills(&self, cwd: &Path) -> Vec<SkillInfo> {
+        let root = project_root(cwd);
+        let trusted = Config::load(&self.home)
+            .map(|config| config.project_trusted(&root))
+            .unwrap_or(false);
+        discover_skills(&self.home, cwd, trusted)
+    }
+
+    pub fn set_trust(&self, cwd: &Path, trusted: bool) -> Result<PathBuf, HostError> {
+        let root = project_root(cwd);
+        let mut config = Config::load(&self.home)?;
+        config.set_project_trusted(&root, trusted);
+        config.save(&self.home)?;
+        Ok(root)
+    }
+
+    pub fn inspect_project(&self, cwd: &Path) -> Result<ProjectInfo, HostError> {
+        let exists = cwd.is_dir();
+        let resolved = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        let root = project_root(&resolved);
+        let config = Config::load(&self.home)?;
+        let trusted = exists && config.project_trusted(&root);
+        Ok(ProjectInfo {
+            cwd: resolved.display().to_string(),
+            root: root.display().to_string(),
+            branch: exists.then(|| changes::current_branch(&resolved)).flatten(),
+            trusted,
+            exists,
+        })
+    }
+
+    pub fn remember_dir(&self, cwd: &Path) -> Result<ProjectInfo, HostError> {
+        let project = self.inspect_project(cwd)?;
+        if !project.exists {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                project.cwd
+            )));
+        }
+        let mut config = Config::load(&self.home)?;
+        config.remember_dir(&project.cwd);
+        config.save(&self.home)?;
+        Ok(project)
+    }
+
+    pub fn recent_dirs(&self) -> Result<Vec<String>, HostError> {
+        Ok(Config::load(&self.home)?.recent_dirs)
+    }
+
+    pub fn forget_dir(&self, cwd: &Path) -> Result<(), HostError> {
+        let raw = cwd.display().to_string();
+        let resolved = cwd
+            .canonicalize()
+            .unwrap_or_else(|_| cwd.to_path_buf())
+            .display()
+            .to_string();
+        let mut config = Config::load(&self.home)?;
+        config.forget_dir(&raw);
+        config.forget_dir(&resolved);
+        config.save(&self.home)
+    }
 }
 
 #[cfg(test)]
