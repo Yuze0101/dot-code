@@ -103,20 +103,18 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
                 body="Model changes are disabled until the connection returns."
               />
             </If>
-            <View class="w-full min-w-0 border border-border bg-card">
-              <ListPicker
-                items={models()}
-                value={model()}
-                loading={loading()}
-                disabled={offline() || switching()}
-                placeholder="Search models..."
-                emptyLabel="NO MODELS REPORTED"
-                noResultsLabel={`NO MODELS MATCH “{query}”`}
-                favoritesEnabled
-                accessibilityLabel="Models"
-                onSelect={(event) => selectModel(event.id)}
-              />
-            </View>
+            <ListPicker
+              items={models()}
+              value={model()}
+              loading={loading()}
+              disabled={offline() || switching()}
+              placeholder="Search models..."
+              emptyLabel="NO MODELS REPORTED"
+              noResultsLabel={`NO MODELS MATCH “{query}”`}
+              favoritesEnabled
+              accessibilityLabel="Models"
+              onSelect={(event) => selectModel(event.id)}
+            />
             <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">

@@ -229,23 +229,21 @@ export function ProjectPicker(props: ProjectPickerProps) {
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
           RECENT PROJECTS
         </Text>
-        <View class="w-full min-w-0 border border-border bg-card">
-          <ListPicker
-            items={pickerItems()}
-            value={currentCwd()}
-            loading={inspecting()}
-            placeholder="Filter projects..."
-            emptyLabel="NO RECENT PROJECTS"
-            noResultsLabel="NO PROJECT MATCHES {query}"
-            accessibilityLabel="Projects"
-            onSelect={(event) => {
-              const project = projects().find((item) => item.cwd === event.id);
-              if (project) {
-                props.onSelect?.(project);
-              }
-            }}
-          />
-        </View>
+        <ListPicker
+          items={pickerItems()}
+          value={currentCwd()}
+          loading={inspecting()}
+          placeholder="Filter projects..."
+          emptyLabel="NO RECENT PROJECTS"
+          noResultsLabel="NO PROJECT MATCHES {query}"
+          accessibilityLabel="Projects"
+          onSelect={(event) => {
+            const project = projects().find((item) => item.cwd === event.id);
+            if (project) {
+              props.onSelect?.(project);
+            }
+          }}
+        />
       </View>
     </View>
   );

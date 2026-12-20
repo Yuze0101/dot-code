@@ -390,7 +390,7 @@ Keep CI small. The required gate is:
 Do not add a snapshot matrix for every component or a large new UI test suite.
 Visual acceptance is performed by the design owner against the showcase and
 the shared gallery; component pages live at `/c/<name>` and the agent family
-at `/components/Chat` in the nsh-glyph gallery, with the full agent
+at `/components/chat` in the nsh-glyph gallery, with the full agent
 composition under `/blocks/ai-agent`.
 
 ## 11. Settings window baseline (P1 reference)

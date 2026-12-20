@@ -123,7 +123,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
               1 · OPEN THIS LINK
             </Text>
             <If when={(url() ?? "").length > 0}>
-              <View class="w-full min-w-0 border border-border bg-background p-2">
+              <View class="w-full min-w-0 bg-background p-2">
                 <CodeText
                   text={url()}
                   selectable
@@ -165,7 +165,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
               2 · ENTER THIS CODE
             </Text>
             <If when={(code() ?? "").length > 0}>
-              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-card px-3 py-2">
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 bg-card px-3 py-2">
                 <Text
                   testID="oauth-user-code"
                   class="min-w-0 flex-1 truncate font-mono text-xl font-bold tracking-[0.22em] text-foreground"
