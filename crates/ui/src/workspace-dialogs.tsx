@@ -33,16 +33,20 @@ import {
   ToggleGroupItem,
 } from "nsh-glyph";
 import {
+  ActivityInbox,
   CommitBox,
   GitActionMenu,
-  IncomingMessageRow,
+  OAuthDeviceFlow,
   ProjectPicker,
   ReviewHeader,
   SessionInfoPanel,
   WorktreeBadge,
+  type ActivityItem,
+  type ActivityKind,
   type CommitView,
   type GitAction,
   type GitMenuView,
+  type OAuthFlowState,
   type ProjectInspection,
   type ProjectPickerProject,
   type ReviewHeaderView,
@@ -52,14 +56,15 @@ import {
 import {
   CONTEXT_CHUNK_BYTES,
   emptyContextView,
-  formatExpiry,
   parseActionResult,
   parseOutputChunk,
 } from "./workspace-state";
 import type {
   ContextView,
   DirInfo,
+  InboxMessageRow,
   PreparedImage,
+  SessionRow,
   Snapshot,
   WorktreeInfoRow,
   WorkbenchClient,
@@ -105,6 +110,10 @@ export function ModelDialog(props: {
     props.open();
     return null;
   });
+  const oauthBrowserUnavailable = linkedSignal(() => {
+    props.open();
+    return false;
+  });
 
   const selectedName = () =>
     chosen() ||
@@ -136,25 +145,63 @@ export function ModelDialog(props: {
     return catalog.connection === selectedName() ? catalog.models : [];
   };
 
-  const oauthStatus = () => {
-    const account = oauthProfile();
-    if (!account) {
-      return "Not signed in. Sign in with ChatGPT to connect an OpenAI account.";
-    }
-    if (account.oauthAccount) {
-      const expiry = formatExpiry(account.oauthExpiresAt);
-      return expiry
-        ? `Signed in as ${account.oauthAccount} (expires ${expiry}).`
-        : `Signed in as ${account.oauthAccount}.`;
-    }
-    return account.guidance ?? "ChatGPT OAuth is configured.";
+  const oauthExpiresAtMs = () => {
+    const expiry = signedInOAuth()?.oauthExpiresAt;
+    return expiry !== null && expiry !== undefined && expiry > 0
+      ? expiry * 1000
+      : null;
   };
 
-  const oauthAccountLabel = () => {
-    const account = oauthProfile();
-    return account?.oauthAccount
-      ? `ACCOUNT ${account.oauthAccount} · SIGNED IN`
-      : "ACCOUNT NONE · NOT SIGNED IN";
+  const oauthFailureState = (): OAuthFlowState => {
+    const oauth = props.snapshot().oauth;
+    const text = `${oauth.error ?? ""} ${oauth.message ?? ""}`.toLowerCase();
+    if (
+      text.includes("expired") ||
+      text.includes("timed out") ||
+      text.includes("timeout")
+    ) {
+      return "expired";
+    }
+    return "denied";
+  };
+
+  const oauthFlowState = (): OAuthFlowState => {
+    const oauth = props.snapshot().oauth;
+    if (oauth.pending) {
+      return terminal || oauthBrowserUnavailable()
+        ? "browserUnavailable"
+        : "waiting";
+    }
+    if (signedInOAuth() !== null) {
+      return "success";
+    }
+    if (oauth.error !== null) {
+      return oauthFailureState();
+    }
+    return "ready";
+  };
+
+  const openOAuthBrowser = () => {
+    const url = props.snapshot().oauth.url;
+    if (!url) {
+      return;
+    }
+    error.set(null);
+    Promise.resolve(openUrl(url))
+      .then((result) => {
+        if (!result.opened) {
+          oauthBrowserUnavailable.set(true);
+          error.set("Could not open the browser for ChatGPT sign-in.");
+        }
+      })
+      .catch((reason: unknown) => {
+        oauthBrowserUnavailable.set(true);
+        error.set(
+          reason instanceof Error
+            ? reason.message
+            : "Could not open the browser for ChatGPT sign-in.",
+        );
+      });
   };
 
   const sessionModelCurrent = (modelId: string) =>
@@ -263,10 +310,13 @@ export function ModelDialog(props: {
   const startOAuth = () => {
     message.set(null);
     error.set(null);
-    const started = props.client.startOauth(terminal);
+    oauthBrowserUnavailable.set(false);
+    const started = props.client.startOauth(true);
     if (!started && !props.snapshot().oauth.pending) {
-      const failure = props.snapshot().oauth.error;
-      error.set(failure ?? "Could not start ChatGPT sign-in.");
+      props.onRefresh();
+      if (props.snapshot().oauth.error === null) {
+        error.set("Could not start ChatGPT sign-in.");
+      }
     }
   };
 
@@ -410,12 +460,19 @@ export function ModelDialog(props: {
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 CHATGPT OAUTH
               </Text>
-              <Text testID="oauth-account" class="w-full font-mono text-[11px] font-bold text-foreground">
-                {oauthAccountLabel()}
-              </Text>
-              <Text testID="oauth-status" class="w-full font-mono text-[11px] text-foreground">
-                {oauthStatus()}
-              </Text>
+              <OAuthDeviceFlow
+                embedded={true}
+                providerName={() => "ChatGPT"}
+                state={oauthFlowState}
+                verificationUrl={() => props.snapshot().oauth.url}
+                account={() => signedInOAuth()?.oauthAccount ?? null}
+                expiresAt={oauthExpiresAtMs}
+                error={() => props.snapshot().oauth.error}
+                onOpenBrowser={openOAuthBrowser}
+                onRestart={
+                  props.snapshot().oauth.pending ? undefined : startOAuth
+                }
+              />
               <View class="flex w-full flex-row flex-wrap items-center gap-2">
                 <Button
                   label={props.snapshot().oauth.pending ? "SIGNING IN..." : "SIGN IN WITH CHATGPT"}
@@ -443,27 +500,6 @@ export function ModelDialog(props: {
                   />
                 </If>
               </View>
-              <If when={props.snapshot().oauth.url !== null}>
-                <CodeText
-                  testID="oauth-url"
-                  text={props.snapshot().oauth.url ?? ""}
-                  selectable
-                  accessibilityLabel="ChatGPT sign-in URL"
-                  class="w-full text-[11px]"
-                />
-              </If>
-              <If when={props.snapshot().oauth.message !== null}>
-                <Text testID="oauth-message" class="w-full font-mono text-[11px] text-muted-foreground">
-                  {props.snapshot().oauth.message ?? ""}
-                </Text>
-              </If>
-              <If when={props.snapshot().oauth.error !== null}>
-                <Alert title="SIGN-IN FAILED" tone="danger" class="w-full">
-                  <Text testID="oauth-error" class="w-full font-mono text-[11px] text-foreground">
-                    {props.snapshot().oauth.error ?? ""}
-                  </Text>
-                </Alert>
-              </If>
             </Item>
 
             <If when={profile() !== null}>
@@ -2025,15 +2061,107 @@ export function InboxDialog(props: {
   onError: (message: string | null) => void;
 }) {
   const inbox = () => props.snapshot().inbox;
-  const expandedMessages = linkedSignal<Record<string, boolean>>(() => {
-    props.open();
-    return {};
-  });
-  const setExpanded = (id: string, expanded: boolean) => {
-    expandedMessages.update((current) => ({
-      ...current,
-      [id]: expanded,
-    }));
+  const sessionFor = (sessionId: string): SessionRow | null => {
+    if (!sessionId) {
+      return null;
+    }
+    const current = props.snapshot();
+    return (
+      current.sessions.find((session) => session.id === sessionId) ??
+      current.projects
+        .flatMap((project) => project.sessions)
+        .find((session) => session.id === sessionId) ??
+      current.projectCatalog
+        .flatMap((project) => project.sessions)
+        .find((session) => session.id === sessionId) ??
+      current.currentProject.sessions.find(
+        (session) => session.id === sessionId,
+      ) ??
+      null
+    );
+  };
+  const projectFor = (sessionId: string) => {
+    const current = props.snapshot();
+    const session = sessionFor(sessionId);
+    const cwd = session?.cwd ?? "";
+    if (cwd) {
+      const project =
+        current.projects.find((item) => item.cwd === cwd) ??
+        current.projectCatalog.find((item) => item.cwd === cwd) ??
+        (current.currentProject.cwd === cwd ? current.currentProject : null);
+      if (project?.name) {
+        return project.name;
+      }
+    }
+    return session?.title || cwd || sessionId;
+  };
+  const messageTitle = (message: InboxMessageRow) => {
+    const sender = message.sender.trim();
+    if (sender) {
+      return sender;
+    }
+    const summary = message.body
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    return summary ? summary.slice(0, 80) : message.id;
+  };
+  const messageMeta = (message: InboxMessageRow) => {
+    const parts = [
+      message.time.trim(),
+      message.kind.toUpperCase(),
+      `#${message.eventSeq}`,
+    ];
+    return parts.filter((part) => part.length > 0).join(" · ");
+  };
+  const messageFor = (id: string) =>
+    inbox().messages.find((message) => message.id === id) ?? null;
+  const sessionFailed = (status: string) =>
+    status === "error" ||
+    status === "failed" ||
+    status === "interrupted" ||
+    status === "context_full" ||
+    status === "stopped_max_cost";
+  const activityItems = (): ActivityItem[] => {
+    const current = props.snapshot();
+    return current.inbox.messages.map((message) => {
+      const session = sessionFor(message.sessionId);
+      const running =
+        session?.running === true ||
+        (current.running && current.activeId === message.sessionId);
+      const active =
+        current.activeId !== null && current.activeId === message.sessionId;
+      const canOpen = message.sessionId.trim().length > 0;
+      const canStop = running && active;
+      const failed =
+        message.kind === "error" || sessionFailed(session?.status ?? "");
+      const kind: ActivityKind = running
+        ? "running"
+        : failed
+          ? "failed"
+          : message.unread
+            ? "unread"
+            : "idle";
+      const reasons: string[] = [];
+      if (running && !active) {
+        reasons.push("只有当前活动的运行中会话可以停止。");
+      }
+      if (!canOpen) {
+        reasons.push("此活动没有可打开的会话。");
+      }
+      return {
+        id: message.id,
+        title: messageTitle(message),
+        project: projectFor(message.sessionId),
+        kind,
+        meta: messageMeta(message),
+        read: !message.unread,
+        canStop,
+        canOpen,
+        hasError: failed,
+        reason: reasons.length > 0 ? reasons.join(" ") : null,
+      };
+    });
   };
   const markRead = (sessionId: string) => {
     const result = parseActionResult(props.client.markMessageRead(sessionId));
@@ -2044,6 +2172,42 @@ export function InboxDialog(props: {
     props.onError(null);
     props.onRefresh();
     return true;
+  };
+  const openActivity = (activity: ActivityItem) => {
+    const message = messageFor(activity.id);
+    if (!message || message.sessionId.trim().length === 0) {
+      props.onError("此活动没有可打开的会话。");
+      return;
+    }
+    markRead(message.sessionId);
+    props.onSelectSession(message.sessionId);
+    props.onOpenChange(false);
+  };
+  const stopActivity = (activity: ActivityItem) => {
+    const message = messageFor(activity.id);
+    if (!message) {
+      return;
+    }
+    const current = props.snapshot();
+    const session = sessionFor(message.sessionId);
+    const running =
+      session?.running === true ||
+      (current.running && current.activeId === message.sessionId);
+    if (!running || current.activeId !== message.sessionId) {
+      props.onError("只有当前活动的运行中会话可以停止。");
+      return;
+    }
+    if (!props.client.cancel()) {
+      props.onError("无法取消当前活动的运行。");
+      return;
+    }
+    markRead(message.sessionId);
+  };
+  const markActivityRead = (activity: ActivityItem) => {
+    const message = messageFor(activity.id);
+    if (message) {
+      markRead(message.sessionId);
+    }
   };
 
   return (
@@ -2085,48 +2249,15 @@ export function InboxDialog(props: {
                 </Text>
               </Alert>
             </If>
-            <If when={inbox().available && inbox().messages.length === 0}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                没有跨会话消息
-              </Text>
+            <If when={inbox().available}>
+              <ActivityInbox
+                items={activityItems}
+                canAct={() => inbox().available}
+                onOpen={openActivity}
+                onStop={stopActivity}
+                onMarkRead={markActivityRead}
+              />
             </If>
-            {inbox().messages.map((message) => (
-              <View
-                testID={`inbox-message-${message.id}`}
-                class="flex w-full min-w-0 flex-col gap-0.5 border-b border-border pb-2 last:border-b-0"
-              >
-                <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                  <Text class="font-mono text-[10px] text-muted-foreground">
-                    {`${message.kind.toUpperCase()} · #${message.eventSeq}`}
-                  </Text>
-                  <View class="flex-1" />
-                  <Text class="min-w-0 max-w-[260px] truncate font-mono text-[10px] text-muted-foreground">
-                    {message.sessionId}
-                  </Text>
-                </View>
-                <IncomingMessageRow
-                  message={() => ({
-                    id: message.id,
-                    sender: message.sender,
-                    body: message.body,
-                    time: message.time,
-                    unread: message.unread,
-                  })}
-                  expanded={() => expandedMessages()[message.id] === true}
-                  onExpandedChange={(expanded) =>
-                    setExpanded(message.id, expanded)
-                  }
-                  onMarkRead={() => {
-                    markRead(message.sessionId);
-                  }}
-                  onOpen={() => {
-                    markRead(message.sessionId);
-                    props.onSelectSession(message.sessionId);
-                    props.onOpenChange(false);
-                  }}
-                />
-              </View>
-            ))}
           </View>
         </DialogBody>
         <DialogFooter>
