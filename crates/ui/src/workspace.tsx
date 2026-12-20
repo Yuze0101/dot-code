@@ -105,8 +105,6 @@ interface TurnObservation {
 type WorkspaceSnapshot = Snapshot & {
   providerNotice?: ProviderNoticeView | null;
   provider_notice?: ProviderNoticeView | null;
-  usageLimit?: UsageLimitView | null;
-  usage_limit?: UsageLimitView | null;
 };
 
 function normalizeTurnStatus(status: string): TurnPhase {
@@ -228,13 +226,20 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     };
   });
   const usageLimit = computed<UsageLimitView | null>(() => {
-    const current = state() as WorkspaceSnapshot;
-    const limit = current.usageLimit ?? current.usage_limit ?? null;
-    if (!limit) {
+    const limit = state().usageLimit;
+    if (limit.available === false && limit.state === "unsupported") {
       return null;
     }
     return {
-      ...limit,
+      state: limit.state,
+      resetAt: limit.resetAt,
+      remainingLabel: limit.remainingLabel,
+      remainingSeconds: limit.remainingSeconds,
+      remainingPercent: limit.remainingPercent,
+      canSwitchModel: limit.canSwitchModel,
+      switchModelReason: limit.switchModelReason,
+      modelLabel: limit.modelLabel,
+      message: limit.message,
       autoResumeSupported: false,
       autoResumeReason:
         limit.autoResumeReason ??
@@ -861,6 +866,21 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         actionError.set(error instanceof Error ? error.message : String(error));
       });
   };
+  const exportDiagnostics = () => {
+    const result = parseActionResult(props.client.exportDiagnostics());
+    if (!result.ok) {
+      actionError.set(result.error ?? "Could not export diagnostics.");
+      return;
+    }
+    actionError.set(null);
+  };
+  const openDataDirectory = () => {
+    if (!props.client.openDataDir()) {
+      actionError.set("Could not open the data directory.");
+      return;
+    }
+    actionError.set(null);
+  };
   const openSessionInfo = () => {
     if (state().activeId) {
       sessionInfoOpen.set(true);
@@ -1368,11 +1388,24 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       paletteItem(
         {
           id: "diagnostics",
-          label: "打开诊断",
+          label: "导出诊断报告",
           keywords: ["diagnostics", "debug", "诊断", "调试"],
           group: "诊断",
         },
-        "宿主未提供诊断入口",
+        current.recovery.diagnosticsAvailable
+          ? null
+          : (current.recovery.reason ?? "当前宿主不提供诊断导出"),
+      ),
+      paletteItem(
+        {
+          id: "open_data_dir",
+          label: "打开数据目录",
+          keywords: ["data", "directory", "diagnostics", "数据", "目录"],
+          group: "诊断",
+        },
+        current.recovery.dataDirAvailable
+          ? null
+          : (current.recovery.reason ?? "当前宿主不提供数据目录"),
       ),
     ];
   });
@@ -1451,6 +1484,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         break;
       case "archived_view":
         setArchivedView(!state().archivedView);
+        break;
+      case "diagnostics":
+        exportDiagnostics();
+        break;
+      case "open_data_dir":
+        openDataDirectory();
         break;
     }
   };
