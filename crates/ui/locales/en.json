@@ -1,0 +1,85 @@
+{
+  "_version": 1,
+  "settings": {
+    "pages": {
+      "general": "General",
+      "appearance": "Appearance",
+      "models": "Models",
+      "context": "Context",
+      "shortcuts": "Shortcuts",
+      "tools": "Tools",
+      "data": "Data",
+      "about": "About",
+      "accessibility": "Settings page: %{page}"
+    },
+    "purposes": {
+      "general": "Defaults for startup, projects, and sessions.",
+      "appearance": "Choose the theme, light or dark mode, and interface behavior; changes apply immediately.",
+      "models": "Choose the current session model, default model, and connection credentials.",
+      "context": "Review context usage, cache behavior, and the compaction capabilities supported by the current host.",
+      "shortcuts": "Review the active keyboard bindings; filter them live from the search field.",
+      "tools": "Bash approval policy, MCP, and skill connection status.",
+      "data": "Session storage, archived views, and local data boundaries.",
+      "about": "Application version, UI library, and runtime information."
+    },
+    "general": {
+      "groups": {
+        "projects": "Projects and sessions",
+        "language": "Startup and language"
+      }
+    },
+    "language": {
+      "label": "Interface language",
+      "description": "Choose the language used by the app interface.",
+      "system": "Follow system"
+    }
+  },
+  "home": {
+    "empty": {
+      "title": "No project open",
+      "description": "Open a folder before starting a new chat; the composer is unavailable."
+    },
+    "open_folder": "Open folder",
+    "subtitle": {
+      "project": "Start a new chat in %{project} / %{branch}",
+      "none": "Choose a folder to start a new chat."
+    },
+    "branch": {
+      "missing": "no branch",
+      "none": "No Git branch"
+    },
+    "new_chat": {
+      "project": "New chat in %{project} / %{branch}",
+      "accessibility": "Start a new chat in the current project"
+    },
+    "trust": {
+      "badge_granted": "[OK] Trust granted",
+      "badge_pending": "[~] Trust not granted",
+      "detail_granted": "[OK] Trust granted · Reads AGENTS.md and skills · Bash still uses your full permissions",
+      "detail_pending": "[~] Trust not granted · You can open the project, but must grant trust before chatting"
+    },
+    "samples": {
+      "title": ":: Sample prompts",
+      "hint": "↑↓ choose · Enter fills the composer (does not send)",
+      "fill": "Fill sample prompt: %{label}",
+      "selected": "Filled"
+    },
+    "recent": {
+      "title": ":: Recent projects",
+      "switch": "Switch to project %{project}"
+    }
+  },
+  "workspace": {
+    "empty": {
+      "loading": "WAITING FOR HOST EVENTS",
+      "add_project": "Add a project",
+      "new_chat": "New chat in %{project}",
+      "no_messages": "No messages yet",
+      "description": {
+        "new_chat": "Write the first message below\nto start this project's session.",
+        "add_project": "Add or select a project\nto start a chat.",
+        "continue": "Write a message below\nto continue this session."
+      }
+    }
+  }
+}

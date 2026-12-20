@@ -11,6 +11,7 @@ import {
   type Signal,
   type ViewRef,
 } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Alert,
   AsciiRule,
@@ -1168,7 +1169,7 @@ export function Transcript(props: {
           <EmptyHeader>
             <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
             <Text class="font-mono text-xs text-muted-foreground">
-              WAITING FOR HOST EVENTS
+              {t("workspace.empty.loading")}
             </Text>
           </EmptyHeader>
         </Empty>
@@ -1178,14 +1179,14 @@ export function Transcript(props: {
     const newChat = props.snapshot().activeId === null;
     const title = newChat
       ? project.cwd
-        ? `New chat in ${project.name || project.cwd}`
-        : "Add a project"
-      : "No messages yet";
+        ? t("workspace.empty.new_chat", { project: project.name || project.cwd })
+        : t("workspace.empty.add_project")
+      : t("workspace.empty.no_messages");
     const description = newChat
       ? project.cwd
-        ? "Write the first message below\nto start this project's session."
-        : "Add or select a project\nto start a chat."
-      : "Write a message below\nto continue this session.";
+        ? t("workspace.empty.description.new_chat")
+        : t("workspace.empty.description.add_project")
+      : t("workspace.empty.description.continue");
     return (
       <Empty testID="empty-state" class="w-full">
         <EmptyHeader>

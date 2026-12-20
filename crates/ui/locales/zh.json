@@ -1,0 +1,85 @@
+{
+  "_version": 1,
+  "settings": {
+    "pages": {
+      "general": "通用",
+      "appearance": "外观",
+      "models": "模型",
+      "context": "上下文",
+      "shortcuts": "快捷键",
+      "tools": "工具",
+      "data": "数据",
+      "about": "关于",
+      "accessibility": "设置页面：%{page}"
+    },
+    "purposes": {
+      "general": "启动、项目与会话的默认行为。",
+      "appearance": "选择主题、明暗模式与界面表现；切换立即生效。",
+      "models": "选择当前会话模型、默认模型与连接凭据。",
+      "context": "查看上下文占用、缓存与当前宿主支持的压缩能力。",
+      "shortcuts": "查看当前真实键盘绑定；在顶部输入即可实时筛选。",
+      "tools": "Bash 审批策略、MCP 与技能的接入状态。",
+      "data": "会话存储、归档视图与本地数据边界。",
+      "about": "应用版本、界面库与运行时信息。"
+    },
+    "general": {
+      "groups": {
+        "projects": "项目与会话",
+        "language": "启动与语言"
+      }
+    },
+    "language": {
+      "label": "界面语言",
+      "description": "选择应用界面的显示语言。",
+      "system": "跟随系统"
+    }
+  },
+  "home": {
+    "empty": {
+      "title": "没有打开的项目",
+      "description": "打开一个文件夹后才能新建对话；当前输入不可用。"
+    },
+    "open_folder": "打开文件夹",
+    "subtitle": {
+      "project": "在 %{project} / %{branch} 开新对话",
+      "none": "选择一个文件夹开始新对话。"
+    },
+    "branch": {
+      "missing": "无分支",
+      "none": "无 Git 分支"
+    },
+    "new_chat": {
+      "project": "在 %{project} / %{branch} 开新对话",
+      "accessibility": "在当前项目开新对话"
+    },
+    "trust": {
+      "badge_granted": "[OK] 信任已授予",
+      "badge_pending": "[~] 尚未授予信任",
+      "detail_granted": "[OK] 信任已授予 · 读取 AGENTS.md 与 skills · Bash 仍使用你的完整权限",
+      "detail_pending": "[~] 尚未授予信任 · 可打开项目，但对话前需要授予信任"
+    },
+    "samples": {
+      "title": ":: 示例指令",
+      "hint": "↑↓ 选择 · Enter 填入输入框（不自动发送）",
+      "fill": "填入示例指令：%{label}",
+      "selected": "已填入"
+    },
+    "recent": {
+      "title": ":: 最近项目",
+      "switch": "切换到项目 %{project}"
+    }
+  },
+  "workspace": {
+    "empty": {
+      "loading": "正在等待宿主事件",
+      "add_project": "添加项目",
+      "new_chat": "在 %{project} 开新对话",
+      "no_messages": "暂无消息",
+      "description": {
+        "new_chat": "在下方输入第一条消息\n开始当前项目的会话。",
+        "add_project": "添加或选择项目\n开始对话。",
+        "continue": "在下方输入消息\n继续当前会话。"
+      }
+    }
+  }
+}

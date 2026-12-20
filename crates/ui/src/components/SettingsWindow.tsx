@@ -1,5 +1,6 @@
 import { cleanup, signal, Scroll, Text, View } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   AsciiMeter,
   Badge,
@@ -25,6 +26,11 @@ import {
   type IntegrationItem,
   type IntegrationListProps,
 } from "./IntegrationList";
+import {
+  chooseLanguagePreference,
+  languageOptions,
+  languagePreference,
+} from "../i18n";
 import { formatTokens, read, type Readable } from "./shared";
 
 export type SettingsPage =
@@ -189,49 +195,52 @@ export interface SettingsWindowProps {
   onCopy?: (text: string) => SettingsApplyResult | Promise<SettingsApplyResult>;
 }
 
-const PAGES: { id: SettingsPage; label: string; icon: string }[] = [
-  { id: "general", label: "通用", icon: "settings-cog" },
-  { id: "appearance", label: "外观", icon: "sun" },
-  { id: "models", label: "模型", icon: "box" },
-  { id: "context", label: "上下文", icon: "sliders-horizontal" },
-  { id: "shortcuts", label: "快捷键", icon: "keyboard" },
-  { id: "tools", label: "工具", icon: "settings-2" },
-  { id: "data", label: "数据", icon: "database" },
-  { id: "about", label: "关于", icon: "info-box" },
+const PAGES: { id: SettingsPage; labelKey: TranslationKey; icon: string }[] = [
+  { id: "general", labelKey: "settings.pages.general", icon: "settings-cog" },
+  { id: "appearance", labelKey: "settings.pages.appearance", icon: "sun" },
+  { id: "models", labelKey: "settings.pages.models", icon: "box" },
+  { id: "context", labelKey: "settings.pages.context", icon: "sliders-horizontal" },
+  { id: "shortcuts", labelKey: "settings.pages.shortcuts", icon: "keyboard" },
+  { id: "tools", labelKey: "settings.pages.tools", icon: "settings-2" },
+  { id: "data", labelKey: "settings.pages.data", icon: "database" },
+  { id: "about", labelKey: "settings.pages.about", icon: "info-box" },
 ];
 
-const PAGE_COPY: Record<SettingsPage, { title: string; purpose: string }> = {
+const PAGE_COPY: Record<
+  SettingsPage,
+  { titleKey: TranslationKey; purposeKey: TranslationKey }
+> = {
   general: {
-    title: "通用",
-    purpose: "启动、项目与会话的默认行为。",
+    titleKey: "settings.pages.general",
+    purposeKey: "settings.purposes.general",
   },
   appearance: {
-    title: "外观",
-    purpose: "选择主题、明暗模式与界面表现；切换立即生效。",
+    titleKey: "settings.pages.appearance",
+    purposeKey: "settings.purposes.appearance",
   },
   models: {
-    title: "模型",
-    purpose: "选择当前会话模型、默认模型与连接凭据。",
+    titleKey: "settings.pages.models",
+    purposeKey: "settings.purposes.models",
   },
   context: {
-    title: "上下文",
-    purpose: "查看上下文占用、缓存与当前宿主支持的压缩能力。",
+    titleKey: "settings.pages.context",
+    purposeKey: "settings.purposes.context",
   },
   shortcuts: {
-    title: "快捷键",
-    purpose: "查看当前真实键盘绑定；在顶部输入即可实时筛选。",
+    titleKey: "settings.pages.shortcuts",
+    purposeKey: "settings.purposes.shortcuts",
   },
   tools: {
-    title: "工具",
-    purpose: "Bash 审批策略、MCP 与技能的接入状态。",
+    titleKey: "settings.pages.tools",
+    purposeKey: "settings.purposes.tools",
   },
   data: {
-    title: "数据",
-    purpose: "会话存储、归档视图与本地数据边界。",
+    titleKey: "settings.pages.data",
+    purposeKey: "settings.purposes.data",
   },
   about: {
-    title: "关于",
-    purpose: "应用版本、界面库与运行时信息。",
+    titleKey: "settings.pages.about",
+    purposeKey: "settings.purposes.about",
   },
 };
 
@@ -445,6 +454,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
       props.onOpenProject?.();
       return;
     }
+    if (id === "general.locale") {
+      if (value === "system" || value === "en" || value === "zh-CN") {
+        runApply(id, () => chooseLanguagePreference(value));
+      }
+      return;
+    }
     if (id === "appearance.density" || id === "appearance.motion") {
       return;
     }
@@ -527,10 +542,10 @@ export function SettingsWindow(props: SettingsWindowProps) {
           testID="settings-page-title"
           class="font-mono text-[20px] font-bold leading-tight text-foreground"
         >
-          {copy.title}
+          {t(copy.titleKey)}
         </Text>
         <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
-          {copy.purpose}
+          {t(copy.purposeKey)}
         </Text>
       </View>
     );
@@ -540,7 +555,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const current = snapshot();
     const groups: SettingsGroup[] = [
       {
-        title: "项目与会话",
+        title: t("settings.general.groups.projects"),
         rows: [
           row({
             id: "general.project",
@@ -593,7 +608,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
         ],
       },
       {
-        title: "启动与语言",
+        title: t("settings.general.groups.language"),
         rows: [
           row({
             id: "general.restore_workspace",
@@ -606,12 +621,14 @@ export function SettingsWindow(props: SettingsWindowProps) {
           }),
           row({
             id: "general.locale",
-            label: "界面语言",
-            description: "界面与模型回复使用的语言。",
-            keywords: ["language", "locale", "中文"],
-            control: { kind: "value", value: "简体中文" },
-            disabled: true,
-            disabledReason: "宿主未提供本地化设置。",
+            label: t("settings.language.label"),
+            description: t("settings.language.description"),
+            keywords: [t("settings.language.label"), "language", "locale", "中文"],
+            control: {
+              kind: "segmented",
+              value: languagePreference(),
+              options: languageOptions(),
+            },
           }),
         ],
       },
@@ -1744,7 +1761,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   testID={`settings-page-${entry.id}`}
                   role="button"
                   focusable
-                  accessibilityLabel={`设置页面：${entry.label}`}
+                  accessibilityLabel={t("settings.pages.accessibility", {
+                    page: t(entry.labelKey),
+                  })}
                   accessibilityState={{ selected }}
                   captureKeys="all"
                   onPress={() => selectPage(entry.id)}
@@ -1774,7 +1793,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                         : "text-foreground"
                     }`}
                   >
-                    {entry.label}
+                    {t(entry.labelKey)}
                   </Text>
                 </View>
               );

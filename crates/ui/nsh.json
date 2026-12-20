@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "build": 1,
   "entry": "App.tsx",
+  "locales": ["en", "zh-CN"],
   "dependencies": {
     "dot-code-native": {
       "path": "ext/dot-code-native"
