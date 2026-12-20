@@ -2021,6 +2021,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
       <TurnDoneToast
         notices={turnNotices}
+        activeSessionId={() => state().activeId}
+        foreground={() => false}
         onOpen={(notice) => {
           removeTurnNotice(notice.id);
           select(notice.sessionId);
