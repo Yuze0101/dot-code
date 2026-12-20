@@ -1,3 +1,4 @@
+use crate::catalog::{preset, Preset};
 use crate::error::HostError;
 use crate::home::{write_atomic, Home};
 use dot_code_core::interaction::ApprovalPolicy;
@@ -108,6 +109,26 @@ impl Connection {
             request_extra: None,
         }
     }
+}
+
+pub fn preset_connection(preset: &Preset, model: Option<&str>) -> Connection {
+    let mut connection = Connection::new(
+        preset.provider,
+        preset.api_base,
+        model.unwrap_or(preset.default_model),
+    );
+    connection.api_key_env = Some(preset.api_key_env.to_string());
+    connection
+}
+
+pub fn resolve_connection(config: &Config, name: &str) -> Result<Connection, HostError> {
+    if let Some(connection) = config.connections.get(name) {
+        return Ok(connection.clone());
+    }
+    if let Some(preset) = preset(name) {
+        return Ok(preset_connection(preset, None));
+    }
+    Err(HostError::message(format!("unknown connection {name}")))
 }
 
 impl Config {

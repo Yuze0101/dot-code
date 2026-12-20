@@ -1,20 +1,24 @@
-use crate::auth::AuthStore;
-use crate::catalog::{context_window as catalog_context_window, preset, presets, Preset};
+use crate::attachment::{self, ImageInfo};
+use crate::auth::{credential_status, service_env_name, AuthStore};
+use crate::catalog::{context_window as catalog_context_window, preset, presets};
 use crate::changes::{self, ChangeTracker};
-use crate::config::{Config, Connection};
+use crate::config::{preset_connection, resolve_connection, Config, Connection};
 use crate::error::HostError;
+use crate::files::{self, ContextChunk, OutputChunk};
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
 use crate::oauth;
+use crate::project::{initial_message, project_root};
+use crate::revert::{self, RevertPreview};
 use crate::session::DiskContextStore;
 use crate::session::{
-    canonical_string, clean_title, export_markdown, find_session, fork_session, latest_for_cwd,
-    list_sessions, new_session_dir, now_string, outputs_dir, read_events, remove_session,
-    rename_session, save_session, try_load_session, EventLog, SessionLock, SessionMeta,
-    StoredEvent,
+    canonical_string, clean_title, context_image_count, export_markdown, find_session,
+    fork_session, latest_for_cwd, list_sessions, new_session_dir, now_string, outputs_dir,
+    read_events, remove_session, rename_session, save_session, try_load_session, EventLog,
+    SessionLock, SessionMeta, StoredEvent,
 };
-use crate::skills::{discover_skills, initial_message, project_root, SkillInfo};
-use crate::trace::{self, FileTraceSink, TraceEntry};
+use crate::skills::{discover_skills, SkillInfo};
+use crate::trace::{self, FileTraceSink};
 use dot_code_core::agent::{Agent, AgentOptions};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
@@ -26,18 +30,14 @@ use dot_code_core::event::{
     CheckpointFile, CheckpointStep, Event, Plan, QuestionOutcome, QuestionRequest,
     QuestionResponse, TaskList, Usage,
 };
-use dot_code_core::images::{self, ImageSummary};
+use dot_code_core::images;
 use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -75,24 +75,6 @@ pub struct RunOutcome {
     pub cost_usd: Option<f64>,
     pub elapsed_ms: u64,
     pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct OutputChunk {
-    pub text: String,
-    pub next_offset: u64,
-    pub eof: bool,
-    pub size: u64,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ContextChunk {
-    pub path: String,
-    pub text: String,
-    pub next_offset: u64,
-    pub eof: bool,
-    pub size: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -176,104 +158,6 @@ pub struct ProjectInfo {
     pub branch: Option<String>,
     pub trusted: bool,
     pub exists: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageInfo {
-    pub name: String,
-    pub path: String,
-    pub mime: String,
-    pub bytes: u64,
-    pub original_bytes: u64,
-    pub width: u32,
-    pub height: u32,
-    pub resized: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RevertFilePreview {
-    pub path: String,
-    pub status: String,
-    pub added: u32,
-    pub removed: u32,
-    pub binary: bool,
-    pub detail: String,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RevertPreview {
-    pub session_id: String,
-    pub step: u32,
-    pub files: Vec<RevertFilePreview>,
-    pub can_revert: bool,
-    pub overwrite_count: usize,
-    pub reason: Option<String>,
-}
-
-struct PreparedAttachment {
-    data_url: String,
-    summary: ImageSummary,
-    info: ImageInfo,
-}
-
-fn prepare_attachment(path: &Path) -> Result<PreparedAttachment, HostError> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("image")
-        .to_string();
-    let mut file = File::open(path).map_err(|error| {
-        HostError::message(format!("could not read image {}: {error}", path.display()))
-    })?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(HostError::message(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    if metadata.len() > images::MAX_INPUT_BYTES as u64 {
-        return Err(HostError::message(format!(
-            "{name} is too large; limit {} MB",
-            images::MAX_INPUT_BYTES / 1_000_000
-        )));
-    }
-    let mut data = Vec::with_capacity(metadata.len() as usize);
-    file.read_to_end(&mut data)?;
-    if data.len() > images::MAX_INPUT_BYTES {
-        return Err(HostError::message(format!(
-            "{name} is too large; limit {} MB",
-            images::MAX_INPUT_BYTES / 1_000_000
-        )));
-    }
-    let prepared = images::prepare(&data, images::MAX_OUTPUT_BYTES)
-        .map_err(|reason| HostError::message(format!("{name}: {reason}")))?;
-    let summary = prepared.summary(&name);
-    let info = ImageInfo {
-        name,
-        path: path.display().to_string(),
-        mime: prepared.mime.to_string(),
-        bytes: prepared.bytes.len() as u64,
-        original_bytes: prepared.original_bytes as u64,
-        width: prepared.width,
-        height: prepared.height,
-        resized: prepared.resized,
-    };
-    Ok(PreparedAttachment {
-        data_url: prepared.data_url(),
-        summary,
-        info,
-    })
-}
-
-fn context_image_count(session_dir: &Path) -> Option<usize> {
-    let bytes = std::fs::read(session_dir.join("context.json")).ok()?;
-    let context = ContextFile::parse(&bytes).ok()?;
-    Some(image_count(&context.items))
 }
 
 #[derive(Clone, Debug)]
@@ -1199,12 +1083,12 @@ impl Host {
         limit: usize,
     ) -> Result<OutputChunk, HostError> {
         let path = self.session_output_path(path)?;
-        read_chunk(&path, offset, limit, false)
+        files::read_chunk(&path, offset, limit, false)
     }
 
     pub fn open_output(&self, path: &Path) -> Result<(), HostError> {
         let path = self.session_output_path(path)?;
-        let mut command = open_command(&path);
+        let mut command = files::open_command(&path);
         let status = command
             .status()
             .map_err(|error| HostError::message(format!("failed to open output file: {error}")))?;
@@ -1223,14 +1107,14 @@ impl Host {
         limit: usize,
     ) -> Result<OutputChunk, HostError> {
         let (_, dir) = find_session(&self.home, id)?;
-        let path = session_patch_path(&dir, step)?;
-        read_chunk(&path, offset, limit, true)
+        let path = files::checked_patch_path(&dir, step)?;
+        files::read_chunk(&path, offset, limit, true)
     }
 
     pub fn open_patch(&self, id: &str, step: u32) -> Result<(), HostError> {
         let (_, dir) = find_session(&self.home, id)?;
-        let path = session_patch_path(&dir, step)?;
-        let mut command = open_command(&path);
+        let path = files::checked_patch_path(&dir, step)?;
+        let mut command = files::open_command(&path);
         let status = command
             .status()
             .map_err(|error| HostError::message(format!("failed to open patch file: {error}")))?;
@@ -1258,7 +1142,7 @@ impl Host {
         if real.parent() != Some(root.as_path()) || !real.is_file() {
             return Err(HostError::message("invalid context file path"));
         }
-        let chunk = read_chunk(&real, offset, limit, false)?;
+        let chunk = files::read_chunk(&real, offset, limit, false)?;
         Ok(ContextChunk {
             path: real.display().to_string(),
             text: chunk.text,
@@ -1269,7 +1153,7 @@ impl Host {
     }
 
     pub fn inspect_image(&self, path: &Path) -> Result<ImageInfo, HostError> {
-        Ok(prepare_attachment(path)?.info)
+        Ok(attachment::prepare(path)?.info)
     }
 
     fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {
@@ -1327,101 +1211,7 @@ impl Host {
         }
         let root = changes::repository_root(Path::new(&meta.cwd))
             .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
-        let bytes = std::fs::read(&patch)?;
-        let sections = patch_sections(&bytes);
-        if sections.is_empty() {
-            return Err(HostError::message("the step patch is empty or invalid"));
-        }
-        let temp =
-            std::env::temp_dir().join(format!("dot-code-preview-{}", Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&temp)?;
-        let preview = (|| -> Result<Vec<RevertFilePreview>, HostError> {
-            let mut files = Vec::with_capacity(sections.len());
-            for (index, section) in sections.iter().enumerate() {
-                let path = section_path(section)
-                    .ok_or_else(|| HostError::message("a patch section has no file path"))?;
-                let added = count_patch_lines(section, b'+');
-                let removed = count_patch_lines(section, b'-');
-                let binary = section
-                    .split(|byte| *byte == b'\n')
-                    .any(|line| line.starts_with(b"Binary files "));
-                let header = String::from_utf8_lossy(section);
-                let is_added = header.lines().any(|line| line.trim() == "--- /dev/null");
-                let is_deleted = header.lines().any(|line| line.trim() == "+++ /dev/null");
-                let section_file = temp.join(format!("{index:04}.patch"));
-                std::fs::write(&section_file, section)?;
-                let reverse_ok = git_apply_check(&root, &section_file, true);
-                let (status, detail) = if binary {
-                    (
-                        "overwrite",
-                        "Binary patches cannot be applied automatically; review the file first."
-                            .to_string(),
-                    )
-                } else if reverse_ok {
-                    if is_added {
-                        (
-                            "delete",
-                            "The file was created by this step and will be deleted.".to_string(),
-                        )
-                    } else if is_deleted {
-                        (
-                            "restore",
-                            "The deleted file will be restored from the step patch.".to_string(),
-                        )
-                    } else {
-                        (
-                            "restore",
-                            "The step's edits will be removed from this file.".to_string(),
-                        )
-                    }
-                } else if git_apply_check(&root, &section_file, false) {
-                    (
-                        "preserve",
-                        "This file already matches the state before the step; it stays untouched."
-                            .to_string(),
-                    )
-                } else {
-                    (
-                        "overwrite",
-                        "Changes made after this step overlap the reverted range; confirm before applying."
-                            .to_string(),
-                    )
-                };
-                files.push(RevertFilePreview {
-                    path,
-                    status: status.to_string(),
-                    added,
-                    removed,
-                    binary,
-                    detail,
-                });
-            }
-            Ok(files)
-        })();
-        let _ = std::fs::remove_dir_all(&temp);
-        let files = preview?;
-        let overwrite_count = files
-            .iter()
-            .filter(|file| file.status == "overwrite")
-            .count();
-        let reversible = files
-            .iter()
-            .any(|file| matches!(file.status.as_str(), "restore" | "delete"));
-        let reason = if !reversible && overwrite_count == 0 {
-            Some("Every file already matches the pre-step state.".to_string())
-        } else if overwrite_count > 0 {
-            Some("Conflicting files need explicit overwrite confirmation.".to_string())
-        } else {
-            None
-        };
-        Ok(RevertPreview {
-            session_id: meta.id,
-            step,
-            files,
-            can_revert: reversible,
-            overwrite_count,
-            reason,
-        })
+        revert::preview(&meta.id, step, &root, &patch)
     }
 
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
@@ -1473,7 +1263,7 @@ impl Host {
             }
         } else {
             for entry in &entries {
-                text.push_str(&format_trace_entry(entry));
+                text.push_str(&trace::render_entry(entry));
             }
         }
         Ok(TraceReport {
@@ -1529,7 +1319,7 @@ impl Host {
             } else {
                 cwd.join(raw)
             };
-            attachments.push(prepare_attachment(&path)?);
+            attachments.push(attachment::prepare(&path)?);
         }
         let (meta, session_dir, fresh_context, resumed) = match &options.selection {
             RunSelection::New => {
@@ -2049,352 +1839,4 @@ impl UserInput for HostInput {
             .finish_question(&self.session_id, response.clone());
         response
     }
-}
-
-struct CredentialStatus {
-    credential: String,
-    kind: String,
-    ready: bool,
-    guidance: Option<String>,
-    oauth_account: Option<String>,
-    oauth_expires_at: Option<i64>,
-}
-
-fn credential_status(service: &str, connection: &Connection, auth: &AuthStore) -> CredentialStatus {
-    if let Some(oauth_service) = connection.oauth.as_deref() {
-        if let Some(account) = auth.oauth_account(oauth_service) {
-            let who = account
-                .email
-                .clone()
-                .unwrap_or_else(|| account.account_id.clone());
-            let expired =
-                account.expires_at > 0 && account.expires_at <= chrono::Utc::now().timestamp();
-            return CredentialStatus {
-                credential: format!("oauth ({who})"),
-                kind: "oauth".to_string(),
-                ready: true,
-                guidance: expired.then(|| {
-                    format!(
-                        "OAuth session for {oauth_service} expired; sign in again or the next request will refresh it."
-                    )
-                }),
-                oauth_account: Some(who),
-                oauth_expires_at: Some(account.expires_at),
-            };
-        }
-        return CredentialStatus {
-            credential: format!("oauth ({oauth_service}, missing)"),
-            kind: "missing".to_string(),
-            ready: false,
-            guidance: Some(format!("Sign in with ChatGPT to connect {service}.")),
-            oauth_account: None,
-            oauth_expires_at: None,
-        };
-    }
-    if let Some(env_name) = connection
-        .api_key_env
-        .as_deref()
-        .filter(|name| !name.is_empty())
-    {
-        if std::env::var(env_name)
-            .ok()
-            .is_some_and(|value| !value.is_empty())
-        {
-            return CredentialStatus {
-                credential: format!("environment {env_name}"),
-                kind: "environment".to_string(),
-                ready: true,
-                guidance: None,
-                oauth_account: None,
-                oauth_expires_at: None,
-            };
-        }
-        if auth.api_key(env_name).is_some() {
-            return CredentialStatus {
-                credential: format!("saved {env_name}"),
-                kind: "saved".to_string(),
-                ready: true,
-                guidance: None,
-                oauth_account: None,
-                oauth_expires_at: None,
-            };
-        }
-        return CredentialStatus {
-            credential: format!("missing {env_name}"),
-            kind: "missing".to_string(),
-            ready: false,
-            guidance: Some(format!(
-                "Missing {env_name}. Export {env_name} in your shell or save an API key for {service}."
-            )),
-            oauth_account: None,
-            oauth_expires_at: None,
-        };
-    }
-    CredentialStatus {
-        credential: "no key".to_string(),
-        kind: "none".to_string(),
-        ready: false,
-        guidance: Some(format!(
-            "No API key is configured for {service}. Run `dot-code login {service} --api-key ...` or add a key here."
-        )),
-        oauth_account: None,
-        oauth_expires_at: None,
-    }
-}
-
-fn preset_connection(preset: &Preset, model: Option<&str>) -> Connection {
-    let mut connection = Connection::new(
-        preset.provider,
-        preset.api_base,
-        model.unwrap_or(preset.default_model),
-    );
-    connection.api_key_env = Some(preset.api_key_env.to_string());
-    connection
-}
-
-fn resolve_connection(config: &Config, name: &str) -> Result<Connection, HostError> {
-    if let Some(connection) = config.connections.get(name) {
-        return Ok(connection.clone());
-    }
-    if let Some(preset) = preset(name) {
-        return Ok(preset_connection(preset, None));
-    }
-    Err(HostError::message(format!("unknown connection {name}")))
-}
-
-fn service_env_name(service: &str) -> String {
-    format!(
-        "DOT_CODE_{}_API_KEY",
-        service
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() {
-                    character.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>()
-    )
-}
-
-fn patch_sections(bytes: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut offset = 0;
-    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-        if line.starts_with(b"diff --git ") {
-            starts.push(offset);
-        }
-        offset += line.len();
-    }
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, start)| {
-            let end = starts.get(index + 1).copied().unwrap_or(bytes.len());
-            &bytes[*start..end]
-        })
-        .collect()
-}
-
-fn section_path(section: &[u8]) -> Option<String> {
-    let first = section.split(|byte| *byte == b'\n').next()?;
-    let first = std::str::from_utf8(first)
-        .ok()?
-        .strip_prefix("diff --git ")?;
-    let tokens = patch_tokens(first);
-    let target = tokens.last()?;
-    Some(
-        target
-            .strip_prefix("b/")
-            .unwrap_or(target.as_str())
-            .to_string(),
-    )
-}
-
-fn patch_tokens(line: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    let mut escaped = false;
-    for character in line.chars() {
-        if escaped {
-            current.push(character);
-            escaped = false;
-            continue;
-        }
-        if quoted && character == '\\' {
-            escaped = true;
-            continue;
-        }
-        if character == '"' {
-            quoted = !quoted;
-            continue;
-        }
-        if !quoted && character.is_whitespace() {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(character);
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
-fn count_patch_lines(section: &[u8], sign: u8) -> u32 {
-    let mut in_hunk = false;
-    let mut count = 0;
-    for line in section.split(|byte| *byte == b'\n') {
-        if line.starts_with(b"@@") {
-            in_hunk = true;
-        } else if in_hunk && line.first() == Some(&sign) {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn git_apply_check(root: &Path, patch: &Path, reverse: bool) -> bool {
-    let mut command = Command::new("git");
-    command
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fileMode=false"])
-        .arg("-C")
-        .arg(root)
-        .arg("apply");
-    if reverse {
-        command.arg("--reverse");
-    }
-    command
-        .arg("--check")
-        .arg(patch)
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
-fn session_patch_path(dir: &Path, step: u32) -> Result<PathBuf, HostError> {
-    if step == 0 {
-        return Err(HostError::message("step 0 has no recorded changes"));
-    }
-    let changes_dir = dir.join("changes");
-    let patch = changes::patch_file(&changes_dir, step);
-    if !patch.is_file() {
-        return Err(HostError::message(format!(
-            "step {step} has no recorded changes"
-        )));
-    }
-    let real = patch.canonicalize()?;
-    let root = changes_dir.canonicalize()?;
-    if real.parent() != Some(root.as_path()) {
-        return Err(HostError::message("invalid patch path"));
-    }
-    Ok(real)
-}
-
-fn read_chunk(
-    path: &Path,
-    offset: u64,
-    limit: usize,
-    stop_at_newline: bool,
-) -> Result<OutputChunk, HostError> {
-    let size = std::fs::metadata(path)?.len();
-    let start = offset.min(size);
-    let limit = limit.clamp(1, 256 * 1024);
-    let mut file = File::open(path)?;
-    file.seek(SeekFrom::Start(start))?;
-    let mut bytes = vec![0_u8; limit + 4];
-    let read = file.read(&mut bytes)?;
-    bytes.truncate(read);
-    let max = bytes.len().min(limit);
-    let mut end = text_boundary(&bytes, max);
-    if stop_at_newline
-        && end > 0
-        && start + (end as u64) < size
-        && bytes[..end].last() != Some(&b'\n')
-    {
-        if let Some(position) = bytes[..end].iter().rposition(|byte| *byte == b'\n') {
-            end = position + 1;
-        }
-    }
-    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
-    let next_offset = start + end as u64;
-    Ok(OutputChunk {
-        text,
-        next_offset,
-        eof: next_offset >= size,
-        size,
-    })
-}
-
-fn text_boundary(bytes: &[u8], limit: usize) -> usize {
-    let mut end = limit.min(bytes.len());
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        return end;
-    }
-    while end > 0 {
-        match std::str::from_utf8(&bytes[..end]) {
-            Ok(_) => return end,
-            Err(error) if error.error_len().is_none() => end = error.valid_up_to(),
-            Err(_) => break,
-        }
-    }
-    if end == 0 {
-        limit.min(bytes.len())
-    } else {
-        end
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn open_command(path: &Path) -> Command {
-    let mut command = Command::new("open");
-    command.arg(path);
-    command
-}
-
-#[cfg(target_os = "windows")]
-fn open_command(path: &Path) -> Command {
-    let mut command = Command::new("cmd");
-    command.args(["/C", "start"]).arg("").arg(path);
-    command
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn open_command(path: &Path) -> Command {
-    let mut command = Command::new("xdg-open");
-    command.arg(path);
-    command
-}
-
-fn format_trace_entry(entry: &TraceEntry) -> String {
-    let usage = entry
-        .usage
-        .as_ref()
-        .map(|usage| {
-            let input = usage
-                .get("input_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let output = usage
-                .get("output_tokens")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            format!("input={input} output={output}")
-        })
-        .unwrap_or_else(|| "usage=none".to_string());
-    format!(
-        "{:06}\t{}\t{}\t{}\t{}\n",
-        entry.seq,
-        entry.status.as_deref().unwrap_or("unknown"),
-        entry.provider.as_deref().unwrap_or("unknown"),
-        entry.model.as_deref().unwrap_or("unknown"),
-        usage
-    )
 }

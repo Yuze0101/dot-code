@@ -312,6 +312,12 @@ pub fn rename_session(home: &Home, id: &str, title: &str) -> Result<SessionMeta,
     Ok(meta)
 }
 
+pub fn context_image_count(dir: &Path) -> Option<usize> {
+    let bytes = fs::read(dir.join("context.json")).ok()?;
+    let context = ContextFile::parse(&bytes).ok()?;
+    Some(dot_code_core::context::image_count(&context.items))
+}
+
 pub fn outputs_dir(dir: &Path) -> PathBuf {
     dir.join("outputs")
 }
