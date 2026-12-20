@@ -8,7 +8,12 @@ use crate::context::{
     INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
 };
 use crate::event::{
-    ContextBreakdown, ContextDetails, Event, ReconnectPhase, ReconnectStage, ReconnectStatus, Usage,
+    ApprovalOutcome, ContextBreakdown, ContextDetails, Event, QuestionOutcome, ReconnectPhase,
+    ReconnectStage, ReconnectStatus, Usage,
+};
+use crate::interaction::{
+    approval_is_allowed, build_approval_request, extract_question_request,
+    question_response_message, ApprovalPolicy, UserInput,
 };
 use crate::pricing::{estimate_cost, Price};
 use crate::progress::Reminder;
@@ -19,6 +24,7 @@ use crate::provider::{
 };
 use crate::shellenv::ShellEnvironmentPolicy;
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -47,6 +53,8 @@ pub struct AgentOptions {
     pub bash_max_timeout_s: u64,
     pub interactive: bool,
     pub progress_updates: bool,
+    pub approval_policy: ApprovalPolicy,
+    pub questions_enabled: bool,
     pub max_cost_usd: Option<f64>,
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
     pub price: Option<Price>,
@@ -62,6 +70,7 @@ pub struct Agent {
     last_cache_read: u64,
     compaction_attempted: bool,
     compaction_original: Option<Vec<Value>>,
+    session_approved: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +115,7 @@ impl Agent {
             last_cache_read: 0,
             compaction_attempted: false,
             compaction_original: None,
+            session_approved: BTreeSet::new(),
         })
     }
 
@@ -113,6 +123,7 @@ impl Agent {
         &mut self,
         cancel: &CancelToken,
         emit: &mut dyn FnMut(Event),
+        input: &mut dyn UserInput,
     ) -> Result<TurnOutcome, AgentError> {
         let started = Instant::now();
         let session_id = self.options.session_id.clone();
@@ -393,6 +404,59 @@ impl Agent {
             if let Some(reminder) = progress.as_mut() {
                 reminder.observe(&output.text, started.elapsed().as_secs_f64());
             }
+            let question = if self.options.questions_enabled && calls.is_empty() {
+                extract_question_request(&output.text, self.options.turn_number)
+            } else {
+                None
+            };
+            if let Some(question) = question {
+                match question {
+                    Ok((visible_text, request)) => {
+                        if !visible_text.is_empty() {
+                            emit(Event::AssistantMessage {
+                                session_id: session_id.clone(),
+                                text: visible_text,
+                            });
+                        }
+                        self.current.items.extend(output.items);
+                        self.save_context(&session_id, emit)?;
+                        let context_tokens = self.context_tokens();
+                        self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
+                        let response = input.ask(request, cancel, emit);
+                        self.current
+                            .items
+                            .push(user_message(&question_response_message(&response)));
+                        self.save_context(&session_id, emit)?;
+                        if response.outcome == QuestionOutcome::Cancelled && cancel.is_cancelled() {
+                            return Ok(finish(
+                                "cancelled",
+                                String::new(),
+                                steps,
+                                usage,
+                                cost_usd,
+                                emit,
+                            ));
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        self.current.items.extend(output.items);
+                        let message = format!(
+                            "[harness] question request rejected: {error}; answer directly or correct the dot-code-question block."
+                        );
+                        self.current.items.push(developer_message(&message));
+                        emit(Event::Note {
+                            session_id: session_id.clone(),
+                            message,
+                            error: false,
+                        });
+                        self.save_context(&session_id, emit)?;
+                        let context_tokens = self.context_tokens();
+                        self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
+                        continue;
+                    }
+                }
+            }
             if !output.text.is_empty() {
                 emit(Event::AssistantMessage {
                     session_id: session_id.clone(),
@@ -475,6 +539,65 @@ impl Agent {
                         continue;
                     }
                 };
+                if self.options.approval_policy.needs_approval(&command)
+                    && !self.session_approved.contains(&command)
+                {
+                    let request = build_approval_request(
+                        self.options.turn_number,
+                        &call.call_id,
+                        &command,
+                        &description,
+                    );
+                    let resolution = input.approve(request, cancel, emit);
+                    if resolution.outcome == ApprovalOutcome::Cancelled || cancel.is_cancelled() {
+                        self.repair_unfinished_calls(&session_id, emit)?;
+                        return Ok(finish(
+                            "cancelled",
+                            String::new(),
+                            steps,
+                            usage,
+                            cost_usd,
+                            emit,
+                        ));
+                    }
+                    if !approval_is_allowed(&resolution) {
+                        emit(Event::ToolStarted {
+                            session_id: session_id.clone(),
+                            call_id: call.call_id.clone(),
+                            command: command.clone(),
+                            description: description.clone(),
+                        });
+                        let note = resolution
+                            .note
+                            .as_deref()
+                            .filter(|note| !note.trim().is_empty())
+                            .map(|note| format!(": {note}"))
+                            .unwrap_or_default();
+                        let output = format!("tool call denied by user{note}");
+                        emit(Event::ToolFinished {
+                            session_id: session_id.clone(),
+                            call_id: call.call_id.clone(),
+                            description,
+                            exit_code: None,
+                            status: "denied".to_string(),
+                            duration_ms: 0,
+                            output_path: String::new(),
+                            output_preview: output.clone(),
+                        });
+                        self.ensure_call_present(&call);
+                        self.current
+                            .items
+                            .push(function_call_output(&call.call_id, &output));
+                        self.save_context(&session_id, emit)?;
+                        continue;
+                    }
+                    if matches!(
+                        resolution.outcome,
+                        ApprovalOutcome::AllowedSession | ApprovalOutcome::AllowedAlways
+                    ) {
+                        self.session_approved.insert(command.clone());
+                    }
+                }
                 emit(Event::ToolStarted {
                     session_id: session_id.clone(),
                     call_id: call.call_id.clone(),

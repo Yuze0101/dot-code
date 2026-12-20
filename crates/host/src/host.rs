@@ -4,6 +4,7 @@ use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
+use crate::interaction::InteractionBroker;
 use crate::oauth;
 use crate::session::DiskContextStore;
 use crate::session::{
@@ -21,12 +22,14 @@ use dot_code_core::context::{
     ContextStore, INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{
-    ApprovalRequest, ApprovalResolution, Checkpoint, CheckpointFile, CheckpointStep, Event, Plan,
-    QuestionRequest, QuestionResponse, TaskList, Usage,
+    ApprovalAction, ApprovalOutcome, ApprovalRequest, ApprovalResolution, Checkpoint,
+    CheckpointFile, CheckpointStep, Event, Plan, QuestionOutcome, QuestionRequest,
+    QuestionResponse, TaskList, Usage,
 };
 use dot_code_core::images::{self, ImageSummary};
+use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 use dot_code_core::pricing::price_for;
-use dot_code_core::prompt::system_prompt;
+use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, ModelInfo, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
 use serde_json::Value;
@@ -188,6 +191,28 @@ pub struct ImageInfo {
     pub resized: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertFilePreview {
+    pub path: String,
+    pub status: String,
+    pub added: u32,
+    pub removed: u32,
+    pub binary: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertPreview {
+    pub session_id: String,
+    pub step: u32,
+    pub files: Vec<RevertFilePreview>,
+    pub can_revert: bool,
+    pub overwrite_count: usize,
+    pub reason: Option<String>,
+}
+
 struct PreparedAttachment {
     data_url: String,
     summary: ImageSummary,
@@ -268,6 +293,7 @@ pub struct TraceReport {
 #[derive(Clone, Debug)]
 pub struct Host {
     home: Home,
+    interactions: InteractionBroker,
 }
 
 struct RuntimeResolved {
@@ -281,6 +307,7 @@ impl Host {
     pub fn open() -> Result<Self, HostError> {
         let host = Self {
             home: Home::from_env(),
+            interactions: InteractionBroker::default(),
         };
         host.home.ensure()?;
         Ok(host)
@@ -289,6 +316,7 @@ impl Host {
     pub fn at(root: PathBuf) -> Result<Self, HostError> {
         let host = Self {
             home: Home::at(root),
+            interactions: InteractionBroker::default(),
         };
         host.home.ensure()?;
         Ok(host)
@@ -296,6 +324,16 @@ impl Host {
 
     pub fn home(&self) -> &Home {
         &self.home
+    }
+
+    pub fn approval_policy(&self) -> Result<ApprovalPolicy, HostError> {
+        Ok(Config::load(&self.home)?.approval_policy)
+    }
+
+    pub fn set_approval_policy(&self, policy: ApprovalPolicy) -> Result<(), HostError> {
+        let mut config = Config::load(&self.home)?;
+        config.approval_policy = policy;
+        config.save(&self.home)
     }
 
     pub fn login_api(&self, request: ApiLogin) -> Result<LoginOutcome, HostError> {
@@ -987,6 +1025,9 @@ impl Host {
         id: &str,
         resolution: ApprovalResolution,
     ) -> Result<StoredEvent, HostError> {
+        if let Some(stored) = self.interactions.resolve_approval(id, &resolution)? {
+            return Ok(stored);
+        }
         self.append_session_event(id, |meta, events| {
             let request = events
                 .iter()
@@ -1057,6 +1098,9 @@ impl Host {
         id: &str,
         response: QuestionResponse,
     ) -> Result<StoredEvent, HostError> {
+        if let Some(stored) = self.interactions.resolve_question(id, &response)? {
+            return Ok(stored);
+        }
         self.append_session_event(id, |meta, events| {
             let request = events
                 .iter()
@@ -1271,6 +1315,113 @@ impl Host {
             error: false,
         });
         Ok(())
+    }
+
+    pub fn preview_revert(&self, id: &str, step: u32) -> Result<RevertPreview, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let patch = changes::patch_file(&dir.join("changes"), step);
+        if !patch.is_file() {
+            return Err(HostError::message(format!(
+                "step {step} has no recorded changes"
+            )));
+        }
+        let root = changes::repository_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        let bytes = std::fs::read(&patch)?;
+        let sections = patch_sections(&bytes);
+        if sections.is_empty() {
+            return Err(HostError::message("the step patch is empty or invalid"));
+        }
+        let temp =
+            std::env::temp_dir().join(format!("dot-code-preview-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&temp)?;
+        let preview = (|| -> Result<Vec<RevertFilePreview>, HostError> {
+            let mut files = Vec::with_capacity(sections.len());
+            for (index, section) in sections.iter().enumerate() {
+                let path = section_path(section)
+                    .ok_or_else(|| HostError::message("a patch section has no file path"))?;
+                let added = count_patch_lines(section, b'+');
+                let removed = count_patch_lines(section, b'-');
+                let binary = section
+                    .split(|byte| *byte == b'\n')
+                    .any(|line| line.starts_with(b"Binary files "));
+                let header = String::from_utf8_lossy(section);
+                let is_added = header.lines().any(|line| line.trim() == "--- /dev/null");
+                let is_deleted = header.lines().any(|line| line.trim() == "+++ /dev/null");
+                let section_file = temp.join(format!("{index:04}.patch"));
+                std::fs::write(&section_file, section)?;
+                let reverse_ok = git_apply_check(&root, &section_file, true);
+                let (status, detail) = if binary {
+                    (
+                        "overwrite",
+                        "Binary patches cannot be applied automatically; review the file first."
+                            .to_string(),
+                    )
+                } else if reverse_ok {
+                    if is_added {
+                        (
+                            "delete",
+                            "The file was created by this step and will be deleted.".to_string(),
+                        )
+                    } else if is_deleted {
+                        (
+                            "restore",
+                            "The deleted file will be restored from the step patch.".to_string(),
+                        )
+                    } else {
+                        (
+                            "restore",
+                            "The step's edits will be removed from this file.".to_string(),
+                        )
+                    }
+                } else if git_apply_check(&root, &section_file, false) {
+                    (
+                        "preserve",
+                        "This file already matches the state before the step; it stays untouched."
+                            .to_string(),
+                    )
+                } else {
+                    (
+                        "overwrite",
+                        "Changes made after this step overlap the reverted range; confirm before applying."
+                            .to_string(),
+                    )
+                };
+                files.push(RevertFilePreview {
+                    path,
+                    status: status.to_string(),
+                    added,
+                    removed,
+                    binary,
+                    detail,
+                });
+            }
+            Ok(files)
+        })();
+        let _ = std::fs::remove_dir_all(&temp);
+        let files = preview?;
+        let overwrite_count = files
+            .iter()
+            .filter(|file| file.status == "overwrite")
+            .count();
+        let reversible = files
+            .iter()
+            .any(|file| matches!(file.status.as_str(), "restore" | "delete"));
+        let reason = if !reversible && overwrite_count == 0 {
+            Some("Every file already matches the pre-step state.".to_string())
+        } else if overwrite_count > 0 {
+            Some("Conflicting files need explicit overwrite confirmation.".to_string())
+        } else {
+            None
+        };
+        Ok(RevertPreview {
+            session_id: meta.id,
+            step,
+            files,
+            can_revert: reversible,
+            overwrite_count,
+            reason,
+        })
     }
 
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
@@ -1528,8 +1679,13 @@ impl Host {
             .unwrap_or_else(|_| session_dir.clone());
         let progress_updates = config.progress_updates.unwrap_or(options.interactive);
         let instructions =
-            system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
+            interactive_system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
         let turn_number = meta.user_turns + 1;
+        let approval_policy = if options.interactive {
+            config.approval_policy
+        } else {
+            ApprovalPolicy::AllowAll
+        };
         let agent_options = AgentOptions {
             session_id: meta.id.clone(),
             turn_number,
@@ -1552,6 +1708,8 @@ impl Host {
             bash_max_timeout_s: 86_400,
             interactive: options.interactive,
             progress_updates,
+            approval_policy,
+            questions_enabled: options.interactive,
             max_cost_usd: config.max_cost_usd,
             shell_environment_policy: config.shell_environment_policy.clone(),
             price: price_for(&resolved.connection.model),
@@ -1603,7 +1761,11 @@ impl Host {
                     }
                 }
             };
-            agent.run_turn(&options.cancel, &mut callback)
+            let mut input = HostInput {
+                interactions: self.interactions.clone(),
+                session_id: meta.id.clone(),
+            };
+            agent.run_turn(&options.cancel, &mut callback, &mut input)
         };
         if checkpoint_tracking && (result.is_ok() || !checkpoint_steps.is_empty()) {
             let file_count = checkpoint_files
@@ -1807,6 +1969,88 @@ impl Host {
     }
 }
 
+struct HostInput {
+    interactions: InteractionBroker,
+    session_id: String,
+}
+
+impl UserInput for HostInput {
+    fn approve(
+        &mut self,
+        request: ApprovalRequest,
+        cancel: &CancelToken,
+        emit: &mut dyn FnMut(Event),
+    ) -> ApprovalResolution {
+        if let Err(error) = self
+            .interactions
+            .register_approval(&self.session_id, request.clone())
+        {
+            emit(Event::Note {
+                session_id: self.session_id.clone(),
+                message: format!("approval could not be requested: {error}"),
+                error: true,
+            });
+            return ApprovalResolution {
+                request_id: request.id.clone(),
+                outcome: ApprovalOutcome::Denied,
+                option_id: request
+                    .options
+                    .iter()
+                    .find(|option| option.action == ApprovalAction::Deny)
+                    .map(|option| option.id.clone()),
+                note: Some(error),
+            };
+        }
+        emit(Event::ApprovalRequested {
+            session_id: self.session_id.clone(),
+            request: request.clone(),
+        });
+        let resolution = self.interactions.wait_approval(&request.id, cancel);
+        emit(Event::ApprovalResolved {
+            session_id: self.session_id.clone(),
+            resolution: resolution.clone(),
+        });
+        self.interactions
+            .finish_approval(&self.session_id, resolution.clone());
+        resolution
+    }
+
+    fn ask(
+        &mut self,
+        request: QuestionRequest,
+        cancel: &CancelToken,
+        emit: &mut dyn FnMut(Event),
+    ) -> QuestionResponse {
+        if let Err(error) = self
+            .interactions
+            .register_question(&self.session_id, request.clone())
+        {
+            emit(Event::Note {
+                session_id: self.session_id.clone(),
+                message: format!("question could not be requested: {error}"),
+                error: true,
+            });
+            return QuestionResponse {
+                request_id: request.id.clone(),
+                outcome: QuestionOutcome::Cancelled,
+                answers: Vec::new(),
+            };
+        }
+        emit(Event::QuestionRequested {
+            session_id: self.session_id.clone(),
+            request: request.clone(),
+        });
+        let response = self.interactions.wait_question(&request.id, cancel);
+        emit(Event::QuestionResolved {
+            session_id: self.session_id.clone(),
+            response: response.clone(),
+        });
+        self.interactions
+            .finish_question(&self.session_id, response.clone());
+        response
+    }
+}
+
 struct CredentialStatus {
     credential: String,
     kind: String,
@@ -1932,6 +2176,104 @@ fn service_env_name(service: &str) -> String {
             })
             .collect::<String>()
     )
+}
+
+fn patch_sections(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            starts.push(offset);
+        }
+        offset += line.len();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(bytes.len());
+            &bytes[*start..end]
+        })
+        .collect()
+}
+
+fn section_path(section: &[u8]) -> Option<String> {
+    let first = section.split(|byte| *byte == b'\n').next()?;
+    let first = std::str::from_utf8(first)
+        .ok()?
+        .strip_prefix("diff --git ")?;
+    let tokens = patch_tokens(first);
+    let target = tokens.last()?;
+    Some(
+        target
+            .strip_prefix("b/")
+            .unwrap_or(target.as_str())
+            .to_string(),
+    )
+}
+
+fn patch_tokens(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut escaped = false;
+    for character in line.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+            continue;
+        }
+        if quoted && character == '\\' {
+            escaped = true;
+            continue;
+        }
+        if character == '"' {
+            quoted = !quoted;
+            continue;
+        }
+        if !quoted && character.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn count_patch_lines(section: &[u8], sign: u8) -> u32 {
+    let mut in_hunk = false;
+    let mut count = 0;
+    for line in section.split(|byte| *byte == b'\n') {
+        if line.starts_with(b"@@") {
+            in_hunk = true;
+        } else if in_hunk && line.first() == Some(&sign) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn git_apply_check(root: &Path, patch: &Path, reverse: bool) -> bool {
+    let mut command = Command::new("git");
+    command
+        .arg("--no-optional-locks")
+        .args(["-c", "core.fileMode=false"])
+        .arg("-C")
+        .arg(root)
+        .arg("apply");
+    if reverse {
+        command.arg("--reverse");
+    }
+    command
+        .arg("--check")
+        .arg(patch)
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 fn session_patch_path(dir: &Path, step: u32) -> Result<PathBuf, HostError> {

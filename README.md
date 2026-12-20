@@ -30,6 +30,8 @@ cargo run -p dot-code-cli -- --help
 
 nsh run crates/ui
 nsh run crates/ui --target tui
+nsh run crates/ui/Showcase.tsx
+nsh run crates/ui/Showcase.tsx --target tui
 nsh check crates/ui
 nsh test crates/ui
 nsh test crates/ui --target tui
@@ -103,6 +105,49 @@ repository is trusted with `dot-code trust [PATH]`. Use `dot-code untrust
 The UI-facing event contract for approvals, questions, tasks and plans,
 context usage, reconnect state, and checkpoints is documented in
 `docs/host-events.md`.
+
+The Dot Code UI design baseline (v1.1) is documented in `docs/ui-design.md`:
+matte tokens and theme values, the five-column workbench, the seven-state
+session machine including `WAITING`, the 13 P0 project components plus
+`QuestionCard`, explicit degradation rules for unavailable capabilities, and
+the gallery/showcase acceptance policy.
+
+## UI components and showcase
+
+P0 project components live in `crates/ui/src/components/` and import only
+`nsh`, `nsh-glyph`, and local helpers:
+
+- `ProjectPicker`, `TrustPrompt`, `ModelEffortPicker`, `PlanCard`,
+  `PlanHandoff`, `ApprovalCard`, `ThinkingBlock`, `ContextMeter`,
+  `CheckpointActions`, `UndoPreviewDialog`, `ActivityInbox`, `ProviderCard`,
+  `OAuthDeviceFlow`, and `QuestionCard`.
+
+The shared workspace wires the run-loop surfaces: pending approvals and
+questions become a `WAITING` gate, reasoning becomes `ThinkingBlock`, context
+details feed the status-bar `ContextMeter`, reconnect status is shown without
+a fake retry action, plans render read-only from snapshot data, and checkpoint
+discard opens a dry-run `UndoPreviewDialog` before the whole-step
+`revert_step` call.
+
+Approvals are off by default (`allow_all`). The model settings dialog can
+switch the host approval policy to `dangerous` or `ask`, and `WAITING` appears
+only after the run loop emits a real request and waits for its answer.
+Unavailable capabilities stay visible and disabled with a reason:
+`manual_compaction_available=false` disables COMPACT NOW, and
+`can_retry_now=false` avoids promising a manual reconnect retry.
+
+The primary UI acceptance surface is the showcase page:
+
+```sh
+nsh run crates/ui/Showcase.tsx
+nsh run crates/ui/Showcase.tsx --target tui
+```
+
+It renders state matrices for all 13 project components plus `QuestionCard`
+and the library `ReconnectBar`, with theme/color-scheme switching. The P0
+components depend on the Dot Code UI baseline in nsh-glyph; until that
+version is published, the dependency is linked to a local nsh-glyph checkout
+for review (the machine-specific path is not committed).
 
 `dot-code sessions rename ID TITLE` renames a session, and
 `dot-code sessions rm ID --yes` moves it to `$DOT_CODE_HOME/trash`.

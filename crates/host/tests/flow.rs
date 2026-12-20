@@ -3,10 +3,10 @@ mod common;
 use common::{login_local, sse_data, sse_events, FakeServer, Reply};
 use dot_code_core::progress::REMINDER;
 use dot_code_host::{
-    ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalRequest,
-    ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint, Event, Host, Plan,
-    PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProviderKind, QuestionAnswer,
-    QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
+    ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalPolicy,
+    ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint,
+    Event, Host, Plan, PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProviderKind,
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
     QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection,
     StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
 };
@@ -1282,6 +1282,35 @@ fn run_with_replies(
     (host, outcome, events)
 }
 
+fn wait_for_session(host: &Host) -> String {
+    for _ in 0..500 {
+        if let Ok(sessions) = host.sessions() {
+            if let Some(meta) = sessions.first() {
+                return meta.id.clone();
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for the interactive session");
+}
+
+fn wait_for_event<F, T>(host: &Host, session_id: &str, mut map: F) -> T
+where
+    F: FnMut(&Event) -> Option<T>,
+{
+    for _ in 0..500 {
+        if let Ok(events) = host.events(session_id) {
+            for stored in events {
+                if let Some(value) = map(&stored.event) {
+                    return value;
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for an event of the interactive run");
+}
+
 fn changes_of(
     events: &[StoredEvent],
 ) -> Vec<(u32, String, String, Vec<dot_code_host::FileChange>)> {
@@ -1472,6 +1501,188 @@ fn revert_step_restores_the_previous_content() {
     ));
     assert!(host.revert_step(&outcome.session_id, 1).is_err());
     assert!(host.revert_step(&outcome.session_id, 2).is_err());
+}
+
+#[test]
+fn preview_revert_classifies_files_without_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    fs::write(repo.path().join("notes.txt"), "a\n").unwrap();
+    init_repo(repo.path());
+    let (host, outcome, _) = run_with_replies(
+        home.path(),
+        repo.path(),
+        RunSelection::New,
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs; printf 'b\\n' > notes.txt; printf 'new\\n' > created.txt",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    fs::write(repo.path().join("notes.txt"), "a\n").unwrap();
+    fs::write(repo.path().join("created.txt"), "newer\n").unwrap();
+
+    let preview = host.preview_revert(&outcome.session_id, 1).unwrap();
+    let status = |path: &str| {
+        preview
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.status.as_str())
+            .unwrap()
+    };
+    assert_eq!(status("main.rs"), "restore");
+    assert_eq!(status("notes.txt"), "preserve");
+    assert_eq!(status("created.txt"), "overwrite");
+    assert_eq!(preview.overwrite_count, 1);
+    assert!(preview.can_revert);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("notes.txt")).unwrap(),
+        "a\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("created.txt")).unwrap(),
+        "newer\n"
+    );
+    assert!(host.preview_revert(&outcome.session_id, 9).is_err());
+}
+
+#[test]
+fn interactive_run_waits_for_approval_and_continues() {
+    let server = FakeServer::start(vec![
+        Reply::sse(bash_call_reply(
+            json!({"command": "rm -f marker.txt", "description": "Remove the marker file"}),
+            "call_approval",
+        )),
+        Reply::sse(text_reply("Removed.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    assert_eq!(host.approval_policy().unwrap(), ApprovalPolicy::AllowAll);
+    host.set_approval_policy(ApprovalPolicy::Dangerous).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    fs::write(work.path().join("marker.txt"), "x\n").unwrap();
+    let mut options = base_options("remove marker", work.path(), RunSelection::New);
+    options.interactive = true;
+    let running = {
+        let host = host.clone();
+        thread::spawn(move || {
+            let mut events = Vec::new();
+            let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+            (outcome, events)
+        })
+    };
+
+    let session_id = wait_for_session(&host);
+    let approval = wait_for_event(&host, &session_id, |event| match event {
+        Event::ApprovalRequested { request, .. } => Some(request.clone()),
+        _ => None,
+    });
+    assert_eq!(approval.command.as_deref(), Some("rm -f marker.txt"));
+    assert_eq!(approval.risk, ApprovalRisk::High);
+    let allow_once = approval
+        .options
+        .iter()
+        .find(|option| option.action == ApprovalAction::AllowOnce)
+        .unwrap()
+        .id
+        .clone();
+    host.resolve_approval(
+        &session_id,
+        ApprovalResolution {
+            request_id: approval.id.clone(),
+            outcome: ApprovalOutcome::AllowedOnce,
+            option_id: Some(allow_once),
+            note: None,
+        },
+    )
+    .unwrap();
+
+    let (outcome, events) = running.join().unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert!(!work.path().join("marker.txt").exists());
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ApprovalResolved { resolution, .. }
+            if resolution.outcome == ApprovalOutcome::AllowedOnce
+    )));
+}
+
+#[test]
+fn interactive_run_waits_for_question_and_continues() {
+    let question = "I need one detail.\n\n```dot-code-question\n{\"title\":\"Pick scope\",\"questions\":[{\"id\":\"scope\",\"kind\":\"single_select\",\"prompt\":\"Which target?\",\"options\":[{\"id\":\"api\",\"label\":\"API\"},{\"id\":\"cli\",\"label\":\"CLI\"}],\"required\":true}],\"allow_skip\":true}\n```";
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply(question)),
+        Reply::sse(text_reply("Understood.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let mut options = base_options("ask a question", work.path(), RunSelection::New);
+    options.interactive = true;
+    let running = {
+        let host = host.clone();
+        thread::spawn(move || {
+            let mut events = Vec::new();
+            let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+            (outcome, events)
+        })
+    };
+
+    let session_id = wait_for_session(&host);
+    let request = wait_for_event(&host, &session_id, |event| match event {
+        Event::QuestionRequested { request, .. } => Some(request.clone()),
+        _ => None,
+    });
+    assert_eq!(request.questions.len(), 1);
+    assert_eq!(request.questions[0].id, "scope");
+    host.resolve_question(
+        &session_id,
+        QuestionResponse {
+            request_id: request.id.clone(),
+            outcome: QuestionOutcome::Answered,
+            answers: vec![QuestionAnswer {
+                question_id: "scope".to_string(),
+                selected: vec!["api".to_string()],
+                text: None,
+                boolean: None,
+                other: None,
+                skipped: false,
+            }],
+        },
+    )
+    .unwrap();
+
+    let (outcome, events) = running.join().unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Understood.");
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::QuestionResolved { response, .. }
+            if response.outcome == QuestionOutcome::Answered
+                && response.answers[0].selected == ["api"]
+    )));
 }
 
 #[test]
