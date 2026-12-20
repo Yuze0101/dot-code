@@ -1011,6 +1011,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     recoveryOpError.set("无法打开数据目录。");
   };
   const openGitDialog = () => {
+    const current = state();
+    if (
+      (current.currentProject.cwd || current.cwd).length === 0 ||
+      !current.git.available ||
+      !current.git.isRepo
+    ) {
+      return;
+    }
     gitOpen.set(true);
   };
   const openInboxDialog = () => {
@@ -1377,6 +1385,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         ? (current.highlights.reason ?? "当前版本没有亮点内容")
         : null
       : (current.highlights.reason ?? "宿主未提供版本亮点");
+    const gitReason =
+      projectCwd.length === 0
+        ? "没有当前项目"
+        : !current.git.available
+          ? (current.git.reason ?? "Git 状态不可用")
+          : !current.git.isRepo
+            ? (current.git.reason ?? "当前目录不是 Git 仓库")
+            : null;
     const retryReason =
       current.running
         ? "当前轮次仍在运行"
@@ -1447,7 +1463,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           keywords: ["git", "pr", "commit", "worktree", "提交", "工作树"],
           group: "工作区",
         },
-        projectCwd.length === 0 ? "没有当前项目" : null,
+        gitReason,
       ),
       paletteItem(
         {

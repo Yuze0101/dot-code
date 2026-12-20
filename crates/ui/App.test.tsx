@@ -3463,6 +3463,12 @@ test("startup highlights and recovery actions use host state", async () => {
       cwd: "/work/current",
       projectRoot: "/work/current",
       trusted: true,
+      git: {
+        ...EMPTY_SNAPSHOT.git,
+        available: true,
+        reason: "Current directory is not a Git repository.",
+        isRepo: false,
+      },
       highlights: {
         available: true,
         reason: null,
@@ -3515,6 +3521,17 @@ test("startup highlights and recovery actions use host state", async () => {
   await app.waitFor("id:recovery-card", { state: "gone" });
   await app.waitFor("id:recovery-notice");
   expect(containsText(app, "Restored 1 file(s) from backup")).toBe(true);
+  expect(app.enabled("label:打开 Git 与工作树")).toBe(false);
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  await app.type("id:command-palette", "Git");
+  await app.waitUntil(() =>
+    containsText(
+      app,
+      "Git 与工作树（Current directory is not a Git repository.）",
+    ),
+  );
+  await app.keyboard.press("escape");
 });
 
 test("git dialog wires review, actions, commits, worktrees, and tool permissions", async () => {
@@ -3720,6 +3737,10 @@ test("git dialog wires review, actions, commits, worktrees, and tool permissions
   await app.waitFor("id:session-rail");
   await app.press("label:打开 Git 与工作树");
   await app.waitFor("id:project-git-dialog");
+  const gitDialog = app.layout("id:project-git-dialog")!;
+  expect(Math.round(gitDialog.width)).toBe(960);
+  expect(gitDialog.x).toBeGreaterThanOrEqual(0);
+  expect(gitDialog.x + gitDialog.width).toBeLessThanOrEqual(1280);
   await app.waitUntil(() => containsText(app, "Wire P2 components"));
   expect(app.shows("id:review-header")).toBe(true);
   expect(app.shows("id:git-action-menu")).toBe(true);
@@ -3817,6 +3838,10 @@ test("inbox rows mark messages read and open the source session", async () => {
   await app.waitFor("id:session-rail");
   await app.press("label:打开跨会话消息");
   await app.waitFor("id:inbox-dialog");
+  const inboxDialog = app.layout("id:inbox-dialog")!;
+  expect(Math.round(inboxDialog.width)).toBe(760);
+  expect(inboxDialog.x).toBeGreaterThanOrEqual(0);
+  expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(1280);
   await app.waitFor(`id:inbox-message-${message.id}`);
   expect(containsText(app, "Message from @Session B")).toBe(true);
   expect(containsText(app, "ASSISTANT · #7")).toBe(true);
@@ -3834,4 +3859,65 @@ test("inbox rows mark messages read and open the source session", async () => {
   await app.waitUntil(() =>
     containsText(app, `ACTIVE ${sessions[1].id.slice(-8)}`),
   );
+});
+
+test("project git and inbox dialogs fit a narrow window", async () => {
+  const message = {
+    id: "inbox-narrow-1",
+    sessionId: sessions[1].id,
+    sender: sessions[1].title,
+    body: "Narrow inbox message.",
+    time: "2026-12-19T10:05:00Z",
+    unread: true,
+    kind: "assistant" as const,
+    eventSeq: 1,
+  };
+  const app = await openHarness(
+    {
+      snapshot: snapshot({
+        sessions,
+        totalSessions: sessions.length,
+        activeId: sessions[0].id,
+        title: sessions[0].title,
+        cwd: "/work/current",
+        projectRoot: "/work/current",
+        trusted: true,
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          reason: null,
+          isRepo: true,
+          root: "/work/current",
+          branch: "main",
+        },
+        inbox: {
+          available: true,
+          reason: null,
+          unreadCount: 1,
+          messages: [message],
+        },
+      }),
+    },
+    { width: 600, height: 640 },
+  );
+
+  await app.waitFor("id:session-rail");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:打开 Git 与工作树");
+  await app.waitFor("id:project-git-dialog");
+  const gitDialog = app.layout("id:project-git-dialog")!;
+  expect(gitDialog.x).toBeGreaterThanOrEqual(terminal ? 0 : 16);
+  expect(gitDialog.x + gitDialog.width).toBeLessThanOrEqual(600);
+  expect(gitDialog.y).toBeGreaterThanOrEqual(0);
+  expect(gitDialog.y + gitDialog.height).toBeLessThanOrEqual(640);
+
+  await app.press("label:关闭 Git 与工作树");
+  await app.waitFor("id:project-git-dialog", { state: "gone" });
+  await app.press("label:打开跨会话消息");
+  await app.waitFor("id:inbox-dialog");
+  const inboxDialog = app.layout("id:inbox-dialog")!;
+  expect(inboxDialog.x).toBeGreaterThanOrEqual(terminal ? 0 : 16);
+  expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(600);
+  expect(inboxDialog.y).toBeGreaterThanOrEqual(0);
+  expect(inboxDialog.y + inboxDialog.height).toBeLessThanOrEqual(640);
 });

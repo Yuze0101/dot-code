@@ -1686,19 +1686,32 @@ export function ProjectGitDialog(props: {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={props.open()}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="Git 与工作树"
+      accessibilityDescription="PR、Git 动作、提交与工作树都来自当前宿主；不可用项会置灰并显示原因。"
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={({ open }) => props.onOpenChange(open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[960px]">
-        <DialogHeader>
-          <DialogTitle text="Git 与工作树" />
-          <DialogDescription text="PR、Git 动作、提交与工作树都来自当前宿主；不可用项会置灰并显示原因。" />
-        </DialogHeader>
-        <DialogBody
-          testID="project-git-dialog"
-          size="lg"
-          accessibilityLabel="Git 与工作树"
+      <View
+        testID="project-git-dialog"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[960px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-3">
+          <DialogHeader>
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+              Git 与工作树
+            </Text>
+            <Text class="text-sm leading-relaxed text-muted-foreground">
+              PR、Git 动作、提交与工作树都来自当前宿主；不可用项会置灰并显示原因。
+            </Text>
+          </DialogHeader>
+          <DialogBody
+            size="lg"
+            accessibilityLabel="Git 与工作树"
         >
           <View class="flex w-full min-w-0 flex-col gap-4">
             <If when={cwd().length === 0}>
@@ -2019,8 +2032,9 @@ export function ProjectGitDialog(props: {
             onPress={() => props.onOpenChange(false)}
           />
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </View>
+      </View>
+    </ModalDialog>
   );
 }
 
@@ -2056,21 +2070,32 @@ export function InboxDialog(props: {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={props.open()}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="跨会话消息"
+      accessibilityDescription={`未读 ${inbox().unreadCount} · 来自其他会话的最新消息；不会自动成为命令或输入内容。`}
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={({ open }) => props.onOpenChange(open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[760px]">
-        <DialogHeader>
-          <DialogTitle text="跨会话消息" />
-          <DialogDescription
-            text={`未读 ${inbox().unreadCount} · 来自其他会话的最新消息；不会自动成为命令或输入内容。`}
-          />
-        </DialogHeader>
-        <DialogBody
-          testID="inbox-dialog"
-          size="md"
-          accessibilityLabel="跨会话消息"
+      <View
+        testID="inbox-dialog"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[760px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-3">
+          <DialogHeader>
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+              跨会话消息
+            </Text>
+            <Text class="text-sm leading-relaxed text-muted-foreground">
+              {`未读 ${inbox().unreadCount} · 来自其他会话的最新消息；不会自动成为命令或输入内容。`}
+            </Text>
+          </DialogHeader>
+          <DialogBody
+            size="md"
+            accessibilityLabel="跨会话消息"
         >
           <View class="flex w-full min-w-0 flex-col gap-2">
             <If when={!inbox().available}>
@@ -2136,8 +2161,9 @@ export function InboxDialog(props: {
             onPress={() => props.onOpenChange(false)}
           />
         </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </View>
+      </View>
+    </ModalDialog>
   );
 }
 

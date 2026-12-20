@@ -273,10 +273,19 @@ export function SessionRail(props: {
     }
     return "NO SESSIONS";
   };
-  const gitReason = () =>
-    (props.snapshot().currentProject.cwd || props.snapshot().cwd).length > 0
-      ? null
-      : "没有当前项目。";
+  const gitReason = () => {
+    const snapshot = props.snapshot();
+    if ((snapshot.currentProject.cwd || snapshot.cwd).length === 0) {
+      return "没有当前项目。";
+    }
+    if (!snapshot.git.available) {
+      return snapshot.git.reason ?? "Git 状态不可用。";
+    }
+    if (!snapshot.git.isRepo) {
+      return snapshot.git.reason ?? "当前目录不是 Git 仓库。";
+    }
+    return null;
+  };
   const inboxReason = () => {
     const inbox = props.snapshot().inbox;
     if (!inbox.available) {
