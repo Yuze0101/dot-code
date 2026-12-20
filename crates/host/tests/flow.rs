@@ -5,10 +5,10 @@ use dot_code_core::progress::REMINDER;
 use dot_code_host::{
     ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalPolicy,
     ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint,
-    Event, Host, Plan, PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProviderKind,
-    QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
-    QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection,
-    StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
+    Event, Host, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate, PlanRevision,
+    PlanStatus, ProviderKind, QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome,
+    QuestionPrompt, QuestionRequest, QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions,
+    RunOutcome, RunSelection, StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -1619,6 +1619,45 @@ fn interactive_run_waits_for_approval_and_continues() {
         &stored.event,
         Event::ApprovalResolved { resolution, .. }
             if resolution.outcome == ApprovalOutcome::AllowedOnce
+    )));
+}
+
+#[test]
+fn denied_tool_permission_blocks_bash_without_prompting() {
+    let server = FakeServer::start(vec![
+        Reply::sse(bash_call_reply(
+            json!({"command": "rm -f marker.txt", "description": "Remove the marker file"}),
+            "call_denied",
+        )),
+        Reply::sse(text_reply("Bash was denied.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.set_tool_permission("bash", PermissionEffect::Deny)
+        .unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    fs::write(work.path().join("marker.txt"), "keep\n").unwrap();
+    let mut options = base_options("remove marker", work.path(), RunSelection::New);
+    options.interactive = true;
+    let mut events = Vec::new();
+    let outcome = host.run(options, &mut |event| events.push(event)).unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert!(work.path().join("marker.txt").exists());
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::Note { message, error: true, .. }
+            if message.contains("Bash is disabled by the tool permission policy")
+    )));
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::ToolFinished { status, .. } if status == "denied"
     )));
 }
 

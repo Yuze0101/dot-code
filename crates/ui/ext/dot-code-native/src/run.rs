@@ -1,5 +1,5 @@
 use crate::model::State;
-use crate::sync::{lock_run, lock_state};
+use crate::sync::{lock_run, lock_state, refresh_capabilities};
 use dot_code_host::{CancelToken, Host, RunOptions, RunSelection};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,10 @@ pub(crate) fn spawn_run(job: RunJob) {
         }
         state.cancelling = false;
         state.loading = false;
+        if state.active.as_deref() == Some(session_id.as_str()) {
+            let _ = host.mark_session_read(&session_id);
+        }
+        refresh_capabilities(&host, &mut state);
         state.revision = state.revision.wrapping_add(1);
         drop(state);
         let mut run = lock_run(&active_run);

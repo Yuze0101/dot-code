@@ -7,6 +7,7 @@ use crate::error::HostError;
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
 use crate::oauth;
+use crate::permissions::{bash_denied, effective_bash_permission, PermissionEffect};
 use crate::project::{initial_message, project_root};
 use crate::session_store::DiskContextStore;
 use crate::session_store::{
@@ -213,6 +214,7 @@ impl Host {
     pub fn set_approval_policy(&self, policy: ApprovalPolicy) -> Result<(), HostError> {
         let mut config = Config::load(&self.home)?;
         config.approval_policy = policy;
+        config.tool_permissions.remove("bash");
         config.save(&self.home)
     }
 
@@ -414,8 +416,13 @@ impl Host {
         let instructions =
             interactive_system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
         let turn_number = meta.user_turns + 1;
-        let approval_policy = if options.interactive {
-            config.approval_policy
+        let bash_denied = bash_denied(&config);
+        let effective_permission = effective_bash_permission(&config);
+        let approval_policy = if bash_denied || options.interactive {
+            match effective_permission {
+                PermissionEffect::Allow => ApprovalPolicy::AllowAll,
+                PermissionEffect::Ask | PermissionEffect::Deny => ApprovalPolicy::Ask,
+            }
         } else {
             ApprovalPolicy::AllowAll
         };
@@ -497,6 +504,7 @@ impl Host {
             let mut input = HostInput {
                 interactions: self.interactions.clone(),
                 session_id: meta.id.clone(),
+                deny_bash: bash_denied,
             };
             agent.run_turn(&options.cancel, &mut callback, &mut input)
         };
@@ -705,6 +713,7 @@ impl Host {
 struct HostInput {
     interactions: InteractionBroker,
     session_id: String,
+    deny_bash: bool,
 }
 
 impl UserInput for HostInput {
@@ -714,6 +723,23 @@ impl UserInput for HostInput {
         cancel: &CancelToken,
         emit: &mut dyn FnMut(Event),
     ) -> ApprovalResolution {
+        if self.deny_bash && request.tool == "bash" {
+            emit(Event::Note {
+                session_id: self.session_id.clone(),
+                message: "Bash is disabled by the tool permission policy.".to_string(),
+                error: true,
+            });
+            return ApprovalResolution {
+                request_id: request.id.clone(),
+                outcome: ApprovalOutcome::Denied,
+                option_id: request
+                    .options
+                    .iter()
+                    .find(|option| option.action == ApprovalAction::Deny)
+                    .map(|option| option.id.clone()),
+                note: Some("Bash is disabled by the tool permission policy.".to_string()),
+            };
+        }
         if let Err(error) = self
             .interactions
             .register_approval(&self.session_id, request.clone())

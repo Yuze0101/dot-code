@@ -36,6 +36,10 @@ impl Home {
         self.root.join("config.json")
     }
 
+    pub fn config_backup_path(&self) -> PathBuf {
+        self.root.join("config.json.bak")
+    }
+
     pub fn auth_path(&self) -> PathBuf {
         self.root.join("auth.json")
     }

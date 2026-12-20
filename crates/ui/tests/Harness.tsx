@@ -12,6 +12,7 @@ import {
   type WorkbenchClient,
   WorkspaceView,
 } from "../src/workspace";
+import { EMPTY_SNAPSHOT } from "../src/workspace-state";
 
 interface StreamChunk {
   afterPolls: number;
@@ -125,6 +126,18 @@ const fallback: Fixture = {
     checkpoints: [],
     reconnect: null,
     events: [],
+    git: EMPTY_SNAPSHOT.git,
+    commit: EMPTY_SNAPSHOT.commit,
+    worktrees: EMPTY_SNAPSHOT.worktrees,
+    review: EMPTY_SNAPSHOT.review,
+    toolPermissions: EMPTY_SNAPSHOT.toolPermissions,
+    recovery: EMPTY_SNAPSHOT.recovery,
+    highlights: EMPTY_SNAPSHOT.highlights,
+    inbox: EMPTY_SNAPSHOT.inbox,
+    usage: EMPTY_SNAPSHOT.usage,
+    usageLimit: EMPTY_SNAPSHOT.usageLimit,
+    turnStats: EMPTY_SNAPSHOT.turnStats,
+    recap: EMPTY_SNAPSHOT.recap,
   },
 };
 
@@ -1419,6 +1432,66 @@ class FakeWorkbench implements WorkbenchClient {
     this.current = { ...this.current, approvalPolicy: policy };
     this.publish();
     return JSON.stringify({ ok: true, message: `Approval policy set to ${policy}.` });
+  }
+
+  gitAction(_cwd: string, _action: string): string {
+    return JSON.stringify({ ok: false, error: "git actions are unavailable in this harness" });
+  }
+
+  commit(_cwd: string, _message: string): string {
+    return JSON.stringify({ ok: false, error: "commits are unavailable in this harness" });
+  }
+
+  unstage(_cwd: string, _paths: string[]): string {
+    return JSON.stringify({ ok: false, error: "unstage is unavailable in this harness" });
+  }
+
+  undoCommit(_cwd: string): string {
+    return JSON.stringify({ ok: false, error: "undo is unavailable in this harness" });
+  }
+
+  createWorktree(_cwd: string, _branch: string, _path: string | null): string {
+    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  }
+
+  mergeWorktree(_cwd: string, _worktreePath: string): string {
+    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  }
+
+  removeWorktree(_cwd: string, _worktreePath: string): string {
+    return JSON.stringify({ ok: false, error: "worktrees are unavailable in this harness" });
+  }
+
+  loadReview(_cwd: string): boolean {
+    return false;
+  }
+
+  setToolPermission(_tool: string, _effect: string): string {
+    return JSON.stringify({ ok: false, error: "permissions are unavailable in this harness" });
+  }
+
+  markMessageRead(_sessionId: string): string {
+    return JSON.stringify({ ok: true });
+  }
+
+  recoverFromBackup(): string {
+    return JSON.stringify({ ok: false, error: "recovery is unavailable in this harness" });
+  }
+
+  resetConfig(): string {
+    return JSON.stringify({ ok: false, error: "reset is unavailable in this harness" });
+  }
+
+  exportDiagnostics(): string {
+    return JSON.stringify({ ok: false, error: "diagnostics are unavailable in this harness" });
+  }
+
+  openDataDir(): boolean {
+    return false;
+  }
+
+  setHighlightsHidden(_version: string, _hidden: boolean): string {
+    return JSON.stringify({ ok: false, error: "highlights are unavailable in this harness" });
   }
 
   send(text: string, images: string[] = []): boolean {

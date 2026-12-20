@@ -296,6 +296,299 @@ export interface ReconnectRow {
   canCancel: boolean;
 }
 
+export type GitActionRow = "fetch" | "pull" | "push" | "stash";
+
+export interface GitStatusRow {
+  available: boolean;
+  reason: string | null;
+  isRepo: boolean;
+  root: string | null;
+  branch: string | null;
+  detached: boolean;
+  head: string | null;
+  ahead: number;
+  behind: number;
+  dirty: boolean;
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  conflictCount: number;
+  hasRemote: boolean;
+  remote: string | null;
+  remoteUrl: string | null;
+  upstream: string | null;
+  canFastForwardPull: boolean | null;
+  pullReason: string | null;
+  stashCount: number;
+}
+
+export interface CommitInfoRow {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  timestamp: string | null;
+}
+
+export interface CommitSummaryRow {
+  available: boolean;
+  reason: string | null;
+  isRepo: boolean;
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  additions: number;
+  deletions: number;
+  binaryCount: number;
+  conflict: boolean;
+  canCommit: boolean;
+  commitReason: string | null;
+  canUndo: boolean;
+  undoExpired: boolean;
+  undoReason: string | null;
+  lastCommit: CommitInfoRow | null;
+}
+
+export interface WorktreeInfoRow {
+  path: string;
+  shortPath: string | null;
+  head: string | null;
+  branch: string | null;
+  bare: boolean;
+  detached: boolean;
+  locked: boolean;
+  lockReason: string | null;
+  prunable: boolean;
+  prunableReason: string | null;
+  isMain: boolean;
+  isCurrent: boolean;
+  dirty: boolean | null;
+  dirtyReason: string | null;
+  runningSessions: number;
+  canMerge: boolean;
+  mergeReason: string | null;
+  canRemove: boolean;
+  removeReason: string | null;
+}
+
+export interface WorktreeListRow {
+  available: boolean;
+  reason: string | null;
+  repositoryRoot: string | null;
+  mainPath: string | null;
+  currentPath: string | null;
+  worktrees: WorktreeInfoRow[];
+}
+
+export type ReviewMergeableRow = "mergeable" | "conflict" | "checking" | "unknown";
+export type ReviewChecksStateRow = "passed" | "failed" | "running" | "none";
+
+export interface ReviewChecksRow {
+  state: ReviewChecksStateRow;
+  passed: number;
+  total: number;
+  failedName: string | null;
+}
+
+export interface ReviewInfoRow {
+  number: number;
+  title: string;
+  author: string;
+  headBranch: string;
+  baseBranch: string;
+  additions: number;
+  deletions: number;
+  mergeable: ReviewMergeableRow;
+  mergeStateStatus: string | null;
+  checks: ReviewChecksRow;
+  url: string | null;
+  state: string;
+  draft: boolean;
+  reviewDecision: string | null;
+  reviewers: string[];
+}
+
+export interface ReviewStatusRow {
+  available: boolean;
+  reason: string | null;
+  noPrReason: string | null;
+  repository: string | null;
+  pr: ReviewInfoRow | null;
+}
+
+export interface ReviewStateRow {
+  loading: boolean;
+  cwd: string;
+  status: ReviewStatusRow;
+  error: string | null;
+}
+
+export type PermissionEffectRow = "allow" | "ask" | "deny";
+
+export interface ToolPermissionRow {
+  tool: string;
+  label: string;
+  dangerous: boolean;
+  effect: PermissionEffectRow;
+  locked: boolean;
+  lockedReason: string | null;
+}
+
+export interface PermissionMatrixRow {
+  available: boolean;
+  reason: string | null;
+  rows: ToolPermissionRow[];
+}
+
+export interface RecoverySummaryItemRow {
+  label: string;
+  value: string;
+}
+
+export interface RecoveryIssueRow {
+  kind: string;
+  sessionId: string | null;
+  path: string;
+  summary: string;
+  backupAvailable: boolean;
+  backupReason: string | null;
+}
+
+export interface RecoveryStatusRow {
+  available: boolean;
+  reason: string | null;
+  needsRecovery: boolean;
+  state: "idle" | "recovering" | "recovered" | "failed" | "exporting";
+  tone: "warning" | "danger" | null;
+  title: string;
+  detail: string;
+  summary: RecoverySummaryItemRow[];
+  backupAvailable: boolean;
+  backupReason: string | null;
+  backupPath: string | null;
+  configBackupAvailable: boolean;
+  configBackupPath: string | null;
+  dataDirAvailable: boolean;
+  diagnosticsAvailable: boolean;
+  recoveredLabel: string | null;
+  error: string | null;
+  issues: RecoveryIssueRow[];
+}
+
+export interface HighlightReleaseRow {
+  id: string | null;
+  version: string;
+  title: string;
+  body: string;
+  icon: string | null;
+  imageSrc: string | null;
+}
+
+export interface HighlightsStatusRow {
+  available: boolean;
+  reason: string | null;
+  currentVersion: string;
+  source: string | null;
+  releases: HighlightReleaseRow[];
+  hiddenVersions: string[];
+  hideCurrent: boolean;
+}
+
+export interface InboxMessageRow {
+  id: string;
+  sessionId: string;
+  sender: string;
+  body: string;
+  time: string;
+  unread: boolean;
+  kind: "assistant" | "needs_input" | "error";
+  eventSeq: number;
+}
+
+export interface InboxStatusRow {
+  available: boolean;
+  reason: string | null;
+  unreadCount: number;
+  messages: InboxMessageRow[];
+}
+
+export interface UsageSummaryRow {
+  available: boolean;
+  reason: string | null;
+  sessionId: string | null;
+  model: string | null;
+  userTurns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  cacheHitPercent: number | null;
+  costUsd: number | null;
+  contextTokens: number;
+  contextWindow: number | null;
+  lastElapsedMs: number;
+  maxCostUsd: number | null;
+}
+
+export type UsageLimitStateRow =
+  | "available"
+  | "near"
+  | "exhausted"
+  | "waiting"
+  | "resumed"
+  | "unsupported";
+
+export interface UsageLimitRow {
+  available: boolean;
+  reason: string | null;
+  state: UsageLimitStateRow;
+  source: string | null;
+  modelLabel: string | null;
+  costUsd: number | null;
+  limitUsd: number | null;
+  remainingUsd: number | null;
+  remainingLabel: string | null;
+  remainingPercent: number | null;
+  resetAt: string | null;
+  remainingSeconds: number | null;
+  autoResumeSupported: boolean;
+  autoResumeReason: string | null;
+  canSwitchModel: boolean;
+  switchModelReason: string | null;
+  extraTimeSupported: boolean;
+  message: string | null;
+}
+
+export interface TurnStatsRow {
+  available: boolean;
+  reason: string | null;
+  state: "running" | "done" | "cancelled" | "failed";
+  elapsedMs: number | null;
+  steps: number | null;
+  failedSteps: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheHitPercent: number | null;
+  costUsd: number | null;
+  testsPassed: number | null;
+  testsFailed: number | null;
+  toolCalls: number | null;
+  hasData: boolean;
+}
+
+export interface RecapStatusRow {
+  available: boolean;
+  reason: string | null;
+  eligible: boolean;
+  state: "generating" | "ready" | "read" | "unavailable";
+  agoLabel: string;
+  summary: string;
+  detail: string | null;
+  notificationWake: boolean;
+  regenerating: boolean;
+  userTurns: number;
+  requiredTurns: number;
+}
+
 export interface Snapshot {
   revision: number;
   loading: boolean;
@@ -338,6 +631,18 @@ export interface Snapshot {
   checkpoints: CheckpointRow[];
   reconnect: ReconnectRow | null;
   events: EventRow[];
+  git: GitStatusRow;
+  commit: CommitSummaryRow;
+  worktrees: WorktreeListRow;
+  review: ReviewStateRow;
+  toolPermissions: PermissionMatrixRow;
+  recovery: RecoveryStatusRow;
+  highlights: HighlightsStatusRow;
+  inbox: InboxStatusRow;
+  usage: UsageSummaryRow;
+  usageLimit: UsageLimitRow;
+  turnStats: TurnStatsRow;
+  recap: RecapStatusRow;
 }
 
 export interface OutputChunk {
@@ -419,6 +724,21 @@ export interface WorkbenchClient {
   previewRevert(sessionId: string, step: number): string;
   revertStep(sessionId: string, step: number): string;
   setApprovalPolicy(policy: string): string;
+  gitAction(cwd: string, action: GitActionRow): string;
+  commit(cwd: string, message: string): string;
+  unstage(cwd: string, paths: string[]): string;
+  undoCommit(cwd: string): string;
+  createWorktree(cwd: string, branch: string, path: string | null): string;
+  mergeWorktree(cwd: string, worktreePath: string): string;
+  removeWorktree(cwd: string, worktreePath: string): string;
+  loadReview(cwd: string): boolean;
+  setToolPermission(tool: string, effect: PermissionEffectRow): string;
+  markMessageRead(sessionId: string): string;
+  recoverFromBackup(): string;
+  resetConfig(): string;
+  exportDiagnostics(): string;
+  openDataDir(): boolean;
+  setHighlightsHidden(version: string, hidden: boolean): string;
 }
 
 export interface ToolOutputView {
