@@ -1,7 +1,9 @@
 use crate::view::*;
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ChangeStatus, Event, FileChange, ImageSummary, ModelInfo,
-    ProfileInfo, ProjectInfo, SessionMeta, StoredEvent,
+    ApprovalOutcome, ApprovalPolicy, ChangeStatus, CommitSummary, Event, FileChange, GitStatus,
+    HighlightsStatus, ImageSummary, InboxStatus, ModelInfo, ProfileInfo, ProjectInfo, RecapStatus,
+    RecoveryStatus, ReviewStatus, SessionMeta, StoredEvent, ToolPermissionMatrix, TurnStats,
+    UsageLimitStatus, UsageSummary, WorktreeList,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -354,6 +356,29 @@ pub(crate) struct OAuthState {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewState {
+    pub(crate) loading: bool,
+    pub(crate) cwd: String,
+    pub(crate) status: ReviewStatus,
+    pub(crate) error: Option<String>,
+}
+
+impl Default for ReviewState {
+    fn default() -> Self {
+        Self {
+            loading: false,
+            cwd: String::new(),
+            status: ReviewStatus {
+                reason: Some("PR status has not been loaded.".to_string()),
+                ..ReviewStatus::default()
+            },
+            error: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     pub(crate) revision: u64,
@@ -380,6 +405,18 @@ pub(crate) struct State {
     pub(crate) models: ModelCatalog,
     pub(crate) oauth: OAuthState,
     pub(crate) approval_policy: ApprovalPolicy,
+    pub(crate) git: GitStatus,
+    pub(crate) commit: CommitSummary,
+    pub(crate) worktrees: WorktreeList,
+    pub(crate) review: ReviewState,
+    pub(crate) tool_permissions: ToolPermissionMatrix,
+    pub(crate) recovery: RecoveryStatus,
+    pub(crate) highlights: HighlightsStatus,
+    pub(crate) inbox: InboxStatus,
+    pub(crate) usage: UsageSummary,
+    pub(crate) usage_limit: UsageLimitStatus,
+    pub(crate) turn_stats: TurnStats,
+    pub(crate) recap: RecapStatus,
 }
 
 impl State {
@@ -591,6 +628,18 @@ impl State {
             events: active_data
                 .map(|data| data.events.clone())
                 .unwrap_or_default(),
+            git: self.git.clone(),
+            commit: self.commit.clone(),
+            worktrees: self.worktrees.clone(),
+            review: self.review.clone(),
+            tool_permissions: self.tool_permissions.clone(),
+            recovery: self.recovery.clone(),
+            highlights: self.highlights.clone(),
+            inbox: self.inbox.clone(),
+            usage: self.usage.clone(),
+            usage_limit: self.usage_limit.clone(),
+            turn_stats: self.turn_stats.clone(),
+            recap: self.recap.clone(),
         }
     }
 
@@ -695,6 +744,18 @@ struct Snapshot {
     checkpoints: Vec<UiCheckpoint>,
     reconnect: Option<UiReconnect>,
     events: Vec<UiEvent>,
+    git: GitStatus,
+    commit: CommitSummary,
+    worktrees: WorktreeList,
+    review: ReviewState,
+    tool_permissions: ToolPermissionMatrix,
+    recovery: RecoveryStatus,
+    highlights: HighlightsStatus,
+    inbox: InboxStatus,
+    usage: UsageSummary,
+    usage_limit: UsageLimitStatus,
+    turn_stats: TurnStats,
+    recap: RecapStatus,
 }
 
 #[derive(Clone, Debug, Serialize)]

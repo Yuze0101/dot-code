@@ -1,6 +1,9 @@
-use crate::model::{SessionData, State};
+use crate::model::{ReviewState, SessionData, State};
 use crate::run::{ActiveRun, run_blocking};
-use dot_code_host::{Host, OAuthOptions, ProfileInfo, ProjectInfo, SessionMeta, clean_title};
+use dot_code_host::{
+    CommitSummary, GitStatus, Host, OAuthOptions, ProfileInfo, ProjectInfo, ReviewStatus,
+    SessionMeta, WorktreeList, clean_title,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -44,6 +47,55 @@ pub(crate) fn refresh_metadata(host: &Host, state: &mut State) {
     state.default_model = default_model;
     state.profiles = profiles;
     refresh_projects(host, state);
+    refresh_capabilities(host, state);
+}
+
+pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
+    let cwd_text = state.current_project.clone();
+    if cwd_text.is_empty() {
+        let reason = Some("No project is selected.".to_string());
+        state.git = GitStatus {
+            reason: reason.clone(),
+            ..GitStatus::default()
+        };
+        state.commit = CommitSummary {
+            reason: reason.clone(),
+            ..CommitSummary::default()
+        };
+        state.worktrees = WorktreeList {
+            reason: reason.clone(),
+            ..WorktreeList::default()
+        };
+        if !state.review.cwd.is_empty() {
+            state.review = ReviewState {
+                status: ReviewStatus {
+                    reason,
+                    ..ReviewStatus::default()
+                },
+                ..ReviewState::default()
+            };
+        }
+    } else {
+        let cwd = Path::new(&cwd_text);
+        state.git = host.git_status(cwd);
+        state.commit = host.commit_summary(cwd);
+        state.worktrees = host.worktrees(cwd);
+        if state.review.cwd != cwd_text {
+            state.review = ReviewState {
+                cwd: cwd_text,
+                ..ReviewState::default()
+            };
+        }
+    }
+    state.tool_permissions = host.tool_permissions();
+    state.recovery = host.recovery_status();
+    state.highlights = host.highlights_status();
+    state.inbox = host.inbox(state.active.as_deref());
+    state.usage = host.usage_summary(state.active.as_deref());
+    state.usage_limit = host.usage_limit(state.active.as_deref());
+    state.turn_stats = host.turn_stats(state.active.as_deref());
+    state.recap = host.recap_status(state.active.as_deref());
+    state.approval_policy = host.approval_policy().unwrap_or(state.approval_policy);
 }
 
 pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
@@ -113,6 +165,7 @@ pub(crate) fn open_session(
     if let Some(project) = state.project_meta.get(&meta.cwd).cloned() {
         apply_project(&mut state, project);
     }
+    refresh_capabilities(host, &mut state);
     state.error = None;
     state.loading = false;
     state.initialized = true;

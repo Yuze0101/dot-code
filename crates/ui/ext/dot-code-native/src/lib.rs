@@ -4,20 +4,21 @@ mod sync;
 mod view;
 
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Host, HostError,
-    QuestionAnswer, QuestionOutcome, QuestionResponse,
+    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, GitAction, Host, HostError,
+    PermissionEffect, QuestionAnswer, QuestionOutcome, QuestionResponse, ReviewStatus,
 };
-use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
+use model::{ModelCatalog, OAuthState, ReviewState, SessionData, State, snapshot_json};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
-use run::{ActiveRun, RunJob, spawn_run};
+use run::{ActiveRun, RunJob, run_blocking, spawn_run};
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sync::{
     apply_project, host_metadata, lock_run, lock_state, open_session, project_for, read_session,
-    refresh_metadata, refresh_projects, resolve_image_path, spawn_models, spawn_oauth,
+    refresh_capabilities, refresh_metadata, refresh_projects, resolve_image_path, spawn_models,
+    spawn_oauth,
 };
 
 #[native_module("dot-code-native")]
@@ -224,6 +225,9 @@ impl Workbench {
             None => {
                 state.error = None;
             }
+        }
+        if let Ok(host) = &self.host {
+            refresh_capabilities(host, &mut state);
         }
         state.revision = state.revision.wrapping_add(1);
         true
@@ -436,6 +440,328 @@ impl Workbench {
         .to_string()
     }
 
+    pub fn git_action(&mut self, cwd: String, action: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot run git actions while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let action: GitAction = match action.parse() {
+            Ok(action) => action,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_action(&cwd, action) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn commit(&mut self, cwd: String, message: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot commit while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.commit(&cwd, &message) {
+            Ok(commit) => {
+                self.reload_capabilities();
+                json!({
+                    "ok": true,
+                    "message": format!("Committed {}: {}", commit.short_hash, commit.subject),
+                    "commit": commit,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn unstage(&mut self, cwd: String, paths: Vec<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot unstage while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.unstage(&cwd, &paths) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn undo_commit(&mut self, cwd: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot undo a commit while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.undo_last_commit(&cwd) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn create_worktree(&mut self, cwd: String, branch: String, path: Option<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot create a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let target = path.and_then(|path| {
+            let path = path.trim();
+            (!path.is_empty()).then(|| PathBuf::from(path))
+        });
+        match host.create_worktree(&cwd, &branch, target.as_deref()) {
+            Ok(worktree) => {
+                self.reload_capabilities();
+                json!({
+                    "ok": true,
+                    "message": format!("Created worktree at {}", worktree.path),
+                    "worktree": worktree,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn merge_worktree(&mut self, cwd: String, worktree_path: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot merge a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.merge_worktree(&cwd, Path::new(&worktree_path)) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn remove_worktree(&mut self, cwd: String, worktree_path: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot remove a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.remove_worktree(&cwd, Path::new(&worktree_path)) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn load_review(&mut self, cwd: String) -> bool {
+        let cwd_text = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd.canonicalize().unwrap_or(cwd).display().to_string(),
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.review = ReviewState {
+                    status: ReviewStatus {
+                        reason: Some(error),
+                        ..ReviewStatus::default()
+                    },
+                    ..ReviewState::default()
+                };
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.review = ReviewState {
+                    cwd: cwd_text,
+                    status: ReviewStatus {
+                        reason: Some(error),
+                        ..ReviewStatus::default()
+                    },
+                    ..ReviewState::default()
+                };
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        {
+            let mut state = lock_state(&self.state);
+            state.review = ReviewState {
+                loading: true,
+                cwd: cwd_text.clone(),
+                status: ReviewStatus {
+                    reason: Some("Loading PR status...".to_string()),
+                    ..ReviewStatus::default()
+                },
+                error: None,
+            };
+            state.revision = state.revision.wrapping_add(1);
+        }
+        let state = Arc::clone(&self.state);
+        run_blocking(move || {
+            let status = host.review_status(Path::new(&cwd_text));
+            let mut state = lock_state(&state);
+            if state.review.cwd != cwd_text {
+                return;
+            }
+            state.review = ReviewState {
+                loading: false,
+                cwd: cwd_text,
+                status,
+                error: None,
+            };
+            state.revision = state.revision.wrapping_add(1);
+        });
+        true
+    }
+
+    pub fn set_tool_permission(&mut self, tool: String, effect: String) -> String {
+        let parsed: PermissionEffect = match effect.parse() {
+            Ok(effect) => effect,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_tool_permission(&tool, parsed) {
+            Ok(()) => {
+                self.refresh();
+                json!({
+                    "ok": true,
+                    "message": format!("Permission for {tool} set to {}.", parsed.as_str()),
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn mark_message_read(&mut self, session_id: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.mark_session_read(&session_id) {
+            Ok(()) => {
+                self.reload_capabilities();
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn recover_from_backup(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.recover_from_backup() {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn reset_config(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.reset_config() {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn export_diagnostics(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.export_diagnostics() {
+            Ok(path) => json!({"ok": true, "path": path, "message": format!("Exported diagnostics to {path}")}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn open_data_dir(&mut self) -> bool {
+        self.host_or_error()
+            .is_ok_and(|host| host.open_data_dir().is_ok())
+    }
+
+    pub fn set_highlights_hidden(&mut self, version: String, hidden: bool) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_highlights_hidden(&version, hidden) {
+            Ok(()) => {
+                self.refresh();
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn select(&mut self, id: String) -> bool {
         let already_live = {
             let state = lock_state(&self.state);
@@ -455,7 +781,7 @@ impl Workbench {
             };
             let project = project_for(&self.host, &cwd);
             let mut state = lock_state(&self.state);
-            state.active = Some(id);
+            state.active = Some(id.clone());
             state.current_project = cwd;
             state.loading = false;
             state.initialized = true;
@@ -465,7 +791,15 @@ impl Workbench {
                     .insert(project.cwd.clone(), project.clone());
                 apply_project(&mut state, project);
             }
+            if let Ok(host) = &self.host {
+                refresh_capabilities(host, &mut state);
+            }
             state.revision = state.revision.wrapping_add(1);
+            drop(state);
+            if let Ok(host) = &self.host {
+                let _ = host.mark_session_read(&id);
+            }
+            self.reload_capabilities();
             return true;
         }
         let result = match &self.host {
@@ -477,7 +811,7 @@ impl Workbench {
             .ok()
             .and_then(|(meta, _)| project_for(&self.host, &meta.cwd));
         let mut state = lock_state(&self.state);
-        match result {
+        let selected = match result {
             Ok((meta, data)) => {
                 state.active = Some(meta.id.clone());
                 state.current_project = meta.cwd.clone();
@@ -498,6 +832,9 @@ impl Workbench {
                         .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
                 }
+                if let Ok(host) = &self.host {
+                    refresh_capabilities(host, &mut state);
+                }
                 state.error = None;
                 state.loading = false;
                 state.revision = state.revision.wrapping_add(1);
@@ -508,7 +845,15 @@ impl Workbench {
                 state.revision = state.revision.wrapping_add(1);
                 false
             }
+        };
+        drop(state);
+        if selected {
+            if let Ok(host) = &self.host {
+                let _ = host.mark_session_read(&id);
+            }
+            self.reload_capabilities();
         }
+        selected
     }
 
     pub fn set_all_sessions(&mut self, enabled: bool) -> bool {
@@ -557,6 +902,7 @@ impl Workbench {
         state.profiles = profiles;
         state.project_meta.insert(project.cwd.clone(), project);
         refresh_projects(host, &mut state);
+        refresh_capabilities(host, &mut state);
         state.error = None;
         state.revision = state.revision.wrapping_add(1);
         true
@@ -629,6 +975,7 @@ impl Workbench {
         state.cwd = project.cwd.clone();
         state.project_root = project.root.clone();
         state.trusted = project.trusted;
+        refresh_capabilities(&host, &mut state);
         state.revision = state.revision.wrapping_add(1);
         json!({"ok": true, "cwd": project.cwd}).to_string()
     }
@@ -699,6 +1046,7 @@ impl Workbench {
             }
         }
         apply_project(&mut state, project);
+        refresh_capabilities(&host, &mut state);
         let branch = state
             .project_meta
             .get(&state.current_project)
@@ -770,6 +1118,7 @@ impl Workbench {
             state.trusted = false;
             state.active = None;
         }
+        refresh_capabilities(&host, &mut state);
         state.error = None;
         state.revision = state.revision.wrapping_add(1);
         json!({"ok": true, "cwd": state.current_project}).to_string()
@@ -1363,7 +1712,35 @@ impl Workbench {
             state.project_root.clear();
             state.trusted = false;
         }
+        refresh_capabilities(host, &mut state);
         Ok(())
+    }
+}
+
+impl Workbench {
+    fn resolved_cwd(&self, raw: &str) -> Result<PathBuf, String> {
+        let raw = raw.trim();
+        let value = if raw.is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            raw.to_string()
+        };
+        if value.is_empty() {
+            return Err("Select a project before using this action.".to_string());
+        }
+        Ok(PathBuf::from(value))
+    }
+
+    fn host_or_error(&self) -> Result<Host, String> {
+        self.host.clone().map_err(|error| error.clone())
+    }
+
+    fn reload_capabilities(&mut self) {
+        if let Ok(host) = &self.host {
+            let mut state = lock_state(&self.state);
+            refresh_capabilities(host, &mut state);
+            state.revision = state.revision.wrapping_add(1);
+        }
     }
 }
 
@@ -2587,6 +2964,107 @@ mod tests {
         assert_eq!(chatgpt["credentialReady"], true);
         assert_eq!(chatgpt["default"], true);
         token_server.join().unwrap();
+    }
+
+    #[test]
+    fn snapshot_exposes_capabilities_and_git_commands_refresh_state() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["commit", "-m", "initial"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(added["ok"], true);
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(snapshot["git"]["available"], true);
+        assert_eq!(snapshot["git"]["isRepo"], true);
+        assert_eq!(snapshot["git"]["branch"], "main");
+        assert_eq!(snapshot["commit"]["available"], true);
+        assert_eq!(snapshot["worktrees"]["available"], true);
+        assert_eq!(
+            snapshot["worktrees"]["worktrees"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(snapshot["review"]["status"]["available"], false);
+        assert!(
+            snapshot["toolPermissions"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["tool"] == "bash")
+        );
+        assert_eq!(snapshot["recovery"]["available"], true);
+        assert_eq!(snapshot["highlights"]["available"], false);
+        assert_eq!(snapshot["inbox"]["available"], true);
+        assert_eq!(snapshot["usage"]["available"], false);
+        assert_eq!(snapshot["usageLimit"]["available"], false);
+        assert_eq!(snapshot["turnStats"]["available"], false);
+        assert_eq!(snapshot["recap"]["available"], false);
+
+        fs::write(work.path().join("a.txt"), "changed\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        workbench.refresh();
+        assert_eq!(read_snapshot(&workbench)["commit"]["stagedCount"], 1);
+        let committed: Value = serde_json::from_str(
+            &workbench.commit(work.path().display().to_string(), "second".to_string()),
+        )
+        .unwrap();
+        assert_eq!(committed["ok"], true);
+        let after = read_snapshot(&workbench);
+        assert_eq!(after["commit"]["lastCommit"]["subject"], "second");
+        assert_eq!(after["git"]["dirty"], false);
+
+        let denied: Value = serde_json::from_str(
+            &workbench.set_tool_permission("bash".to_string(), "deny".to_string()),
+        )
+        .unwrap();
+        assert_eq!(denied["ok"], true);
+        let after_deny = read_snapshot(&workbench);
+        assert_eq!(after_deny["toolPermissions"]["rows"][0]["effect"], "deny");
+        assert_eq!(after_deny["toolPermissions"]["rows"][1]["locked"], true);
     }
 
     fn decode_query(value: &str) -> String {

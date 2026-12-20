@@ -8,6 +8,7 @@ import type {
   SessionRow,
   Snapshot,
 } from "./src/workspace";
+import { EMPTY_SNAPSHOT } from "./src/workspace-state";
 
 type App = Awaited<ReturnType<typeof open>>;
 
@@ -133,6 +134,7 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     sessions: [],
   };
   return {
+    ...EMPTY_SNAPSHOT,
     revision: 1,
     loading: false,
     error: null,

@@ -1,6 +1,7 @@
 use crate::catalog::{preset, Preset};
 use crate::error::HostError;
 use crate::home::{write_atomic, Home};
+use crate::permissions::PermissionEffect;
 use dot_code_core::interaction::ApprovalPolicy;
 use dot_code_core::provider::ProviderKind;
 use dot_code_core::shellenv::ShellEnvironmentPolicy;
@@ -32,6 +33,12 @@ pub struct Config {
     pub approval_policy: ApprovalPolicy,
     #[serde(default)]
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
+    #[serde(default)]
+    pub tool_permissions: BTreeMap<String, PermissionEffect>,
+    #[serde(default)]
+    pub session_reads: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub hidden_release_versions: Vec<String>,
 }
 
 impl Default for Config {
@@ -46,6 +53,9 @@ impl Default for Config {
             progress_updates: None,
             approval_policy: ApprovalPolicy::AllowAll,
             shell_environment_policy: None,
+            tool_permissions: BTreeMap::new(),
+            session_reads: BTreeMap::new(),
+            hidden_release_versions: Vec::new(),
         }
     }
 }
@@ -142,9 +152,15 @@ impl Config {
     }
 
     pub fn save(&self, home: &Home) -> Result<(), HostError> {
+        let path = home.config_path();
+        if let Ok(text) = fs::read_to_string(&path) {
+            if serde_json::from_str::<Config>(&text).is_ok() {
+                write_atomic(&home.config_backup_path(), text.as_bytes(), true)?;
+            }
+        }
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
-        write_atomic(&home.config_path(), &bytes, true)?;
+        write_atomic(&path, &bytes, true)?;
         Ok(())
     }
 
