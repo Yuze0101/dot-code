@@ -71,9 +71,7 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   const newChatLabel = findLabel(app.accessibility(), "New chat in ");
   expect(newChatLabel.length).toBeGreaterThan(0);
   await app.press(`label:${newChatLabel}`);
-  await app.waitUntil(() => contains(app, "Write the first message"), {
-    timeout: 10000,
-  });
+  await app.waitFor("id:home-start", { timeout: 10000 });
   expect(contains(app, "NEW CHAT")).toBe(true);
   expect(contains(app, "NO SESSIONS")).toBe(true);
   await shot("01-new-chat");

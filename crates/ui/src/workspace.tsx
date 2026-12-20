@@ -65,7 +65,7 @@ import {
   AttachDialog,
   ModelDialog,
   ProjectDialog,
-  SessionInfoDialog,
+  SessionInfoHost,
 } from "./workspace-dialogs";
 import {
   ComposerPane,
@@ -1336,8 +1336,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             snapshot={state}
             activeId={activeId}
             followTick={followTick}
+            draft={draft}
             actionError={actionError}
             onDismissActionError={() => actionError.set(null)}
+            onSampleFill={(sample) => {
+              draft.set(sample.label);
+              focusComposer(true);
+            }}
+            onOpenFolder={openProjectDialog}
+            onNewChat={newChat}
+            onSelectProject={switchProject}
             client={props.client}
             outputs={outputs}
             diffs={diffs}
@@ -1506,7 +1514,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         onRefresh={refresh}
       />
 
-      <SessionInfoDialog
+      <SessionInfoHost
         open={sessionInfoOpen}
         onOpenChange={(open) => {
           sessionInfoOpen.set(open);
@@ -1516,6 +1524,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }}
         snapshot={state}
         client={props.client}
+        onArchive={archiveActive}
+        onRestore={restoreActive}
       />
 
       <ProjectDialog

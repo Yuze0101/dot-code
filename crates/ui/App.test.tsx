@@ -858,9 +858,10 @@ test("archived sessions hide by default, appear in the archive view, and restore
 
 test("loading, empty, and host error states are explicit", async () => {
   const empty = await openHarness({ snapshot: snapshot({}) });
-  await empty.waitFor("Add a project");
-  expect(empty.texts()).toContain("Add a project");
-  expect(empty.texts()).toContain("Add or select a project\nto start a chat.");
+  await empty.waitFor("id:home-start");
+  expect(empty.texts()).toContain("没有打开的项目");
+  expect(empty.texts()).toContain("选择一个文件夹开始新对话。");
+  expect(empty.shows("label:打开文件夹")).toBe(true);
 
   const loadingSession = session("20261219-110000-cccc3333", "Starting", true);
   const loading = await openHarness({
@@ -879,6 +880,8 @@ test("loading, empty, and host error states are explicit", async () => {
   expect(loading.texts()).toContain("WAITING FOR HOST EVENTS");
   expect(loading.accessibility("role:progressbar[Loading]")?.label).toBe("Loading");
   expect(loading.texts()).not.toContain("Loading");
+  expect(loading.shows("id:home-start")).toBe(true);
+  expect(containsText(loading, "尚未授予信任")).toBe(true);
 
   const failed = await openHarness({
     snapshot: snapshot({
@@ -1145,7 +1148,7 @@ test("projects add from directories, trust from headers, and create chats on fir
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
 
   await app.press("label:New chat in /work/other");
-  await app.waitFor("New chat in other");
+  await app.waitFor("id:home-start");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   expect(containsText(app, "NEW CHAT · other · /work/other")).toBe(true);
   expect(app.texts()).toContain("SEND");
@@ -1291,7 +1294,7 @@ test("deleting a session clears its cached tool output", async () => {
 
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   await app.press("label:New chat in /work/current");
-  await app.waitFor("New chat in current");
+  await app.waitFor("id:home-start");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   await app.type("id:composer-input", "Run cache again");
   await app.press("SEND");
@@ -1515,13 +1518,17 @@ test("session info opens the model-maintained context file read-only", async () 
   });
 
   await app.press("label:Session info");
-  await app.waitFor("id:session-context-entry");
-  expect(containsText(app, "MODEL-MAINTAINED")).toBe(true);
-  expect(containsText(app, "READ ONLY")).toBe(true);
+  await app.waitFor("id:session-info-panel");
+  expect(containsText(app, "会话信息")).toBe(true);
+  expect(containsText(app, "context.json")).toBe(true);
+  expect(app.enabled("label:复制会话 ID")).toBe(true);
+  expect(app.enabled("label:归档当前会话")).toBe(true);
   expect(app.shows("id:context-viewer")).toBe(false);
 
-  await app.press("label:View context file");
+  await app.press("label:查看 context 文件");
   await app.waitFor("id:context-text");
+  expect(containsText(app, "MODEL-MAINTAINED")).toBe(true);
+  expect(containsText(app, "READ ONLY")).toBe(true);
   expect(containsText(app, "PREVIEW")).toBe(true);
   expect(app.shows("label:Load more context")).toBe(true);
   for (let index = 0; index < 12; index += 1) {
@@ -1536,9 +1543,10 @@ test("session info opens the model-maintained context file read-only", async () 
   expect(app.shows("label:Save context")).toBe(false);
 
   await app.press("label:Back to session info");
-  await app.waitFor("id:session-info-card");
-  await app.press("label:Close session info");
-  await app.waitFor("id:session-info-card", { state: "gone" });
+  await app.waitFor("id:session-info-panel");
+  expect(containsText(app, "会话信息")).toBe(true);
+  await app.press("label:关闭会话信息");
+  await app.waitFor("id:session-info-panel", { state: "gone" });
 });
 
 test("model selection is session-local and SET DEFAULT is explicit", async () => {
@@ -1777,7 +1785,7 @@ test("tui: shared shell stays navigable and sendable", async () => {
   expect(app.texts()).toContain("Terminal session ready");
 
   await app.press("label:New chat in /work/current");
-  await app.waitFor("New chat in current");
+  await app.waitFor("id:home-start");
   await app.type("id:composer-input", "Terminal first message");
   await app.keyboard.press("enter");
   await app.waitFor("id:session-row-session-new-1");
@@ -1878,7 +1886,7 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   await app.keyboard.press("escape");
 
   await app.keyboard.press("mod+n");
-  await app.waitFor("New chat in alpha");
+  await app.waitFor("id:home-start");
   expect(app.shows("id:session-row-session-new-1")).toBe(false);
   await app.keyboard.press("n");
   await app.waitUntil(() => app.value("id:composer-input") === "n");
@@ -1946,12 +1954,12 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   await app.waitUntil(() => app.value("id:composer-input") === "z");
 });
 
-test("new chat empty state uses monospace typography", async () => {
+test("new chat home fills sample instructions into the composer without sending", async () => {
   const currentProject: ProjectRow = {
     cwd: "/work/current",
     name: "current",
     root: "/work/current",
-    branch: "",
+    branch: "main",
     trusted: true,
     exists: true,
     sessions: [],
@@ -1967,35 +1975,25 @@ test("new chat empty state uses monospace typography", async () => {
       projectCatalog: [currentProject],
     }),
     directories: {
-      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "" },
+      "/work/current": { exists: true, trusted: true, root: "/work/current", branch: "main" },
     },
   });
-  await app.waitFor("New chat in current");
-  const description = "Write the first message below\nto start this project's session.";
-  expect(containsText(app, description)).toBe(true);
-  const transcript = app.layout("id:transcript");
-  const title = app.layout("id:empty-title");
-  expect(transcript).not.toBeNull();
-  expect(title).not.toBeNull();
-  expect(Math.abs(title!.y + title!.height / 2 - (transcript!.y + transcript!.height / 2))).toBeLessThan(
-    transcript!.height * 0.25,
-  );
-  if (app.shows("id:terminal-shell")) {
-    const rows = await tuiRows(app);
-    expect(rows.some((row) => row.includes("New chat in current"))).toBe(true);
-    expect(rows.some((row) => row.includes("Write the first message below"))).toBe(true);
-    expect(rows.some((row) => row.includes("to start this project's session."))).toBe(true);
-    expect(rows.some((row) => row.includes("Write the first message") && row.includes("…"))).toBe(
-      false,
-    );
-    return;
-  }
-  expect(
-    (app.spanStyle("text:New chat in current").fontFamily ?? "").toLowerCase(),
-  ).toContain("mono");
-  expect(
-    (app.spanStyle(`text:${description}`).fontFamily ?? "").toLowerCase(),
-  ).toContain("mono");
+  await app.waitFor("id:home-start");
+  expect(app.shows("id:home-wordmark")).toBe(true);
+  expect(containsText(app, "在 current / main 开新对话")).toBe(true);
+  expect(containsText(app, "[OK] 信任已授予")).toBe(true);
+  expect(containsText(app, ":: 示例指令")).toBe(true);
+  expect(containsText(app, "↑↓ 选择 · Enter 填入输入框（不自动发送）")).toBe(true);
+
+  const sample = "检查当前 diff 的边界情况";
+  await app.press(`label:填入示例指令：${sample}`);
+  await app.waitUntil(() => app.value("id:composer-input") === sample);
+  expect(app.shows("id:transcript-list")).toBe(false);
+  expect(app.shows("id:session-row-session-new-1")).toBe(false);
+  expect(containsText(app, "已填入")).toBe(true);
+
+  await app.clear("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("");
 });
 
 test("project dialog offers a native folder picker on desktop and path entry in tui", async () => {
@@ -2439,7 +2437,7 @@ test("glyph code text preserves context indentation in the dialog viewer", async
   expect(panel!.height).toBeGreaterThan(0);
   expect(panel!.height).toBeLessThanOrEqual(480);
 
-  await app.press("label:View context file");
+  await app.press("label:查看 context 文件");
   await app.waitFor("id:context-text");
   expect(containsText(app, '  "items": [')).toBe(true);
   expect(containsText(app, '      "role": "user"')).toBe(true);
@@ -3072,7 +3070,7 @@ test("context load failures can be retried in place", async () => {
   });
   await app.press("label:Session info");
   await app.waitFor("id:session-info-panel");
-  await app.press("label:View context file");
+  await app.press("label:查看 context 文件");
   await app.waitFor("label:Retry context load");
   expect(containsText(app, "context temporarily unavailable")).toBe(true);
   await app.press("label:Retry context load");
