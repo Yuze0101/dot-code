@@ -8,8 +8,8 @@ use crate::home::Home;
 use crate::interaction::InteractionBroker;
 use crate::oauth;
 use crate::project::{initial_message, project_root};
-use crate::session::DiskContextStore;
-use crate::session::{
+use crate::session_store::DiskContextStore;
+use crate::session_store::{
     canonical_string, clean_title, context_image_count, find_session, fork_session, latest_for_cwd,
     new_session_dir, now_string, outputs_dir, save_session, try_load_session, EventLog,
     SessionLock, SessionMeta, StoredEvent,

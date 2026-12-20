@@ -7,7 +7,7 @@ use crate::host::{
     StatusReport,
 };
 use crate::oauth;
-use crate::session::{
+use crate::session_store::{
     find_session, now_string, save_session, try_load_session, SessionLock, SessionMeta,
 };
 use dot_code_core::provider::{build_provider, ModelInfo, ProviderKind};

@@ -12,7 +12,7 @@ mod interaction;
 mod oauth;
 mod project;
 mod revert;
-mod session;
+mod session_store;
 mod sessions;
 mod skills;
 mod trace;
@@ -38,5 +38,5 @@ pub use host::{
     RunSelection, StatusReport, TraceOptions, TraceReport,
 };
 pub use revert::{RevertFilePreview, RevertPreview};
-pub use session::{clean_title, SessionMeta, StoredEvent};
+pub use session_store::{clean_title, SessionMeta, StoredEvent};
 pub use skills::SkillInfo;

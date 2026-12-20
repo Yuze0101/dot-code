@@ -1,5 +1,5 @@
 use crate::error::HostError;
-use crate::session::{now_string, StoredEvent};
+use crate::session_store::{now_string, StoredEvent};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::event::{
     ApprovalOutcome, ApprovalRequest, ApprovalResolution, Event, QuestionOutcome, QuestionRequest,

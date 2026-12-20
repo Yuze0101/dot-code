@@ -5,7 +5,7 @@ use crate::error::HostError;
 use crate::files::{self, ContextChunk, OutputChunk};
 use crate::host::{Host, TraceOptions, TraceReport};
 use crate::revert::{self, RevertPreview};
-use crate::session::{
+use crate::session_store::{
     canonical_string, export_markdown, find_session, fork_session, list_sessions, new_session_dir,
     now_string, read_events, remove_session, rename_session, save_session, try_load_session,
     DiskContextStore, EventLog, SessionLock, SessionMeta, StoredEvent,
