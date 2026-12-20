@@ -40,6 +40,8 @@ export interface UndoPreviewDialogProps {
   loading?: Readable<boolean>;
   error?: Readable<string | null>;
   confirming?: Readable<boolean>;
+  cancelTurnLabel?: string | null;
+  onCancelTurn?: () => void;
   onOpenChange: (open: boolean) => void;
   onConfirm: (preview: UndoPreviewView, overwriteConfirmed: boolean) => void;
 }
@@ -228,6 +230,16 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
           </View>
         </DialogBody>
         <AlertDialogFooter>
+          <If when={props.onCancelTurn !== undefined}>
+            <Button
+              label={props.cancelTurnLabel ?? "CANCEL TURN"}
+              variant="outline"
+              size="sm"
+              disabled={confirming()}
+              accessibilityLabel={props.cancelTurnLabel ?? "Cancel this turn"}
+              onPress={() => props.onCancelTurn?.()}
+            />
+          </If>
           <Button
             label="CANCEL"
             variant="ghost"

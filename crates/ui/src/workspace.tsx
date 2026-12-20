@@ -1,11 +1,13 @@
 import {
   cleanup,
+  colorScheme,
   computed,
   effect,
   keymap,
   linkedSignal,
   platform,
   Scroll,
+  setColorScheme,
   signal,
   Text,
   View,
@@ -27,6 +29,7 @@ import {
   Badge,
   Button,
   CodeText,
+  Command,
   Composer,
   Dialog,
   DialogBody,
@@ -64,12 +67,18 @@ import {
   ContextMeter,
   PlanCard,
   QuestionCard,
+  SettingsWindow,
   ThinkingBlock,
   UndoPreviewDialog,
   type ApprovalCardView,
   type CheckpointActionState,
   type QuestionCardView,
   type QuestionCardResponse,
+  type SettingsApplyResult,
+  type SettingsColorScheme,
+  type SettingsPage,
+  type SettingsShortcut,
+  type SettingsSnapshot,
   type UndoPreviewView,
 } from "./components";
 
@@ -2185,9 +2194,9 @@ function ComposerPane(props: {
   const shortcuts = () => {
     const projectKeys = keymap.label("mod+1").replace(/1$/, "1..9");
     if (terminal) {
-      return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT\n${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("mod+,")} MODELS`;
+      return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT\n${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("mod+,")} SETTINGS`;
     }
-    return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
+    return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} SETTINGS`;
   };
   const composerDisabled = () =>
     props.snapshot().currentProject.cwd === "" || props.waiting();
@@ -3575,6 +3584,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const pendingDelete = signal<string | null>(null);
   const deleteError = signal<string | null>(null);
   const modelOpen = signal(false);
+  const settingsOpen = signal(false);
+  const settingsPage = signal<SettingsPage>("general");
+  const paletteOpen = signal(false);
+  const paletteQuery = signal("");
+  const baseTheme = signal(
+    Theme.currentThemeId() === "monochrome"
+      ? "monochrome"
+      : Theme.currentThemeId() === "amber"
+        ? "amber"
+        : "ascii",
+  );
+  const schemeChoice = signal<SettingsColorScheme>("light");
   const sessionInfoOpen = signal(false);
   const projectOpen = signal(false);
   const projectPath = signal("");
@@ -3924,6 +3945,430 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     modelOpen.set(true);
   };
+  const effectiveScheme = (): SettingsColorScheme =>
+    schemeChoice() === "system"
+      ? "system"
+      : colorScheme() === "dark"
+        ? "dark"
+        : "light";
+  const settingsThemeKey = () =>
+    schemeChoice() === "system"
+      ? "auto"
+      : `${baseTheme()}-${effectiveScheme()}`;
+  const applySettingsTheme = (id: string): SettingsApplyResult => {
+    switch (id) {
+      case "auto":
+        setColorScheme("system");
+        schemeChoice.set("system");
+        return { ok: true };
+      case "ascii-light":
+        Theme.selectTheme("ascii");
+        baseTheme.set("ascii");
+        setColorScheme("light");
+        schemeChoice.set("light");
+        return { ok: true };
+      case "ascii-dark":
+        Theme.selectTheme("ascii");
+        baseTheme.set("ascii");
+        setColorScheme("dark");
+        schemeChoice.set("dark");
+        return { ok: true };
+      case "monochrome-light":
+        Theme.selectTheme("monochrome");
+        baseTheme.set("monochrome");
+        setColorScheme("light");
+        schemeChoice.set("light");
+        return { ok: true };
+      case "monochrome-dark":
+        Theme.selectTheme("monochrome");
+        baseTheme.set("monochrome");
+        setColorScheme("dark");
+        schemeChoice.set("dark");
+        return { ok: true };
+      case "amber-light":
+        Theme.selectTheme("amber");
+        baseTheme.set("amber");
+        setColorScheme("light");
+        schemeChoice.set("light");
+        return { ok: true };
+      case "amber-dark":
+        Theme.selectTheme("amber");
+        baseTheme.set("amber");
+        setColorScheme("dark");
+        schemeChoice.set("dark");
+        return { ok: true };
+      default:
+        return { ok: false, error: `Unknown theme ${id}` };
+    }
+  };
+  const applySettingsScheme = (
+    scheme: SettingsColorScheme,
+  ): SettingsApplyResult => {
+    setColorScheme(scheme);
+    schemeChoice.set(scheme);
+    return { ok: true };
+  };
+  const openSettings = (page: SettingsPage = "general") => {
+    settingsPage.set(page);
+    settingsOpen.set(true);
+    if (page === "models") {
+      const current = state();
+      const name =
+        current.models.connection ||
+        current.connection ||
+        current.profiles.find((item) => item.default)?.name ||
+        current.profiles[0]?.name;
+      if (name && current.profiles.length > 0 && !current.models.loading) {
+        props.client.loadModels(name);
+      }
+    }
+  };
+  const selectSettingsConnection = (connection: string) => {
+    props.client.loadModels(connection);
+    refresh();
+  };
+  const saveSettingsApiKey = (
+    connection: string,
+    key: string,
+  ): SettingsApplyResult => {
+    const result = parseActionResult(props.client.saveApiKey(connection, key));
+    if (result.ok) {
+      refresh();
+      props.client.loadModels(connection);
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const setSettingsDefaultConnection = (
+    connection: string,
+  ): SettingsApplyResult => {
+    const result = parseActionResult(props.client.setDefaultConnection(connection));
+    if (result.ok) {
+      refresh();
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const selectSettingsModel = (
+    connection: string,
+    model: string,
+  ): SettingsApplyResult => {
+    const result = parseActionResult(props.client.selectModel(connection, model));
+    if (result.ok) {
+      refresh();
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const setSettingsDefaultModel = (
+    connection: string,
+    model: string,
+  ): SettingsApplyResult => {
+    const result = parseActionResult(props.client.setDefaultModel(connection, model));
+    if (result.ok) {
+      refresh();
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const settingsOAuthSignIn = (): SettingsApplyResult => {
+    const started = props.client.startOauth(platform.idiom === "terminal");
+    if (!started && !state().oauth.pending) {
+      return {
+        ok: false,
+        error: state().oauth.error ?? "无法启动 ChatGPT 登录。",
+      };
+    }
+    return { ok: true };
+  };
+  const settingsSignOut = (connection: string): SettingsApplyResult => {
+    const result = parseActionResult(props.client.signOut(connection));
+    if (result.ok) {
+      refresh();
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const settingsApprovalPolicy = (policy: string): SettingsApplyResult => {
+    const result = parseActionResult(props.client.setApprovalPolicy(policy));
+    if (result.ok) {
+      refresh();
+    }
+    return { ok: result.ok, error: result.error ?? null };
+  };
+  const settingsAllSessions = (enabled: boolean): SettingsApplyResult => {
+    if (!props.client.setAllSessions(enabled)) {
+      return { ok: false, error: "无法切换全部会话视图。" };
+    }
+    refresh();
+    return { ok: true };
+  };
+  const settingsArchivedView = (enabled: boolean): SettingsApplyResult => {
+    if (!props.client.setArchivedView(enabled)) {
+      return { ok: false, error: "无法切换归档视图。" };
+    }
+    refresh();
+    return { ok: true };
+  };
+  const settingsArchiveSession = (): SettingsApplyResult => {
+    const id = state().activeId;
+    if (!id || state().busy) {
+      return { ok: false, error: "没有可归档的活动会话。" };
+    }
+    if (!props.client.archiveSession(id)) {
+      return { ok: false, error: "无法归档当前会话。" };
+    }
+    draft.set("");
+    refresh();
+    return { ok: true };
+  };
+  const settingsRestoreSession = (): SettingsApplyResult => {
+    const id = state().activeId;
+    if (!id || state().busy) {
+      return { ok: false, error: "没有可恢复的历史会话。" };
+    }
+    if (!props.client.restoreSession(id)) {
+      return { ok: false, error: "无法恢复当前会话。" };
+    }
+    refresh();
+    return { ok: true };
+  };
+  const settingsSnapshot = computed<SettingsSnapshot>(() => {
+    const current = state();
+    const profile =
+      current.profiles.find(
+        (item) => item.name === (current.models.connection || current.connection),
+      ) ??
+      current.profiles.find((item) => item.default) ??
+      current.profiles[0] ??
+      null;
+    const cacheHitPercent =
+      current.contextDetails && current.contextTokens > 0
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                (current.contextDetails.cacheReadTokens / current.contextTokens) *
+                  100,
+              ),
+            ),
+          )
+        : null;
+    const activeSession = current.activeId
+      ? current.sessions.find((session) => session.id === current.activeId) ?? null
+      : null;
+    return {
+      projectName: current.currentProject.name || null,
+      projectPath: current.currentProject.cwd || current.cwd || null,
+      branch: current.currentProject.branch || null,
+      sessionTitle: current.activeId ? current.title : null,
+      sessionId: current.activeId,
+      activeSession: current.activeId !== null,
+      connection: current.connection,
+      model: current.model,
+      reasoningEffort: current.reasoningEffort,
+      defaultConnection:
+        current.profiles.find((item) => item.default)?.name ?? null,
+      defaultModel: profile?.defaultModel ?? null,
+      profiles: current.profiles.map((item) => ({
+        name: item.name,
+        label: item.label,
+        provider: item.provider,
+        apiBase: item.apiBase,
+        model: item.model,
+        defaultModel: item.defaultModel,
+        credential: item.credential,
+        credentialReady: item.credentialReady,
+        oauth: item.oauth,
+        oauthAccount: item.oauthAccount,
+        default: item.default,
+      })),
+      models: {
+        connection: current.models.connection || current.connection,
+        loading: current.models.loading,
+        models: current.models.models.map((model) => ({
+          id: model.id,
+          label: model.display_name ?? model.id,
+          description:
+            model.context_window !== null &&
+            model.context_window !== undefined &&
+            model.context_window > 0
+              ? `${formatTokens(model.context_window)} context`
+              : null,
+          meta: model.id === current.model ? "当前" : null,
+        })),
+        error: current.models.error,
+      },
+      oauthPending: current.oauth.pending,
+      oauthAccount:
+        current.profiles.find((item) => item.oauth)?.oauthAccount ?? null,
+      contextUsed: current.contextTokens,
+      contextWindow: current.contextWindow ?? null,
+      contextDetails: current.contextDetails,
+      cacheHitPercent,
+      costUsd: current.costUsd,
+      approvalPolicy: current.approvalPolicy,
+      allSessions: current.allSessions,
+      archivedView: current.archivedView,
+      archived: current.activeArchived,
+      archivedAt: activeSession?.updatedAt ?? null,
+      totalSessions: current.totalSessions,
+      themeId: settingsThemeKey(),
+      colorScheme: effectiveScheme(),
+      integrations: [],
+    };
+  });
+  const settingsShortcuts = computed<SettingsShortcut[]>(() => [
+    {
+      id: "new_chat",
+      label: "新建对话",
+      keys: keymap.label("mod+n"),
+      description: "在当前项目新建会话",
+      group: "会话",
+    },
+    {
+      id: "search",
+      label: "搜索会话",
+      keys: `${keymap.label("mod+f")} / /`,
+      description: "聚焦左侧会话搜索或过滤",
+      group: "导航",
+    },
+    {
+      id: "switch_project",
+      label: "切换项目",
+      keys: keymap.label("mod+1").replace(/1$/, "1–9"),
+      description: "按项目顺序切换",
+      group: "导航",
+    },
+    {
+      id: "commands",
+      label: "命令面板",
+      keys: keymap.label("mod+k"),
+      description: "搜索并执行命令，包括「设置」",
+      group: "全局",
+    },
+    {
+      id: "settings",
+      label: "打开设置",
+      keys: keymap.label("mod+,"),
+      description: "打开全局设置窗口",
+      group: "全局",
+    },
+    {
+      id: "escape",
+      label: "取消 / 返回",
+      keys: keymap.label("escape"),
+      description: "关闭弹层、取消运行或回到输入框",
+      group: "全局",
+    },
+    {
+      id: "send",
+      label: "发送消息",
+      keys: keymap.label("enter"),
+      description: "发送当前输入",
+      group: "编辑",
+    },
+    {
+      id: "newline",
+      label: "换行",
+      keys: keymap.label("shift+enter"),
+      description: "在输入框中插入换行",
+      group: "编辑",
+    },
+  ]);
+  const settingsAbout = computed(() => ({
+    name: "Dot Code",
+    version: "1.0.0",
+    build: "1",
+    glyphVersion: "0.4.0",
+    runtime: "nsh 0.10.1",
+    license: null as string | null,
+  }));
+  const paletteItems = computed(() => [
+    {
+      id: "settings",
+      label: "设置",
+      keywords: ["settings", "preferences", "配置"],
+      group: "应用",
+      shortcut: "mod+,",
+    },
+    {
+      id: "models",
+      label: "模型设置",
+      keywords: ["model", "connection", "oauth", "api"],
+      group: "应用",
+    },
+    {
+      id: "appearance",
+      label: "外观设置",
+      keywords: ["theme", "appearance", "主题", "明暗"],
+      group: "应用",
+    },
+    {
+      id: "shortcuts",
+      label: "快捷键设置",
+      keywords: ["keyboard", "shortcut"],
+      group: "应用",
+    },
+    {
+      id: "new_chat",
+      label: "新建对话",
+      keywords: ["new", "chat", "conversation"],
+      group: "会话",
+      shortcut: "mod+n",
+    },
+    {
+      id: "session_info",
+      label: "会话信息",
+      keywords: ["info", "session", "context"],
+      group: "会话",
+    },
+    {
+      id: "search",
+      label: "搜索会话",
+      keywords: ["search", "find"],
+      group: "导航",
+      shortcut: "mod+f",
+    },
+    {
+      id: "open_project",
+      label: "打开或切换项目",
+      keywords: ["project", "folder", "workspace"],
+      group: "项目",
+    },
+  ]);
+  const runPaletteCommand = (id: string) => {
+    paletteOpen.set(false);
+    paletteQuery.set("");
+    switch (id) {
+      case "settings":
+        openSettings("general");
+        break;
+      case "models":
+        openSettings("models");
+        break;
+      case "appearance":
+        openSettings("appearance");
+        break;
+      case "shortcuts":
+        openSettings("shortcuts");
+        break;
+      case "new_chat": {
+        const cwd = state().currentProject.cwd || state().cwd;
+        if (cwd) {
+          newChat(cwd);
+        }
+        break;
+      }
+      case "session_info":
+        if (state().activeId) {
+          sessionInfoOpen.set(true);
+        }
+        break;
+      case "search":
+        focusSearch();
+        break;
+      case "open_project":
+        openProjectDialog();
+        break;
+    }
+  };
   const changeQuery = (value: string) => {
     query.set(value);
     props.client.setQuery(value);
@@ -4125,6 +4570,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       renaming() !== null ||
       pendingDelete() !== null ||
       modelOpen() ||
+      settingsOpen() ||
+      paletteOpen() ||
       sessionInfoOpen() ||
       projectOpen() ||
       attachOpen() ||
@@ -4132,6 +4579,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   );
 
   const closeModal = () => {
+    if (paletteOpen()) {
+      paletteOpen.set(false);
+      paletteQuery.set("");
+      return true;
+    }
+    if (settingsOpen()) {
+      settingsOpen.set(false);
+      return true;
+    }
     if (undoOpen()) {
       undoOpen.set(false);
       undoPreview.set(null);
@@ -4211,10 +4667,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     );
     cleanups.push(
       keymap.bind(
+        "mod+k",
+        () => {
+          if (guarded()) {
+            paletteQuery.set("");
+            paletteOpen.set(true);
+          }
+        },
+        { when: "always" },
+      ),
+    );
+    cleanups.push(
+      keymap.bind(
         "mod+,",
         () => {
           if (guarded()) {
-            openModelDialog();
+            openSettings("general");
           }
         },
         { when: "always" },
@@ -4396,6 +4864,100 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           />
         </View>
       </View>
+
+      <SettingsWindow
+        open={settingsOpen}
+        onOpenChange={(open) => {
+          settingsOpen.set(open);
+          if (!open) {
+            focusComposer(true);
+          }
+        }}
+        snapshot={settingsSnapshot}
+        shortcuts={settingsShortcuts}
+        about={settingsAbout}
+        page={settingsPage}
+        onPageChange={(page) => settingsPage.set(page)}
+        onThemeSelect={applySettingsTheme}
+        onColorSchemeChange={applySettingsScheme}
+        onApprovalPolicyChange={settingsApprovalPolicy}
+        onSelectConnection={selectSettingsConnection}
+        onModelSelect={selectSettingsModel}
+        onDefaultModel={setSettingsDefaultModel}
+        onDefaultConnection={setSettingsDefaultConnection}
+        onSaveApiKey={saveSettingsApiKey}
+        onOAuthSignIn={settingsOAuthSignIn}
+        onSignOut={settingsSignOut}
+        onAllSessionsChange={settingsAllSessions}
+        onArchivedViewChange={settingsArchivedView}
+        onArchiveSession={settingsArchiveSession}
+        onRestoreSession={settingsRestoreSession}
+        onNewChat={() => {
+          const cwd = state().currentProject.cwd || state().cwd;
+          if (cwd) {
+            newChat(cwd);
+          }
+        }}
+        onOpenProject={openProjectDialog}
+        onOpenConnections={() => {
+          settingsOpen.set(false);
+          openModelDialog();
+        }}
+      />
+
+      <Dialog
+        open={paletteOpen()}
+        onOpenChange={(event) => {
+          paletteOpen.set(event.open);
+          if (!event.open) {
+            paletteQuery.set("");
+          }
+        }}
+      >
+        <DialogContent showCloseButton={false} class="max-w-[560px]">
+          <DialogHeader>
+            <DialogTitle text="命令面板" />
+            <DialogDescription text="搜索并执行命令；选择「设置」打开设置窗口。" />
+          </DialogHeader>
+          <DialogBody
+            testID="command-palette"
+            size="md"
+            gutter={false}
+            accessibilityLabel="命令面板"
+          >
+            <Command
+              items={paletteItems()}
+              query={paletteQuery()}
+              onQueryChange={(event) => paletteQuery.set(event.query)}
+              onSelect={(event) => runPaletteCommand(event.id)}
+              onCancel={() => {
+                paletteOpen.set(false);
+                paletteQuery.set("");
+              }}
+              placeholder="搜索命令，例如「设置」..."
+              empty="没有匹配的命令"
+              autoFocus
+              accessibilityLabel="命令面板"
+            />
+          </DialogBody>
+          <DialogFooter>
+            <Text class="font-mono text-[11px] text-muted-foreground">
+              ↑↓ 选择 · Enter 执行 · Esc 关闭
+            </Text>
+            <View class="flex-1" />
+            <Button
+              label="关闭"
+              variant="ghost"
+              size="sm"
+              accessibilityLabel="关闭命令面板"
+              onPress={() => {
+                paletteOpen.set(false);
+                paletteQuery.set("");
+              }}
+            />
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <ModelDialog
         open={modelOpen}

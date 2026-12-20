@@ -4,7 +4,7 @@ function contains(app: { texts: () => string[] }, value: string): boolean {
   return app.texts().some((text) => text.includes(value));
 }
 
-test("showcase renders every P0 project component state matrix", async () => {
+test("showcase renders every project component state matrix", async () => {
   const app = await open("./Showcase.tsx", {
     width: 1280,
     height: 800,
@@ -27,6 +27,28 @@ test("showcase renders every P0 project component state matrix", async () => {
     "oauth-device-flow",
     "question-card",
     "reconnect",
+    "home-start",
+    "side-question-sheet",
+    "approval-queue",
+    "permission-rule",
+    "auto-approve",
+    "compaction-divider",
+    "subagent-bar",
+    "subagent-chip",
+    "job-row",
+    "usage-limit-banner",
+    "session-recap-card",
+    "turn-stats-row",
+    "checkpoint-timeline",
+    "rewind-button",
+    "session-info-panel",
+    "branch-selector",
+    "file-preview-pane",
+    "turn-done-toast",
+    "provider-notice",
+    "terminal-tabs",
+    "integration-list",
+    "settings-window",
   ]) {
     expect(app.shows(`id:showcase-${section}`)).toBe(true);
   }
