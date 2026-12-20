@@ -1,13 +1,10 @@
 import { linkedSignal, signal, Text, View } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   Button,
-  Dialog,
   DialogBody,
-  DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogTitle,
   Input,
   RadioGroup,
   RadioGroupItem,
@@ -71,15 +68,28 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={open() && message().length > 0}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="从这条消息分叉"
+      accessibilityDescription="选择范围、名称与落点；创建成功后由宿主打开新标签。"
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => props.onOpenChange?.(event.open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[620px]">
-        <View testID="session-fork-dialog" class="flex w-full min-w-0 flex-col gap-3">
+      <View
+        testID="session-fork-dialog"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[620px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-3">
           <DialogHeader>
-            <DialogTitle text="从这条消息分叉" />
-            <DialogDescription text="选择范围、名称与落点；创建成功后由宿主打开新标签。" />
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+              从这条消息分叉
+            </Text>
+            <Text class="text-sm leading-relaxed text-muted-foreground">
+              选择范围、名称与落点；创建成功后由宿主打开新标签。
+            </Text>
           </DialogHeader>
           <DialogBody size="md" accessibilityLabel="分叉对话选项">
             <View class="flex w-full min-w-0 flex-col gap-3">
@@ -212,7 +222,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
             />
           </DialogFooter>
         </View>
-      </DialogContent>
-    </Dialog>
+      </View>
+    </ModalDialog>
   );
 }

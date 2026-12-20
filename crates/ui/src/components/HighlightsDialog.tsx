@@ -1,4 +1,5 @@
 import { Image, linkedSignal, signal, Text, View } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   Badge,
   Button,
@@ -6,13 +7,9 @@ import {
   CarouselContent,
   CarouselItem,
   Checkbox,
-  Dialog,
   DialogBody,
-  DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogTitle,
   PixelIcon,
 } from "nsh-glyph";
 import { read, type Readable } from "./shared";
@@ -80,17 +77,25 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
 
   return (
     <If when={pages().length > 0}>
-      <Dialog
+      <ModalDialog
         open={open()}
+        animation="fade"
+        role="dialog"
+        accessibilityLabel={`新版本亮点 · v${version()}`}
+        accessibilityDescription="查看本版本亮点；可关闭或选择不再显示这一版。"
+        class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+        backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
         onOpenChange={(event) => {
           if (!event.open) {
             dismiss();
           }
         }}
       >
-        <DialogContent showCloseButton={false} class="max-w-[640px]">
+        <View
+          testID="highlights-dialog"
+          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[640px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+        >
           <View
-            testID="highlights-dialog"
             class="flex w-full min-w-0 flex-col gap-3"
             onKeyDown={(event) => {
               if (
@@ -110,10 +115,14 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
           >
             <DialogHeader>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-                <DialogTitle text={`新版本亮点 · v${version()}`} />
+                <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+                  {`新版本亮点 · v${version()}`}
+                </Text>
                 <Badge label="What's new" variant="outline" />
               </View>
-              <DialogDescription text="查看本版本亮点；可关闭或选择不再显示这一版。" />
+              <Text class="text-sm leading-relaxed text-muted-foreground">
+                查看本版本亮点；可关闭或选择不再显示这一版。
+              </Text>
             </DialogHeader>
             <DialogBody size="md" accessibilityLabel="新版本亮点分页">
               <Carousel
@@ -238,8 +247,8 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
               />
             </DialogFooter>
           </View>
-        </DialogContent>
-      </Dialog>
+        </View>
+      </ModalDialog>
     </If>
   );
 }

@@ -287,7 +287,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
           }
         }}
       >
-        <AlertDialogContent class="max-w-[520px]">
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle text={confirmTitle()} />
             <AlertDialogDescription text={confirmDescription()} />

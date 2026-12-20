@@ -115,6 +115,54 @@ test("settings window is wide at desktop and wraps navigation when narrow", asyn
   }
 }, 90000);
 
+test("highlights and session fork dialogs reach their desktop widths and fit narrow windows", async () => {
+  const wide = await open("./Showcase.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+  });
+  await wide.waitFor("id:showcase");
+
+  await wide.press("label:打开新版本亮点第 1 页");
+  await wide.waitFor("id:highlights-dialog");
+  const highlights = wide.layout("id:highlights-dialog")!;
+  expect(highlights.width).toBeGreaterThanOrEqual(600);
+  expect(highlights.width).toBeLessThanOrEqual(640);
+  await wide.press("label:知道了，关闭新版本亮点");
+  await wide.waitFor("id:highlights-dialog", { state: "gone" });
+
+  await wide.press("label:分叉弹窗：默认");
+  await wide.waitFor("id:session-fork-dialog");
+  const fork = wide.layout("id:session-fork-dialog")!;
+  expect(fork.width).toBeGreaterThanOrEqual(600);
+  expect(fork.width).toBeLessThanOrEqual(620);
+  await wide.press("label:取消分叉");
+  await wide.waitFor("id:session-fork-dialog", { state: "gone" });
+
+  const narrow = await open("./Showcase.tsx", {
+    width: 600,
+    height: 640,
+    platform: "macos",
+  });
+  await narrow.waitFor("id:showcase");
+
+  await narrow.press("label:打开新版本亮点第 1 页");
+  await narrow.waitFor("id:highlights-dialog");
+  const narrowHighlights = narrow.layout("id:highlights-dialog")!;
+  expect(narrowHighlights.x).toBeGreaterThanOrEqual(0);
+  expect(narrowHighlights.x + narrowHighlights.width).toBeLessThanOrEqual(600);
+  expect(narrow.shows("label:知道了，关闭新版本亮点")).toBe(true);
+  await narrow.press("label:知道了，关闭新版本亮点");
+  await narrow.waitFor("id:highlights-dialog", { state: "gone" });
+
+  await narrow.press("label:分叉弹窗：默认");
+  await narrow.waitFor("id:session-fork-dialog");
+  const narrowFork = narrow.layout("id:session-fork-dialog")!;
+  expect(narrowFork.x).toBeGreaterThanOrEqual(0);
+  expect(narrowFork.x + narrowFork.width).toBeLessThanOrEqual(600);
+  expect(narrow.shows("label:创建分叉")).toBe(true);
+}, 120000);
+
 test("showcase approval and undo preview interactions stay truthfully wired", async () => {
   const app = await open("./Showcase.tsx", {
     width: 1280,

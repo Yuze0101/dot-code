@@ -218,7 +218,7 @@ export function RecoveryCard(props: RecoveryCardProps) {
         open={confirmReset()}
         onOpenChange={(event) => confirmReset.set(event.open)}
       >
-        <AlertDialogContent class="max-w-[520px]">
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle text="重置为默认？" />
             <AlertDialogDescription text="将把配置恢复为默认值；当前诊断会保留，草稿不会被恢复。" />

@@ -226,7 +226,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
         open={confirmRemove()}
         onOpenChange={(event) => confirmRemove.set(event.open)}
       >
-        <AlertDialogContent class="max-w-[520px]">
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle text="移除工作树？" />
             <AlertDialogDescription
