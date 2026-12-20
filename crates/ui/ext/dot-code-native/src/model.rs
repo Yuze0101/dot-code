@@ -81,10 +81,13 @@ impl SessionData {
                     self.events.push(thinking);
                 }
             }
-            Event::UserMessage { text, images, .. } => {
+            Event::UserMessage {
+                text, images, turn, ..
+            } => {
                 self.finish_thinking();
                 let mut event = UiEvent::user(text);
                 event.images = images.iter().map(UiImage::from).collect();
+                event.turn = *turn;
                 self.events.push(event);
             }
             Event::TextDelta { delta, .. } => {
@@ -265,6 +268,26 @@ impl SessionData {
             Event::CheckpointCreated { checkpoint, .. } => {
                 self.checkpoints.push(UiCheckpoint::from(checkpoint));
             }
+            Event::RewindApplied {
+                turn,
+                reverted_checkpoint_ids,
+                restored_context_tokens,
+                ..
+            } => {
+                for checkpoint in &mut self.checkpoints {
+                    if reverted_checkpoint_ids.contains(&checkpoint.id) {
+                        checkpoint.reverted = true;
+                    }
+                }
+                self.context_tokens = u64::from(*restored_context_tokens);
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .position(|event| event.kind == "user" && event.turn == Some(*turn))
+                {
+                    self.events.truncate(index);
+                }
+            }
             Event::TurnFinished {
                 status,
                 usage,
@@ -335,6 +358,17 @@ impl SessionData {
             .rev()
             .find(|event| event.kind == "user")
             .map(|event| event.text.clone())
+    }
+
+    fn checkpoints_snapshot(&self) -> Vec<UiCheckpoint> {
+        let mut checkpoints = self.checkpoints.clone();
+        let current = checkpoints
+            .iter()
+            .rposition(|checkpoint| !checkpoint.reverted);
+        for (index, checkpoint) in checkpoints.iter_mut().enumerate() {
+            checkpoint.current = Some(index) == current;
+        }
+        checkpoints
     }
 }
 
@@ -623,7 +657,7 @@ impl State {
                 .unwrap_or_default(),
             context_details: active_data.and_then(|data| data.context_details.clone()),
             checkpoints: active_data
-                .map(|data| data.checkpoints.clone())
+                .map(|data| data.checkpoints_snapshot())
                 .unwrap_or_default(),
             reconnect: active_data.and_then(|data| data.reconnect.clone()),
             events: active_data
@@ -800,6 +834,7 @@ impl ProjectRow {
 #[serde(rename_all = "camelCase")]
 struct UiEvent {
     kind: &'static str,
+    turn: Option<u32>,
     text: String,
     images: Vec<UiImage>,
     streaming: bool,
@@ -822,6 +857,7 @@ impl UiEvent {
     fn new(kind: &'static str) -> Self {
         Self {
             kind,
+            turn: None,
             text: String::new(),
             images: Vec::new(),
             streaming: false,
@@ -956,7 +992,7 @@ mod tests {
     use super::*;
     use dot_code_host::{
         ApprovalAction, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalResolution,
-        ApprovalRisk, Usage,
+        ApprovalRisk, Checkpoint, Usage,
     };
 
     #[test]
@@ -1135,6 +1171,7 @@ mod tests {
                 session_id: "session".to_string(),
                 text: "Retry this turn".to_string(),
                 images: Vec::new(),
+                turn: Some(1),
             },
             true,
         );
@@ -1263,5 +1300,135 @@ mod tests {
         );
         state.cache.insert("session".to_string(), data);
         assert_eq!(state.snapshot().status, "running");
+    }
+
+    fn checkpoint(id: &str, turn: u32, title: &str, context_path: Option<&str>) -> Checkpoint {
+        Checkpoint {
+            id: id.to_string(),
+            turn,
+            title: title.to_string(),
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+            turn_status: "completed".to_string(),
+            steps: Vec::new(),
+            files: Vec::new(),
+            file_count: 0,
+            context_path: context_path.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn snapshot_replays_rewind_and_trims_active_transcript() {
+        let mut meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        meta.status = "completed".to_string();
+        let stored = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "first".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "one".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 3,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-1",
+                        1,
+                        "First",
+                        Some("checkpoints/checkpoint-1/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 4,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "second".to_string(),
+                    images: Vec::new(),
+                    turn: Some(2),
+                },
+            },
+            StoredEvent {
+                seq: 5,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "two".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 6,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-2",
+                        2,
+                        "Second",
+                        Some("checkpoints/checkpoint-2/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 7,
+                timestamp: String::new(),
+                event: Event::RewindApplied {
+                    session_id: "session".to_string(),
+                    checkpoint_id: "checkpoint-2".to_string(),
+                    turn: 2,
+                    reverted_checkpoint_ids: vec!["checkpoint-2".to_string()],
+                    restored_context: true,
+                    restored_context_tokens: 77,
+                    overwrite_confirmed: false,
+                },
+            },
+        ];
+        let data = SessionData::from_events(&meta, &stored);
+        assert_eq!(data.context_tokens, 77);
+        assert_eq!(data.events.len(), 2);
+        assert_eq!(data.events[0].turn, Some(1));
+        assert_eq!(data.events[0].text, "first");
+        assert!(data.events.iter().all(|event| event.turn != Some(2)));
+        assert_eq!(data.checkpoints.len(), 2);
+        assert!(!data.checkpoints[0].reverted);
+        assert!(data.checkpoints[1].reverted);
+
+        let mut state = State {
+            active: Some("session".to_string()),
+            ..State::default()
+        };
+        state.sessions.push(meta);
+        state.cache.insert("session".to_string(), data);
+        let value: serde_json::Value = serde_json::from_str(&snapshot_json(&state)).unwrap();
+        assert_eq!(value["contextTokens"], 77);
+        let checkpoints = value["checkpoints"].as_array().unwrap();
+        assert_eq!(checkpoints[0]["title"], "First");
+        assert_eq!(checkpoints[0]["createdAt"], "2026-12-21T00:00:00Z");
+        assert_eq!(checkpoints[0]["turnStatus"], "completed");
+        assert_eq!(checkpoints[0]["fileCount"], 0);
+        assert_eq!(checkpoints[0]["contextAvailable"], true);
+        assert_eq!(checkpoints[0]["reverted"], false);
+        assert_eq!(checkpoints[0]["current"], true);
+        assert_eq!(checkpoints[1]["title"], "Second");
+        assert_eq!(checkpoints[1]["reverted"], true);
+        assert_eq!(checkpoints[1]["current"], false);
+        let events = value["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["turn"], 1);
+        assert_eq!(events[0]["text"], "first");
     }
 }
