@@ -4029,6 +4029,7 @@ test("inbox rows mark messages read and open the source session", async () => {
   await app.waitFor("id:activity-inbox");
   expect(containsText(app, "Session B")).toBe(true);
   expect(containsText(app, "ASSISTANT · #7")).toBe(true);
+  expect(containsText(app, "Background session finished.")).toBe(true);
   expect(containsText(app, "UNREAD 2")).toBe(true);
 
   await app.press("label:Mark Session B as read");
@@ -4042,11 +4043,13 @@ test("inbox rows mark messages read and open the source session", async () => {
   );
 });
 
-test("inbox separates running, unread, and failed activities and stops an active run", async () => {
-  const running = session(sessions[0].id, "Fix login", true);
+test("inbox separates background activities and explains unavailable stop", async () => {
+  const active = session(sessions[0].id, "Active chat");
+  const running = session(sessions[1].id, "Background build", true);
+  const unread = session("20261219-080000-cccc3333", "Session C");
   const failed = session(
-    "20261219-080000-cccc3333",
-    "Session C",
+    "20261219-070000-dddd4444",
+    "Session D",
     false,
     "test-model",
     "error",
@@ -4056,7 +4059,7 @@ test("inbox separates running, unread, and failed activities and stops an active
       id: "inbox-running-3",
       sessionId: running.id,
       sender: running.title,
-      body: "Running background work.",
+      body: "Running background work.\nSecond line of running output.",
       time: "2026-12-19T10:05:00Z",
       unread: false,
       kind: "assistant" as const,
@@ -4064,8 +4067,8 @@ test("inbox separates running, unread, and failed activities and stops an active
     },
     {
       id: "inbox-unread-4",
-      sessionId: sessions[1].id,
-      sender: sessions[1].title,
+      sessionId: unread.id,
+      sender: unread.title,
       body: "Unread background message.",
       time: "2026-12-19T10:06:00Z",
       unread: true,
@@ -4085,8 +4088,8 @@ test("inbox separates running, unread, and failed activities and stops an active
   ];
   const app = await openHarness({
     snapshot: snapshot({
-      sessions: [running, sessions[1], failed],
-      totalSessions: 3,
+      sessions: [active, running, unread, failed],
+      totalSessions: 4,
       activeId: running.id,
       title: running.title,
       cwd: "/work/current",
@@ -4105,19 +4108,38 @@ test("inbox separates running, unread, and failed activities and stops an active
   });
 
   await app.waitFor("id:session-rail");
+  await app.press("Active chat");
+  await app.waitFor(`ACTIVE ${active.id.slice(-8)}`);
   await app.press("label:打开跨会话消息");
   await app.waitFor("id:activity-inbox");
   expect(containsText(app, "RUNNING 1")).toBe(true);
   expect(containsText(app, "UNREAD 1")).toBe(true);
   expect(containsText(app, "FAILED 1")).toBe(true);
-  expect(app.enabled("label:Stop session Fix login")).toBe(true);
-  expect(app.shows("label:Open error for Session C")).toBe(false);
-
-  await app.press("label:Stop session Fix login");
-  await app.waitUntil(() => !app.shows("label:Stop session Fix login"));
+  expect(containsText(app, "Running background work. Second line of running output.")).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) =>
+        text.includes("Running background work.\nSecond line of running output."),
+      ),
+  ).toBe(false);
+  await app.press("label:Expand body for Background build");
+  await app.waitFor("label:Collapse body for Background build");
+  expect(
+    app
+      .texts()
+      .some((text) =>
+        text.includes("Running background work.\nSecond line of running output."),
+      ),
+  ).toBe(true);
+  expect(app.shows("label:Stop session Background build")).toBe(false);
+  expect(
+    containsText(app, "此宿主只能停止当前活动运行，无法停止其他后台会话。"),
+  ).toBe(true);
+  expect(app.shows("label:Open error for Session D")).toBe(false);
   await app.press("label:关闭跨会话消息");
   await app.waitFor("id:inbox-dialog", { state: "gone" });
-  await app.waitUntil(() => containsText(app, "TURN CANCELLED"));
+  expect(containsText(app, "TURN CANCELLED")).toBe(false);
 });
 
 test("project git and inbox dialogs fit a narrow window", async () => {

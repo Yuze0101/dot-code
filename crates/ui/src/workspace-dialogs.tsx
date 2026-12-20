@@ -110,11 +110,6 @@ export function ModelDialog(props: {
     props.open();
     return null;
   });
-  const oauthBrowserUnavailable = linkedSignal(() => {
-    props.open();
-    return false;
-  });
-
   const selectedName = () =>
     chosen() ||
     (props.snapshot().profiles.some((item) => item.name === props.snapshot().connection)
@@ -168,9 +163,7 @@ export function ModelDialog(props: {
   const oauthFlowState = (): OAuthFlowState => {
     const oauth = props.snapshot().oauth;
     if (oauth.pending) {
-      return terminal || oauthBrowserUnavailable()
-        ? "browserUnavailable"
-        : "waiting";
+      return terminal ? "browserUnavailable" : "waiting";
     }
     if (signedInOAuth() !== null) {
       return "success";
@@ -190,12 +183,10 @@ export function ModelDialog(props: {
     Promise.resolve(openUrl(url))
       .then((result) => {
         if (!result.opened) {
-          oauthBrowserUnavailable.set(true);
           error.set("Could not open the browser for ChatGPT sign-in.");
         }
       })
       .catch((reason: unknown) => {
-        oauthBrowserUnavailable.set(true);
         error.set(
           reason instanceof Error
             ? reason.message
@@ -310,8 +301,7 @@ export function ModelDialog(props: {
   const startOAuth = () => {
     message.set(null);
     error.set(null);
-    oauthBrowserUnavailable.set(false);
-    const started = props.client.startOauth(true);
+    const started = props.client.startOauth(terminal);
     if (!started && !props.snapshot().oauth.pending) {
       props.onRefresh();
       if (props.snapshot().oauth.error === null) {
@@ -2126,13 +2116,9 @@ export function InboxDialog(props: {
     const current = props.snapshot();
     return current.inbox.messages.map((message) => {
       const session = sessionFor(message.sessionId);
-      const running =
-        session?.running === true ||
-        (current.running && current.activeId === message.sessionId);
-      const active =
-        current.activeId !== null && current.activeId === message.sessionId;
+      const running = session?.running === true;
       const canOpen = message.sessionId.trim().length > 0;
-      const canStop = running && active;
+      const canStop = false;
       const failed =
         message.kind === "error" || sessionFailed(session?.status ?? "");
       const kind: ActivityKind = running
@@ -2143,8 +2129,8 @@ export function InboxDialog(props: {
             ? "unread"
             : "idle";
       const reasons: string[] = [];
-      if (running && !active) {
-        reasons.push("只有当前活动的运行中会话可以停止。");
+      if (running) {
+        reasons.push("此宿主只能停止当前活动运行，无法停止其他后台会话。");
       }
       if (!canOpen) {
         reasons.push("此活动没有可打开的会话。");
@@ -2153,6 +2139,7 @@ export function InboxDialog(props: {
         id: message.id,
         title: messageTitle(message),
         project: projectFor(message.sessionId),
+        body: message.body,
         kind,
         meta: messageMeta(message),
         read: !message.unread,
@@ -2182,26 +2169,6 @@ export function InboxDialog(props: {
     markRead(message.sessionId);
     props.onSelectSession(message.sessionId);
     props.onOpenChange(false);
-  };
-  const stopActivity = (activity: ActivityItem) => {
-    const message = messageFor(activity.id);
-    if (!message) {
-      return;
-    }
-    const current = props.snapshot();
-    const session = sessionFor(message.sessionId);
-    const running =
-      session?.running === true ||
-      (current.running && current.activeId === message.sessionId);
-    if (!running || current.activeId !== message.sessionId) {
-      props.onError("只有当前活动的运行中会话可以停止。");
-      return;
-    }
-    if (!props.client.cancel()) {
-      props.onError("无法取消当前活动的运行。");
-      return;
-    }
-    markRead(message.sessionId);
   };
   const markActivityRead = (activity: ActivityItem) => {
     const message = messageFor(activity.id);
@@ -2254,7 +2221,6 @@ export function InboxDialog(props: {
                 items={activityItems}
                 canAct={() => inbox().available}
                 onOpen={openActivity}
-                onStop={stopActivity}
                 onMarkRead={markActivityRead}
               />
             </If>
