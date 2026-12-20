@@ -14,13 +14,18 @@ nsh test crates/ui
 nsh test crates/ui --target tui
 ```
 
-`App.tsx` mounts the workspace, `src/workspace.tsx` owns the shared component
-tree, `src/components/` holds the project components, and
-`ext/dot-code-native` exposes the host-backed `Workbench` class. The showcase
-entry is `Showcase.tsx` with its state matrices in `src/showcase.tsx`,
+`App.tsx` mounts the workspace. `src/workspace.tsx` coordinates the workspace
+and host calls; `src/workspace-parts.tsx` holds the status bar, session rail,
+transcript, composer, and interaction gate; `src/workspace-dialogs.tsx` holds
+the model, session, project, and attachment dialogs; `src/workspace-types.ts`
+and `src/workspace-state.ts` hold shared types and snapshot parsing.
+`src/components/` holds the project components, and `ext/dot-code-native`
+exposes the host-backed `Workbench` class. The showcase entry is
+`Showcase.tsx` with its state matrices in `src/showcase.tsx`,
 `src/showcase-p1.tsx` and `src/showcase-p2.tsx`. It is the visual acceptance
 route for the P0, P1 and P2 components across ASCII, Amber and Monochrome
-themes and Light, Dark and System modes. Generated NSH files stay in `crates/ui/.nsh/`.
+themes and Light, Dark and System modes. Generated NSH files stay in
+`crates/ui/.nsh/`.
 
 Project components import only `nsh`, `nsh-glyph` and local helpers:
 
