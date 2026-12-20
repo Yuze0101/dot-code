@@ -40,6 +40,7 @@ export interface PermissionRuleRowProps {
   onCancel?: () => void;
   onToggleDisabled?: (disabled: boolean) => void;
   onMove?: (direction: -1 | 1) => void;
+  onMoveTo?: (fromId: string, toIndex: number, before: boolean) => void;
   onRemove?: () => void;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
@@ -87,6 +88,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
   const draftPattern = signal(rule().pattern);
   const draftEffect = signal<PermissionRuleEffect>(rule().effect);
   const localInvalid = signal<string | null>(null);
+  const dragOver = signal<"before" | "after" | null>(null);
   let previousEditing = false;
 
   effect(() => {
@@ -123,14 +125,68 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
     (rule().conflictReason ?? "").length > 0 ||
     (rule().invalidReason ?? "").length > 0;
 
+  const dragPrefix = "permission-rule:";
+  const parseDragId = (value: unknown): string | null => {
+    if (typeof value !== "string" || !value.startsWith(dragPrefix)) {
+      return null;
+    }
+    return value.slice(dragPrefix.length);
+  };
+  const canDrag = () =>
+    props.onMoveTo !== undefined &&
+    props.editing !== true &&
+    rule().draggable !== false &&
+    rule().saving !== true;
+  const canTakeDrop = (value: unknown) => {
+    const id = parseDragId(value);
+    return (
+      id !== null &&
+      id !== rule().id &&
+      props.onMoveTo !== undefined &&
+      props.editing !== true &&
+      rule().saving !== true
+    );
+  };
+
   return (
     <View
       testID={`permission-rule-${rule().id}`}
       role="group"
       accessibilityLabel={`权限规则 ${index() + 1}：${rule().pattern}`}
-      class={`flex w-full min-w-0 flex-col border-b border-border last:border-b-0 ${
+      class={`relative flex w-full min-w-0 flex-col border-b border-border last:border-b-0 data-dragging:bg-secondary data-dragging:opacity-60 data-drag-over:bg-secondary ${
         rule().disabled ? "opacity-40" : ""
       }`}
+      dragValue={canDrag() ? `${dragPrefix}${rule().id}` : undefined}
+      dragPreview={
+        <View class="flex w-fit flex-row items-center gap-2 border border-primary bg-background px-2 py-1 font-mono text-xs font-bold text-foreground">
+          <Text class="font-mono text-[11px] text-muted-foreground">
+            {String(index() + 1).padStart(2, "0")}
+          </Text>
+          <Text class="font-mono text-xs font-bold text-foreground">
+            {rule().pattern}
+          </Text>
+        </View>
+      }
+      canDrop={canTakeDrop}
+      onDragEnter={(event) => {
+        if (canTakeDrop(event.value)) {
+          dragOver.set("before");
+        }
+      }}
+      onDragOver={(event) => {
+        if (canTakeDrop(event.value)) {
+          dragOver.set(event.y < event.height / 2 ? "before" : "after");
+        }
+      }}
+      onDragLeave={() => dragOver.set(null)}
+      onDrop={(event) => {
+        const from = parseDragId(event.value);
+        const before = event.y < event.height / 2;
+        dragOver.set(null);
+        if (from !== null && from !== rule().id) {
+          props.onMoveTo?.(from, index(), before);
+        }
+      }}
       captureKeys="all"
       onKeyDown={(event) => {
         if (
@@ -142,6 +198,13 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
         }
       }}
     >
+      <If when={dragOver() !== null}>
+        <View
+          class={`pointer-events-none absolute left-0 right-0 z-10 h-[2px] bg-primary ${
+            dragOver() === "before" ? "top-0" : "bottom-0"
+          }`}
+        />
+      </If>
       <If when={props.editing === true}>
         <View class="flex w-full min-w-0 flex-col gap-2 bg-card px-2 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
@@ -398,6 +461,24 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
     list.splice(target, 0, item);
     commit(list);
   };
+  const moveTo = (fromId: string, toIndex: number, before: boolean) => {
+    const list = [...rules()];
+    const from = list.findIndex((rule) => rule.id === fromId);
+    if (from < 0 || toIndex < 0 || toIndex >= list.length || from === toIndex) {
+      return;
+    }
+    let target = before ? toIndex : toIndex + 1;
+    if (target > from) {
+      target -= 1;
+    }
+    target = Math.max(0, Math.min(list.length - 1, target));
+    if (target === from) {
+      return;
+    }
+    const [item] = list.splice(from, 1);
+    list.splice(target, 0, item);
+    commit(list);
+  };
   const update = (id: string, patch: Partial<PermissionRule>) => {
     commit(rules().map((rule) => (rule.id === id ? { ...rule, ...patch } : rule)));
   };
@@ -446,7 +527,7 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
           :: 权限规则
         </Text>
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-          从上到下匹配 · 最后命中生效 · Alt+↑↓ 调整顺序
+          从上到下匹配 · 最后命中生效 · 拖拽或 Alt+↑↓ 调整顺序
         </Text>
         <If when={saving()}>
           <Text class="font-mono text-[11px] text-muted-foreground">[~] 保存中...</Text>
@@ -498,6 +579,7 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
             onCancel={() => editingId.set(null)}
             onSave={(draft) => saveRule(index, draft)}
             onMove={(direction) => move(index, direction)}
+            onMoveTo={saving() ? undefined : moveTo}
             onToggleDisabled={(disabled) =>
               update(rule.id, { disabled })
             }

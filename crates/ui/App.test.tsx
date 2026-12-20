@@ -2237,6 +2237,8 @@ test("mod+comma opens settings and escape returns to the composer", async () => 
   await app.keyboard.press("mod+,");
   await app.waitFor("id:settings-window");
   expect(app.shows("id:settings-page-general")).toBe(true);
+  await app.keyboard.press("mod+i");
+  expect(app.shows("id:session-info-panel")).toBe(false);
   await app.keyboard.press("escape");
   await app.waitFor("id:settings-window", { state: "gone" });
   await app.keyboard.press("m");
@@ -2253,6 +2255,14 @@ test("mod+comma opens settings and escape returns to the composer", async () => 
   await app.waitFor("id:settings-window", { state: "gone" });
   await app.keyboard.press("n");
   await app.waitUntil(() => app.value("id:composer-input") === "n");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+i");
+  await app.waitFor("id:session-info-panel");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-info-panel", { state: "gone" });
+  await app.keyboard.press("i");
+  await app.waitUntil(() => app.value("id:composer-input") === "i");
 });
 
 test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {

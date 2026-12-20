@@ -4023,6 +4023,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
     }
   };
+  const openSessionInfo = () => {
+    if (state().activeId) {
+      sessionInfoOpen.set(true);
+    }
+  };
   const selectSettingsConnection = (connection: string) => {
     props.client.loadModels(connection);
     refresh();
@@ -4251,6 +4256,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       group: "全局",
     },
     {
+      id: "session_info",
+      label: "会话信息",
+      keys: keymap.label("mod+i"),
+      description: "打开当前会话信息",
+      group: "全局",
+    },
+    {
       id: "escape",
       label: "取消 / 返回",
       keys: keymap.label("escape"),
@@ -4318,6 +4330,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       label: "会话信息",
       keywords: ["info", "session", "context"],
       group: "会话",
+      shortcut: "mod+i",
     },
     {
       id: "search",
@@ -4357,9 +4370,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         break;
       }
       case "session_info":
-        if (state().activeId) {
-          sessionInfoOpen.set(true);
-        }
+        openSessionInfo();
         break;
       case "search":
         focusSearch();
@@ -4688,6 +4699,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         { when: "always" },
       ),
     );
+    cleanups.push(
+      keymap.bind(
+        "mod+i",
+        () => {
+          if (guarded()) {
+            openSessionInfo();
+          }
+        },
+        { when: "always" },
+      ),
+    );
     for (let index = 0; index < 9; index += 1) {
       cleanups.push(
         keymap.bind(
@@ -4756,7 +4778,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onAllSessions={setAllSessions}
           onArchived={setArchivedView}
           onTrustProject={trustProject}
-          onInfo={() => sessionInfoOpen.set(true)}
+          onInfo={openSessionInfo}
           onRename={startRename}
           onArchive={archiveActive}
           onRestore={restoreActive}

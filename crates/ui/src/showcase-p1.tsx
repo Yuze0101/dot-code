@@ -1,5 +1,13 @@
 import type { JSX } from "nsh";
-import { colorScheme, setColorScheme, signal, Text, View } from "nsh";
+import {
+  colorScheme,
+  effect,
+  keymap,
+  setColorScheme,
+  signal,
+  Text,
+  View,
+} from "nsh";
 import {
   Badge,
   Button,
@@ -549,6 +557,9 @@ function PermissionRuleRowDemo() {
           ]);
         }}
       />
+      <Text class="font-mono text-[11px] text-muted-foreground">
+        :: 拖拽行时源行变虚并跟随预览；落到目标行上/下半区显示 2px 橙线，松手立即改顺序与冲突提示。
+      </Text>
       <Log>{log()}</Log>
     </View>
   );
@@ -1649,6 +1660,18 @@ function SessionInfoPanelDemo() {
     open.set(true);
     log.set(`OPEN / ${next}`);
   };
+  effect(() =>
+    keymap.bind(
+      "mod+i",
+      () => {
+        if (!open()) {
+          open.set(true);
+          log.set("OPEN / Ctrl+I · 会话信息");
+        }
+      },
+      { when: "always" },
+    ),
+  );
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
@@ -2003,19 +2026,10 @@ function FilePreviewPaneDemo() {
 }
 
 function TurnDoneToastDemo() {
-  const notices = signal<TurnDoneNotice[]>([
-    {
-      id: "n1",
-      sessionId: "sess-1",
-      sessionName: "textkit",
-      kind: "completed",
-      summary: "给 textkit 加 word_count",
-      result: "12 通过",
-    },
-  ]);
+  const notices = signal<TurnDoneNotice[]>([]);
   const foreground = signal(false);
-  const log = signal("TOAST / 1 notice");
-  let seq = 2;
+  const log = signal("TOAST / 空 · 点击按钮弹出");
+  let seq = 1;
   const push = (sessionId: string, sessionName: string, kind: TurnDoneNotice["kind"]) => {
     const id = `n${seq++}`;
     notices.set([
@@ -2667,6 +2681,13 @@ function SettingsWindowDemo() {
       group: "全局",
     },
     {
+      id: "session_info",
+      label: "会话信息",
+      keys: "Ctrl+I",
+      description: "打开当前会话信息",
+      group: "全局",
+    },
+    {
       id: "escape",
       label: "取消 / 返回",
       keys: "Esc",
@@ -3010,7 +3031,7 @@ export function ShowcaseP1() {
       <Section
         id="permission-rule"
         title="PermissionRuleRow"
-        note="行内编辑 / 排序 / 冲突提示 / 停用 / 空态；最后命中生效"
+        note="行内编辑 / 拖拽或 Alt+↑↓ 排序 / 冲突提示 / 停用 / 空态；最后命中生效"
       >
         <PermissionRuleRowDemo />
       </Section>

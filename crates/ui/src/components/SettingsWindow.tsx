@@ -1,14 +1,9 @@
 import { cleanup, signal, Scroll, Text, View } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   AsciiMeter,
   Badge,
   Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
   Input,
   Kbd,
   KeyValueList,
@@ -285,6 +280,14 @@ const THEME_OPTIONS: ThemeOption[] = [
     description: "琥珀单色信号的深色终端主题。",
     palette: "amberDark",
   },
+];
+
+const THEME_GROUPS: ThemeOption[][] = [
+  THEME_OPTIONS.filter(
+    (theme) => theme.id === "auto" || theme.id.startsWith("ascii-"),
+  ),
+  THEME_OPTIONS.filter((theme) => theme.id.startsWith("monochrome-")),
+  THEME_OPTIONS.filter((theme) => theme.id.startsWith("amber-")),
 ];
 
 const DEFAULT_ABOUT: SettingsAbout = {
@@ -665,16 +668,25 @@ export function SettingsWindow(props: SettingsWindowProps) {
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
             :: 主题
           </Text>
-          <ThemeSwatches
-            themes={THEME_OPTIONS}
-            value={current.themeId}
-            onPreview={(event) => previewThemeId.set(event.id)}
-            onSelect={(event) => {
-              if (props.onThemeSelect) {
-                runApply("appearance.theme", () => props.onThemeSelect!(event.id));
-              }
-            }}
-          />
+          <View
+            testID="settings-theme-swatches"
+            class="flex w-full min-w-0 flex-col gap-3"
+          >
+            {THEME_GROUPS.map((themes) => (
+              <ThemeSwatches
+                themes={themes}
+                value={current.themeId}
+                onPreview={(event) => previewThemeId.set(event.id)}
+                onSelect={(event) => {
+                  if (props.onThemeSelect) {
+                    runApply("appearance.theme", () =>
+                      props.onThemeSelect!(event.id),
+                    );
+                  }
+                }}
+              />
+            ))}
+          </View>
           <Text class="font-mono text-[11px] text-muted-foreground">
             {`当前主题 ${current.themeId} · 预览 ${previewThemeId() ?? "无"} · 选择后立即生效`}
           </Text>
@@ -1674,118 +1686,129 @@ export function SettingsWindow(props: SettingsWindowProps) {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={open()}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="设置"
+      accessibilityDescription="左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。"
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => handleOpenChange(event.open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[1040px]">
-        <View testID="settings-window" class="flex w-full min-w-0 flex-col">
-          <DialogHeader>
-            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-              <DialogTitle text="设置" />
-              <Badge label="即时生效 · 无保存按钮" variant="outline" />
-              <View class="flex-1" />
-              <View class="flex flex-row items-center gap-1.5">
-                <Kbd label="Ctrl+," />
-                <Text class="font-mono text-[11px] text-muted-foreground">
-                  或命令面板「设置」
-                </Text>
-              </View>
-              <Button
-                label="关闭"
-                variant="ghost"
-                size="xs"
-                icon="close"
-                accessibilityLabel="关闭设置"
-                onPress={() => handleOpenChange(false)}
-              />
-            </View>
-            <DialogDescription text="左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。" />
-          </DialogHeader>
-
-          <View
-            testID="settings-window-body"
-            class="flex h-[560px] min-h-0 w-full min-w-0 flex-col gap-0 md:flex-row"
-          >
-            <View
-              testID="settings-nav"
-              class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border pb-2 md:w-[168px] md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:border-r md:pb-0 md:pr-2"
-              captureKeys="all"
-              onKeyDown={navKey}
-            >
-              {PAGES.map((entry) => {
-                const selected = entry.id === activePage();
-                return (
-                  <View
-                    testID={`settings-page-${entry.id}`}
-                    role="button"
-                    focusable
-                    accessibilityLabel={`设置页面：${entry.label}`}
-                    accessibilityState={{ selected }}
-                    captureKeys="all"
-                    onPress={() => selectPage(entry.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        selectPage(entry.id);
-                      }
-                    }}
-                    class={`flex min-h-8 min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full ${
-                      selected
-                        ? "bg-secondary text-primary"
-                        : "text-foreground hover:bg-secondary"
-                    }`}
-                  >
-                    <Text class="w-3 shrink-0 font-mono text-[11px] font-bold text-primary">
-                      {selected ? "▸" : " "}
-                    </Text>
-                    <PixelIcon
-                      name={entry.icon}
-                      size="xs"
-                      tone={selected ? "primary" : "muted"}
-                    />
-                    <Text
-                      class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
-                        selected
-                          ? "font-bold text-primary"
-                          : "text-foreground"
-                      }`}
-                    >
-                      {entry.label}
-                    </Text>
-                  </View>
-                );
-              })}
-              <View class="hidden md:flex md:flex-1" />
-              <Text class="hidden font-mono text-[10px] text-muted-foreground md:block">
-                :: ESC 返回原栏目
+      <View
+        testID="settings-window"
+        class="pointer-events-auto relative z-50 flex h-[680px] max-h-full w-full min-w-0 flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none md:w-[1000px] md:max-w-full"
+      >
+        <View class="flex shrink-0 flex-col gap-1">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight text-foreground">
+              设置
+            </Text>
+            <Badge label="即时生效 · 无保存按钮" variant="outline" />
+            <View class="flex-1" />
+            <View class="flex flex-row items-center gap-1.5">
+              <Kbd label="Ctrl+," />
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                或命令面板「设置」
               </Text>
             </View>
-
-            <View class="flex min-h-0 min-w-0 flex-1 flex-col md:pl-4">
-              <Scroll class="min-h-0 flex-1">
-                <View class="flex w-full min-w-0 flex-col gap-4 pb-4 pr-1">
-                  {renderPageHeader()}
-                  {renderPage()}
-                </View>
-              </Scroll>
-            </View>
-          </View>
-
-          <DialogFooter>
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              Tab / ↑↓ 移动 · Space/Enter 切换 · Esc 关闭并回到原栏目
-            </Text>
-            <View class="flex-1" />
             <Button
               label="关闭"
-              variant="outline"
-              size="sm"
-              accessibilityLabel="关闭设置窗口"
+              variant="ghost"
+              size="xs"
+              icon="close"
+              accessibilityLabel="关闭设置"
               onPress={() => handleOpenChange(false)}
             />
-          </DialogFooter>
+          </View>
+          <Text class="text-sm leading-relaxed text-muted-foreground">
+            左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。
+          </Text>
         </View>
-      </DialogContent>
-    </Dialog>
+
+        <View
+          testID="settings-window-body"
+          class="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-0 md:flex-row"
+        >
+          <View
+            testID="settings-nav"
+            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border pb-2 md:w-[168px] md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:border-r md:pb-0 md:pr-2"
+            captureKeys="all"
+            onKeyDown={navKey}
+          >
+            {PAGES.map((entry) => {
+              const selected = entry.id === activePage();
+              return (
+                <View
+                  testID={`settings-page-${entry.id}`}
+                  role="button"
+                  focusable
+                  accessibilityLabel={`设置页面：${entry.label}`}
+                  accessibilityState={{ selected }}
+                  captureKeys="all"
+                  onPress={() => selectPage(entry.id)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      selectPage(entry.id);
+                    }
+                  }}
+                  class={`flex min-h-8 min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full ${
+                    selected
+                      ? "bg-secondary text-primary"
+                      : "text-foreground hover:bg-secondary"
+                  }`}
+                >
+                  <Text class="w-3 shrink-0 font-mono text-[11px] font-bold text-primary">
+                    {selected ? "▸" : " "}
+                  </Text>
+                  <PixelIcon
+                    name={entry.icon}
+                    size="xs"
+                    tone={selected ? "primary" : "muted"}
+                  />
+                  <Text
+                    class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+                      selected
+                        ? "font-bold text-primary"
+                        : "text-foreground"
+                    }`}
+                  >
+                    {entry.label}
+                  </Text>
+                </View>
+              );
+            })}
+            <View class="hidden md:flex md:flex-1" />
+            <Text class="hidden font-mono text-[10px] text-muted-foreground md:block">
+              :: ESC 返回原栏目
+            </Text>
+          </View>
+
+          <View class="flex min-h-0 min-w-0 flex-1 flex-col md:pl-4">
+            <Scroll class="min-h-0 flex-1">
+              <View class="flex w-full min-w-0 flex-col gap-4 pb-4 pr-1">
+                {renderPageHeader()}
+                {renderPage()}
+              </View>
+            </Scroll>
+          </View>
+        </View>
+
+        <View class="flex shrink-0 flex-row flex-wrap items-center justify-end gap-2 pt-2">
+          <Text class="font-mono text-[11px] text-muted-foreground">
+            Tab / ↑↓ 移动 · Space/Enter 切换 · Esc 关闭并回到原栏目
+          </Text>
+          <View class="flex-1" />
+          <Button
+            label="关闭"
+            variant="outline"
+            size="sm"
+            accessibilityLabel="关闭设置窗口"
+            onPress={() => handleOpenChange(false)}
+          />
+        </View>
+      </View>
+    </ModalDialog>
   );
 }
