@@ -40,6 +40,7 @@ import {
   ProviderNotice,
   SettingsWindow,
   TurnDoneToast,
+  TurnStatsRow,
   UndoPreviewDialog,
   UsageLimitBanner,
   type CheckpointActionState,
@@ -87,6 +88,8 @@ export type * from "./workspace-types";
 export { parseActionResult, parseSnapshot } from "./workspace-state";
 
 Theme.selectTheme("ascii");
+
+const TURN_STATS_REFRESH_MS = 500;
 
 type TurnPhase =
   | "idle"
@@ -146,6 +149,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const state = signal<Snapshot>(initialSnapshot);
   const activeId = signal<string | null>(state().activeId);
   let seen = state().revision;
+  let lastTurnRefresh = 0;
   const draft = signal("");
   const pendingImages = signal<PreparedImage[]>([]);
   const attachOpen = signal(false);
@@ -180,6 +184,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const searchRef = signal<ViewRef | undefined>(undefined);
   const composerRef = signal<ComposerRef | undefined>(undefined);
   const followTick = signal(0);
+  const turnStartedAt = signal<number | null>(
+    initialSnapshot.running ? Date.now() : null,
+  );
+  const turnClock = signal(Date.now());
   const actionError = signal<string | null>(null);
   const checkpointResolution = signal<{
     id: string;
@@ -247,6 +255,23 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           ? "宿主未提供等待重置回调，当前构建不能等待后自动续跑。"
           : undefined),
       extraTimeSupported: false,
+    };
+  });
+  const turnStats = computed(() => {
+    const current = state();
+    const stats = current.turnStats;
+    const startedAt = turnStartedAt();
+    if (
+      !current.running ||
+      stats.state !== "running" ||
+      stats.elapsedMs !== null ||
+      startedAt === null
+    ) {
+      return stats;
+    }
+    return {
+      ...stats,
+      elapsedMs: Math.max(0, turnClock() - startedAt),
     };
   });
   const statusEmptyHints = computed(() => {
@@ -485,6 +510,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const applySnapshot = (next: Snapshot) => {
     const previous = state();
+    const now = Date.now();
+    const wasRunning =
+      previous.activeId === next.activeId && previous.running;
+    const isRunning = next.running;
+    if (!isRunning) {
+      turnStartedAt.set(null);
+    } else if (!wasRunning || turnStartedAt() === null) {
+      turnStartedAt.set(now);
+    }
+    turnClock.set(now);
     seen = next.revision;
     state.set(next);
     query.set(next.query);
@@ -497,11 +532,23 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     observeTurns(previous, next);
   };
   seedTurns(initialSnapshot);
+  const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
 
   const timer = setInterval(() => {
     const raw = props.client.poll(seen);
     if (raw !== null) {
       applySnapshot(parseSnapshot(raw));
+    }
+    const current = state();
+    if (!current.running) {
+      lastTurnRefresh = 0;
+      return;
+    }
+    const now = Date.now();
+    turnClock.set(now);
+    if (now - lastTurnRefresh >= TURN_STATS_REFRESH_MS) {
+      lastTurnRefresh = now;
+      refresh();
     }
   }, 80);
   cleanup(() => {
@@ -509,7 +556,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     props.client.shutdown();
   });
 
-  const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
   const openUndoPreview = (step: number) => {
     const sessionId = state().activeId;
     if (!sessionId || step <= 0) {
@@ -2002,6 +2048,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             diffs={diffs}
             onRefresh={refresh}
           />
+          <If when={state().turnStats.hasData}>
+            <View class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-3">
+              <TurnStatsRow stats={turnStats} />
+            </View>
+          </If>
           <If
             when={
               latestCheckpoint() !== null &&

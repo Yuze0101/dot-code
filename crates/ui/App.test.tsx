@@ -3304,15 +3304,95 @@ test("pending approvals hold the composer in WAITING until resolved", async () =
           },
           resolution: null,
         },
+        {
+          request: {
+            id: "approval-2",
+            kind: "file_write",
+            title: "Allow the second command?",
+            body: "The next command writes the release marker.",
+            tool: "bash",
+            command: "touch released.txt",
+            paths: ["released.txt"],
+            preview: "$ touch released.txt",
+            risk: "medium",
+            riskLabel: "writes a file",
+            defaultOptionId: "deny",
+            options: [
+              {
+                id: "once",
+                label: "Allow once",
+                action: "allow_once",
+                disabled: false,
+                reason: null,
+              },
+              {
+                id: "deny",
+                label: "Deny",
+                action: "deny",
+                disabled: false,
+                reason: null,
+              },
+            ],
+            note: null,
+            expiresAt: null,
+          },
+          resolution: null,
+        },
       ],
     }),
   });
   await app.waitFor("id:interaction-gate");
   expect(containsText(app, "WAITING")).toBe(true);
   expect(containsText(app, "Allow this command?")).toBe(true);
+  expect(containsText(app, "待你处理 · 1 of 2")).toBe(true);
+  await app.press("label:Allow once");
+  await app.waitUntil(() => !containsText(app, "待你处理 · 1 of 2"));
+  expect(containsText(app, "Allow the second command?")).toBe(true);
+  expect(containsText(app, "Allow this command?")).toBe(false);
   await app.press("label:Allow once");
   await app.waitFor("id:interaction-gate", { state: "gone" });
   await app.waitUntil(() => containsText(app, "RUNNING"));
+});
+
+test("running turn stats advance without a host elapsed value", async () => {
+  const statsSession = session("stats-session", "Stats", true, "test-model", "running");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [statsSession],
+      totalSessions: 1,
+      activeId: statsSession.id,
+      title: statsSession.title,
+      status: "running",
+      running: true,
+      busy: true,
+      turnStats: {
+        available: true,
+        reason: null,
+        state: "running",
+        elapsedMs: null,
+        steps: null,
+        failedSteps: 0,
+        inputTokens: null,
+        outputTokens: null,
+        cacheHitPercent: null,
+        costUsd: null,
+        testsPassed: null,
+        testsFailed: null,
+        toolCalls: 2,
+        hasData: true,
+      },
+    }),
+  });
+  await app.waitFor("id:turn-stats-row");
+  expect(containsText(app, "Running for")).toBe(true);
+  await app.waitUntil(
+    () =>
+      app.texts().some((text) => {
+        const match = /^([0-9]+(?:\.[0-9])?)s$/.exec(text);
+        return match !== null && Number(match[1]) > 0;
+      }),
+    { timeout: 2000 },
+  );
 });
 
 test("checkpoint discard previews before reverting the whole step", async () => {
