@@ -23,11 +23,16 @@ export interface BranchSelectorProps {
   branch: Readable<string | null>;
   branches?: Readable<BranchInfo[]>;
   dirty?: Readable<boolean>;
+  ahead?: Readable<number | null>;
+  behind?: Readable<number | null>;
   switching?: Readable<boolean>;
   error?: Readable<string | null>;
   canCreateBranch?: Readable<boolean>;
   canCreateWorktree?: Readable<boolean>;
   disabledReason?: Readable<string | null>;
+  branchListReason?: Readable<string | null>;
+  newBranchReason?: Readable<string | null>;
+  newWorktreeReason?: Readable<string | null>;
   newBranchLabel?: string | null;
   newWorktreeLabel?: string | null;
   onSwitch?: (branch: string) => void;
@@ -73,27 +78,42 @@ export function BranchSelector(props: BranchSelectorProps) {
     return [{ name: current, current: true }, ...list];
   };
   const dirty = () => read(props.dirty ?? false);
+  const ahead = () => read(props.ahead ?? null);
+  const behind = () => read(props.behind ?? null);
   const switching = () => read(props.switching ?? false);
   const error = () => read(props.error ?? null);
   const disabledReason = () => read(props.disabledReason ?? null);
+  const branchListReason = () => read(props.branchListReason ?? null);
+  const newBranchReason = () => read(props.newBranchReason ?? null);
+  const newWorktreeReason = () => read(props.newWorktreeReason ?? null);
   const canCreateBranch = () => read(props.canCreateBranch ?? true);
   const canCreateWorktree = () => read(props.canCreateWorktree ?? true);
+  const aheadCount = () => ahead() ?? 0;
+  const behindCount = () => behind() ?? 0;
+  const showNewBranch = () =>
+    props.onCreateBranch !== undefined || newBranchReason() !== null;
+  const showNewWorktree = () =>
+    props.onCreateWorktree !== undefined || newWorktreeReason() !== null;
   const items = () =>
     branches().map((entry) => {
       const isCurrent = entry.name === branch();
       const conflict = entry.conflict === true;
       const dirtyBlocked = dirty() && !isCurrent;
       const noCallback = !isCurrent && props.onSwitch === undefined;
-      const blocked = conflict || dirtyBlocked || switching() || noCallback;
-      const reason = conflict
-        ? "冲突中，先解决再切换"
-        : dirtyBlocked
-          ? "需先提交或暂存"
-          : switching()
-            ? "正在切换分支..."
-            : noCallback
-              ? "宿主未提供分支切换回调"
-              : null;
+      const hostBlocked = branchListReason() !== null;
+      const blocked =
+        conflict || dirtyBlocked || switching() || noCallback || hostBlocked;
+      const reason =
+        branchListReason() ??
+        (conflict
+          ? "冲突中，先解决再切换"
+          : dirtyBlocked
+            ? "需先提交或暂存"
+            : switching()
+              ? "正在切换分支..."
+              : noCallback
+                ? "宿主未提供分支切换回调"
+                : null);
       return {
         id: entry.name,
         label: entry.name,
@@ -111,7 +131,7 @@ export function BranchSelector(props: BranchSelectorProps) {
       };
     });
   const switchTo = (name: string) => {
-    if (name === branch() || switching()) {
+    if (name === branch() || switching() || branchListReason() !== null) {
       return;
     }
     const entry = branches().find((item) => item.name === name);
@@ -148,6 +168,16 @@ export function BranchSelector(props: BranchSelectorProps) {
                   [!]
                 </Text>
               </If>
+              <If when={aheadCount() > 0}>
+                <Text class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                  {`↑${aheadCount()}`}
+                </Text>
+              </If>
+              <If when={behindCount() > 0}>
+                <Text class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                  {`↓${behindCount()}`}
+                </Text>
+              </If>
               <If when={switching()}>
                 <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
                   [~]
@@ -162,7 +192,9 @@ export function BranchSelector(props: BranchSelectorProps) {
             <View class="flex w-full min-w-0 flex-col gap-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: 切换分支
+                  {branchListReason() === null
+                    ? ":: 切换分支"
+                    : ":: 分支（切换不可用）"}
                 </Text>
                 <If when={dirty()}>
                   <Badge label="[!] 工作区未提交" variant="outline" />
@@ -172,7 +204,7 @@ export function BranchSelector(props: BranchSelectorProps) {
                 items={items()}
                 value={branch()}
                 loading={switching()}
-                disabled={switching()}
+                disabled={switching() || branchListReason() !== null}
                 filterable
                 favoritesEnabled={false}
                 placeholder="搜索分支..."
@@ -186,35 +218,66 @@ export function BranchSelector(props: BranchSelectorProps) {
                   脏工作区不能悄悄切换；其余分支需先提交或暂存。
                 </Text>
               </If>
-              <If when={props.onCreateBranch !== undefined}>
+              <If when={branchListReason() !== null}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {branchListReason() ?? ""}
+                </Text>
+              </If>
+              <If when={showNewBranch()}>
                 <Button
                   label={props.newBranchLabel ?? "＋ 新建分支…"}
                   variant="ghost"
                   size="xs"
                   icon="plus"
-                  disabled={!canCreateBranch() || switching()}
+                  disabled={
+                    !canCreateBranch() ||
+                    newBranchReason() !== null ||
+                    switching()
+                  }
                   accessibilityLabel="新建分支"
+                  accessibilityHint={
+                    newBranchReason() ??
+                    (!canCreateBranch()
+                      ? "宿主未提供分支创建能力。"
+                      : undefined)
+                  }
                   onPress={props.onCreateBranch}
                 />
-                <If when={!canCreateBranch()}>
+                <If when={newBranchReason() !== null || !canCreateBranch()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    新建分支不可用：宿主未提供分支创建能力。
+                    {newBranchReason() ??
+                      "新建分支不可用：宿主未提供分支创建能力。"}
                   </Text>
                 </If>
               </If>
-              <If when={props.onCreateWorktree !== undefined}>
+              <If when={showNewWorktree()}>
                 <Button
                   label={props.newWorktreeLabel ?? "[WT] 新建工作树 隔离文件"}
                   variant="ghost"
                   size="xs"
                   icon="git-branch"
-                  disabled={!canCreateWorktree() || switching()}
+                  disabled={
+                    !canCreateWorktree() ||
+                    newWorktreeReason() !== null ||
+                    switching()
+                  }
                   accessibilityLabel="新建工作树"
+                  accessibilityHint={
+                    newWorktreeReason() ??
+                    (!canCreateWorktree()
+                      ? "宿主未提供工作树能力。"
+                      : undefined)
+                  }
                   onPress={props.onCreateWorktree}
                 />
-                <If when={!canCreateWorktree()}>
+                <If
+                  when={
+                    newWorktreeReason() !== null || !canCreateWorktree()
+                  }
+                >
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    新建工作树不可用：宿主未提供工作树能力。
+                    {newWorktreeReason() ??
+                      "新建工作树不可用：宿主未提供工作树能力。"}
                   </Text>
                 </If>
               </If>

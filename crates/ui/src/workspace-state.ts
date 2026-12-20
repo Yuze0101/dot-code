@@ -47,6 +47,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   allSessions: false,
   archivedView: false,
   profiles: [],
+  skills: [],
   models: {
     connection: "",
     loading: false,
@@ -311,6 +312,15 @@ export function parseSnapshot(raw: string): Snapshot {
       projects: Array.isArray(value.projects) ? value.projects : [],
       projectCatalog: Array.isArray(value.projectCatalog) ? value.projectCatalog : [],
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
+      skills: Array.isArray(value.skills)
+        ? value.skills.map((skill) => ({
+            name: skill.name ?? "",
+            description: skill.description ?? "",
+            path: skill.path ?? "",
+            scope: skill.scope ?? "",
+            modelInvocation: skill.modelInvocation ?? true,
+          }))
+        : [],
       models: value.models ?? EMPTY_SNAPSHOT.models,
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",

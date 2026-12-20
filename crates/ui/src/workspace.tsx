@@ -35,6 +35,7 @@ import {
   type ComposerRef,
 } from "nsh-glyph";
 import {
+  BranchSelector,
   CheckpointActions,
   HighlightsDialog,
   PlanCard,
@@ -180,6 +181,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const attachOpen = signal(false);
   const attachPath = signal("");
   const attachError = signal<string | null>(null);
+  const worktreeOpen = signal(false);
+  const worktreeBranch = signal("");
+  const worktreeError = signal<string | null>(null);
+  const worktreeSubmitting = signal(false);
+  const worktreeNotice = signal<string | null>(null);
   const query = signal(state().query);
   const renaming = signal<string | null>(null);
   const renameDraft = signal("");
@@ -644,6 +650,62 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     props.client.shutdown();
   });
 
+  const createWorktreeReason = () => {
+    const current = state();
+    if (current.busy) {
+      return "新建工作树不可用：会话运行中，请先停止当前会话。";
+    }
+    if (!current.worktrees.available) {
+      return `新建工作树不可用：${
+        current.worktrees.reason ?? "宿主未返回工作树能力。"
+      }`;
+    }
+    return null;
+  };
+  const openCreateWorktree = () => {
+    if (createWorktreeReason() !== null) {
+      return;
+    }
+    worktreeBranch.set("");
+    worktreeError.set(null);
+    worktreeNotice.set(null);
+    worktreeOpen.set(true);
+  };
+  const createWorktree = () => {
+    if (worktreeSubmitting() || createWorktreeReason() !== null) {
+      return;
+    }
+    const branch = worktreeBranch().trim();
+    if (!branch) {
+      worktreeError.set("请输入新分支名。");
+      return;
+    }
+    const cwd =
+      state().git.root ||
+      state().currentProject.root ||
+      state().currentProject.cwd ||
+      state().cwd;
+    if (!cwd) {
+      worktreeError.set("没有可用的 Git 仓库目录。");
+      return;
+    }
+    worktreeSubmitting.set(true);
+    const result = parseActionResult(
+      props.client.createWorktree(cwd, branch, null),
+    );
+    worktreeSubmitting.set(false);
+    if (!result.ok) {
+      worktreeError.set(result.error ?? "无法创建工作树。");
+      return;
+    }
+    worktreeOpen.set(false);
+    worktreeBranch.set("");
+    worktreeError.set(null);
+    worktreeNotice.set(
+      result.message ?? `已创建工作树：${branch}`,
+    );
+    refresh();
+  };
   const openUndoPreview = (step: number) => {
     const sessionId = state().activeId;
     if (!sessionId || step <= 0) {
@@ -1296,7 +1358,21 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       totalSessions: current.totalSessions,
       themeId: settingsThemeKey(),
       colorScheme: effectiveScheme(),
-      integrations: [],
+      integrations: current.skills.map((skill) => ({
+        id: `skill:${skill.scope}:${skill.name}`,
+        name: skill.name,
+        kind: "skill" as const,
+        enabled: skill.modelInvocation,
+        status: skill.modelInvocation
+          ? ("enabled" as const)
+          : ("disabled" as const),
+        source:
+          skill.scope === "project"
+            ? "项目技能"
+            : skill.scope === "user"
+              ? "用户技能"
+              : skill.scope,
+      })),
     };
   });
   const settingsShortcuts = computed<SettingsShortcut[]>(() => [
@@ -1987,6 +2063,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       sessionInfoOpen() ||
       projectOpen() ||
       attachOpen() ||
+      worktreeOpen() ||
       undoOpen(),
   );
 
@@ -2016,6 +2093,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       undoOpen.set(false);
       undoPreview.set(null);
       undoError.set(null);
+      return true;
+    }
+    if (worktreeOpen()) {
+      worktreeOpen.set(false);
+      worktreeBranch.set("");
+      worktreeError.set(null);
+      worktreeSubmitting.set(false);
       return true;
     }
     if (attachOpen()) {
@@ -2187,6 +2271,38 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           }
         }}
       />
+      <If when={state().git.isRepo && (state().git.branch ?? "").length > 0}>
+        <View
+          testID="workspace-branch-bar"
+          class="flex w-full shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-1.5"
+        >
+          <BranchSelector
+            branch={() => state().git.branch}
+            dirty={() => state().git.dirty}
+            ahead={() => state().git.ahead}
+            behind={() => state().git.behind}
+            canCreateWorktree={() =>
+              state().worktrees.available && !state().busy
+            }
+            branchListReason={() =>
+              "分支列表与切换不可用：宿主未提供分支列表或切换命令。"
+            }
+            newBranchReason={() =>
+              "新建分支不可用：宿主未提供分支创建命令。"
+            }
+            newWorktreeReason={createWorktreeReason}
+            onCreateWorktree={openCreateWorktree}
+          />
+          <If when={worktreeNotice() !== null}>
+            <Text
+              testID="worktree-notice"
+              class="min-w-0 flex-1 truncate font-mono text-[11px] text-primary"
+            >
+              {`[OK] ${worktreeNotice() ?? ""}`}
+            </Text>
+          </If>
+        </View>
+      </If>
       <If when={statusEmptyHints().length > 0}>
         <View
           testID="status-empty-hints"
@@ -2635,6 +2751,94 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }}
         onConfirm={() => confirmUndo()}
       />
+
+      <Dialog
+        open={worktreeOpen()}
+        onOpenChange={({ open }) => {
+          worktreeOpen.set(open);
+          if (!open) {
+            worktreeBranch.set("");
+            worktreeError.set(null);
+            worktreeSubmitting.set(false);
+            focusComposer(true);
+          }
+        }}
+      >
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle text="新建工作树" />
+            <DialogDescription text="输入新分支名；宿主会在当前仓库旁创建隔离工作树，并自动生成路径。" />
+          </DialogHeader>
+          <DialogBody
+            testID="worktree-panel"
+            size="sm"
+            gutter={false}
+            accessibilityLabel="新建工作树"
+          >
+            <Input
+              testID="worktree-branch-input"
+              value={worktreeBranch()}
+              placeholder="feat/isolated-change"
+              accessibilityLabel="新工作树分支名"
+              autoFocus
+              autoCorrect={false}
+              submitBehavior="submit"
+              disabled={worktreeSubmitting()}
+              class="w-full"
+              onChange={(event) => {
+                worktreeBranch.set(event.value);
+                worktreeError.set(null);
+              }}
+              onSubmit={() => createWorktree()}
+            />
+            <If when={createWorktreeReason() !== null}>
+              <Text
+                testID="worktree-reason"
+                class="font-mono text-[11px] text-muted-foreground"
+              >
+                {createWorktreeReason() ?? ""}
+              </Text>
+            </If>
+            <If when={worktreeError() !== null}>
+              <Alert title="工作树创建失败" tone="danger" class="w-full">
+                <Text
+                  testID="worktree-error"
+                  class="w-full font-mono text-[11px] text-foreground"
+                >
+                  {worktreeError() ?? ""}
+                </Text>
+              </Alert>
+            </If>
+          </DialogBody>
+          <DialogFooter>
+            <Button
+              label="取消"
+              variant="ghost"
+              size="sm"
+              accessibilityLabel="取消新建工作树"
+              disabled={worktreeSubmitting()}
+              onPress={() => {
+                worktreeOpen.set(false);
+                worktreeBranch.set("");
+                worktreeError.set(null);
+                worktreeSubmitting.set(false);
+                focusComposer(true);
+              }}
+            />
+            <Button
+              label={worktreeSubmitting() ? "[~] 创建中…" : "创建工作树"}
+              size="sm"
+              accessibilityLabel="创建工作树"
+              disabled={
+                worktreeSubmitting() ||
+                worktreeBranch().trim().length === 0 ||
+                createWorktreeReason() !== null
+              }
+              onPress={createWorktree}
+            />
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={renaming() !== null}

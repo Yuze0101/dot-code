@@ -2,8 +2,8 @@ use crate::view::*;
 use dot_code_host::{
     ApprovalOutcome, ApprovalPolicy, ChangeStatus, CommitSummary, Event, FileChange, GitStatus,
     HighlightsStatus, ImageSummary, InboxStatus, ModelInfo, ProfileInfo, ProjectInfo, RecapStatus,
-    RecoveryStatus, ReviewStatus, SessionMeta, StoredEvent, ToolPermissionMatrix, TurnStats,
-    UsageLimitStatus, UsageSummary, WorktreeList,
+    RecoveryStatus, ReviewStatus, SessionMeta, SkillInfo, StoredEvent, ToolPermissionMatrix,
+    TurnStats, UsageLimitStatus, UsageSummary, WorktreeList,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -408,6 +408,7 @@ pub(crate) struct State {
     pub(crate) git: GitStatus,
     pub(crate) commit: CommitSummary,
     pub(crate) worktrees: WorktreeList,
+    pub(crate) skills: Vec<SkillInfo>,
     pub(crate) review: ReviewState,
     pub(crate) tool_permissions: ToolPermissionMatrix,
     pub(crate) recovery: RecoveryStatus,
@@ -631,6 +632,7 @@ impl State {
             git: self.git.clone(),
             commit: self.commit.clone(),
             worktrees: self.worktrees.clone(),
+            skills: self.skills.iter().map(UiSkill::from).collect(),
             review: self.review.clone(),
             tool_permissions: self.tool_permissions.clone(),
             recovery: self.recovery.clone(),
@@ -747,6 +749,7 @@ struct Snapshot {
     git: GitStatus,
     commit: CommitSummary,
     worktrees: WorktreeList,
+    skills: Vec<UiSkill>,
     review: ReviewState,
     tool_permissions: ToolPermissionMatrix,
     recovery: RecoveryStatus,
@@ -871,6 +874,28 @@ impl UiEvent {
         let mut event = Self::new("cancelled");
         event.text = "Turn cancelled".to_string();
         event
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiSkill {
+    name: String,
+    description: String,
+    path: String,
+    scope: String,
+    model_invocation: bool,
+}
+
+impl From<&SkillInfo> for UiSkill {
+    fn from(skill: &SkillInfo) -> Self {
+        Self {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            path: skill.path.display().to_string(),
+            scope: skill.scope.clone(),
+            model_invocation: skill.model_invocation,
+        }
     }
 }
 

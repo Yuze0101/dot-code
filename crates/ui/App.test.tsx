@@ -2384,6 +2384,82 @@ test("mod+comma opens settings and escape returns to the composer", async () => 
   await app.waitUntil(() => app.value("id:composer-input") === "i");
 });
 
+test("workspace wires read-only skills and the branch selector subset", async () => {
+  const currentProject: ProjectRow = {
+    cwd: "/work/current",
+    name: "current",
+    root: "/work/current",
+    branch: "main",
+    trusted: true,
+    exists: true,
+    sessions: [sessions[0]],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [sessions[0]],
+      totalSessions: 1,
+      activeId: sessions[0].id,
+      title: sessions[0].title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      currentProject,
+      projects: [currentProject],
+      projectCatalog: [currentProject],
+      skills: [
+        {
+          name: "deploy",
+          description: "Project deploy checklist",
+          path: "/work/current/.dot-code/skills/deploy/SKILL.md",
+          scope: "project",
+          modelInvocation: true,
+        },
+      ],
+      git: {
+        ...EMPTY_SNAPSHOT.git,
+        available: true,
+        isRepo: true,
+        root: "/work/current",
+        branch: "main",
+        ahead: 2,
+        behind: 1,
+        dirty: true,
+        stagedCount: 1,
+      },
+      worktrees: {
+        ...EMPTY_SNAPSHOT.worktrees,
+        available: false,
+        reason: "worktree fixture disabled",
+      },
+    }),
+  });
+
+  await app.waitFor("id:workspace-branch-bar");
+  expect(containsText(app, "↑2")).toBe(true);
+  expect(containsText(app, "↓1")).toBe(true);
+  expect(containsText(app, "[!]")).toBe(true);
+  await app.press("label:当前分支 main。打开分支选择器。");
+  await app.waitUntil(() =>
+    containsText(app, "分支列表与切换不可用：宿主未提供分支列表或切换命令。"),
+  );
+  expect(
+    containsText(app, "新建分支不可用：宿主未提供分支创建命令。"),
+  ).toBe(true);
+  expect(
+    containsText(app, "新建工作树不可用：worktree fixture disabled"),
+  ).toBe(true);
+  await app.keyboard.press("escape");
+
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:settings-window");
+  await app.press("id:settings-page-tools");
+  await app.waitFor("id:integration-readonly-reason");
+  expect(containsText(app, "deploy")).toBe(true);
+  expect(containsText(app, "项目技能")).toBe(true);
+  expect(containsText(app, "开关已置灰：当前为只读。")).toBe(true);
+  expect(containsText(app, "MCP 不可用：宿主未提供 MCP 命令。")).toBe(true);
+});
+
 test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {
   const patch = [
     "diff --git a/src/app.ts b/src/app.ts",
