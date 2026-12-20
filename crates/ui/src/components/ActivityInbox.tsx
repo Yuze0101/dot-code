@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import {
   Badge,
   Button,
@@ -16,6 +16,7 @@ export interface ActivityItem {
   id: string;
   title: string;
   project: string;
+  body?: string | null;
   kind: ActivityKind;
   meta?: string | null;
   read?: boolean;
@@ -46,12 +47,24 @@ function isFailed(item: ActivityItem): boolean {
   return item.kind === "failed";
 }
 
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function hasBody(item: ActivityItem): boolean {
+  return (item.body ?? "").trim().length > 0;
+}
+
 export function ActivityInbox(props: ActivityInboxProps) {
   const items = () => read(props.items);
   const canAct = () => read(props.canAct ?? true);
   const running = () => items().filter(isRunning);
   const unread = () => items().filter(isUnread);
   const failed = () => items().filter(isFailed);
+  const expanded = signal<Record<string, boolean>>({});
+  const toggleExpanded = (id: string) => {
+    expanded.set({ ...expanded(), [id]: expanded()[id] !== true });
+  };
 
   const visible = (filter: "all" | "running" | "unread" | "failed") => {
     switch (filter) {
@@ -78,7 +91,11 @@ export function ActivityInbox(props: ActivityInboxProps) {
     return (
       <View class="flex w-full min-w-0 flex-col">
         {list.map((item) => (
-          <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0">
+          <View
+            class={`flex w-full min-w-0 flex-col gap-1 border-b border-l-2 border-border px-3 py-2 last:border-b-0 ${
+              isUnread(item) ? "border-l-primary" : "border-l-transparent"
+            }`}
+          >
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               {isRunning(item) ? (
                 <Spinner
@@ -120,6 +137,48 @@ export function ActivityInbox(props: ActivityInboxProps) {
             <Text class="truncate font-mono text-[11px] text-muted-foreground">
               {item.project}
             </Text>
+            <If when={hasBody(item)}>
+              <View class="flex w-full min-w-0 flex-row items-start gap-2">
+                <Text
+                  testID={`activity-body-${item.id}`}
+                  class={
+                    expanded()[item.id] === true
+                      ? "min-w-0 flex-1 font-mono text-[13px] leading-relaxed text-foreground"
+                      : "min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+                  }
+                >
+                  {expanded()[item.id] === true
+                    ? (item.body ?? "").trim()
+                    : oneLine(item.body ?? "")}
+                </Text>
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={`${
+                    expanded()[item.id] === true ? "Collapse" : "Expand"
+                  } body for ${item.title}`}
+                  accessibilityState={{ expanded: expanded()[item.id] === true }}
+                  captureKeys="all"
+                  onPress={() => toggleExpanded(item.id)}
+                  onKeyDown={(event) => {
+                    if (event.isComposing) {
+                      return;
+                    }
+                    if (event.key === "Enter" || event.key === " ") {
+                      toggleExpanded(item.id);
+                    }
+                  }}
+                  class="flex min-h-6 shrink-0 cursor-pointer flex-row items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {expanded()[item.id] === true ? "▾" : "▸"}
+                  </Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {expanded()[item.id] === true ? "COLLAPSE" : "EXPAND"}
+                  </Text>
+                </View>
+              </View>
+            </If>
             <If when={(item.reason ?? "").length > 0}>
               <Text class="font-mono text-[11px] text-destructive">
                 {item.reason ?? ""}

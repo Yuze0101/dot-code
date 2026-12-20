@@ -117,7 +117,7 @@ re-exported from `crates/ui/src/components/index.ts`. They import `nsh`,
 | `ContextMeter` | `Popover`, `AsciiMeter`, `StatusLine`, `Button` | Context readout, breakdown, cache hit, free tokens, threshold, explicit disabled compaction. |
 | `CheckpointActions` | `DecisionCard`, `NoticeBanner` | Pending/kept/discarded/editing/expired checkpoint handoff with inline revise note. |
 | `UndoPreviewDialog` | `AlertDialog`, `Badge`, `NoticeBanner`, `Spinner` | Dry-run per-file undo preview, overwrite-risk second confirmation, no-safe-file and error states. |
-| `ActivityInbox` | `Tabs`, `Badge`, `Spinner`, `Button` | Running/unread/failed/idle background session groups, open/stop/mark-read/error actions and read-only state. |
+| `ActivityInbox` | `Tabs`, `Badge`, `Spinner`, `Button` | Running/unread/failed/idle background session groups for each session's latest message (up to 50), expandable body preview, open/mark-read and optional host-supplied stop/error actions, plus read-only state. |
 | `ProviderCard` | `Card`, `Badge`, `Button`, `Spinner` | Connection list with protocol, state, model count, default marker, error reason and unavailable add. |
 | `OAuthDeviceFlow` | `Dialog`, `CodeText`, `NoticeBanner`, `ShimmerLabel` | Device authorization: URL, code, open-browser/manual fallback, countdown, success, expiry, denial and restart. |
 | `QuestionCard` | `QuestionForm` | Maps host prompts and typed answers to the library form; inline Other text, validation, skip/cancel, resolved summary. |
@@ -229,6 +229,9 @@ Constraints:
   unwired approval surface.
 - Unavailable actions stay visible, disabled, and explain why. Examples
   include unavailable manual compaction, retry and partial-turn revert.
+- The cross-session inbox shows each session's latest message (up to 50) and
+  excludes the open session. Hosts without a background-session cancel API
+  must not offer STOP for those inbox entries.
 
 The primary path is: select a project and open a draft; send a task; watch the
 work turn while using correction, queue and cancel; inspect the changes and

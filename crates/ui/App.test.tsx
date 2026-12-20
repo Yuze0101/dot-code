@@ -288,13 +288,6 @@ function findAccessibilityNode(
   return best;
 }
 
-function findAccessibilityLabel(
-  node: AccessibilityNode | null,
-  prefix: string,
-): string {
-  return findAccessibilityNode(node, prefix)?.label ?? "";
-}
-
 function accessibilitySelector(node: AccessibilityNode): string {
   if (node.role && node.name) {
     return `role:${node.role}[${node.name}]`;
@@ -1129,14 +1122,28 @@ test("oauth sign-in starts from the model panel and failures are explicit", asyn
   });
   await app.press("id:status-model");
   await app.waitFor("CHATGPT OAUTH");
-  expect(containsText(app, "Not signed in")).toBe(true);
+  expect(containsText(app, "READY")).toBe(true);
   await app.press("label:Sign in with ChatGPT");
-  await app.waitFor("id:oauth-url");
+  await app.waitFor("label:Authorization URL");
   expect(app.texts().join("\n")).toContain("https://auth.example.test");
   expect(app.accessibility("role:progressbar[Signing in with ChatGPT]")?.label).toBe(
     "Signing in with ChatGPT",
   );
   expect(app.enabled("label:Sign in with ChatGPT")).toBe(false);
+  if (app.shows("id:terminal-shell")) {
+    expect(containsText(app, "BROWSER UNAVAILABLE")).toBe(true);
+    expect(app.enabled("label:Open browser for authorization")).toBe(false);
+  } else {
+    expect(containsText(app, "WAITING")).toBe(true);
+    await app.press("label:Open browser for authorization");
+    await app.waitUntil(() =>
+      app
+        .openedUrls()
+        .includes(
+          "https://auth.example.test/api/accounts/authorize?client_id=offline",
+        ),
+    );
+  }
 
   const failed = await openHarness({
     snapshot: snapshot({
@@ -1157,7 +1164,9 @@ test("oauth sign-in starts from the model panel and failures are explicit", asyn
   await failed.waitFor("CHATGPT OAUTH");
   await failed.press("label:Sign in with ChatGPT");
   await failed.waitUntil(() => containsText(failed, "ChatGPT sign-in failed"));
-  expect(containsText(failed, "SIGN-IN FAILED")).toBe(true);
+  expect(containsText(failed, "SIGN-IN ERROR")).toBe(true);
+  expect(containsText(failed, "AUTHORIZATION DENIED")).toBe(true);
+  expect(failed.shows("label:Generate a new sign-in request")).toBe(true);
 });
 
 test("projects add from directories, trust from headers, and create chats on first send", async () => {
@@ -1856,9 +1865,9 @@ test("oauth account state can be signed out and custom connections use the host 
 
   await app.press("id:status-model");
   await app.waitFor("Model and connections");
-  expect(containsText(app, "ACCOUNT dev@example.com · SIGNED IN")).toBe(true);
+  expect(containsText(app, "Signed in as dev@example.com")).toBe(true);
   await app.press("label:Sign out of ChatGPT");
-  await app.waitUntil(() => containsText(app, "ACCOUNT NONE · NOT SIGNED IN"));
+  await app.waitUntil(() => !containsText(app, "Signed in as dev@example.com"));
   expect(containsText(app, "Removed saved credentials for chatgpt.")).toBe(true);
   expect(app.shows("label:Sign out of ChatGPT")).toBe(false);
   expect(app.shows("id:profile-chatgpt")).toBe(true);
@@ -2898,7 +2907,7 @@ test("glyph dialogs, alerts, rules, and badge dots stay usable", async () => {
   await app.press("label:Select connection ChatGPT");
   await app.waitFor("label:Sign in from credential alert");
   await app.press("label:Sign in from credential alert");
-  await app.waitFor("id:oauth-url");
+  await app.waitFor("label:Authorization URL");
   await app.keyboard.press("escape");
   await app.waitFor("id:model-panel", { state: "gone" });
 
@@ -3971,7 +3980,8 @@ test("git dialog wires review, actions, commits, worktrees, and tool permissions
 });
 
 test("inbox rows mark messages read and open the source session", async () => {
-  const message = {
+  const third = session("20261219-080000-cccc3333", "Session C");
+  const readMessage = {
     id: `inbox-${sessions[1].id}-7`,
     sessionId: sessions[1].id,
     sender: sessions[1].title,
@@ -3981,10 +3991,20 @@ test("inbox rows mark messages read and open the source session", async () => {
     kind: "assistant" as const,
     eventSeq: 7,
   };
+  const openMessage = {
+    id: `inbox-${third.id}-8`,
+    sessionId: third.id,
+    sender: third.title,
+    body: "Another background session finished.",
+    time: "2026-12-19T10:06:00Z",
+    unread: true,
+    kind: "assistant" as const,
+    eventSeq: 8,
+  };
   const app = await openHarness({
     snapshot: snapshot({
-      sessions,
-      totalSessions: sessions.length,
+      sessions: [...sessions, third],
+      totalSessions: 3,
       activeId: sessions[0].id,
       title: sessions[0].title,
       cwd: "/work/current",
@@ -3993,8 +4013,8 @@ test("inbox rows mark messages read and open the source session", async () => {
       inbox: {
         available: true,
         reason: null,
-        unreadCount: 1,
-        messages: [message],
+        unreadCount: 2,
+        messages: [readMessage, openMessage],
       },
     }),
   });
@@ -4006,23 +4026,120 @@ test("inbox rows mark messages read and open the source session", async () => {
   expect(Math.round(inboxDialog.width)).toBe(760);
   expect(inboxDialog.x).toBeGreaterThanOrEqual(0);
   expect(inboxDialog.x + inboxDialog.width).toBeLessThanOrEqual(1280);
-  await app.waitFor(`id:inbox-message-${message.id}`);
-  expect(containsText(app, "Message from @Session B")).toBe(true);
+  await app.waitFor("id:activity-inbox");
+  expect(containsText(app, "Session B")).toBe(true);
   expect(containsText(app, "ASSISTANT · #7")).toBe(true);
-
-  const rowLabel = findAccessibilityLabel(
-    app.accessibility(),
-    "来自 @Session B 的消息",
-  );
-  expect(rowLabel.length).toBeGreaterThan(0);
-  await app.press(`label:${rowLabel}`);
-  await app.waitFor("label:打开 @Session B 的会话");
   expect(containsText(app, "Background session finished.")).toBe(true);
-  await app.press("label:打开 @Session B 的会话");
+  expect(containsText(app, "UNREAD 2")).toBe(true);
+
+  await app.press("label:Mark Session B as read");
+  await app.waitUntil(() => !app.shows("label:Mark Session B as read"));
+  expect(containsText(app, "UNREAD 1")).toBe(true);
+
+  await app.press("label:Open activity Session C");
   await app.waitFor("id:inbox-dialog", { state: "gone" });
   await app.waitUntil(() =>
-    containsText(app, `ACTIVE ${sessions[1].id.slice(-8)}`),
+    containsText(app, `ACTIVE ${third.id.slice(-8)}`),
   );
+});
+
+test("inbox separates background activities and explains unavailable stop", async () => {
+  const active = session(sessions[0].id, "Active chat");
+  const running = session(sessions[1].id, "Background build", true);
+  const unread = session("20261219-080000-cccc3333", "Session C");
+  const failed = session(
+    "20261219-070000-dddd4444",
+    "Session D",
+    false,
+    "test-model",
+    "error",
+  );
+  const messages = [
+    {
+      id: "inbox-running-3",
+      sessionId: running.id,
+      sender: running.title,
+      body: "Running background work.\nSecond line of running output.",
+      time: "2026-12-19T10:05:00Z",
+      unread: false,
+      kind: "assistant" as const,
+      eventSeq: 3,
+    },
+    {
+      id: "inbox-unread-4",
+      sessionId: unread.id,
+      sender: unread.title,
+      body: "Unread background message.",
+      time: "2026-12-19T10:06:00Z",
+      unread: true,
+      kind: "assistant" as const,
+      eventSeq: 4,
+    },
+    {
+      id: "inbox-failed-5",
+      sessionId: failed.id,
+      sender: failed.title,
+      body: "Background command failed.",
+      time: "2026-12-19T10:07:00Z",
+      unread: false,
+      kind: "error" as const,
+      eventSeq: 5,
+    },
+  ];
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [active, running, unread, failed],
+      totalSessions: 4,
+      activeId: running.id,
+      title: running.title,
+      cwd: "/work/current",
+      projectRoot: "/work/current",
+      trusted: true,
+      busy: true,
+      running: true,
+      status: "running",
+      inbox: {
+        available: true,
+        reason: null,
+        unreadCount: 1,
+        messages,
+      },
+    }),
+  });
+
+  await app.waitFor("id:session-rail");
+  await app.press("Active chat");
+  await app.waitFor(`ACTIVE ${active.id.slice(-8)}`);
+  await app.press("label:打开跨会话消息");
+  await app.waitFor("id:activity-inbox");
+  expect(containsText(app, "RUNNING 1")).toBe(true);
+  expect(containsText(app, "UNREAD 1")).toBe(true);
+  expect(containsText(app, "FAILED 1")).toBe(true);
+  expect(containsText(app, "Running background work. Second line of running output.")).toBe(true);
+  expect(
+    app
+      .texts()
+      .some((text) =>
+        text.includes("Running background work.\nSecond line of running output."),
+      ),
+  ).toBe(false);
+  await app.press("label:Expand body for Background build");
+  await app.waitFor("label:Collapse body for Background build");
+  expect(
+    app
+      .texts()
+      .some((text) =>
+        text.includes("Running background work.\nSecond line of running output."),
+      ),
+  ).toBe(true);
+  expect(app.shows("label:Stop session Background build")).toBe(false);
+  expect(
+    containsText(app, "此宿主只能停止当前活动运行，无法停止其他后台会话。"),
+  ).toBe(true);
+  expect(app.shows("label:Open error for Session D")).toBe(false);
+  await app.press("label:关闭跨会话消息");
+  await app.waitFor("id:inbox-dialog", { state: "gone" });
+  expect(containsText(app, "TURN CANCELLED")).toBe(false);
 });
 
 test("project git and inbox dialogs fit a narrow window", async () => {

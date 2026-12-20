@@ -1131,6 +1131,7 @@ function ActivityInboxDemo() {
       kind: "unread",
       meta: "2m ago",
       read: false,
+      body: "The storage audit found two orphaned session locks.\nReview the recovery report before clearing them.",
     },
     {
       id: "s3",
