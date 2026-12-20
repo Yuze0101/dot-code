@@ -18,6 +18,8 @@ pub enum HostError {
     Json(#[from] serde_json::Error),
     #[error(transparent)]
     Agent(#[from] AgentError),
+    #[error("{0}")]
+    Rewind(#[from] crate::rewind::RewindError),
 }
 
 impl HostError {

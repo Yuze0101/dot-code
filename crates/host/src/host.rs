@@ -1,7 +1,7 @@
 use crate::attachment;
 use crate::auth::AuthStore;
 use crate::catalog::context_window as catalog_context_window;
-use crate::changes::ChangeTracker;
+use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
@@ -9,6 +9,7 @@ use crate::interaction::InteractionBroker;
 use crate::oauth;
 use crate::permissions::{bash_denied, effective_bash_permission, PermissionEffect};
 use crate::project::{initial_message, project_root};
+use crate::rewind;
 use crate::session_store::DiskContextStore;
 use crate::session_store::{
     canonical_string, clean_title, context_image_count, find_session, fork_session, latest_for_cwd,
@@ -341,9 +342,21 @@ impl Host {
             .iter()
             .map(|attachment| attachment.data_url.clone())
             .collect();
+        let checkpoint_id = format!("checkpoint-{}", Uuid::new_v4().simple());
+        let checkpoint_title = clean_title(title_source);
+        let git_backed = changes::repository_root(&cwd).is_some();
+        let mut context_snapshot = None;
         if fresh_context {
             let trusted = config.project_trusted(&project_root(&cwd));
-            let mut context = ContextFile::empty();
+            let snapshot = ContextFile::empty();
+            if git_backed {
+                context_snapshot = Some(rewind::save_context_snapshot(
+                    &session_dir,
+                    &checkpoint_id,
+                    &snapshot,
+                )?);
+            }
+            let mut context = snapshot;
             context.items.push(user_message_with_images(
                 &initial_message(&self.home, &cwd, &task, trusted),
                 &image_urls,
@@ -376,6 +389,13 @@ impl Host {
                     attachments.len()
                 )));
             }
+            if git_backed {
+                context_snapshot = Some(rewind::save_context_snapshot(
+                    &session_dir,
+                    &checkpoint_id,
+                    &context,
+                )?);
+            }
             context
                 .items
                 .push(user_message_with_images(&task, &image_urls));
@@ -383,6 +403,7 @@ impl Host {
                 .save(&context)
                 .map_err(|error| HostError::message(format!("failed to save context: {error}")))?;
         }
+        let turn_number = meta.user_turns + 1;
         let mut log = EventLog::open(&session_dir)?;
         let session_event = log.append(Event::Session {
             session_id: meta.id.clone(),
@@ -406,6 +427,7 @@ impl Host {
                 .iter()
                 .map(|attachment| attachment.summary.clone())
                 .collect(),
+            turn: Some(turn_number),
         });
         emit(user_event);
         let trace_sink = Arc::new(FileTraceSink::new(self.home.trace_dir().join(&meta.id))?);
@@ -415,7 +437,6 @@ impl Host {
         let progress_updates = config.progress_updates.unwrap_or(options.interactive);
         let instructions =
             interactive_system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
-        let turn_number = meta.user_turns + 1;
         let bash_denied = bash_denied(&config);
         let effective_permission = effective_bash_permission(&config);
         let approval_policy = if bash_denied || options.interactive {
@@ -508,6 +529,7 @@ impl Host {
             };
             agent.run_turn(&options.cancel, &mut callback, &mut input)
         };
+        let mut checkpoint_written = false;
         if checkpoint_tracking && (result.is_ok() || !checkpoint_steps.is_empty()) {
             let file_count = checkpoint_files
                 .iter()
@@ -519,19 +541,25 @@ impl Host {
                 Err(_) => "error".to_string(),
             };
             let checkpoint = Checkpoint {
-                id: format!("checkpoint-{}", Uuid::new_v4().simple()),
+                id: checkpoint_id.clone(),
                 turn: turn_number,
+                title: checkpoint_title,
                 created_at: now_string(),
                 turn_status,
                 steps: checkpoint_steps,
                 files: checkpoint_files,
                 file_count,
+                context_path: context_snapshot.clone(),
             };
             let stored = log.append(Event::CheckpointCreated {
                 session_id: meta.id.clone(),
                 checkpoint,
             });
             emit(stored);
+            checkpoint_written = true;
+        }
+        if !checkpoint_written && context_snapshot.is_some() {
+            rewind::remove_context_snapshot(&session_dir, &checkpoint_id);
         }
         match result {
             Ok(outcome) => {
@@ -568,6 +596,7 @@ impl Host {
                 emit(stored);
                 meta.status = "error".to_string();
                 meta.updated_at = now_string();
+                meta.user_turns += 1;
                 let _ = save_session(&session_dir, &meta);
                 Err(HostError::Agent(error))
             }
