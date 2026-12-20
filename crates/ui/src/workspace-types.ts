@@ -87,6 +87,14 @@ export interface ProfileInfo {
   guidance: string | null;
 }
 
+export interface SkillRow {
+  name: string;
+  description: string;
+  path: string;
+  scope: string;
+  modelInvocation: boolean;
+}
+
 export interface ModelInfo {
   id: string;
   display_name?: string | null;
@@ -612,6 +620,7 @@ export interface Snapshot {
   allSessions: boolean;
   archivedView: boolean;
   profiles: ProfileInfo[];
+  skills: SkillRow[];
   models: ModelCatalog;
   oauth: OAuthState;
   retryText: string | null;

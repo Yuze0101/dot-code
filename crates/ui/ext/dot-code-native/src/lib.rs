@@ -1298,6 +1298,7 @@ impl Workbench {
                         .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
                 }
+                refresh_capabilities(&host, &mut state);
                 state.error = None;
                 state.revision = state.revision.wrapping_add(1);
                 json!({"ok": true, "root": root.display().to_string()}).to_string()
@@ -3065,6 +3066,55 @@ mod tests {
         let after_deny = read_snapshot(&workbench);
         assert_eq!(after_deny["toolPermissions"]["rows"][0]["effect"], "deny");
         assert_eq!(after_deny["toolPermissions"]["rows"][1]["locked"], true);
+    }
+
+    #[test]
+    fn snapshot_exposes_discovered_skills_after_project_trust() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::create_dir_all(work.path().join(".git")).unwrap();
+        let user = home.path().join("skills").join("review");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            user.join("SKILL.md"),
+            "---\nname: review\ndescription: User review\n---\n",
+        )
+        .unwrap();
+        let project = work.path().join(".dot-code").join("skills").join("deploy");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("SKILL.md"),
+            "---\nname: deploy\ndescription: Project deploy\n---\n",
+        )
+        .unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(added["ok"], true);
+        let before = read_snapshot(&workbench);
+        let before_skills = before["skills"].as_array().unwrap();
+        assert_eq!(before_skills.len(), 1);
+        assert_eq!(before_skills[0]["name"], "review");
+        assert_eq!(before_skills[0]["scope"], "user");
+        assert_eq!(before_skills[0]["modelInvocation"], true);
+
+        let trusted: Value =
+            serde_json::from_str(&workbench.trust_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(trusted["ok"], true);
+        let after = read_snapshot(&workbench);
+        let after_skills = after["skills"].as_array().unwrap();
+        assert_eq!(after_skills.len(), 2);
+        let project_skill = after_skills
+            .iter()
+            .find(|skill| skill["name"] == "deploy")
+            .unwrap();
+        assert_eq!(project_skill["scope"], "project");
+        assert_eq!(project_skill["description"], "Project deploy");
+        assert_eq!(project_skill["modelInvocation"], true);
     }
 
     fn decode_query(value: &str) -> String {

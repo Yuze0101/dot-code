@@ -66,6 +66,7 @@ pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
             reason: reason.clone(),
             ..WorktreeList::default()
         };
+        state.skills.clear();
         if !state.review.cwd.is_empty() {
             state.review = ReviewState {
                 status: ReviewStatus {
@@ -80,6 +81,7 @@ pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
         state.git = host.git_status(cwd);
         state.commit = host.commit_summary(cwd);
         state.worktrees = host.worktrees(cwd);
+        state.skills = host.skills(cwd);
         if state.review.cwd != cwd_text {
             state.review = ReviewState {
                 cwd: cwd_text,

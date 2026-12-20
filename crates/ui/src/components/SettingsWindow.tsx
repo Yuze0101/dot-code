@@ -1382,14 +1382,14 @@ export function SettingsWindow(props: SettingsWindowProps) {
             label: "MCP 与技能",
             description:
               integrations.length === 0
-                ? "当前未接入 MCP 或技能。"
-                : `已接入 ${integrations.length} 项。`,
+                ? "未发现技能；MCP 不可用：宿主未提供 MCP 命令。"
+                : `已发现 ${integrations.length} 个只读技能；MCP 不可用。`,
             keywords: ["mcp", "skill", "integration"],
-            control: { kind: "value", value: `${integrations.length} 项` },
+            control: { kind: "value", value: `${integrations.length} 个技能` },
             disabled: integrations.length === 0,
             disabledReason:
               integrations.length === 0
-                ? "未接 MCP / 技能：宿主未暴露集成清单。"
+                ? "未发现技能；MCP 接入不可用：宿主未提供 MCP 命令。"
                 : null,
           }),
           row({
@@ -1414,22 +1414,27 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onSearchChange={(event) => search.set(event.query)}
           onChange={handlePageChange}
         />
-        <If when={integrations.length > 0}>
-          <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: MCP 与技能
-            </Text>
-            <IntegrationList
-              items={integrations}
-              canAdd={props.onIntegrationAdd !== undefined}
-              addReason="宿主未提供添加 MCP 或技能的入口。"
-              onToggle={props.onIntegrationToggle}
-              onConnect={props.onIntegrationConnect}
-              onRetry={props.onIntegrationRetry}
-              onAdd={props.onIntegrationAdd}
-            />
-          </View>
-        </If>
+        <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
+          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            :: MCP 与技能
+          </Text>
+          <Text
+            testID="integration-readonly-reason"
+            class="font-mono text-[11px] text-muted-foreground"
+          >
+            MCP 不可用：宿主未提供 MCP 命令。技能列表只读；添加、开关与认证不可用。
+          </Text>
+          <IntegrationList
+            items={integrations}
+            canEdit={props.onIntegrationToggle !== undefined}
+            canAdd={props.onIntegrationAdd !== undefined}
+            addReason="MCP 不可用：宿主未提供 MCP 命令；技能列表只读，不能添加或认证。"
+            onToggle={props.onIntegrationToggle}
+            onConnect={props.onIntegrationConnect}
+            onRetry={props.onIntegrationRetry}
+            onAdd={props.onIntegrationAdd}
+          />
+        </View>
       </View>
     );
   };

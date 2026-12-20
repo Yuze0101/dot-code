@@ -98,6 +98,7 @@ const fallback: Fixture = {
     allSessions: false,
     archivedView: false,
     profiles: [],
+    skills: EMPTY_SNAPSHOT.skills,
     models: {
       connection: "",
       loading: false,
