@@ -242,7 +242,12 @@ pub fn replace_image_parts(items: &mut [Value], note: &str) -> usize {
 }
 
 pub fn image_count(items: &[Value]) -> usize {
-    images::image_count(items)
+    items
+        .iter()
+        .filter_map(|item| item.get("content").and_then(Value::as_array))
+        .flatten()
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_image"))
+        .count()
 }
 
 pub fn assistant_message(text: &str) -> Value {
@@ -516,6 +521,20 @@ mod tests {
     }
 
     const PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+    #[test]
+    fn image_count_walks_message_content() {
+        let items = vec![json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "see"},
+                {"type": "input_image", "image_url": "https://example.test/a.png"},
+                {"type": "input_image", "image_url": "https://example.test/b.png"}
+            ]
+        })];
+        assert_eq!(image_count(&items), 2);
+    }
 
     #[test]
     fn image_blocks_round_trip_through_context_validation() {

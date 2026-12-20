@@ -5,7 +5,6 @@ use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::io::Cursor;
 
 pub const MAX_INPUT_BYTES: usize = 20_000_000;
@@ -343,15 +342,6 @@ fn check_signature(payload: &str, mime: &str) -> Result<(), String> {
     }
 }
 
-pub fn image_count(items: &[Value]) -> usize {
-    items
-        .iter()
-        .filter_map(|item| item.get("content").and_then(Value::as_array))
-        .flatten()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_image"))
-        .count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -428,19 +418,5 @@ mod tests {
             "A".repeat((MAX_INPUT_BYTES / 3 + 4) * 4)
         );
         assert!(parse_image_url(&oversized).is_err());
-    }
-
-    #[test]
-    fn image_count_walks_message_content() {
-        let items = vec![serde_json::json!({
-            "type": "message",
-            "role": "user",
-            "content": [
-                {"type": "input_text", "text": "see"},
-                {"type": "input_image", "image_url": "https://example.test/a.png"},
-                {"type": "input_image", "image_url": "https://example.test/b.png"}
-            ]
-        })];
-        assert_eq!(image_count(&items), 2);
     }
 }
