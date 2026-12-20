@@ -7,6 +7,7 @@ import {
   View,
   type Signal,
 } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   Alert,
   AlertAction,
@@ -892,128 +893,142 @@ export function SessionInfoHost(props: {
           close();
         }}
       />
-      <Dialog
+      <ModalDialog
         open={props.open() && viewingContext()}
+        animation="fade"
+        role="dialog"
+        accessibilityLabel="Context file"
+        accessibilityDescription="Read-only canonical context maintained by the model."
+        class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+        backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
         onOpenChange={({ open }) => {
           if (!open) {
             close();
           }
         }}
       >
-        <DialogContent showCloseButton={false} class="max-w-[860px]">
-          <DialogHeader>
-            <DialogTitle text="Context file" />
-            <DialogDescription text="Read-only canonical context maintained by the model." />
-          </DialogHeader>
-          <DialogBody
-            size="lg"
-            accessibilityLabel="Context file"
-          >
-            <View
-              testID="context-viewer"
-              class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
-            >
-              <View class="flex w-full flex-row flex-wrap items-center gap-2">
-                <Badge label="MODEL-MAINTAINED" variant="outline" />
-                <Badge label="READ ONLY" variant="outline" />
-                <View class="flex-1" />
-                <Text
-                  testID="context-size"
-                  class="font-mono text-[11px] text-muted-foreground"
-                >
-                  {context().loaded
-                    ? `${context().eof ? "FULL" : "PREVIEW"} · ${context().nextOffset} / ${
-                        context().size
-                      } BYTES`
-                    : "ON DEMAND"}
-                </Text>
-              </View>
-              <Text
-                testID="context-path"
-                class="w-full truncate font-mono text-[11px] text-muted-foreground"
-              >
-                {context().path || "context.json"}
+        <View
+          testID="context-viewer"
+          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[860px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-3">
+            <DialogHeader>
+              <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+                Context file
               </Text>
-              <If when={context().loading && !context().loaded}>
-                <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
-                  <Spinner
-                    variant="matrix"
-                    size="sm"
-                    accessibilityLabel="Loading context"
-                  />
-                  <Text class="font-mono text-[11px] text-muted-foreground">
-                    LOADING CONTEXT...
+              <Text class="text-sm leading-relaxed text-muted-foreground">
+                Read-only canonical context maintained by the model.
+              </Text>
+            </DialogHeader>
+            <DialogBody
+              size="lg"
+              accessibilityLabel="Context file"
+            >
+              <View
+                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
+              >
+                <View class="flex w-full flex-row flex-wrap items-center gap-2">
+                  <Badge label="MODEL-MAINTAINED" variant="outline" />
+                  <Badge label="READ ONLY" variant="outline" />
+                  <View class="flex-1" />
+                  <Text
+                    testID="context-size"
+                    class="font-mono text-[11px] text-muted-foreground"
+                  >
+                    {context().loaded
+                      ? `${context().eof ? "FULL" : "PREVIEW"} · ${context().nextOffset} / ${
+                          context().size
+                        } BYTES`
+                      : "ON DEMAND"}
                   </Text>
                 </View>
-              </If>
-              <If when={context().error !== null}>
-                <Alert title="CONTEXT FILE UNAVAILABLE" tone="danger" class="w-full">
-                  <Text
-                    testID="context-error"
-                    class="w-full font-mono text-[11px] text-foreground"
+                <Text
+                  testID="context-path"
+                  class="w-full truncate font-mono text-[11px] text-muted-foreground"
+                >
+                  {context().path || "context.json"}
+                </Text>
+                <If when={context().loading && !context().loaded}>
+                  <View class="flex w-full flex-row items-center gap-2 border border-border bg-background p-2">
+                    <Spinner
+                      variant="matrix"
+                      size="sm"
+                      accessibilityLabel="Loading context"
+                    />
+                    <Text class="font-mono text-[11px] text-muted-foreground">
+                      LOADING CONTEXT...
+                    </Text>
+                  </View>
+                </If>
+                <If when={context().error !== null}>
+                  <Alert title="CONTEXT FILE UNAVAILABLE" tone="danger" class="w-full">
+                    <Text
+                      testID="context-error"
+                      class="w-full font-mono text-[11px] text-foreground"
+                    >
+                      {context().error ?? ""}
+                    </Text>
+                    <View class="flex w-full flex-row gap-2 pt-1">
+                      <Button
+                        label="RETRY"
+                        variant="outline"
+                        size="xs"
+                        accessibilityLabel="Retry context load"
+                        disabled={context().loading}
+                        onPress={() => loadContextChunk(0, false)}
+                      />
+                    </View>
+                  </Alert>
+                </If>
+                <If when={context().loaded}>
+                  <Scroll
+                    testID="context-scroll"
+                    class="max-h-[340px] w-full border border-border bg-background p-3"
                   >
-                    {context().error ?? ""}
-                  </Text>
-                  <View class="flex w-full flex-row gap-2 pt-1">
+                    <CodeText
+                      testID="context-text"
+                      text={context().text}
+                      selectable
+                      class="w-full text-[11px]"
+                    />
+                  </Scroll>
+                </If>
+                <If when={context().loaded && !context().eof}>
+                  <View class="flex w-full flex-row items-center gap-2">
+                    <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+                      {`${context().nextOffset} / ${context().size} BYTES`}
+                    </Text>
                     <Button
-                      label="RETRY"
+                      label="LOAD MORE"
                       variant="outline"
                       size="xs"
-                      accessibilityLabel="Retry context load"
+                      accessibilityLabel="Load more context"
                       disabled={context().loading}
-                      onPress={() => loadContextChunk(0, false)}
+                      onPress={loadMoreContext}
                     />
                   </View>
-                </Alert>
-              </If>
-              <If when={context().loaded}>
-                <Scroll
-                  testID="context-scroll"
-                  class="max-h-[340px] w-full border border-border bg-background p-3"
-                >
-                  <CodeText
-                    testID="context-text"
-                    text={context().text}
-                    selectable
-                    class="w-full text-[11px]"
-                  />
-                </Scroll>
-              </If>
-              <If when={context().loaded && !context().eof}>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                    {`${context().nextOffset} / ${context().size} BYTES`}
-                  </Text>
-                  <Button
-                    label="LOAD MORE"
-                    variant="outline"
-                    size="xs"
-                    accessibilityLabel="Load more context"
-                    disabled={context().loading}
-                    onPress={loadMoreContext}
-                  />
-                </View>
-              </If>
-            </View>
-          </DialogBody>
-          <DialogFooter>
-            <Button
-              label="BACK"
-              variant="ghost"
-              size="sm"
-              accessibilityLabel="Back to session info"
-              onPress={back}
-            />
-            <Button
-              label="CLOSE"
-              variant="ghost"
-              size="sm"
-              accessibilityLabel="Close session info"
-              onPress={close}
-            />
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+                </If>
+              </View>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                label="BACK"
+                variant="ghost"
+                size="sm"
+                accessibilityLabel="Back to session info"
+                onPress={back}
+              />
+              <Button
+                label="CLOSE"
+                variant="ghost"
+                size="sm"
+                accessibilityLabel="Close session info"
+                onPress={close}
+              />
+            </DialogFooter>
+          </View>
+        </View>
+      </ModalDialog>
     </View>
   );
 }

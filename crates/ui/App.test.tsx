@@ -188,10 +188,13 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
   };
 }
 
-function openHarness(fixture: Fixture) {
+function openHarness(
+  fixture: Fixture,
+  size: { width: number; height: number } = { width: 1280, height: 800 },
+) {
   return open("./tests/Harness.tsx", {
-    width: 1280,
-    height: 800,
+    width: size.width,
+    height: size.height,
     platform: "macos",
     host: {
       params: {
@@ -1519,6 +1522,12 @@ test("session info opens the model-maintained context file read-only", async () 
 
   await app.press("label:Session info");
   await app.waitFor("id:session-info-panel");
+  const panel = app.layout("id:session-info-panel");
+  expect(panel).not.toBeNull();
+  expect(panel!.width).toBeGreaterThanOrEqual(700);
+  expect(panel!.width).toBeLessThanOrEqual(720);
+  expect(panel!.x).toBeGreaterThanOrEqual(0);
+  expect(panel!.x + panel!.width).toBeLessThanOrEqual(1280);
   expect(containsText(app, "会话信息")).toBe(true);
   expect(containsText(app, "context.json")).toBe(true);
   expect(app.enabled("label:复制会话 ID")).toBe(true);
@@ -1527,6 +1536,12 @@ test("session info opens the model-maintained context file read-only", async () 
 
   await app.press("label:查看 context 文件");
   await app.waitFor("id:context-text");
+  const viewer = app.layout("id:context-viewer");
+  expect(viewer).not.toBeNull();
+  expect(viewer!.width).toBeGreaterThanOrEqual(800);
+  expect(viewer!.width).toBeLessThanOrEqual(860);
+  expect(viewer!.x).toBeGreaterThanOrEqual(0);
+  expect(viewer!.x + viewer!.width).toBeLessThanOrEqual(1280);
   expect(containsText(app, "MODEL-MAINTAINED")).toBe(true);
   expect(containsText(app, "READ ONLY")).toBe(true);
   expect(containsText(app, "PREVIEW")).toBe(true);
@@ -1547,6 +1562,41 @@ test("session info opens the model-maintained context file read-only", async () 
   expect(containsText(app, "会话信息")).toBe(true);
   await app.press("label:关闭会话信息");
   await app.waitFor("id:session-info-panel", { state: "gone" });
+});
+
+test("session info and context dialogs fit a narrow window", async () => {
+  const app = await openHarness(
+    {
+      snapshot: snapshot({
+        sessions,
+        totalSessions: sessions.length,
+        activeId: sessions[0].id,
+        title: sessions[0].title,
+        cwd: "/work/current",
+        trusted: true,
+      }),
+      contexts: {
+        [sessions[0].id]: JSON.stringify({ items: [] }),
+      },
+    },
+    { width: 600, height: 640 },
+  );
+
+  await app.press("label:Session info");
+  await app.waitFor("id:session-info-panel");
+  const panel = app.layout("id:session-info-panel")!;
+  expect(panel.x).toBeGreaterThanOrEqual(0);
+  expect(panel.x + panel.width).toBeLessThanOrEqual(600);
+  expect(panel.y).toBeGreaterThanOrEqual(0);
+  expect(panel.y + panel.height).toBeLessThanOrEqual(640);
+
+  await app.press("label:查看 context 文件");
+  await app.waitFor("id:context-viewer");
+  const viewer = app.layout("id:context-viewer")!;
+  expect(viewer.x).toBeGreaterThanOrEqual(0);
+  expect(viewer.x + viewer.width).toBeLessThanOrEqual(600);
+  expect(viewer.y).toBeGreaterThanOrEqual(0);
+  expect(viewer.y + viewer.height).toBeLessThanOrEqual(640);
 });
 
 test("model selection is session-local and SET DEFAULT is explicit", async () => {

@@ -1,15 +1,12 @@
 import { cleanup, signal, Text, View } from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   AsciiMeter,
   Badge,
   Button,
-  Dialog,
   DialogBody,
-  DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogTitle,
   KeyValueList,
   NoticeBanner,
   type KeyValueGroup,
@@ -82,6 +79,10 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
   };
   const percent = () =>
     percentOf(info().contextUsed, info().contextWindow);
+  const description = () =>
+    info().title
+      ? `${info().title} · ${info().sessionId}`
+      : `会话 ${info().sessionId}`;
   const groups = (): KeyValueGroup[] => {
     const result: KeyValueGroup[] = [];
     const modelRows = [
@@ -163,139 +164,144 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
   };
 
   return (
-    <Dialog
+    <ModalDialog
       open={open()}
+      animation="fade"
+      role="dialog"
+      accessibilityLabel="会话信息"
+      accessibilityDescription={description()}
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => props.onOpenChange?.(event.open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[720px]">
-        <DialogHeader>
-          <DialogTitle text="会话信息" />
-          <DialogDescription
-            text={
-              info().title
-                ? `${info().title} · ${info().sessionId}`
-                : `会话 ${info().sessionId}`
-            }
-          />
-        </DialogHeader>
-        <DialogBody
-          testID="session-info-panel"
-          size="lg"
-          accessibilityLabel="会话信息"
-        >
-          <View class="flex w-full min-w-0 flex-col gap-3">
-            <If when={info().archived === true}>
-              <NoticeBanner
-                tone="warning"
-                title="会话已归档"
-                body={`归档于 ${info().archivedAt ?? "未知时间"} · 归档不会修改项目文件。`}
-              />
-            </If>
-            <KeyValueList groups={groups()} dense />
-            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                会话 ID
-              </Text>
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                {info().sessionId}
-              </Text>
-              <Button
-                label={copied() ? "已复制" : "复制"}
-                variant="outline"
-                size="xs"
-                icon="copy"
-                disabled={info().readOnly === true || props.onCopy === undefined}
-                accessibilityLabel="复制会话 ID"
-                onPress={copyId}
-              />
-              <If when={copied()}>
-                <Badge label="[OK] 已复制" variant="accent" />
+      <View
+        testID="session-info-panel"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[720px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-3">
+          <DialogHeader>
+            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+              会话信息
+            </Text>
+            <Text class="text-sm leading-relaxed text-muted-foreground">
+              {description()}
+            </Text>
+          </DialogHeader>
+          <DialogBody size="lg" accessibilityLabel="会话信息">
+            <View class="flex w-full min-w-0 flex-col gap-3">
+              <If when={info().archived === true}>
+                <NoticeBanner
+                  tone="warning"
+                  title="会话已归档"
+                  body={`归档于 ${info().archivedAt ?? "未知时间"} · 归档不会修改项目文件。`}
+                />
               </If>
-            </View>
-            <If when={info().readOnly === true}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                只读会话 · 无可用操作。
-              </Text>
-            </If>
-            <If when={(info().contextFilePath ?? "").length > 0}>
+              <KeyValueList groups={groups()} dense />
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
                 <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                  context 文件
+                  会话 ID
                 </Text>
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                  {info().contextFilePath ?? ""}
+                  {info().sessionId}
                 </Text>
                 <Button
-                  label="查看"
-                  variant="ghost"
+                  label={copied() ? "已复制" : "复制"}
+                  variant="outline"
                   size="xs"
-                  icon="file-text"
-                  disabled={
-                    info().readOnly === true ||
-                    props.onViewContext === undefined
-                  }
-                  accessibilityLabel="查看 context 文件"
-                  onPress={props.onViewContext}
+                  icon="copy"
+                  disabled={info().readOnly === true || props.onCopy === undefined}
+                  accessibilityLabel="复制会话 ID"
+                  onPress={copyId}
                 />
-                <If when={props.onViewContext === undefined}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
-                    查看不可用：宿主未提供回调。
-                  </Text>
+                <If when={copied()}>
+                  <Badge label="[OK] 已复制" variant="accent" />
                 </If>
               </View>
-            </If>
-            <If when={percent() !== null}>
-              <AsciiMeter
-                value={percent() ?? 0}
-                width={28}
-                style="blocks"
-                accessibilityLabel={`上下文占用 ${Math.round(percent() ?? 0)}%`}
+              <If when={info().readOnly === true}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  只读会话 · 无可用操作。
+                </Text>
+              </If>
+              <If when={(info().contextFilePath ?? "").length > 0}>
+                <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
+                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    context 文件
+                  </Text>
+                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                    {info().contextFilePath ?? ""}
+                  </Text>
+                  <Button
+                    label="查看"
+                    variant="ghost"
+                    size="xs"
+                    icon="file-text"
+                    disabled={
+                      info().readOnly === true ||
+                      props.onViewContext === undefined
+                    }
+                    accessibilityLabel="查看 context 文件"
+                    onPress={props.onViewContext}
+                  />
+                  <If when={props.onViewContext === undefined}>
+                    <Text class="font-mono text-[11px] text-muted-foreground">
+                      查看不可用：宿主未提供回调。
+                    </Text>
+                  </If>
+                </View>
+              </If>
+              <If when={percent() !== null}>
+                <AsciiMeter
+                  value={percent() ?? 0}
+                  width={28}
+                  style="blocks"
+                  accessibilityLabel={`上下文占用 ${Math.round(percent() ?? 0)}%`}
+                />
+              </If>
+            </View>
+          </DialogBody>
+          <DialogFooter>
+            <If when={info().archived === true && info().readOnly !== true}>
+              <Button
+                label="恢复会话"
+                variant="outline"
+                size="sm"
+                icon="refresh"
+                disabled={props.onRestore === undefined}
+                accessibilityLabel="恢复已归档会话"
+                onPress={props.onRestore}
               />
+              <If when={props.onRestore === undefined}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  恢复不可用：宿主未提供回调。
+                </Text>
+              </If>
             </If>
-          </View>
-        </DialogBody>
-        <DialogFooter>
-          <If when={info().archived === true && info().readOnly !== true}>
+            <If when={info().archived !== true && info().readOnly !== true}>
+              <Button
+                label="归档会话"
+                variant="outline"
+                size="sm"
+                icon="archive"
+                disabled={props.onArchive === undefined}
+                accessibilityLabel="归档当前会话"
+                onPress={props.onArchive}
+              />
+              <If when={props.onArchive === undefined}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  归档不可用：宿主未提供回调。
+                </Text>
+              </If>
+            </If>
             <Button
-              label="恢复会话"
-              variant="outline"
+              label="关闭"
+              variant="ghost"
               size="sm"
-              icon="refresh"
-              disabled={props.onRestore === undefined}
-              accessibilityLabel="恢复已归档会话"
-              onPress={props.onRestore}
+              accessibilityLabel="关闭会话信息"
+              onPress={() => props.onOpenChange?.(false)}
             />
-            <If when={props.onRestore === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                恢复不可用：宿主未提供回调。
-              </Text>
-            </If>
-          </If>
-          <If when={info().archived !== true && info().readOnly !== true}>
-            <Button
-              label="归档会话"
-              variant="outline"
-              size="sm"
-              icon="archive"
-              disabled={props.onArchive === undefined}
-              accessibilityLabel="归档当前会话"
-              onPress={props.onArchive}
-            />
-            <If when={props.onArchive === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                归档不可用：宿主未提供回调。
-              </Text>
-            </If>
-          </If>
-          <Button
-            label="关闭"
-            variant="ghost"
-            size="sm"
-            accessibilityLabel="关闭会话信息"
-            onPress={() => props.onOpenChange?.(false)}
-          />
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          </DialogFooter>
+        </View>
+      </View>
+    </ModalDialog>
   );
 }
