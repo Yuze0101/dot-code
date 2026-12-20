@@ -1,4 +1,13 @@
-import { linkedSignal, platform, Scroll, Text, View, type Signal } from "nsh";
+import {
+  Clipboard,
+  linkedSignal,
+  platform,
+  Scroll,
+  Text,
+  View,
+  type Signal,
+} from "nsh";
+import { Dialog as ModalDialog } from "nsh/base";
 import {
   Alert,
   AlertAction,
@@ -21,12 +30,11 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "nsh-glyph";
+import { SessionInfoPanel, type SessionInfoView } from "./components";
 import {
   CONTEXT_CHUNK_BYTES,
   emptyContextView,
-  formatCost,
   formatExpiry,
-  formatTokens,
   parseActionResult,
   parseOutputChunk,
 } from "./workspace-state";
@@ -759,11 +767,13 @@ export function ModelDialog(props: {
   );
 }
 
-export function SessionInfoDialog(props: {
+export function SessionInfoHost(props: {
   open: () => boolean;
   onOpenChange: (open: boolean) => void;
   snapshot: () => Snapshot;
   client: WorkbenchClient;
+  onArchive?: () => void;
+  onRestore?: () => void;
 }) {
   const viewingContext = linkedSignal(() => {
     props.open();
@@ -834,96 +844,87 @@ export function SessionInfoDialog(props: {
     context.set(emptyContextView());
   };
 
+  const info = (): SessionInfoView => {
+    const snapshot = props.snapshot();
+    const active = snapshot.sessions.find(
+      (session) => session.id === snapshot.activeId,
+    );
+    return {
+      sessionId: snapshot.activeId ?? "",
+      title: snapshot.title,
+      model: snapshot.model,
+      effort: snapshot.reasoningEffort,
+      connection: snapshot.connection,
+      directory: active?.cwd || snapshot.cwd || snapshot.currentProject.cwd,
+      branch: active?.branch || snapshot.currentProject.branch,
+      contextUsed: snapshot.contextTokens,
+      contextWindow: snapshot.contextWindow ?? null,
+      costUsd: snapshot.costUsd,
+      updatedAt: active?.updatedAt ?? null,
+      contextFilePath: snapshot.activeId
+        ? context().path || "context.json"
+        : null,
+      archived: snapshot.activeArchived || active?.archived === true,
+      readOnly: false,
+    };
+  };
+
   return (
-    <Dialog
-      open={props.open()}
-      onOpenChange={({ open }) => {
-        if (!open) {
+    <View>
+      <SessionInfoPanel
+        open={() => props.open() && !viewingContext()}
+        info={info}
+        onOpenChange={(open) => {
+          if (!open) {
+            viewingContext.set(false);
+            close();
+          }
+        }}
+        onCopy={(text) => {
+          void Clipboard.writeText(text);
+        }}
+        onViewContext={openContext}
+        onArchive={() => {
+          props.onArchive?.();
           close();
-        }
-      }}
-    >
-      <DialogContent showCloseButton={false} class="max-w-[860px]">
-        <DialogHeader>
-          <DialogTitle text={viewingContext() ? "Context file" : "Session info"} />
-          <DialogDescription
-            text={
-              viewingContext()
-                ? "Read-only canonical context maintained by the model."
-                : "Inspect this session and its model-maintained context file."
-            }
-          />
-        </DialogHeader>
-        <DialogBody
-          testID="session-info-panel"
-          size="lg"
-          accessibilityLabel="Session information"
+        }}
+        onRestore={() => {
+          props.onRestore?.();
+          close();
+        }}
+      />
+      <ModalDialog
+        open={props.open() && viewingContext()}
+        animation="fade"
+        role="dialog"
+        accessibilityLabel="Context file"
+        accessibilityDescription="Read-only canonical context maintained by the model."
+        class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+        backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
+        onOpenChange={({ open }) => {
+          if (!open) {
+            close();
+          }
+        }}
+      >
+        <View
+          testID="context-viewer"
+          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[860px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
-            <If when={!viewingContext()}>
+            <DialogHeader>
+              <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+                Context file
+              </Text>
+              <Text class="text-sm leading-relaxed text-muted-foreground">
+                Read-only canonical context maintained by the model.
+              </Text>
+            </DialogHeader>
+            <DialogBody
+              size="lg"
+              accessibilityLabel="Context file"
+            >
               <View
-                testID="session-info-card"
-                class="flex w-full min-w-0 flex-col gap-1 border border-border bg-card p-3"
-              >
-                <Text class="font-mono text-xs font-bold text-foreground">
-                  {props.snapshot().title}
-                </Text>
-                <Text testID="session-info-id" class="w-full truncate font-mono text-[11px] text-muted-foreground">
-                  {`ID ${props.snapshot().activeId ?? "none"}`}
-                </Text>
-                <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  {`STATUS ${props.snapshot().status.toUpperCase()} · MODEL ${
-                    props.snapshot().connection || "none"
-                  } · ${props.snapshot().model}`}
-                </Text>
-                <Text class="w-full truncate font-mono text-[11px] text-muted-foreground">
-                  {`CWD ${props.snapshot().cwd || "none"}`}
-                </Text>
-                <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  {`PROJECT ${props.snapshot().trusted ? "TRUSTED" : "UNTRUSTED"} · CTX ${formatTokens(
-                    props.snapshot().contextTokens,
-                  )}${
-                    props.snapshot().contextWindow
-                      ? ` / ${formatTokens(props.snapshot().contextWindow!)}`
-                      : ""
-                  } · COST ${formatCost(props.snapshot().costUsd)}`}
-                </Text>
-              </View>
-
-              <View
-                testID="session-context-entry"
-                class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
-              >
-                <View class="flex w-full flex-row flex-wrap items-center gap-2">
-                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    CONTEXT FILE
-                  </Text>
-                  <Badge label="MODEL-MAINTAINED" variant="outline" />
-                  <Badge label="READ ONLY" variant="outline" />
-                </View>
-                <Text class="w-full font-mono text-[11px] text-foreground">
-                  Each session has one canonical Responses-format context file. The model reads and
-                  edits it directly; this viewer never writes.
-                </Text>
-                <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  context.json
-                </Text>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Button
-                    label="VIEW CONTEXT"
-                    variant="outline"
-                    size="sm"
-                    accessibilityLabel="View context file"
-                    disabled={props.snapshot().activeId === null}
-                    onPress={openContext}
-                  />
-                </View>
-              </View>
-            </If>
-
-            <If when={viewingContext()}>
-              <View
-                testID="context-viewer"
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
               >
                 <View class="flex w-full flex-row flex-wrap items-center gap-2">
@@ -1008,29 +1009,27 @@ export function SessionInfoDialog(props: {
                   </View>
                 </If>
               </View>
-            </If>
+            </DialogBody>
+            <DialogFooter>
+              <Button
+                label="BACK"
+                variant="ghost"
+                size="sm"
+                accessibilityLabel="Back to session info"
+                onPress={back}
+              />
+              <Button
+                label="CLOSE"
+                variant="ghost"
+                size="sm"
+                accessibilityLabel="Close session info"
+                onPress={close}
+              />
+            </DialogFooter>
           </View>
-        </DialogBody>
-        <DialogFooter>
-          <If when={viewingContext()}>
-            <Button
-              label="BACK"
-              variant="ghost"
-              size="sm"
-              accessibilityLabel="Back to session info"
-              onPress={back}
-            />
-          </If>
-          <Button
-            label="CLOSE"
-            variant="ghost"
-            size="sm"
-            accessibilityLabel="Close session info"
-            onPress={close}
-          />
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+        </View>
+      </ModalDialog>
+    </View>
   );
 }
 

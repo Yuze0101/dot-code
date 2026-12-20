@@ -20,9 +20,6 @@ import {
   CodeText,
   Composer,
   DiffView,
-  Empty,
-  EmptyHeader,
-  EmptyMedia,
   Input,
   Item,
   ItemContent,
@@ -42,8 +39,11 @@ import {
 import {
   ApprovalCard,
   ContextMeter,
+  HomeStart,
   QuestionCard,
   ThinkingBlock,
+  type HomeProject,
+  type HomeSample,
   type QuestionCardResponse,
 } from "./components";
 import {
@@ -69,6 +69,12 @@ import type {
   ToolOutputView,
   WorkbenchClient,
 } from "./workspace-types";
+
+const HOME_SAMPLES: HomeSample[] = [
+  { id: "tests", label: "为当前项目补充测试并运行 cargo test", hint: "推荐" },
+  { id: "review", label: "检查当前 diff 的边界情况" },
+  { id: "docs", label: "更新 README 的组件说明" },
+];
 
 export function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
   const terminal = platform.idiom === "terminal";
@@ -934,8 +940,13 @@ export function Transcript(props: {
   snapshot: () => Snapshot;
   activeId: Signal<string | null>;
   followTick: Signal<number>;
+  draft: () => string;
   actionError: () => string | null;
   onDismissActionError: () => void;
+  onSampleFill: (sample: HomeSample) => void;
+  onOpenFolder: () => void;
+  onNewChat: (cwd: string) => void;
+  onSelectProject: (cwd: string) => void;
   client: WorkbenchClient;
   outputs: Signal<Record<string, ToolOutputView>>;
   diffs: Signal<Record<string, ToolDiffView>>;
@@ -1161,49 +1172,55 @@ export function Transcript(props: {
     scroller()?.scrollToEnd(false);
   };
 
+  const homeProject = (project: Snapshot["currentProject"]): HomeProject => ({
+    cwd: project.cwd,
+    name: project.name || project.cwd,
+    branch: project.branch || null,
+    trusted: project.trusted,
+  });
+  const currentHomeProject = () => {
+    const project = props.snapshot().currentProject;
+    return project.cwd ? homeProject(project) : null;
+  };
+  const recentHomeProjects = () =>
+    props.snapshot()
+      .projectCatalog.filter((project) => project.cwd.length > 0)
+      .map(homeProject);
+  const activeSample = () =>
+    HOME_SAMPLES.find((sample) => sample.label === props.draft().trim())?.id ??
+    null;
   const emptyState = () => {
-    if (props.snapshot().loading) {
-      return (
-        <Empty testID="loading-state" class="w-full">
-          <EmptyHeader>
+    return (
+      <View testID="empty-state" class="flex w-full min-w-0 flex-col">
+        <If when={props.snapshot().loading}>
+          <View
+            testID="loading-state"
+            class="flex w-full flex-row items-center gap-2 border-b border-border bg-card px-4 py-2"
+          >
             <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
             <Text class="font-mono text-xs text-muted-foreground">
               WAITING FOR HOST EVENTS
             </Text>
-          </EmptyHeader>
-        </Empty>
-      );
-    }
-    const project = props.snapshot().currentProject;
-    const newChat = props.snapshot().activeId === null;
-    const title = newChat
-      ? project.cwd
-        ? `New chat in ${project.name || project.cwd}`
-        : "Add a project"
-      : "No messages yet";
-    const description = newChat
-      ? project.cwd
-        ? "Write the first message below\nto start this project's session."
-        : "Add or select a project\nto start a chat."
-      : "Write a message below\nto continue this session.";
-    return (
-      <Empty testID="empty-state" class="w-full">
-        <EmptyHeader>
-          <EmptyMedia variant="icon" icon="terminal" />
-          <Text
-            testID="empty-title"
-            class="font-mono text-lg font-medium tracking-tight text-foreground"
-          >
-            {title}
-          </Text>
-          <Text
-            testID="empty-description"
-            class="font-mono text-sm leading-relaxed text-muted-foreground"
-          >
-            {description}
-          </Text>
-        </EmptyHeader>
-      </Empty>
+          </View>
+        </If>
+        <View class="w-full min-w-0 px-4">
+          <HomeStart
+            project={currentHomeProject}
+            projects={recentHomeProjects}
+            samples={() => HOME_SAMPLES}
+            activeSample={activeSample}
+            onSelectProject={(project) => props.onSelectProject(project.cwd)}
+            onOpenFolder={props.onOpenFolder}
+            onSampleFill={(sample) => props.onSampleFill(sample)}
+            onNewChat={() => {
+              const project = currentHomeProject();
+              if (project) {
+                props.onNewChat(project.cwd);
+              }
+            }}
+          />
+        </View>
+      </View>
     );
   };
 
