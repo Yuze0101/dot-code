@@ -62,6 +62,7 @@ interface Fixture {
     string,
     Partial<PreparedImage> & { error?: string }
   >;
+  reverts?: Record<string, unknown>;
 }
 
 const fallback: Fixture = {
@@ -114,6 +115,15 @@ const fallback: Fixture = {
     status: "idle",
     contextTokens: 0,
     costUsd: null,
+    approvalPolicy: "allow_all",
+    reasoningEffort: null,
+    approvals: [],
+    questions: [],
+    tasks: null,
+    plans: [],
+    contextDetails: null,
+    checkpoints: [],
+    reconnect: null,
     events: [],
   },
 };
@@ -253,6 +263,7 @@ class FakeWorkbench implements WorkbenchClient {
   pickedFolder?: string;
   pickedImages?: string[];
   imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
+  reverts: Record<string, unknown>;
   lastSentImages: string[] = [];
   shutdownCount = 0;
   onChange?: () => void;
@@ -433,6 +444,7 @@ class FakeWorkbench implements WorkbenchClient {
     this.pickedFolder = fixture.pickedFolder;
     this.pickedImages = fixture.pickedImages;
     this.imageFiles = fixture.images ?? {};
+    this.reverts = fixture.reverts ?? {};
     this.publish();
   }
 
@@ -1280,6 +1292,135 @@ class FakeWorkbench implements WorkbenchClient {
     return true;
   }
 
+  resolveApproval(
+    sessionId: string,
+    requestId: string,
+    optionId: string,
+    note: string | null,
+  ): string {
+    if (this.current.activeId !== sessionId) {
+      return JSON.stringify({ ok: false, error: "session is not active" });
+    }
+    const approval = this.current.approvals.find(
+      (item) => item.request.id === requestId && item.resolution === null,
+    );
+    if (!approval) {
+      return JSON.stringify({ ok: false, error: "approval is no longer pending" });
+    }
+    const option = approval.request.options.find((item) => item.id === optionId);
+    if (!option) {
+      return JSON.stringify({ ok: false, error: "approval option is unavailable" });
+    }
+    const outcome =
+      option.action === "allow_once"
+        ? "allowed_once"
+        : option.action === "allow_session"
+          ? "allowed_session"
+          : option.action === "allow_always"
+            ? "allowed_always"
+            : "denied";
+    this.current = {
+      ...this.current,
+      approvals: this.current.approvals.map((item) =>
+        item.request.id === requestId
+          ? {
+              ...item,
+              resolution: {
+                outcome,
+                optionId,
+                note: note && note.trim().length > 0 ? note : null,
+              },
+            }
+          : item,
+      ),
+    };
+    this.publish();
+    return JSON.stringify({ ok: true });
+  }
+
+  resolveQuestion(sessionId: string, responseJson: string): string {
+    if (this.current.activeId !== sessionId) {
+      return JSON.stringify({ ok: false, error: "session is not active" });
+    }
+    let parsed: {
+      requestId?: string;
+      outcome?: "answered" | "skipped" | "cancelled";
+      answers?: {
+        questionId: string;
+        selected?: string[];
+        text?: string | null;
+        boolean?: boolean | null;
+        other?: string | null;
+        skipped?: boolean;
+      }[];
+    };
+    try {
+      parsed = JSON.parse(responseJson);
+    } catch {
+      return JSON.stringify({ ok: false, error: "invalid question response" });
+    }
+    if (!parsed.requestId || !parsed.outcome) {
+      return JSON.stringify({ ok: false, error: "question response is incomplete" });
+    }
+    const pending = this.current.questions.find(
+      (item) =>
+        item.request.id === parsed.requestId && item.response === null,
+    );
+    if (!pending) {
+      return JSON.stringify({ ok: false, error: "question is no longer pending" });
+    }
+    this.current = {
+      ...this.current,
+      questions: this.current.questions.map((item) =>
+        item.request.id === parsed.requestId
+          ? {
+              ...item,
+              response: {
+                outcome: parsed.outcome!,
+                answers: (parsed.answers ?? []).map((answer) => ({
+                  questionId: answer.questionId,
+                  selected: answer.selected ?? [],
+                  text: answer.text ?? null,
+                  boolean: answer.boolean ?? null,
+                  other: answer.other ?? null,
+                  skipped: answer.skipped ?? false,
+                })),
+              },
+            }
+          : item,
+      ),
+    };
+    this.publish();
+    return JSON.stringify({ ok: true });
+  }
+
+  previewRevert(sessionId: string, step: number): string {
+    const preview = this.reverts[`${sessionId}:${step}`];
+    if (preview === undefined) {
+      return JSON.stringify({
+        ok: false,
+        error: `step ${step} has no recorded changes`,
+      });
+    }
+    return JSON.stringify({ ok: true, preview });
+  }
+
+  revertStep(_sessionId: string, _step: number): string {
+    return JSON.stringify({ ok: true });
+  }
+
+  setApprovalPolicy(policy: string): string {
+    if (!["allow_all", "dangerous", "ask"].includes(policy)) {
+      return JSON.stringify({
+        ok: false,
+        error: `unsupported approval policy: ${policy}`,
+      });
+    }
+    this.current = { ...this.current, approvalPolicy: policy };
+    this.publish();
+    return JSON.stringify({ ok: true, message: `Approval policy set to ${policy}.` });
+  }
+
   send(text: string, images: string[] = []): boolean {
     if (this.runningSession !== null) {
       return false;
@@ -1669,10 +1810,15 @@ class FakeWorkbench implements WorkbenchClient {
     const projectCatalog = catalogCwds.map((cwd) => this.projectRow(cwd, []));
     const profile = this.defaultProfile();
     const events = active ? this.copyEvents(active.id) : [];
+    const pendingInteraction =
+      this.current.approvals.some((item) => item.resolution === null) ||
+      this.current.questions.some((item) => item.response === null);
     const status = activeRunning
       ? this.current.cancelling
         ? "cancelling"
-        : "running"
+        : pendingInteraction
+          ? "waiting"
+          : "running"
       : active?.status ?? "idle";
     this.current = {
       ...this.current,

@@ -45,6 +45,7 @@ interface Fixture {
   pickedFolder?: string;
   pickedImages?: string[];
   images?: Record<string, Partial<PreparedImage> & { error?: string }>;
+  reverts?: Record<string, unknown>;
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -172,6 +173,15 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
     contextTokens: 0,
     contextWindow: null,
     costUsd: null,
+    approvalPolicy: "allow_all",
+    reasoningEffort: null,
+    approvals: [],
+    questions: [],
+    tasks: null,
+    plans: [],
+    contextDetails: null,
+    checkpoints: [],
+    reconnect: null,
     events: [],
     ...values,
     projectCatalog: values.projectCatalog ?? values.projects ?? [],
@@ -229,10 +239,13 @@ const sessions = [
 const outputPath = "/tmp/dot-code/session/outputs/bash-001.txt";
 
 const longPreview = [
+  ...Array.from({ length: 19 }, (_, index) => `head line ${index + 1}`),
   "    indented preview",
   "flat preview",
   "  second indented",
-  ...Array.from({ length: 22 }, (_, index) => `line ${index + 4}`),
+  "line 20",
+  "line 21",
+  "line 22",
 ].join("\n");
 
 const fullOutput = [
@@ -361,10 +374,10 @@ test("tool output expands lazily in chunks and opens the full output file", asyn
   });
 
   const collapsed = app.texts().join("\n");
-  expect(collapsed).toContain("line 4");
-  expect(collapsed).not.toContain("line 20");
+  expect(collapsed).toContain("line 20");
+  expect(collapsed).not.toContain("head line");
   expect(collapsed).not.toContain("FULL OUTPUT END");
-  expect(collapsed).toContain("… 19 more lines");
+  expect(collapsed).toContain("… 19 earlier lines");
   expect(collapsed).toContain(outputPath);
 
   await app.press("label:Show full output");
@@ -2254,14 +2267,14 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
     binary: false,
   }));
   const preview = [
-    "    four spaces",
-    "\ttabbed line",
-    "flat line",
+    "line 1",
+    "line 2",
+    "line 3",
     "line 4",
     "line 5",
-    "line 6",
-    "line 7",
-    "line 8",
+    "flat line",
+    "    four spaces",
+    "\ttabbed line",
   ].join("\n");
   const full = `${preview}\nFULL OUTPUT END`;
   const toolOutputPath = "/tmp/dot-code/session/outputs/tool-glyph.txt";
@@ -2321,10 +2334,12 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
   expect(app.shows("id:tool-command")).toBe(true);
   expect(app.shows("id:tool-changes")).toBe(true);
   expect(app.shows("id:tool-output")).toBe(true);
-  expect(app.texts()).toContain("[OK] OK");
-  expect(app.texts()).toContain("[ERR] ERROR");
-  expect(app.texts()).toContain("[-] CANCELLED");
-  expect(app.texts()).toContain("[~] RUNNING");
+  const hasToolStatus = (word: string, marker: string) =>
+    app.texts().some((text) => text === word || text.includes(`${marker} ${word}`));
+  expect(hasToolStatus("OK", "[OK]")).toBe(true);
+  expect(hasToolStatus("ERROR", "[ERR]")).toBe(true);
+  expect(hasToolStatus("CANCELLED", "[-]")).toBe(true);
+  expect(hasToolStatus("RUNNING", "[~]")).toBe(true);
   expect(containsText(app, "1.2s")).toBe(true);
   expect(containsText(app, "exit 0")).toBe(true);
   expect(containsText(app, "Run the workspace test suite")).toBe(true);
@@ -2332,7 +2347,7 @@ test("glyph tool call parts expose status, changes, diff entry, and full output"
   expect(app.spanStyle("text:cargo test --workspace").color).not.toBe(
     app.spanStyle("text:Run the workspace test suite").color,
   );
-  expect(containsText(app, "… 2 more lines")).toBe(true);
+  expect(containsText(app, "… 2 earlier lines")).toBe(true);
   expect(containsText(app, "    tabbed line")).toBe(true);
   expect(containsText(app, "    four spaces")).toBe(true);
 
@@ -3160,4 +3175,137 @@ test("transcript shows recorded image attachment status", async () => {
   expect(texts).toContain("2.4 MB -> 120 KB");
   expect(texts).toContain("resized");
   expect(texts).toContain("attached");
+});
+
+test("pending approvals hold the composer in WAITING until resolved", async () => {
+  const approvalSession = session("approval-session", "Approval");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [approvalSession],
+      totalSessions: 1,
+      activeId: approvalSession.id,
+      title: approvalSession.title,
+      status: "waiting",
+      running: true,
+      busy: true,
+      approvals: [
+        {
+          request: {
+            id: "approval-1",
+            kind: "command",
+            title: "Allow this command?",
+            body: "The command removes the marker file.",
+            tool: "bash",
+            command: "rm -f marker.txt",
+            paths: ["marker.txt"],
+            preview: "$ rm -f marker.txt",
+            risk: "high",
+            riskLabel: "destructive",
+            defaultOptionId: "deny",
+            options: [
+              {
+                id: "once",
+                label: "Allow once",
+                action: "allow_once",
+                disabled: false,
+                reason: null,
+              },
+              {
+                id: "session",
+                label: "Allow for session",
+                action: "allow_session",
+                disabled: false,
+                reason: null,
+              },
+              {
+                id: "deny",
+                label: "Deny",
+                action: "deny",
+                disabled: false,
+                reason: null,
+              },
+            ],
+            note: null,
+            expiresAt: null,
+          },
+          resolution: null,
+        },
+      ],
+    }),
+  });
+  await app.waitFor("id:interaction-gate");
+  expect(containsText(app, "WAITING")).toBe(true);
+  expect(containsText(app, "Allow this command?")).toBe(true);
+  await app.press("label:Allow once");
+  await app.waitFor("id:interaction-gate", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "RUNNING"));
+});
+
+test("checkpoint discard previews before reverting the whole step", async () => {
+  const checkpointSession = session("checkpoint-session", "Checkpoint");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [checkpointSession],
+      totalSessions: 1,
+      activeId: checkpointSession.id,
+      title: checkpointSession.title,
+      events: [event("assistant", { text: "Done." })],
+      checkpoints: [
+        {
+          id: "cp-1",
+          turn: 1,
+          createdAt: "2026-12-20T09:00:00Z",
+          turnStatus: "completed",
+          steps: [
+            {
+              step: 1,
+              callId: "call-1",
+              patchPath: "/tmp/dot-code/changes/0001.patch",
+            },
+          ],
+          files: [
+            {
+              step: 1,
+              path: "notes.txt",
+              status: "modified",
+              added: 2,
+              removed: 0,
+              binary: false,
+            },
+          ],
+          fileCount: 1,
+        },
+      ],
+    }),
+    reverts: {
+      [`${checkpointSession.id}:1`]: {
+        sessionId: checkpointSession.id,
+        step: 1,
+        files: [
+          {
+            path: "notes.txt",
+            status: "restore",
+            added: 2,
+            removed: 0,
+            binary: false,
+            detail: "The step's edits will be removed from this file.",
+          },
+        ],
+        canRevert: true,
+        overwriteCount: 0,
+        reason: null,
+      },
+    },
+  });
+  await app.waitFor("id:checkpoint-strip");
+  expect(containsText(app, "Checkpoint saved · 1 file")).toBe(true);
+  await app.press("label:Discard");
+  await app.waitFor("id:undo-preview-body");
+  expect(containsText(app, "[RESTORE]")).toBe(true);
+  expect(containsText(app, "This is a dry run")).toBe(true);
+  expect(containsText(app, "Discarded checkpoint")).toBe(false);
+  await app.press("label:Revert step");
+  await app.waitFor("id:undo-preview-body", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "Discarded checkpoint"));
+  expect(app.shows("id:checkpoint-strip")).toBe(true);
 });

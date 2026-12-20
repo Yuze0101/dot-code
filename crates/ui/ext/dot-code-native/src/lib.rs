@@ -1,12 +1,14 @@
 mod model;
 
 use dot_code_host::{
-    CancelToken, Host, HostError, OAuthOptions, ProfileInfo, ProjectInfo, RunOptions, RunSelection,
-    SessionMeta, clean_title,
+    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Host, HostError,
+    OAuthOptions, ProfileInfo, ProjectInfo, QuestionAnswer, QuestionOutcome, QuestionResponse,
+    RunOptions, RunSelection, SessionMeta, clean_title,
 };
 use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
+use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,6 +31,31 @@ struct ActiveRun {
     session_id: String,
     run_id: u64,
     cancel: CancelToken,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuestionResponseInput {
+    request_id: String,
+    outcome: String,
+    #[serde(default)]
+    answers: Vec<QuestionAnswerInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct QuestionAnswerInput {
+    question_id: String,
+    #[serde(default)]
+    selected: Vec<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    boolean: Option<bool>,
+    #[serde(default)]
+    other: Option<String>,
+    #[serde(default)]
+    skipped: bool,
 }
 
 #[class]
@@ -270,6 +297,142 @@ impl Workbench {
             .to_string(),
             Err(error) => error_json(error.to_string()),
         }
+    }
+
+    pub fn resolve_approval(
+        &mut self,
+        session_id: String,
+        request_id: String,
+        option_id: String,
+        note: Option<String>,
+    ) -> String {
+        let action = {
+            let state = lock_state(&self.state);
+            state
+                .cache
+                .get(&session_id)
+                .and_then(|data| {
+                    data.approvals.iter().find(|approval| {
+                        approval.request.id == request_id && approval.resolution.is_none()
+                    })
+                })
+                .and_then(|approval| {
+                    approval
+                        .request
+                        .options
+                        .iter()
+                        .find(|option| option.id == option_id)
+                })
+                .map(|option| option.action.clone())
+        };
+        let Some(action) = action else {
+            return error_json("approval request or option is no longer available");
+        };
+        let outcome = match action.as_str() {
+            "allow_once" => ApprovalOutcome::AllowedOnce,
+            "allow_session" => ApprovalOutcome::AllowedSession,
+            "allow_always" => ApprovalOutcome::AllowedAlways,
+            "deny" => ApprovalOutcome::Denied,
+            other => return error_json(format!("unsupported approval action: {other}")),
+        };
+        let resolution = ApprovalResolution {
+            request_id,
+            outcome,
+            option_id: Some(option_id),
+            note: note.filter(|note| !note.trim().is_empty()),
+        };
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.resolve_approval(&session_id, resolution) {
+            Ok(_) => json!({"ok": true}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn resolve_question(&mut self, session_id: String, response_json: String) -> String {
+        let input: QuestionResponseInput = match serde_json::from_str(&response_json) {
+            Ok(input) => input,
+            Err(error) => return error_json(format!("invalid question response: {error}")),
+        };
+        let outcome = match input.outcome.as_str() {
+            "answered" => QuestionOutcome::Answered,
+            "skipped" => QuestionOutcome::Skipped,
+            "cancelled" => QuestionOutcome::Cancelled,
+            other => return error_json(format!("unsupported question outcome: {other}")),
+        };
+        let response = QuestionResponse {
+            request_id: input.request_id,
+            outcome,
+            answers: input
+                .answers
+                .into_iter()
+                .map(|answer| QuestionAnswer {
+                    question_id: answer.question_id,
+                    selected: answer.selected,
+                    text: answer.text,
+                    boolean: answer.boolean,
+                    other: answer.other,
+                    skipped: answer.skipped,
+                })
+                .collect(),
+        };
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.resolve_question(&session_id, response) {
+            Ok(_) => json!({"ok": true}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn preview_revert(&self, session_id: String, step: u32) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.preview_revert(&session_id, step) {
+            Ok(preview) => json!({"ok": true, "preview": preview}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn revert_step(&mut self, session_id: String, step: u32) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.revert_step(&session_id, step) {
+            Ok(()) => {
+                self.refresh();
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_approval_policy(&mut self, policy: String) -> String {
+        let parsed: ApprovalPolicy = match policy.parse() {
+            Ok(policy) => policy,
+            Err(error) => return error_json(error),
+        };
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        if let Err(error) = host.set_approval_policy(parsed) {
+            return error_json(error.to_string());
+        }
+        let mut state = lock_state(&self.state);
+        state.approval_policy = parsed;
+        state.revision = state.revision.wrapping_add(1);
+        json!({
+            "ok": true,
+            "message": format!("Approval policy set to {}.", parsed.as_str())
+        })
+        .to_string()
     }
 
     pub fn select(&mut self, id: String) -> bool {
@@ -1184,6 +1347,7 @@ impl Workbench {
         state.default_model = default_model;
         state.default_connection = default_connection;
         state.profiles = profiles;
+        state.approval_policy = host.approval_policy().unwrap_or_default();
         state.active = active;
         state.current_project = current_project;
         state.initialized = true;

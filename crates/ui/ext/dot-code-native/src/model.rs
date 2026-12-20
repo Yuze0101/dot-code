@@ -1,6 +1,9 @@
 use dot_code_host::{
-    ChangeStatus, Event, FileChange, ImageSummary, ModelInfo, ProfileInfo, ProjectInfo,
-    SessionMeta, StoredEvent,
+    ApprovalAction, ApprovalKind, ApprovalOutcome, ApprovalPolicy, ApprovalRequest,
+    ApprovalResolution, ApprovalRisk, ChangeStatus, Checkpoint, ContextDetails, Event, FileChange,
+    ImageSummary, ModelInfo, Plan, PlanFileAction, PlanStatus, ProfileInfo, ProjectInfo,
+    QuestionKind, QuestionOutcome, QuestionRequest, QuestionResponse, ReconnectPhase,
+    ReconnectStage, ReconnectStatus, SessionMeta, StoredEvent, TaskList, TaskStatus,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -13,6 +16,13 @@ pub(crate) struct SessionData {
     pub(crate) context_window: Option<u64>,
     pub(crate) cost_usd: Option<f64>,
     pub(crate) error: Option<String>,
+    pub(crate) approvals: Vec<UiApproval>,
+    pub(crate) questions: Vec<UiQuestion>,
+    pub(crate) tasks: Option<UiTaskList>,
+    pub(crate) plans: Vec<UiPlan>,
+    pub(crate) context_details: Option<UiContextDetails>,
+    pub(crate) checkpoints: Vec<UiCheckpoint>,
+    pub(crate) reconnect: Option<UiReconnect>,
 }
 
 impl SessionData {
@@ -23,6 +33,13 @@ impl SessionData {
             context_window: meta.context_window,
             cost_usd: meta.cost_usd,
             error: None,
+            approvals: Vec::new(),
+            questions: Vec::new(),
+            tasks: None,
+            plans: Vec::new(),
+            context_details: None,
+            checkpoints: Vec::new(),
+            reconnect: None,
         }
     }
 
@@ -33,7 +50,7 @@ impl SessionData {
         }
         if meta.status != "running" {
             for event in &mut data.events {
-                if event.kind == "assistant" {
+                if matches!(event.kind, "assistant" | "thinking") {
                     event.streaming = false;
                 }
                 if event.kind == "tool" && event.running {
@@ -49,24 +66,29 @@ impl SessionData {
 
     pub(crate) fn apply(&mut self, event: &Event, live: bool) {
         match event {
-            Event::Session { .. }
-            | Event::TurnStarted { .. }
-            | Event::ReasoningDelta { .. }
-            | Event::ContextEdited { .. }
-            | Event::ApprovalRequested { .. }
-            | Event::ApprovalResolved { .. }
-            | Event::QuestionRequested { .. }
-            | Event::QuestionResolved { .. }
-            | Event::TasksUpdated { .. }
-            | Event::PlanUpdated { .. }
-            | Event::ReconnectChanged { .. }
-            | Event::CheckpointCreated { .. } => {}
+            Event::Session { .. } | Event::TurnStarted { .. } | Event::ContextEdited { .. } => {}
+            Event::ReasoningDelta { delta, .. } => {
+                if let Some(last) = self
+                    .events
+                    .last_mut()
+                    .filter(|event| event.kind == "thinking" && event.streaming)
+                {
+                    last.text.push_str(delta);
+                } else {
+                    let mut thinking = UiEvent::new("thinking");
+                    thinking.text = delta.clone();
+                    thinking.streaming = true;
+                    self.events.push(thinking);
+                }
+            }
             Event::UserMessage { text, images, .. } => {
+                self.finish_thinking();
                 let mut event = UiEvent::user(text);
                 event.images = images.iter().map(UiImage::from).collect();
                 self.events.push(event);
             }
             Event::TextDelta { delta, .. } => {
+                self.finish_thinking();
                 if let Some(last) = self
                     .events
                     .last_mut()
@@ -78,6 +100,7 @@ impl SessionData {
                 }
             }
             Event::AssistantMessage { text, .. } => {
+                self.finish_thinking();
                 if text.is_empty() {
                     return;
                 }
@@ -167,10 +190,80 @@ impl SessionData {
             Event::UsageUpdated {
                 context_tokens,
                 context_window,
+                context,
                 ..
             } => {
                 self.context_tokens = *context_tokens;
                 self.context_window = context_window.or(self.context_window);
+                if let Some(context) = context {
+                    self.context_details = Some(UiContextDetails::from(context));
+                }
+            }
+            Event::ApprovalRequested { request, .. } => {
+                self.approvals.push(UiApproval::from(request));
+            }
+            Event::ApprovalResolved { resolution, .. } => {
+                if let Some(approval) = self
+                    .approvals
+                    .iter_mut()
+                    .find(|approval| approval.request.id == resolution.request_id)
+                {
+                    approval.resolution = Some(UiApprovalResolution::from(resolution));
+                    let text = format!(
+                        "approval {} · {}",
+                        approval_outcome_label(resolution.outcome),
+                        approval.request.title
+                    );
+                    let error = matches!(
+                        resolution.outcome,
+                        ApprovalOutcome::Denied
+                            | ApprovalOutcome::Expired
+                            | ApprovalOutcome::Cancelled
+                    );
+                    self.events.push(UiEvent::note(&text, error));
+                }
+            }
+            Event::QuestionRequested { request, .. } => {
+                self.questions.push(UiQuestion {
+                    request: UiQuestionRequest::from(request),
+                    response: None,
+                });
+            }
+            Event::QuestionResolved { response, .. } => {
+                if let Some(question) = self
+                    .questions
+                    .iter_mut()
+                    .find(|question| question.request.id == response.request_id)
+                {
+                    question.response = Some(UiQuestionResponse::from(response));
+                    let text = format!(
+                        "question {} · {}",
+                        question_outcome_label(response.outcome),
+                        question.request.title
+                    );
+                    self.events.push(UiEvent::note(&text, false));
+                }
+            }
+            Event::TasksUpdated { tasks, .. } => {
+                self.tasks = Some(UiTaskList::from(tasks));
+            }
+            Event::PlanUpdated { plan, .. } => {
+                let next = UiPlan::from(plan);
+                if let Some(existing) = self
+                    .plans
+                    .iter_mut()
+                    .find(|existing| existing.id == next.id)
+                {
+                    *existing = next;
+                } else {
+                    self.plans.push(next);
+                }
+            }
+            Event::ReconnectChanged { status, .. } => {
+                self.reconnect = Some(UiReconnect::from(status));
+            }
+            Event::CheckpointCreated { checkpoint, .. } => {
+                self.checkpoints.push(UiCheckpoint::from(checkpoint));
             }
             Event::TurnFinished {
                 status,
@@ -199,7 +292,7 @@ impl SessionData {
 
     pub(crate) fn finish_live(&mut self) {
         for event in &mut self.events {
-            if event.kind == "assistant" {
+            if matches!(event.kind, "assistant" | "thinking") {
                 event.streaming = false;
             }
             if event.kind == "tool" && event.running {
@@ -207,6 +300,26 @@ impl SessionData {
                 event.status = "stopped".to_string();
             }
         }
+    }
+
+    fn finish_thinking(&mut self) {
+        if let Some(event) = self
+            .events
+            .last_mut()
+            .filter(|event| event.kind == "thinking" && event.streaming)
+        {
+            event.streaming = false;
+        }
+    }
+
+    pub(crate) fn has_pending_interaction(&self) -> bool {
+        self.approvals
+            .iter()
+            .any(|approval| approval.resolution.is_none())
+            || self
+                .questions
+                .iter()
+                .any(|question| question.response.is_none())
     }
 
     pub(crate) fn retry_text(&self, status: &str) -> Option<String> {
@@ -243,6 +356,579 @@ pub(crate) struct OAuthState {
     pub(crate) error: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiApprovalOption {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) action: String,
+    pub(crate) disabled: bool,
+    pub(crate) reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiApprovalNote {
+    pub(crate) label: String,
+    pub(crate) placeholder: Option<String>,
+    pub(crate) required: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiApprovalRequest {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
+    pub(crate) tool: String,
+    pub(crate) command: Option<String>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) preview: String,
+    pub(crate) risk: String,
+    pub(crate) risk_label: Option<String>,
+    pub(crate) default_option_id: Option<String>,
+    pub(crate) options: Vec<UiApprovalOption>,
+    pub(crate) note: Option<UiApprovalNote>,
+    pub(crate) expires_at: Option<String>,
+}
+
+impl From<&ApprovalRequest> for UiApprovalRequest {
+    fn from(request: &ApprovalRequest) -> Self {
+        Self {
+            id: request.id.clone(),
+            kind: approval_kind_label(request.kind).to_string(),
+            title: request.title.clone(),
+            body: request.body.clone(),
+            tool: request.tool.clone(),
+            command: request.command.clone(),
+            paths: request.paths.clone(),
+            preview: request.preview.clone(),
+            risk: approval_risk_label(request.risk).to_string(),
+            risk_label: request.risk_label.clone(),
+            default_option_id: request.default_option_id.clone(),
+            options: request
+                .options
+                .iter()
+                .map(|option| UiApprovalOption {
+                    id: option.id.clone(),
+                    label: option.label.clone(),
+                    action: approval_action_label(option.action).to_string(),
+                    disabled: option.disabled,
+                    reason: option.reason.clone(),
+                })
+                .collect(),
+            note: request.note.as_ref().map(|note| UiApprovalNote {
+                label: note.label.clone(),
+                placeholder: note.placeholder.clone(),
+                required: note.required,
+            }),
+            expires_at: request.expires_at.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiApprovalResolution {
+    pub(crate) outcome: String,
+    pub(crate) option_id: Option<String>,
+    pub(crate) note: Option<String>,
+}
+
+impl From<&ApprovalResolution> for UiApprovalResolution {
+    fn from(resolution: &ApprovalResolution) -> Self {
+        Self {
+            outcome: approval_outcome_label(resolution.outcome).to_string(),
+            option_id: resolution.option_id.clone(),
+            note: resolution.note.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiApproval {
+    pub(crate) request: UiApprovalRequest,
+    pub(crate) resolution: Option<UiApprovalResolution>,
+}
+
+impl From<&ApprovalRequest> for UiApproval {
+    fn from(request: &ApprovalRequest) -> Self {
+        Self {
+            request: UiApprovalRequest::from(request),
+            resolution: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestionOption {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) description: Option<String>,
+    pub(crate) disabled: bool,
+    pub(crate) disabled_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestionPrompt {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) prompt: String,
+    pub(crate) description: Option<String>,
+    pub(crate) required: bool,
+    pub(crate) options: Vec<UiQuestionOption>,
+    pub(crate) allow_other: bool,
+    pub(crate) other_label: Option<String>,
+    pub(crate) min_selections: Option<u32>,
+    pub(crate) max_selections: Option<u32>,
+    pub(crate) placeholder: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestionRequest {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) description: Option<String>,
+    pub(crate) questions: Vec<UiQuestionPrompt>,
+    pub(crate) allow_skip: bool,
+    pub(crate) submit_label: Option<String>,
+    pub(crate) expires_at: Option<String>,
+}
+
+impl From<&QuestionRequest> for UiQuestionRequest {
+    fn from(request: &QuestionRequest) -> Self {
+        Self {
+            id: request.id.clone(),
+            title: request.title.clone(),
+            description: request.description.clone(),
+            questions: request
+                .questions
+                .iter()
+                .map(|question| UiQuestionPrompt {
+                    id: question.id.clone(),
+                    kind: question_kind_label(question.kind).to_string(),
+                    prompt: question.prompt.clone(),
+                    description: question.description.clone(),
+                    required: question.required,
+                    options: question
+                        .options
+                        .iter()
+                        .map(|option| UiQuestionOption {
+                            id: option.id.clone(),
+                            label: option.label.clone(),
+                            description: option.description.clone(),
+                            disabled: option.disabled,
+                            disabled_reason: option.disabled_reason.clone(),
+                        })
+                        .collect(),
+                    allow_other: question.allow_other,
+                    other_label: question.other_label.clone(),
+                    min_selections: question.min_selections,
+                    max_selections: question.max_selections,
+                    placeholder: question.placeholder.clone(),
+                })
+                .collect(),
+            allow_skip: request.allow_skip,
+            submit_label: request.submit_label.clone(),
+            expires_at: request.expires_at.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestionAnswer {
+    pub(crate) question_id: String,
+    pub(crate) selected: Vec<String>,
+    pub(crate) text: Option<String>,
+    pub(crate) boolean: Option<bool>,
+    pub(crate) other: Option<String>,
+    pub(crate) skipped: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestionResponse {
+    pub(crate) outcome: String,
+    pub(crate) answers: Vec<UiQuestionAnswer>,
+}
+
+impl From<&QuestionResponse> for UiQuestionResponse {
+    fn from(response: &QuestionResponse) -> Self {
+        Self {
+            outcome: question_outcome_label(response.outcome).to_string(),
+            answers: response
+                .answers
+                .iter()
+                .map(|answer| UiQuestionAnswer {
+                    question_id: answer.question_id.clone(),
+                    selected: answer.selected.clone(),
+                    text: answer.text.clone(),
+                    boolean: answer.boolean,
+                    other: answer.other.clone(),
+                    skipped: answer.skipped,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiQuestion {
+    pub(crate) request: UiQuestionRequest,
+    pub(crate) response: Option<UiQuestionResponse>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiTaskItem {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) detail: Option<String>,
+    pub(crate) status: String,
+    pub(crate) blocked_reason: Option<String>,
+    pub(crate) call_id: Option<String>,
+    pub(crate) output_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiTaskList {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) items: Vec<UiTaskItem>,
+}
+
+impl From<&TaskList> for UiTaskList {
+    fn from(tasks: &TaskList) -> Self {
+        Self {
+            id: tasks.id.clone(),
+            title: tasks.title.clone(),
+            items: tasks
+                .items
+                .iter()
+                .map(|item| UiTaskItem {
+                    id: item.id.clone(),
+                    title: item.title.clone(),
+                    detail: item.detail.clone(),
+                    status: task_status_label(item.status).to_string(),
+                    blocked_reason: item.blocked_reason.clone(),
+                    call_id: item.call_id.clone(),
+                    output_path: item.output_path.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiPlanFile {
+    pub(crate) path: String,
+    pub(crate) action: String,
+    pub(crate) added: u32,
+    pub(crate) removed: u32,
+    pub(crate) binary: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiPlanRevision {
+    pub(crate) number: u32,
+    pub(crate) added_item_ids: Vec<String>,
+    pub(crate) changed_item_ids: Vec<String>,
+    pub(crate) removed_item_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiPlan {
+    pub(crate) id: String,
+    pub(crate) goal: String,
+    pub(crate) summary: Option<String>,
+    pub(crate) status: String,
+    pub(crate) tasks: UiTaskList,
+    pub(crate) files: Vec<UiPlanFile>,
+    pub(crate) revision: UiPlanRevision,
+}
+
+impl From<&Plan> for UiPlan {
+    fn from(plan: &Plan) -> Self {
+        Self {
+            id: plan.id.clone(),
+            goal: plan.goal.clone(),
+            summary: plan.summary.clone(),
+            status: plan_status_label(plan.status).to_string(),
+            tasks: UiTaskList::from(&plan.tasks),
+            files: plan
+                .files
+                .iter()
+                .map(|file| UiPlanFile {
+                    path: file.path.clone(),
+                    action: plan_file_action_label(file.action).to_string(),
+                    added: file.added,
+                    removed: file.removed,
+                    binary: file.binary,
+                })
+                .collect(),
+            revision: UiPlanRevision {
+                number: plan.revision.number,
+                added_item_ids: plan.revision.added_item_ids.clone(),
+                changed_item_ids: plan.revision.changed_item_ids.clone(),
+                removed_item_ids: plan.revision.removed_item_ids.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiContextBreakdown {
+    pub(crate) system_tokens: u64,
+    pub(crate) tool_schema_tokens: u64,
+    pub(crate) tool_result_tokens: u64,
+    pub(crate) message_tokens: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiContextDetails {
+    pub(crate) estimated_tokens: u64,
+    pub(crate) breakdown: UiContextBreakdown,
+    pub(crate) free_tokens: Option<u64>,
+    pub(crate) cache_read_tokens: u64,
+    pub(crate) compaction_threshold_tokens: Option<u64>,
+    pub(crate) manual_compaction_available: bool,
+}
+
+impl From<&ContextDetails> for UiContextDetails {
+    fn from(context: &ContextDetails) -> Self {
+        Self {
+            estimated_tokens: context.estimated_tokens,
+            breakdown: UiContextBreakdown {
+                system_tokens: context.breakdown.system_tokens,
+                tool_schema_tokens: context.breakdown.tool_schema_tokens,
+                tool_result_tokens: context.breakdown.tool_result_tokens,
+                message_tokens: context.breakdown.message_tokens,
+            },
+            free_tokens: context.free_tokens,
+            cache_read_tokens: context.cache_read_tokens,
+            compaction_threshold_tokens: context.compaction_threshold_tokens,
+            manual_compaction_available: context.manual_compaction_available,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiCheckpointStep {
+    pub(crate) step: u32,
+    pub(crate) call_id: String,
+    pub(crate) patch_path: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiCheckpointFile {
+    pub(crate) step: u32,
+    pub(crate) path: String,
+    pub(crate) status: String,
+    pub(crate) added: u32,
+    pub(crate) removed: u32,
+    pub(crate) binary: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiCheckpoint {
+    pub(crate) id: String,
+    pub(crate) turn: u32,
+    pub(crate) created_at: String,
+    pub(crate) turn_status: String,
+    pub(crate) steps: Vec<UiCheckpointStep>,
+    pub(crate) files: Vec<UiCheckpointFile>,
+    pub(crate) file_count: u32,
+}
+
+impl From<&Checkpoint> for UiCheckpoint {
+    fn from(checkpoint: &Checkpoint) -> Self {
+        Self {
+            id: checkpoint.id.clone(),
+            turn: checkpoint.turn,
+            created_at: checkpoint.created_at.clone(),
+            turn_status: checkpoint.turn_status.clone(),
+            steps: checkpoint
+                .steps
+                .iter()
+                .map(|step| UiCheckpointStep {
+                    step: step.step,
+                    call_id: step.call_id.clone(),
+                    patch_path: step.patch_path.clone(),
+                })
+                .collect(),
+            files: checkpoint
+                .files
+                .iter()
+                .map(|file| UiCheckpointFile {
+                    step: file.step,
+                    path: file.path.clone(),
+                    status: change_status_label(file.status).to_string(),
+                    added: file.added,
+                    removed: file.removed,
+                    binary: file.binary,
+                })
+                .collect(),
+            file_count: checkpoint.file_count,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiReconnect {
+    pub(crate) phase: String,
+    pub(crate) stage: String,
+    pub(crate) attempt: u32,
+    pub(crate) max_attempts: u32,
+    pub(crate) delay_ms: u64,
+    pub(crate) message: String,
+    pub(crate) resumes_turn: bool,
+    pub(crate) can_retry_now: bool,
+    pub(crate) can_cancel: bool,
+}
+
+impl From<&ReconnectStatus> for UiReconnect {
+    fn from(status: &ReconnectStatus) -> Self {
+        Self {
+            phase: reconnect_phase_label(status.phase).to_string(),
+            stage: reconnect_stage_label(status.stage).to_string(),
+            attempt: status.attempt,
+            max_attempts: status.max_attempts,
+            delay_ms: status.delay_ms,
+            message: status.message.clone(),
+            resumes_turn: status.resumes_turn,
+            can_retry_now: status.can_retry_now,
+            can_cancel: status.can_cancel,
+        }
+    }
+}
+
+fn approval_kind_label(kind: ApprovalKind) -> &'static str {
+    match kind {
+        ApprovalKind::Command => "command",
+        ApprovalKind::FileWrite => "file_write",
+        ApprovalKind::ExternalRead => "external_read",
+        ApprovalKind::Network => "network",
+        ApprovalKind::Mcp => "mcp",
+        ApprovalKind::Other => "other",
+    }
+}
+
+fn approval_risk_label(risk: ApprovalRisk) -> &'static str {
+    match risk {
+        ApprovalRisk::Low => "low",
+        ApprovalRisk::Medium => "medium",
+        ApprovalRisk::High => "high",
+        ApprovalRisk::Critical => "critical",
+    }
+}
+
+fn approval_action_label(action: ApprovalAction) -> &'static str {
+    match action {
+        ApprovalAction::AllowOnce => "allow_once",
+        ApprovalAction::AllowSession => "allow_session",
+        ApprovalAction::AllowAlways => "allow_always",
+        ApprovalAction::Deny => "deny",
+    }
+}
+
+fn approval_outcome_label(outcome: ApprovalOutcome) -> &'static str {
+    match outcome {
+        ApprovalOutcome::AllowedOnce => "allowed_once",
+        ApprovalOutcome::AllowedSession => "allowed_session",
+        ApprovalOutcome::AllowedAlways => "allowed_always",
+        ApprovalOutcome::Denied => "denied",
+        ApprovalOutcome::Expired => "expired",
+        ApprovalOutcome::Cancelled => "cancelled",
+    }
+}
+
+fn question_kind_label(kind: QuestionKind) -> &'static str {
+    match kind {
+        QuestionKind::SingleSelect => "single_select",
+        QuestionKind::MultiSelect => "multi_select",
+        QuestionKind::Boolean => "boolean",
+        QuestionKind::Text => "text",
+    }
+}
+
+fn question_outcome_label(outcome: QuestionOutcome) -> &'static str {
+    match outcome {
+        QuestionOutcome::Answered => "answered",
+        QuestionOutcome::Skipped => "skipped",
+        QuestionOutcome::Cancelled => "cancelled",
+    }
+}
+
+fn task_status_label(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Pending => "pending",
+        TaskStatus::InProgress => "in_progress",
+        TaskStatus::Completed => "completed",
+        TaskStatus::Blocked => "blocked",
+    }
+}
+
+fn plan_status_label(status: PlanStatus) -> &'static str {
+    match status {
+        PlanStatus::Draft => "draft",
+        PlanStatus::AwaitingConfirmation => "awaiting_confirmation",
+        PlanStatus::Confirmed => "confirmed",
+        PlanStatus::Executing => "executing",
+        PlanStatus::Completed => "completed",
+        PlanStatus::Cancelled => "cancelled",
+    }
+}
+
+fn plan_file_action_label(action: PlanFileAction) -> &'static str {
+    match action {
+        PlanFileAction::Create => "create",
+        PlanFileAction::Modify => "modify",
+        PlanFileAction::Delete => "delete",
+    }
+}
+
+fn change_status_label(status: ChangeStatus) -> &'static str {
+    match status {
+        ChangeStatus::Added => "added",
+        ChangeStatus::Modified => "modified",
+        ChangeStatus::Deleted => "deleted",
+    }
+}
+
+fn reconnect_phase_label(phase: ReconnectPhase) -> &'static str {
+    match phase {
+        ReconnectPhase::Disconnected => "disconnected",
+        ReconnectPhase::Reconnecting => "reconnecting",
+        ReconnectPhase::Recovered => "recovered",
+        ReconnectPhase::Failed => "failed",
+        ReconnectPhase::Cancelled => "cancelled",
+    }
+}
+
+fn reconnect_stage_label(stage: ReconnectStage) -> &'static str {
+    match stage {
+        ReconnectStage::Request => "request",
+        ReconnectStage::Stream => "stream",
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     pub(crate) revision: u64,
@@ -268,6 +954,7 @@ pub(crate) struct State {
     pub(crate) initialized: bool,
     pub(crate) models: ModelCatalog,
     pub(crate) oauth: OAuthState,
+    pub(crate) approval_policy: ApprovalPolicy,
 }
 
 impl State {
@@ -306,6 +993,8 @@ impl State {
         let status = if active_running {
             if self.cancelling {
                 "cancelling"
+            } else if active_data.is_some_and(SessionData::has_pending_interaction) {
+                "waiting"
             } else {
                 "running"
             }
@@ -438,6 +1127,7 @@ impl State {
             profiles: self.profiles.clone(),
             models: self.models.clone(),
             oauth: self.oauth.clone(),
+            approval_policy: self.approval_policy.as_str().to_string(),
             retry_text,
             title: active_meta
                 .map(|meta| meta.title.clone())
@@ -457,6 +1147,22 @@ impl State {
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
             context_window: active_data.and_then(|data| data.context_window),
             cost_usd: active_data.and_then(|data| data.cost_usd),
+            reasoning_effort: active_meta.and_then(|meta| meta.reasoning_effort.clone()),
+            approvals: active_data
+                .map(|data| data.approvals.clone())
+                .unwrap_or_default(),
+            questions: active_data
+                .map(|data| data.questions.clone())
+                .unwrap_or_default(),
+            tasks: active_data.and_then(|data| data.tasks.clone()),
+            plans: active_data
+                .map(|data| data.plans.clone())
+                .unwrap_or_default(),
+            context_details: active_data.and_then(|data| data.context_details.clone()),
+            checkpoints: active_data
+                .map(|data| data.checkpoints.clone())
+                .unwrap_or_default(),
+            reconnect: active_data.and_then(|data| data.reconnect.clone()),
             events: active_data
                 .map(|data| data.events.clone())
                 .unwrap_or_default(),
@@ -547,6 +1253,7 @@ struct Snapshot {
     profiles: Vec<ProfileInfo>,
     models: ModelCatalog,
     oauth: OAuthState,
+    approval_policy: String,
     retry_text: Option<String>,
     title: String,
     model: String,
@@ -554,6 +1261,14 @@ struct Snapshot {
     context_tokens: u64,
     context_window: Option<u64>,
     cost_usd: Option<f64>,
+    reasoning_effort: Option<String>,
+    approvals: Vec<UiApproval>,
+    questions: Vec<UiQuestion>,
+    tasks: Option<UiTaskList>,
+    plans: Vec<UiPlan>,
+    context_details: Option<UiContextDetails>,
+    checkpoints: Vec<UiCheckpoint>,
+    reconnect: Option<UiReconnect>,
     events: Vec<UiEvent>,
 }
 
@@ -961,5 +1676,78 @@ mod tests {
         assert!(state.snapshot().sessions.is_empty());
         state.query.clear();
         assert_eq!(state.snapshot().sessions.len(), 2);
+    }
+
+    #[test]
+    fn snapshot_reports_waiting_only_while_an_interaction_is_pending() {
+        use dot_code_host::ApprovalOption;
+
+        let mut state = State::default();
+        let mut meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        meta.status = "running".to_string();
+        state.sessions.push(meta);
+        state.active = Some("session".to_string());
+        state.running = Some("session".to_string());
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::ApprovalRequested {
+                session_id: "session".to_string(),
+                request: ApprovalRequest {
+                    id: "approval-1".to_string(),
+                    kind: ApprovalKind::Command,
+                    title: "Allow this command?".to_string(),
+                    body: "Removes the marker file.".to_string(),
+                    tool: "bash".to_string(),
+                    command: Some("rm -f marker.txt".to_string()),
+                    paths: vec!["marker.txt".to_string()],
+                    preview: "$ rm -f marker.txt".to_string(),
+                    risk: ApprovalRisk::High,
+                    risk_label: Some("destructive".to_string()),
+                    default_option_id: Some("deny".to_string()),
+                    options: vec![
+                        ApprovalOption {
+                            id: "once".to_string(),
+                            label: "Allow once".to_string(),
+                            action: ApprovalAction::AllowOnce,
+                            disabled: false,
+                            reason: None,
+                        },
+                        ApprovalOption {
+                            id: "deny".to_string(),
+                            label: "Deny".to_string(),
+                            action: ApprovalAction::Deny,
+                            disabled: false,
+                            reason: None,
+                        },
+                    ],
+                    note: None,
+                    expires_at: None,
+                },
+            },
+            true,
+        );
+        state.cache.insert("session".to_string(), data);
+
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.status, "waiting");
+        assert_eq!(snapshot.approval_policy, "allow_all");
+        assert_eq!(snapshot.approvals.len(), 1);
+        assert!(snapshot.approvals[0].resolution.is_none());
+
+        let mut data = state.cache.remove("session").unwrap();
+        data.apply(
+            &Event::ApprovalResolved {
+                session_id: "session".to_string(),
+                resolution: ApprovalResolution {
+                    request_id: "approval-1".to_string(),
+                    outcome: ApprovalOutcome::AllowedOnce,
+                    option_id: Some("once".to_string()),
+                    note: None,
+                },
+            },
+            true,
+        );
+        state.cache.insert("session".to_string(), data);
+        assert_eq!(state.snapshot().status, "running");
     }
 }

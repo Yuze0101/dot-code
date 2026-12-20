@@ -10,6 +10,10 @@ to that file. The contract extends the existing event stream; it does not add a
 model tool, change the model-managed context format, or change Bash execution
 permissions.
 
+The P0 UI work wires this data plane to the run loop and to the NSH app:
+interactive runs pause on approvals and questions, the host broker waits for
+the answer, and `dot-code-native` exposes the resulting state in its snapshot.
+
 ## Event summary
 
 | Event | Durable | Producer |
@@ -116,6 +120,20 @@ host.resolve_approval(session_id, ApprovalResolution)?;
 events on the request identifier. The project component chooses labels,
 keyboard shortcuts, transport, and any permission-rule behavior.
 
+In the run loop, approvals are governed by `ApprovalPolicy`:
+
+- `allow_all` (the default, approvals off) never asks.
+- `dangerous` asks for commands classified as high risk by
+  `command_risk(command)`.
+- `ask` asks before every Bash command not already approved for the session.
+
+The host emits `approval_requested`, waits through `InteractionBroker`, and
+only then emits `approval_resolved`. `allowed_session` and `allowed_always`
+remember the exact command for the rest of that run. A denied approval emits
+`tool_started`/`tool_finished` with `status: "denied"`, records the refusal
+and note in the tool output, and lets the model continue. Cancellation or
+expiry resolves the pending request before the turn ends.
+
 ## Questions
 
 `question_requested` carries one or more prompts:
@@ -207,6 +225,23 @@ host.resolve_question(session_id, QuestionResponse)?;
 `QuestionForm`, derives progress from the question order, and maps each answer
 back to the arrays above. It owns the instruction sent to the model after a
 skip or cancellation.
+
+Interactive model runs are told about the `dot-code-question` fence in their
+system prompt. When a response has no tool calls and ends with:
+
+````text
+```dot-code-question
+{"title":"Short decision title","questions":[...]}
+```
+````
+
+the harness strips the fence from visible assistant text, validates the
+request, emits `question_requested`, and waits for `question_resolved` through
+the same broker. A malformed fence becomes a visible harness note instead of a
+crash. The typed response is appended to the model context as a user message
+and the turn continues. Because the protocol rides on the assistant's normal
+text response, Dot Code keeps exactly one native `bash` tool and a
+model-managed context file.
 
 ## Tasks and plans
 
@@ -333,6 +368,12 @@ Dot Code currently compacts only as an overflow fallback, so
 compact host command in this change, so `manual_compaction_available` is
 `false` and `ContextMeter` renders the action disabled.
 
+The native snapshot exposes the latest `context` object as `contextDetails`.
+`ContextMeter` uses it for the breakdown, cache-hit, free-token and threshold
+readings, and keeps COMPACT NOW disabled with the reason when
+`manual_compaction_available` is false. Unknown windows show the used total
+without guessing a limit.
+
 ## Reconnect status
 
 `reconnect_changed` carries a transient state machine payload:
@@ -363,9 +404,16 @@ headless clients.
 
 `can_cancel` is true while a retry delay is active because cancellation uses
 the existing turn cancel token. `can_retry_now` is false because the host does
-not expose a wake-up control for an in-flight backoff; `ReconnectBar` disables
-that action instead of promising it. A recovered event says the current turn
-continues. A failed event is followed by the normal durable error event.
+not expose a wake-up control for an in-flight backoff. The contract requires
+that retry stay disabled with a reason rather than promise a wake-up that
+cannot happen. A recovered event says the current turn continues. A failed
+event is followed by the normal durable error event.
+
+The native snapshot exposes the latest status as `reconnect`. While
+`can_retry_now` is false, the shared workspace does not render a retry action:
+it shows the phase, attempt budget and message in an inline alert and keeps
+cancel available only when `can_cancel` is true. This is the explicit
+degradation required for unavailable capabilities.
 
 ## Checkpoints
 
@@ -410,17 +458,115 @@ statuses are `added`, `modified`, and `deleted`. Existing `changes` events
 remain available per Bash call, and the patch files referenced by `steps` are
 read through the existing chunked patch APIs.
 
-`CheckpointActions`, `CheckpointTimeline`, `UndoPreviewDialog`, and
-`RewindButton` use `id`, `turn`, `created_at`, `turn_status`, `steps`, and
-`files` to render the snapshot and diff preview. The host records the snapshot
-data; permission and confirmation rules remain project behavior. Undo remains
-the existing whole-step `revert_step`; a per-file dry-run preview API is not
-part of this contract yet.
+`CheckpointActions` and `UndoPreviewDialog` use `id`, `turn`, `created_at`,
+`turn_status`, `steps`, and `files` to render the handoff and preview. The host
+records the snapshot data; permission and confirmation rules remain project
+behavior.
+
+Undo keeps the existing whole-step `revert_step` semantics, with a dry-run
+per-file preview available first:
+
+```rust
+host.preview_revert(session_id, step)? -> RevertPreview
+host.revert_step(session_id, step)?;
+```
+
+`preview_revert` reads the recorded step patch, splits it into per-file
+sections, and runs `git apply --reverse --check` (with a forward check as the
+fallback) in a temporary directory. It writes nothing to the project. The
+response is:
+
+```json
+{
+  "sessionId": "session-1",
+  "step": 3,
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "status": "restore",
+      "added": 14,
+      "removed": 2,
+      "binary": false,
+      "detail": "The step's edits will be removed from this file."
+    },
+    {
+      "path": "scratch.txt",
+      "status": "delete",
+      "added": 9,
+      "removed": 0,
+      "binary": false,
+      "detail": "The file was created by this step and will be deleted."
+    },
+    {
+      "path": "config.json",
+      "status": "overwrite",
+      "added": 3,
+      "removed": 1,
+      "binary": false,
+      "detail": "Changes made after this step overlap the reverted range; confirm before applying."
+    }
+  ],
+  "can_revert": true,
+  "overwrite_count": 1,
+  "reason": "Conflicting files need explicit overwrite confirmation."
+}
+```
+
+File statuses are `restore`, `delete`, `preserve` and `overwrite`. Binary
+patches and overlapping later edits are classified as `overwrite`; the dialog
+requires a second confirmation before calling `revert_step`. When no file is
+safe to revert, `can_revert` is false and `reason` explains why.
+
+## Run loop, broker, and native bridge
+
+Interactive runs in the host use a host-owned `UserInput` implementation:
+
+1. The run loop emits `approval_requested` or `question_requested` and
+   registers the request with `InteractionBroker`.
+2. The broker stores the pending request and blocks the run thread on a
+   condition variable.
+3. The UI calls `resolve_approval` or `resolve_question` with the session and
+   request identifiers. The broker records the decision and returns once the
+   run loop has emitted the matching `approval_resolved` or
+   `question_resolved`.
+4. A cancelled turn cancels pending broker requests with outcome `cancelled`.
+
+`Host::run` applies the configured `approval_policy` only to interactive runs;
+headless runs stay `allow_all`. While a request is pending for the active
+session, the native snapshot reports `status: "waiting"` and the UI withholds
+the composer's send action.
+
+The `dot-code-native` snapshot now adds:
+
+- `approvalPolicy` and `reasoningEffort`
+- `approvals` and `questions` (request + resolution/response)
+- `tasks` and `plans` (including plan revision identifiers)
+- `contextDetails`
+- `checkpoints`
+- `reconnect`
+
+`Workbench` exposes the matching calls:
+
+```ts
+resolveApproval(sessionId, requestId, optionId, note): string
+resolveQuestion(sessionId, responseJson): string
+previewRevert(sessionId, step): string
+revertStep(sessionId, step): string
+setApprovalPolicy(policy): string
+```
+
+`ApprovalCard`, `QuestionCard`, `PlanCard`, `CheckpointActions`,
+`UndoPreviewDialog`, `ContextMeter`, and `ThinkingBlock` consume those
+snapshots directly. `ProjectPicker`, `TrustPrompt`, `ModelEffortPicker`,
+`ActivityInbox`, `ProviderCard`, and `OAuthDeviceFlow` are project components
+for the existing project, model and connection surfaces; the P0 showcase
+exercises their full state matrices.
 
 ## Scope boundary
 
-This change supplies the host data plane and validation. It deliberately does
-not add a second model tool, a permission-rules engine, a question tool, a
-manual compaction command, or a wake-up control for retry backoff. A future
-run-loop integration can pause on an approval or question and use the same
-request/resolution records to report the interaction.
+The run loop, broker and native bridge now turn approvals and questions into
+real waiting states. Dot Code still deliberately does not add a second model
+tool, a permission-rules engine, a question tool, a manual compaction command,
+a plan-transition command, a background-activity action API, or a wake-up
+control for retry backoff. Those gaps are surfaced as disabled controls with
+reasons instead of fake buttons.

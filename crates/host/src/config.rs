@@ -1,5 +1,6 @@
 use crate::error::HostError;
 use crate::home::{write_atomic, Home};
+use dot_code_core::interaction::ApprovalPolicy;
 use dot_code_core::provider::ProviderKind;
 use dot_code_core::shellenv::ShellEnvironmentPolicy;
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,8 @@ pub struct Config {
     #[serde(default)]
     pub progress_updates: Option<bool>,
     #[serde(default)]
+    pub approval_policy: ApprovalPolicy,
+    #[serde(default)]
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
 }
 
@@ -40,6 +43,7 @@ impl Default for Config {
             recent_dirs: Vec::new(),
             max_cost_usd: None,
             progress_updates: None,
+            approval_policy: ApprovalPolicy::AllowAll,
             shell_environment_policy: None,
         }
     }

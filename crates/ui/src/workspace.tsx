@@ -48,6 +48,8 @@ import {
   Spinner,
   Theme,
   Toggle,
+  ToggleGroup,
+  ToggleGroupItem,
   ToolCall,
   ToolCallChanges,
   ToolCallCommand,
@@ -56,6 +58,20 @@ import {
   type ComposerRef,
   type MessageScrollerRef,
 } from "nsh-glyph";
+import {
+  ApprovalCard,
+  CheckpointActions,
+  ContextMeter,
+  PlanCard,
+  QuestionCard,
+  ThinkingBlock,
+  UndoPreviewDialog,
+  type ApprovalCardView,
+  type CheckpointActionState,
+  type QuestionCardView,
+  type QuestionCardResponse,
+  type UndoPreviewView,
+} from "./components";
 
 export interface FileChangeRow {
   path: string;
@@ -85,7 +101,7 @@ export interface PreparedImage {
 }
 
 export interface EventRow {
-  kind: "user" | "assistant" | "tool" | "note" | "cancelled";
+  kind: "user" | "assistant" | "thinking" | "tool" | "note" | "cancelled";
   text: string;
   images: ImageAttachmentRow[];
   streaming: boolean;
@@ -166,6 +182,195 @@ export interface OAuthState {
   error: string | null;
 }
 
+export interface ApprovalOptionRow {
+  id: string;
+  label: string;
+  action: "allow_once" | "allow_session" | "allow_always" | "deny";
+  disabled: boolean;
+  reason: string | null;
+}
+
+export interface ApprovalNoteRow {
+  label: string;
+  placeholder: string | null;
+  required: boolean;
+}
+
+export interface ApprovalRequestRow {
+  id: string;
+  kind: "command" | "file_write" | "external_read" | "network" | "mcp" | "other";
+  title: string;
+  body: string;
+  tool: string;
+  command: string | null;
+  paths: string[];
+  preview: string;
+  risk: "low" | "medium" | "high" | "critical";
+  riskLabel: string | null;
+  defaultOptionId: string | null;
+  options: ApprovalOptionRow[];
+  note: ApprovalNoteRow | null;
+  expiresAt: string | null;
+}
+
+export interface ApprovalResolutionRow {
+  outcome: "allowed_once" | "allowed_session" | "allowed_always" | "denied" | "expired" | "cancelled";
+  optionId: string | null;
+  note: string | null;
+}
+
+export interface ApprovalRow {
+  request: ApprovalRequestRow;
+  resolution: ApprovalResolutionRow | null;
+}
+
+export type QuestionKindRow = "single_select" | "multi_select" | "boolean" | "text";
+
+export interface QuestionOptionRow {
+  id: string;
+  label: string;
+  description: string | null;
+  disabled: boolean;
+  disabledReason: string | null;
+}
+
+export interface QuestionPromptRow {
+  id: string;
+  kind: QuestionKindRow;
+  prompt: string;
+  description: string | null;
+  required: boolean;
+  options: QuestionOptionRow[];
+  allowOther: boolean;
+  otherLabel: string | null;
+  minSelections: number | null;
+  maxSelections: number | null;
+  placeholder: string | null;
+}
+
+export interface QuestionRequestRow {
+  id: string;
+  title: string;
+  description: string | null;
+  questions: QuestionPromptRow[];
+  allowSkip: boolean;
+  submitLabel: string | null;
+  expiresAt: string | null;
+}
+
+export interface QuestionAnswerRow {
+  questionId: string;
+  selected: string[];
+  text: string | null;
+  boolean: boolean | null;
+  other: string | null;
+  skipped: boolean;
+}
+
+export interface QuestionResponseRow {
+  outcome: "answered" | "skipped" | "cancelled";
+  answers: QuestionAnswerRow[];
+}
+
+export interface QuestionRow {
+  request: QuestionRequestRow;
+  response: QuestionResponseRow | null;
+}
+
+export interface TaskItemRow {
+  id: string;
+  title: string;
+  detail: string | null;
+  status: "pending" | "in_progress" | "completed" | "blocked";
+  blockedReason: string | null;
+  callId: string | null;
+  outputPath: string | null;
+}
+
+export interface TaskListRow {
+  id: string;
+  title: string;
+  items: TaskItemRow[];
+}
+
+export interface PlanFileRow {
+  path: string;
+  action: "create" | "modify" | "delete";
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface PlanRevisionRow {
+  number: number;
+  addedItemIds: string[];
+  changedItemIds: string[];
+  removedItemIds: string[];
+}
+
+export interface PlanRow {
+  id: string;
+  goal: string;
+  summary: string | null;
+  status: "draft" | "awaiting_confirmation" | "confirmed" | "executing" | "completed" | "cancelled";
+  tasks: TaskListRow;
+  files: PlanFileRow[];
+  revision: PlanRevisionRow;
+}
+
+export interface ContextBreakdownRow {
+  systemTokens: number;
+  toolSchemaTokens: number;
+  toolResultTokens: number;
+  messageTokens: number;
+}
+
+export interface ContextDetailsRow {
+  estimatedTokens: number;
+  breakdown: ContextBreakdownRow;
+  freeTokens: number | null;
+  cacheReadTokens: number;
+  compactionThresholdTokens: number | null;
+  manualCompactionAvailable: boolean;
+}
+
+export interface CheckpointStepRow {
+  step: number;
+  callId: string;
+  patchPath: string;
+}
+
+export interface CheckpointFileRow {
+  step: number;
+  path: string;
+  status: "added" | "modified" | "deleted";
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface CheckpointRow {
+  id: string;
+  turn: number;
+  createdAt: string;
+  turnStatus: string;
+  steps: CheckpointStepRow[];
+  files: CheckpointFileRow[];
+  fileCount: number;
+}
+
+export interface ReconnectRow {
+  phase: "disconnected" | "reconnecting" | "recovered" | "failed" | "cancelled";
+  stage: "request" | "stream";
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  message: string;
+  resumesTurn: boolean;
+  canRetryNow: boolean;
+  canCancel: boolean;
+}
+
 export interface Snapshot {
   revision: number;
   loading: boolean;
@@ -198,6 +403,15 @@ export interface Snapshot {
   contextTokens: number;
   contextWindow?: number | null;
   costUsd: number | null;
+  approvalPolicy: string;
+  reasoningEffort: string | null;
+  approvals: ApprovalRow[];
+  questions: QuestionRow[];
+  tasks: TaskListRow | null;
+  plans: PlanRow[];
+  contextDetails: ContextDetailsRow | null;
+  checkpoints: CheckpointRow[];
+  reconnect: ReconnectRow | null;
   events: EventRow[];
 }
 
@@ -270,6 +484,16 @@ export interface WorkbenchClient {
   selectModel(connection: string, model: string): string;
   setDefaultModel(connection: string, model: string): string;
   startOauth(noBrowser: boolean): boolean;
+  resolveApproval(
+    sessionId: string,
+    requestId: string,
+    optionId: string,
+    note: string | null,
+  ): string;
+  resolveQuestion(sessionId: string, responseJson: string): string;
+  previewRevert(sessionId: string, step: number): string;
+  revertStep(sessionId: string, step: number): string;
+  setApprovalPolicy(policy: string): string;
 }
 
 interface ToolOutputView {
@@ -366,6 +590,15 @@ const EMPTY_SNAPSHOT: Snapshot = {
   contextTokens: 0,
   contextWindow: null,
   costUsd: null,
+  approvalPolicy: "allow_all",
+  reasoningEffort: null,
+  approvals: [],
+  questions: [],
+  tasks: null,
+  plans: [],
+  contextDetails: null,
+  checkpoints: [],
+  reconnect: null,
   events: [],
 };
 
@@ -440,6 +673,15 @@ export function parseSnapshot(raw: string): Snapshot {
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
       models: value.models ?? EMPTY_SNAPSHOT.models,
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
+      approvalPolicy: value.approvalPolicy ?? "allow_all",
+      reasoningEffort: value.reasoningEffort ?? null,
+      approvals: Array.isArray(value.approvals) ? value.approvals : [],
+      questions: Array.isArray(value.questions) ? value.questions : [],
+      tasks: value.tasks ?? null,
+      plans: Array.isArray(value.plans) ? value.plans : [],
+      contextDetails: value.contextDetails ?? null,
+      checkpoints: Array.isArray(value.checkpoints) ? value.checkpoints : [],
+      reconnect: value.reconnect ?? null,
       retryText: value.retryText ?? null,
       sessions: value.sessions.map((session) => ({
         ...session,
@@ -598,11 +840,24 @@ function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }
       </View>
       <View
         testID="status-context"
-        class="flex w-32 shrink-0 items-center justify-end border border-border bg-background px-2 py-1"
+        class={`flex shrink-0 items-center justify-end ${
+          props.snapshot().contextDetails !== null
+            ? "w-44"
+            : "w-32 border border-border bg-background px-2 py-1"
+        }`}
       >
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          {context()}
-        </Text>
+        <If when={props.snapshot().contextDetails !== null}>
+          <ContextMeter
+            usedTokens={() => props.snapshot().contextTokens}
+            contextWindow={() => props.snapshot().contextWindow ?? null}
+            details={() => props.snapshot().contextDetails}
+          />
+        </If>
+        <If when={props.snapshot().contextDetails === null}>
+          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            {context()}
+          </Text>
+        </If>
       </View>
       <View
         testID="status-cost"
@@ -1352,6 +1607,14 @@ function EventView(props: {
           </Text>
         </View>
       </If>
+      <If when={props.event().kind === "thinking"}>
+        <View testID="thinking-event" class="flex w-full min-w-0 flex-col py-1">
+          <ThinkingBlock
+            text={() => props.event().text}
+            running={() => props.event().streaming}
+          />
+        </View>
+      </If>
       <If when={props.event().kind === "tool"}>
         <ToolBlock
           event={props.event}
@@ -1776,10 +2039,104 @@ function Transcript(props: {
   );
 }
 
+function InteractionGate(props: {
+  snapshot: () => Snapshot;
+  client: WorkbenchClient;
+  onRefresh: () => void;
+  onError: (message: string | null) => void;
+}) {
+  const submitting = signal(false);
+  const pendingApprovals = () =>
+    props.snapshot().approvals.filter(
+      (approval) => approval.resolution === null,
+    );
+  const pendingQuestions = () =>
+    props.snapshot().questions.filter(
+      (question) => question.response === null,
+    );
+  const pending = () => pendingApprovals().length + pendingQuestions().length;
+
+  const finish = (raw: string, fallback: string) => {
+    const result = parseActionResult(raw);
+    if (!result.ok) {
+      props.onError(result.error ?? fallback);
+      return;
+    }
+    props.onError(null);
+    props.onRefresh();
+  };
+
+  const decide = (requestId: string, optionId: string, note: string | null) => {
+    const sessionId = props.snapshot().activeId;
+    if (!sessionId || submitting()) {
+      return;
+    }
+    submitting.set(true);
+    const raw = props.client.resolveApproval(
+      sessionId,
+      requestId,
+      optionId,
+      note,
+    );
+    submitting.set(false);
+    finish(raw, "Could not send the approval decision.");
+  };
+
+  const answer = (requestId: string, response: QuestionCardResponse) => {
+    const sessionId = props.snapshot().activeId;
+    if (!sessionId || submitting()) {
+      return;
+    }
+    submitting.set(true);
+    const raw = props.client.resolveQuestion(
+      sessionId,
+      JSON.stringify({
+        requestId,
+        outcome: response.outcome,
+        answers: response.answers,
+      }),
+    );
+    submitting.set(false);
+    finish(raw, "Could not send the answer.");
+  };
+
+  return (
+    <View
+      testID="interaction-gate"
+      class="flex w-full min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-background px-4 py-3"
+    >
+      <If when={pending() > 0}>
+        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          {`:: WAITING FOR YOUR DECISION · ${pending()}`}
+        </Text>
+      </If>
+      {pendingApprovals().map((approval) => (
+        <ApprovalCard
+          approval={() => approval}
+          submitting={submitting}
+          onDecide={(decision) =>
+            decide(decision.requestId, decision.optionId, decision.note)
+          }
+        />
+      ))}
+      {pendingQuestions().map((question) => (
+        <QuestionCard
+          question={() => question}
+          submitting={submitting}
+          onSubmit={(response) => answer(question.request.id, response)}
+          onSkip={(response) => answer(question.request.id, response)}
+          onCancel={(response) => answer(question.request.id, response)}
+        />
+      ))}
+    </View>
+  );
+}
+
 function ComposerPane(props: {
   snapshot: () => Snapshot;
   draft: () => string;
   images: () => PreparedImage[];
+  waiting: () => boolean;
   onDraft: (value: string) => void;
   onAttach: () => void;
   onRemoveImage: (path: string) => void;
@@ -1790,12 +2147,18 @@ function ComposerPane(props: {
 }) {
   const terminal = platform.idiom === "terminal";
   const statusLabel = () => {
+    if (props.snapshot().status === "waiting" || props.waiting()) {
+      return "WAITING";
+    }
     if (props.snapshot().running) {
       return props.snapshot().cancelling ? "CANCELLING" : "RUNNING";
     }
     return props.snapshot().status.toUpperCase();
   };
   const statusVariant = (): "accent" | "outline" | "destructive" => {
+    if (props.snapshot().status === "waiting" || props.waiting()) {
+      return "outline";
+    }
     if (props.snapshot().running) {
       return "accent";
     }
@@ -1827,7 +2190,7 @@ function ComposerPane(props: {
     return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} MODELS`;
   };
   const composerDisabled = () =>
-    props.snapshot().currentProject.cwd === "";
+    props.snapshot().currentProject.cwd === "" || props.waiting();
   return (
     <View
       testID="composer"
@@ -1844,7 +2207,7 @@ function ComposerPane(props: {
           testID="composer-status"
           label={statusLabel()}
           variant={statusVariant()}
-          dot={props.snapshot().running}
+          dot={props.snapshot().running && !props.waiting()}
         />
       </View>
       <If when={props.images().length > 0}>
@@ -1875,7 +2238,11 @@ function ComposerPane(props: {
       <Composer
         fieldTestID="composer-input"
         value={props.draft()}
-        placeholder="Describe the next coding task..."
+        placeholder={
+          props.waiting()
+            ? "Answer the request above to continue this turn..."
+            : "Describe the next coding task..."
+        }
         submitLabel="SEND"
         stopLabel={props.snapshot().cancelling ? "CANCELLING" : "CANCEL"}
         running={props.snapshot().running}
@@ -2185,6 +2552,61 @@ function ModelDialog(props: {
                 class="text-[11px]"
               />
             </Item>
+
+            <View
+              testID="approval-policy-section"
+              class="flex w-full min-w-0 flex-col gap-1"
+            >
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                APPROVAL POLICY
+              </Text>
+              <ToggleGroup
+                type="single"
+                value={[props.snapshot().approvalPolicy]}
+                size="sm"
+                onValueChange={(event) => {
+                  const policy = event.value[0];
+                  if (!policy || policy === props.snapshot().approvalPolicy) {
+                    return;
+                  }
+                  const result = parseActionResult(
+                    props.client.setApprovalPolicy(policy),
+                  );
+                  if (!result.ok) {
+                    message.set(null);
+                    error.set(
+                      result.error ?? "Could not change the approval policy.",
+                    );
+                    return;
+                  }
+                  error.set(null);
+                  message.set(
+                    result.message ?? `Approval policy set to ${policy}.`,
+                  );
+                  props.onRefresh();
+                }}
+              >
+                <ToggleGroupItem
+                  value="allow_all"
+                  label="Allow all"
+                  description="Run Bash without asking. This is the default."
+                />
+                <ToggleGroupItem
+                  value="dangerous"
+                  label="Ask on dangerous"
+                  description="Ask before commands classified as high risk."
+                />
+                <ToggleGroupItem
+                  value="ask"
+                  label="Ask always"
+                  description="Ask before every Bash command."
+                />
+              </ToggleGroup>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                Approvals appear only after a run emits a request and waits for
+                your answer. Default is Allow all.
+              </Text>
+            </View>
 
             <If when={props.snapshot().activeId === null}>
               <Alert title="NO ACTIVE SESSION" tone="warning" class="w-full">
@@ -3164,6 +3586,77 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const composerRef = signal<ComposerRef | undefined>(undefined);
   const followTick = signal(0);
   const actionError = signal<string | null>(null);
+  const checkpointResolution = signal<{
+    id: string;
+    state: CheckpointActionState;
+  } | null>(null);
+  const undoOpen = signal(false);
+  const undoPreview = signal<UndoPreviewView | null>(null);
+  const undoError = signal<string | null>(null);
+  const undoStep = signal<number | null>(null);
+  const undoConfirming = signal(false);
+
+  const pendingApprovals = () =>
+    state().approvals.filter((approval) => approval.resolution === null);
+  const pendingQuestions = () =>
+    state().questions.filter((question) => question.response === null);
+  const waiting = () =>
+    pendingApprovals().length + pendingQuestions().length > 0;
+  const latestPlan = () => {
+    const list = state().plans;
+    return list.length > 0 ? list[list.length - 1] : null;
+  };
+  const latestCheckpoint = () => {
+    const list = state().checkpoints;
+    return list.length > 0 ? list[list.length - 1] : null;
+  };
+  const checkpointActionState = (): CheckpointActionState => {
+    const checkpoint = latestCheckpoint();
+    if (!checkpoint) {
+      return "pending";
+    }
+    const resolution = checkpointResolution();
+    return resolution && resolution.id === checkpoint.id
+      ? resolution.state
+      : "pending";
+  };
+  const reconnect = () => state().reconnect;
+  const reconnectTitle = () => {
+    const current = reconnect();
+    if (!current) {
+      return "";
+    }
+    switch (current.phase) {
+      case "disconnected":
+        return "CONNECTION LOST";
+      case "reconnecting":
+        return `RECONNECTING ${Math.max(1, current.attempt)}/${Math.max(1, current.maxAttempts)}`;
+      case "recovered":
+        return "CONNECTION RECOVERED";
+      case "failed":
+        return "RECONNECT FAILED";
+      case "cancelled":
+        return "RECONNECT CANCELLED";
+    }
+  };
+  const reconnectMessage = () => {
+    const current = reconnect();
+    if (!current) {
+      return "";
+    }
+    const parts = [current.message];
+    if (current.resumesTurn) {
+      parts.push("The current turn continues after recovery.");
+    } else if (current.phase === "failed" || current.phase === "cancelled") {
+      parts.push("The turn is paused; send again after reconnecting.");
+    }
+    if (!current.canRetryNow) {
+      parts.push(
+        "Manual retry is unavailable in this host build; reconnection follows the host retry budget.",
+      );
+    }
+    return parts.filter((part) => part.trim().length > 0).join(" ");
+  };
 
   const focusComposer = (defer = false) => {
     if (!defer) {
@@ -3197,6 +3690,84 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   });
 
   const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
+  const openUndoPreview = (step: number) => {
+    const sessionId = state().activeId;
+    if (!sessionId || step <= 0) {
+      actionError.set("There is no recorded step to undo.");
+      return;
+    }
+    undoStep.set(step);
+    undoPreview.set(null);
+    undoError.set(null);
+    undoConfirming.set(false);
+    undoOpen.set(true);
+    const raw = props.client.previewRevert(sessionId, step);
+    try {
+      const parsed = JSON.parse(raw) as {
+        ok?: boolean;
+        preview?: UndoPreviewView;
+        error?: string;
+      };
+      if (!parsed.ok || !parsed.preview) {
+        undoError.set(parsed.error ?? "Could not preview this undo.");
+        return;
+      }
+      undoPreview.set(parsed.preview);
+    } catch {
+      undoError.set("Invalid revert preview response.");
+    }
+  };
+  const confirmUndo = () => {
+    const sessionId = state().activeId;
+    const step = undoStep();
+    if (!sessionId || step === null || undoConfirming()) {
+      return;
+    }
+    undoConfirming.set(true);
+    const result = parseActionResult(props.client.revertStep(sessionId, step));
+    undoConfirming.set(false);
+    if (!result.ok) {
+      undoError.set(result.error ?? "Could not revert this step.");
+      return;
+    }
+    const checkpoint = latestCheckpoint();
+    if (checkpoint) {
+      checkpointResolution.set({ id: checkpoint.id, state: "discarded" });
+    }
+    undoOpen.set(false);
+    undoPreview.set(null);
+    undoError.set(null);
+    actionError.set(null);
+    refresh();
+    focusComposer(true);
+  };
+  const keepCheckpoint = () => {
+    const checkpoint = latestCheckpoint();
+    if (checkpoint) {
+      checkpointResolution.set({ id: checkpoint.id, state: "kept" });
+    }
+  };
+  const discardCheckpoint = () => {
+    const checkpoint = latestCheckpoint();
+    const step = checkpoint?.steps[checkpoint.steps.length - 1]?.step ?? 0;
+    if (!checkpoint || step <= 0) {
+      actionError.set("This checkpoint has no recorded step to undo.");
+      return;
+    }
+    openUndoPreview(step);
+  };
+  const reviseCheckpoint = (note: string) => {
+    const checkpoint = latestCheckpoint();
+    if (checkpoint) {
+      checkpointResolution.set({ id: checkpoint.id, state: "kept" });
+    }
+    const text = note.trim();
+    if (text) {
+      const current = draft().trimEnd();
+      draft.set(current.length > 0 ? `${current}\n${text}` : text);
+    }
+    focusComposer(true);
+  };
   const select = (id: string) => {
     if (props.client.select(id)) {
       actionError.set(null);
@@ -3426,6 +3997,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       });
   };
   const send = () => {
+    if (waiting()) {
+      return;
+    }
     const text = draft().trim();
     const images = pendingImages();
     if (!text && images.length === 0) {
@@ -3553,10 +4127,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       modelOpen() ||
       sessionInfoOpen() ||
       projectOpen() ||
-      attachOpen(),
+      attachOpen() ||
+      undoOpen(),
   );
 
   const closeModal = () => {
+    if (undoOpen()) {
+      undoOpen.set(false);
+      undoPreview.set(null);
+      undoError.set(null);
+      return true;
+    }
     if (attachOpen()) {
       attachOpen.set(false);
       attachError.set(null);
@@ -3715,6 +4296,40 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           onSearchRef={(node) => searchRef.set(node)}
         />
         <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
+          <If when={reconnect() !== null}>
+            <View
+              testID="reconnect-banner"
+              class="flex w-full min-w-0 shrink-0 flex-col gap-1 px-3 pt-2"
+            >
+              <Alert
+                tone={
+                  reconnect()?.phase === "recovered"
+                    ? "success"
+                    : reconnect()?.phase === "failed" ||
+                        reconnect()?.phase === "cancelled"
+                      ? "danger"
+                      : "warning"
+                }
+                title={reconnectTitle()}
+                class="w-full"
+              >
+                <Text
+                  testID="reconnect-message"
+                  class="w-full font-mono text-[11px] text-foreground"
+                >
+                  {reconnectMessage()}
+                </Text>
+              </Alert>
+            </View>
+          </If>
+          <If when={latestPlan() !== null}>
+            <View
+              testID="plan-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col border-b border-border"
+            >
+              <PlanCard plan={() => latestPlan()!} />
+            </View>
+          </If>
           <Transcript
             snapshot={state}
             activeId={activeId}
@@ -3726,10 +4341,51 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             diffs={diffs}
             onRefresh={refresh}
           />
+          <If
+            when={
+              latestCheckpoint() !== null &&
+              (latestCheckpoint()?.fileCount ?? 0) > 0
+            }
+          >
+            <View
+              testID="checkpoint-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-4 py-2"
+            >
+              <CheckpointActions
+                checkpoint={() => {
+                  const checkpoint = latestCheckpoint()!;
+                  return {
+                    id: checkpoint.id,
+                    turn: checkpoint.turn,
+                    fileCount: checkpoint.fileCount,
+                    createdAt: checkpoint.createdAt,
+                    files: checkpoint.files.map((file) => ({
+                      path: file.path,
+                      added: file.added,
+                      removed: file.removed,
+                    })),
+                  };
+                }}
+                state={checkpointActionState}
+                onKeep={keepCheckpoint}
+                onDiscard={discardCheckpoint}
+                onRevise={reviseCheckpoint}
+              />
+            </View>
+          </If>
+          <If when={waiting()}>
+            <InteractionGate
+              snapshot={state}
+              client={props.client}
+              onRefresh={refresh}
+              onError={(message) => actionError.set(message)}
+            />
+          </If>
           <ComposerPane
             snapshot={state}
             draft={draft}
             images={() => pendingImages()}
+            waiting={waiting}
             onDraft={(value) => draft.set(value)}
             onAttach={openAttachDialog}
             onRemoveImage={removePendingImage}
@@ -3801,6 +4457,23 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         images={() => pendingImages()}
         onAdd={addImagePath}
         onChoose={chooseImages}
+      />
+
+      <UndoPreviewDialog
+        open={undoOpen}
+        preview={undoPreview}
+        error={undoError}
+        confirming={undoConfirming}
+        onOpenChange={(open) => {
+          undoOpen.set(open);
+          if (!open) {
+            undoPreview.set(null);
+            undoError.set(null);
+            undoConfirming.set(false);
+            focusComposer(true);
+          }
+        }}
+        onConfirm={() => confirmUndo()}
       />
 
       <Dialog
