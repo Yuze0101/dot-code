@@ -1,9 +1,32 @@
 # Rewind protocol plan for checkpoints
 
-Status: research and protocol proposal for the next host/UI implementation
-wave. This document does not change checkpoint, host, native, or UI behavior.
+Status: Wave 4a host, core, and native contract implemented. UI wiring for
+`CheckpointTimeline` and the Wave 4b `RewindButton` path remain.
 
 Base: `origin/main` at `3c4eb4f`.
+
+## 0. Implementation status (Wave 4a)
+
+- Core: `Checkpoint` carries `title` and `context_path` with serde defaults,
+  `UserMessage` carries `turn: Option<u32>`, and durable `Event::RewindApplied`
+  is recorded with the target, reverted ids, restored token estimate, and
+  overwrite flag.
+- Host: `Host::preview_rewind_to_checkpoint`, `Host::rewind_to_checkpoint`, and
+  `Host::rewind_to_turn` are implemented in `crates/host/src/rewind.rs`. The
+  pre-turn snapshot is captured after context reload/repair on existing
+  sessions (or as an empty `ContextFile` on fresh sessions) and before the
+  user message is appended. Turn numbers are computed before the user message
+  event and `user_turns` increments for every started turn, including failed
+  turns with recorded steps.
+- Native: `UiCheckpoint` adds `title`, `contextAvailable`, `reverted`, and
+  `current`; `UiEvent` adds `turn`; `SessionData.apply` replays
+  `RewindApplied` by marking checkpoints reverted, updating `contextTokens`,
+  and truncating active events at the target turn's user message. The three
+  rewind commands return the `{ok: ...}` envelope with `code` and optional
+  `details` on errors.
+- Remaining: `crates/ui/src` wiring for `CheckpointTimeline` (Worker U), the
+  Wave 4b `RewindButton` flow, non-Git rewind, snapshot garbage collection,
+  and chunked checkpoint patch loading.
 
 ## 1. Current baseline and gaps
 
@@ -130,10 +153,17 @@ pub struct Checkpoint {
   first line (`clean_title`, `crates/host/src/session_store.rs:99-111`). It is
   a display title, not the full prompt.
 - `context_path`: session-relative path to the pre-turn canonical context
-  snapshot (for example `checkpoints/<checkpoint-id>/context.before.json`).
-  `Option` because old checkpoints never captured one. A deterministic path
-  derived from the checkpoint id is also acceptable; an explicit field makes
-  availability and future migration testable.
+  snapshot. Wave 4a writes `checkpoints/<checkpoint-id>/context.before.json`
+  and stores that relative path. `Option` because old checkpoints never
+  captured one.
+- Snapshot timing: on a fresh session the snapshot is the empty `ContextFile`
+  written before initialization; on an existing session it is written after
+  `reload_or_restore` and `repair_open_calls` and before the new user message
+  is pushed. Snapshots therefore never include the turn they precede.
+- Retention boundary: Wave 4a keeps snapshots for the active prefix and adds
+  no garbage collection. Reverted-prefix snapshots remain on disk until a
+  future explicit cleanup policy exists. Large base64 images are duplicated
+  per snapshot until then.
 
 New durable event for a successful rewind:
 
@@ -177,24 +207,21 @@ when a command refreshes from the host. This replaces the showcase's local
 (`crates/ui/src/showcase-p1.tsx:1496-1517`).
 
 **Turn ↔ checkpoint relationship:** in the normal path each host turn produces
-exactly one checkpoint with `turn = meta.user_turns + 1`
-(`crates/host/src/host.rs:418, 521-535`). The model message precedes
-`TurnStarted { turn }` (`crates/host/src/host.rs:402-410`,
-`crates/core/src/agent.rs:130-134`). To make the relationship explicit:
+exactly one checkpoint with `turn = meta.user_turns + 1`. The host computes
+that number before appending the user message and writes it to the durable
+`UserMessage.turn` field; native replay uses that field directly instead of
+waiting for `TurnStarted` to backfill the preceding user message. Older
+`UserMessage` events without `turn` deserialize to `None`. To make the
+relationship explicit:
 
-- Add `turn: Option<u32>` to native `UiEvent` / `EventRow`; assign it when the
-  following `TurnStarted` arrives for the preceding user message (and propagate
-  the current turn to later events in the same turn if needed for replay
-  trimming).
 - `rewind_to_turn` resolves an active checkpoint whose `turn` matches. Treat
   `rewind_to_checkpoint` as the canonical key; `rewind_to_turn` is a resolver
   plus the same engine.
-- Enforce unique turn numbers. Today an `Err` result with recorded change steps
-  can emit a checkpoint (`host.rs:511-535`) without incrementing
-  `meta.user_turns` (`host.rs:536-545`), so a retry can reuse the same turn
-  number. Either persist a monotonic turn/run counter for every started turn or
-  reject ambiguous turn lookups with `ambiguous_turn`. `rewind_to_checkpoint`
-  must not depend on turn uniqueness.
+- Enforce unique turn numbers: every started turn increments `user_turns` on
+  both `Ok` and `Err`, including failed turns that recorded change steps.
+  Usage, cost, and status semantics on `Err` are unchanged. `rewind_to_turn`
+  still rejects corrupt duplicate matches with `ambiguous_turn`;
+  `rewind_to_checkpoint` does not depend on turn uniqueness.
 - Keep `meta.user_turns` monotonic across rewinds (do not decrement it) so a new
   turn after a rewind gets a fresh number. Reverted turn numbers remain
   historical and cannot be reused; `rewind_to_turn` on one returns
@@ -319,9 +346,15 @@ For `rewind_to_checkpoint(session_id, target, overwrite_confirmed)`:
    latest-to-earliest. Preflight the whole sequence with the same dry-run logic
    as preview. If `overwrite_count > 0` and `overwrite_confirmed` is false,
    return `conflict` with the conflicting paths and write nothing.
-5. Apply the reverse patches to the working tree. If an apply fails partway,
-   attempt to roll back the already-applied patches in forward order and
-   surface `apply_failed`; never mark the rewind applied on failure.
+5. Apply the reverse patches to the working tree. Wave 4a splits each step
+   patch into per-file sections, backs up every touched file, and replays the
+   sections against the working tree in reverse chain order. With
+   `overwrite_confirmed: true`, a conflicting file is reconstructed by
+   replaying its reverse chain on the tracker's stored post-turn baseline in
+   `changes/base`, or on an absent file when the chain created or deleted it.
+   If an apply fails partway, restore the backups and surface `apply_failed`
+   (or `rollback_failed` when restoration is incomplete); never mark the
+   rewind applied on failure.
 6. Restore the canonical context from `target.context_path` (validate/parse
    before writing) and save through `DiskContextStore` so both `context.json`
    and `context.last-good.json` are updated (`session_store.rs:330-390`). If
@@ -334,6 +367,13 @@ For `rewind_to_checkpoint(session_id, target, overwrite_confirmed)`:
    roll back billing usage/cost.
 8. Keep all patch files and old events. New turns continue with the next
    monotonic turn number and a fresh checkpoint.
+
+Preview is read-only and does not acquire the session lock, but it reports
+`session_busy` when `SessionLock::is_locked` sees an active run. Rewind
+commands acquire the lock and recompute the chain and conflicts before
+writing. Context validation happens before any working-tree write. Rollback
+restores touched files, both context files, and session metadata when an
+apply or event-log write fails.
 
 `RewindApplied` replay in native/UI should trim the **active transcript view**
 from the target turn's first event onward, while retaining the checkpoint list
@@ -422,9 +462,9 @@ checkpoint rewind path:
     (`model.rs:46-50, 265-286`): mark listed ids reverted, update
     `context_tokens` from `restored_context_tokens`, and trim active
     `self.events` from the target turn's first event onward.
-  - Assign `UiEvent.turn` when `TurnStarted` arrives for the pending user
-    message; keep it stable across `from_events` replay and live
-    `apply_stored` (`run.rs:54-57`).
+  - Copy `UserMessage.turn` directly to `UiEvent.turn`; do not wait for
+    `TurnStarted` to backfill an earlier user message. `from_events` replay
+    and live `apply_stored` both pass through the same `SessionData.apply`.
 - `crates/ui/ext/dot-code-native/src/lib.rs`:
   ```rust
   pub fn preview_rewind_to_checkpoint(
@@ -446,8 +486,9 @@ checkpoint rewind path:
   ) -> String;
   ```
   Follow the existing JSON envelope (`{ok:true, preview}` / `{ok:true, result}`
-  vs `{ok:false, error, code}`). On rewind success call `self.refresh()` like
-  `revert_step` does (`lib.rs:407-419`) so the snapshot cache and revision
+  vs `{ok:false, error, code, details?}`). On rewind success call
+  `self.refresh()` like `revert_step` does (`lib.rs:407-419`) so the snapshot
+  cache and revision
   update. `preview_rewind_to_checkpoint` is read-only and must not call
   `refresh` or write files.
 - `Snapshot` serialization: existing `checkpoints` and `events` arrays gain the
@@ -577,7 +618,9 @@ Approximate locations in `crates/ui/src/workspace.tsx` (no code in this wave):
    - Per-turn context snapshots duplicate large `context.json` payloads,
      including base64 images. Budget retention/GC (for example keep snapshots
      for active prefixes, prune only with an explicit policy) or deduplicate
-     large payloads before shipping. Bash has full filesystem access, so
+     large payloads before shipping. Wave 4a keeps the active prefix and adds
+     no GC; reverted snapshots stay until an explicit cleanup policy exists.
+     Bash has full filesystem access, so
      snapshots/patches can be deleted or edited; always validate/parse before
      applying and return `expired` rather than trusting them.
 10. **Concurrency and preview races.**

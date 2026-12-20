@@ -5,6 +5,7 @@ use crate::error::HostError;
 use crate::files::{self, ContextChunk, OutputChunk};
 use crate::host::{Host, TraceOptions, TraceReport};
 use crate::revert::{self, RevertPreview};
+use crate::rewind::{self, RewindOutcome, RewindPreview};
 use crate::session_store::{
     canonical_string, export_markdown, find_session, fork_session, list_sessions, new_session_dir,
     now_string, read_events, remove_session, rename_session, save_session, try_load_session,
@@ -428,6 +429,32 @@ impl Host {
         let root = changes::repository_root(Path::new(&meta.cwd))
             .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
         revert::preview(&meta.id, step, &root, &patch)
+    }
+
+    pub fn preview_rewind_to_checkpoint(
+        &self,
+        id: &str,
+        checkpoint_id: &str,
+    ) -> Result<RewindPreview, HostError> {
+        rewind::preview(self, id, checkpoint_id)
+    }
+
+    pub fn rewind_to_checkpoint(
+        &self,
+        id: &str,
+        checkpoint_id: &str,
+        overwrite_confirmed: bool,
+    ) -> Result<RewindOutcome, HostError> {
+        rewind::rewind_to_checkpoint(self, id, checkpoint_id, overwrite_confirmed)
+    }
+
+    pub fn rewind_to_turn(
+        &self,
+        id: &str,
+        turn: u32,
+        overwrite_confirmed: bool,
+    ) -> Result<RewindOutcome, HostError> {
+        rewind::rewind_to_turn(self, id, turn, overwrite_confirmed)
     }
 
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {

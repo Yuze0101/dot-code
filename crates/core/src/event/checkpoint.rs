@@ -22,9 +22,13 @@ pub struct CheckpointFile {
 pub struct Checkpoint {
     pub id: String,
     pub turn: u32,
+    #[serde(default)]
+    pub title: String,
     pub created_at: String,
     pub turn_status: String,
     pub steps: Vec<CheckpointStep>,
     pub files: Vec<CheckpointFile>,
     pub file_count: u32,
+    #[serde(default)]
+    pub context_path: Option<String>,
 }

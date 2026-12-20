@@ -1,11 +1,12 @@
 mod common;
 
 use common::{login_local, sse_data, sse_events, FakeServer, Reply};
+use dot_code_core::context::ContextFile;
 use dot_code_core::progress::REMINDER;
 use dot_code_host::{
     ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalPolicy,
     ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint,
-    Event, Host, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate, PlanRevision,
+    Event, Host, HostError, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate, PlanRevision,
     PlanStatus, ProviderKind, QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome,
     QuestionPrompt, QuestionRequest, QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions,
     RunOutcome, RunSelection, StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
@@ -4277,4 +4278,587 @@ fn invalid_image_context_edits_restore_the_last_good_context() {
         &stored.event,
         Event::Note { message, .. } if message.contains("context edit rejected")
     )));
+}
+
+fn checkpoints_of(host: &Host, session_id: &str) -> Vec<Checkpoint> {
+    host.events(session_id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|stored| match stored.event {
+            Event::CheckpointCreated { checkpoint, .. } => Some(checkpoint),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rewind_failure(error: HostError) -> dot_code_host::RewindError {
+    match error {
+        HostError::Rewind(error) => error,
+        other => panic!("expected a rewind error, got {other}"),
+    }
+}
+
+fn run_task(host: &Host, cwd: &Path, selection: RunSelection, task: &str) -> RunOutcome {
+    host.run(base_options(task, cwd, selection), &mut |_| {})
+        .unwrap()
+}
+
+#[test]
+fn checkpoint_records_turn_title_and_pre_turn_context_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_first",
+            )),
+            Reply::sse(text_reply("First turn done.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_second",
+            )),
+            Reply::sse(text_reply("Second turn done.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "Fix parser");
+    let checkpoints = checkpoints_of(&host, &first.session_id);
+    assert_eq!(checkpoints.len(), 1);
+    let first_checkpoint = &checkpoints[0];
+    assert_eq!(first_checkpoint.turn, 1);
+    assert_eq!(first_checkpoint.title, "Fix parser");
+    let session_dir = home.path().join("sessions").join(&first.session_id);
+    let first_context_path = first_checkpoint
+        .context_path
+        .as_deref()
+        .expect("pre-turn context snapshot path");
+    assert_eq!(
+        first_context_path,
+        format!("checkpoints/{}/context.before.json", first_checkpoint.id)
+    );
+    let first_snapshot =
+        ContextFile::parse(&fs::read(session_dir.join(first_context_path)).unwrap()).unwrap();
+    assert!(first_snapshot.items.is_empty());
+
+    let second = run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "Second turn",
+    );
+    assert_eq!(second.status, "completed");
+    let checkpoints = checkpoints_of(&host, &first.session_id);
+    assert_eq!(checkpoints.len(), 2);
+    let second_checkpoint = &checkpoints[1];
+    assert_eq!(second_checkpoint.turn, 2);
+    assert_eq!(second_checkpoint.title, "Second turn");
+    let second_context_path = second_checkpoint
+        .context_path
+        .as_deref()
+        .expect("second pre-turn context snapshot path");
+    let second_snapshot =
+        ContextFile::parse(&fs::read(session_dir.join(second_context_path)).unwrap()).unwrap();
+    let serialized = serde_json::to_string(&second_snapshot.items).unwrap();
+    assert!(serialized.contains("Fix parser"));
+    assert!(!serialized.contains("Second turn"));
+}
+
+#[test]
+fn rewind_to_checkpoint_restores_files_and_context() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_one",
+            )),
+            Reply::sse(text_reply("One.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_two",
+            )),
+            Reply::sse(text_reply("Two.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first edit");
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "second edit",
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let checkpoints = checkpoints_of(&host, &first.session_id);
+    let second_checkpoint = checkpoints[1].clone();
+    let session_dir = home.path().join("sessions").join(&first.session_id);
+    let snapshot_path = session_dir.join(
+        second_checkpoint
+            .context_path
+            .as_deref()
+            .expect("snapshot path"),
+    );
+    let snapshot = ContextFile::parse(&fs::read(&snapshot_path).unwrap()).unwrap();
+    let preview = host
+        .preview_rewind_to_checkpoint(&first.session_id, &second_checkpoint.id)
+        .unwrap();
+    assert!(preview.can_rewind);
+    assert!(preview.context_available);
+    assert_eq!(preview.turn, 2);
+    assert_eq!(preview.checkpoint_ids, vec![second_checkpoint.id.clone()]);
+    assert_eq!(preview.overwrite_count, 0);
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].status, "restore");
+
+    let outcome = host
+        .rewind_to_checkpoint(&first.session_id, &second_checkpoint.id, false)
+        .unwrap();
+    assert_eq!(outcome.turn, 2);
+    assert_eq!(
+        outcome.reverted_checkpoint_ids,
+        vec![second_checkpoint.id.clone()]
+    );
+    assert!(outcome.restored_context);
+    assert!(!outcome.overwrite_applied);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\n"
+    );
+    let restored =
+        ContextFile::parse(&fs::read(session_dir.join("context.json")).unwrap()).unwrap();
+    let last_good =
+        ContextFile::parse(&fs::read(session_dir.join("context.last-good.json")).unwrap()).unwrap();
+    assert_eq!(restored, snapshot);
+    assert_eq!(last_good, snapshot);
+    let events = host.events(&first.session_id).unwrap();
+    assert!(events.iter().any(|stored| matches!(
+        &stored.event,
+        Event::RewindApplied {
+            checkpoint_id,
+            turn,
+            reverted_checkpoint_ids,
+            restored_context,
+            restored_context_tokens,
+            overwrite_confirmed,
+            ..
+        } if checkpoint_id == &second_checkpoint.id
+            && *turn == 2
+            && reverted_checkpoint_ids == &vec![second_checkpoint.id.clone()]
+            && *restored_context
+            && *restored_context_tokens == snapshot.tokens_estimate() as u32
+            && !*overwrite_confirmed
+    )));
+    let meta = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == first.session_id)
+        .unwrap();
+    assert_eq!(meta.user_turns, 2);
+    assert_eq!(meta.status, "idle");
+    let error = host
+        .rewind_to_checkpoint(&first.session_id, &second_checkpoint.id, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "already_reverted");
+}
+
+#[test]
+fn rewind_marks_target_and_later_checkpoints_reverted() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_one",
+            )),
+            Reply::sse(text_reply("One.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_two",
+            )),
+            Reply::sse(text_reply("Two.")),
+            Reply::sse(text_reply("Three.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first edit");
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "second edit",
+    );
+    let checkpoints = checkpoints_of(&host, &first.session_id);
+    assert_eq!(checkpoints.len(), 2);
+    let outcome = host
+        .rewind_to_checkpoint(&first.session_id, &checkpoints[0].id, false)
+        .unwrap();
+    assert_eq!(
+        outcome.reverted_checkpoint_ids,
+        vec![checkpoints[0].id.clone(), checkpoints[1].id.clone()]
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\n"
+    );
+    let events = host.events(&first.session_id).unwrap();
+    let reverted: Vec<String> = events
+        .iter()
+        .flat_map(|stored| match &stored.event {
+            Event::RewindApplied {
+                reverted_checkpoint_ids,
+                ..
+            } => reverted_checkpoint_ids.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        reverted,
+        vec![checkpoints[0].id.clone(), checkpoints[1].id.clone()]
+    );
+    assert!(checkpoints
+        .iter()
+        .all(|checkpoint| reverted.contains(&checkpoint.id)));
+
+    let third = run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "third turn",
+    );
+    assert_eq!(third.status, "completed");
+    let after = checkpoints_of(&host, &first.session_id);
+    assert_eq!(after.len(), 3);
+    let third_checkpoint = &after[2];
+    assert_eq!(third_checkpoint.turn, 3);
+    assert!(!reverted.contains(&third_checkpoint.id));
+    let meta = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == first.session_id)
+        .unwrap();
+    assert_eq!(meta.user_turns, 3);
+
+    let error = host
+        .rewind_to_turn(&first.session_id, 1, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "already_reverted");
+    let error = host
+        .rewind_to_turn(&first.session_id, 99, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "turn_not_found");
+    let outcome = host.rewind_to_turn(&first.session_id, 3, false).unwrap();
+    assert_eq!(outcome.turn, 3);
+    assert_eq!(outcome.checkpoint_id, third_checkpoint.id);
+}
+
+#[test]
+fn preview_rewind_is_dry_run_and_requires_overwrite_confirmation() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_edit",
+            )),
+            Reply::sse(text_reply("Edited.")),
+        ],
+    );
+    let outcome = run_task(&host, repo.path(), RunSelection::New, "edit");
+    let checkpoint = checkpoints_of(&host, &outcome.session_id)[0].clone();
+    fs::write(repo.path().join("main.rs"), "one\ntwo\nlater\n").unwrap();
+    let before_events = host.events(&outcome.session_id).unwrap().len();
+
+    let preview = host
+        .preview_rewind_to_checkpoint(&outcome.session_id, &checkpoint.id)
+        .unwrap();
+    assert_eq!(preview.overwrite_count, 1);
+    assert!(preview.can_rewind);
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, "main.rs");
+    assert_eq!(preview.files[0].status, "overwrite");
+    assert!(preview.reason.as_deref().unwrap().contains("confirmation"));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nlater\n"
+    );
+    assert_eq!(
+        host.events(&outcome.session_id).unwrap().len(),
+        before_events
+    );
+
+    let error = host
+        .rewind_to_checkpoint(&outcome.session_id, &checkpoint.id, false)
+        .unwrap_err();
+    let error = rewind_failure(error);
+    assert_eq!(error.code, "conflict");
+    assert_eq!(error.details.unwrap()["paths"][0], "main.rs");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nlater\n"
+    );
+    assert_eq!(
+        host.events(&outcome.session_id).unwrap().len(),
+        before_events
+    );
+
+    let result = host
+        .rewind_to_checkpoint(&outcome.session_id, &checkpoint.id, true)
+        .unwrap();
+    assert!(result.overwrite_applied);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\n"
+    );
+    assert!(host
+        .events(&outcome.session_id)
+        .unwrap()
+        .iter()
+        .any(|stored| matches!(
+            &stored.event,
+            Event::RewindApplied {
+                overwrite_confirmed: true,
+                ..
+            }
+        )));
+}
+
+#[test]
+fn rewind_reverses_multiple_steps_in_reverse_order() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_calls_reply(&[
+                ("printf 'one\\ntwo\\n' > main.rs", "call_a"),
+                ("printf 'one\\ntwo\\nthree\\n' > main.rs", "call_b"),
+            ])),
+            Reply::sse(text_reply("Two edits.")),
+        ],
+    );
+    let outcome = run_task(&host, repo.path(), RunSelection::New, "edit twice");
+    let checkpoint = checkpoints_of(&host, &outcome.session_id)[0].clone();
+    assert_eq!(checkpoint.steps.len(), 2);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let preview = host
+        .preview_rewind_to_checkpoint(&outcome.session_id, &checkpoint.id)
+        .unwrap();
+    let mut expected_steps: Vec<u32> = checkpoint.steps.iter().map(|step| step.step).collect();
+    expected_steps.reverse();
+    assert_eq!(preview.step_ids, expected_steps);
+    let result = host
+        .rewind_to_checkpoint(&outcome.session_id, &checkpoint.id, false)
+        .unwrap();
+    assert_eq!(result.turn, 1);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\n"
+    );
+}
+
+#[test]
+fn rewind_rejects_unknown_reverted_busy_and_expired_targets() {
+    let server = FakeServer::start(vec![
+        Reply::sse(function_call_reply(
+            "printf 'one\\ntwo\\n' > main.rs",
+            "call_first",
+        )),
+        Reply::sse(text_reply("First.")),
+        Reply::sse(bash_call_reply(
+            json!({"command": "rm -f marker.txt", "description": "Remove the marker file"}),
+            "call_approved",
+        )),
+        Reply::sse(text_reply("Second.")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    fs::write(repo.path().join("marker.txt"), "x\n").unwrap();
+    init_repo(repo.path());
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.set_approval_policy(ApprovalPolicy::Dangerous).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first");
+    let first_checkpoint = checkpoints_of(&host, &first.session_id)[0].clone();
+
+    let mut options = base_options(
+        "second",
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+    );
+    options.interactive = true;
+    let running = {
+        let host = host.clone();
+        thread::spawn(move || host.run(options, &mut |_| {}).unwrap())
+    };
+    let approval = wait_for_event(&host, &first.session_id, |event| match event {
+        Event::ApprovalRequested { request, .. } => Some(request.clone()),
+        _ => None,
+    });
+    let busy = host
+        .preview_rewind_to_checkpoint(&first.session_id, &first_checkpoint.id)
+        .unwrap_err();
+    assert!(matches!(busy, HostError::SessionBusy(_)));
+    let busy = host
+        .rewind_to_checkpoint(&first.session_id, &first_checkpoint.id, false)
+        .unwrap_err();
+    assert!(matches!(busy, HostError::SessionBusy(_)));
+    let allow_once = approval
+        .options
+        .iter()
+        .find(|option| option.action == ApprovalAction::AllowOnce)
+        .unwrap()
+        .id
+        .clone();
+    host.resolve_approval(
+        &first.session_id,
+        ApprovalResolution {
+            request_id: approval.id,
+            outcome: ApprovalOutcome::AllowedOnce,
+            option_id: Some(allow_once),
+            note: None,
+        },
+    )
+    .unwrap();
+    let second = running.join().unwrap();
+    assert_eq!(second.status, "completed");
+
+    let error = host
+        .rewind_to_checkpoint(&first.session_id, "checkpoint-missing", false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "checkpoint_not_found");
+
+    let session_dir = home.path().join("sessions").join(&first.session_id);
+    let first_snapshot = session_dir.join(
+        first_checkpoint
+            .context_path
+            .as_deref()
+            .expect("first snapshot path"),
+    );
+    fs::remove_file(&first_snapshot).unwrap();
+    let error = host
+        .preview_rewind_to_checkpoint(&first.session_id, &first_checkpoint.id)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "expired");
+    let error = host
+        .rewind_to_checkpoint(&first.session_id, &first_checkpoint.id, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "expired");
+
+    let second_checkpoint = checkpoints_of(&host, &first.session_id)[1].clone();
+    assert_eq!(second_checkpoint.steps.len(), 1);
+    let patch = session_dir
+        .join("changes")
+        .join(format!("{:04}.patch", second_checkpoint.steps[0].step));
+    fs::remove_file(&patch).unwrap();
+    let error = host
+        .rewind_to_checkpoint(&first.session_id, &second_checkpoint.id, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "expired");
+
+    host.archive_session(&first.session_id).unwrap();
+    let error = host
+        .rewind_to_checkpoint(&first.session_id, &second_checkpoint.id, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "read_only_session");
+
+    let non_git = tempfile::tempdir().unwrap();
+    let non_git_server = FakeServer::start(vec![Reply::sse(text_reply("No repo."))]);
+    let non_git_home = tempfile::tempdir().unwrap();
+    let non_git_host = Host::at(non_git_home.path().to_path_buf()).unwrap();
+    login_local(
+        &non_git_host,
+        "local",
+        ProviderKind::Responses,
+        &non_git_server.v1(),
+        "test-model",
+    );
+    let plain = run_task(&non_git_host, non_git.path(), RunSelection::New, "plain");
+    let error = non_git_host
+        .rewind_to_turn(&plain.session_id, 1, false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "not_git_repository");
+}
+
+#[test]
+fn old_checkpoint_without_context_snapshot_returns_context_unavailable() {
+    use std::io::Write;
+
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(home.path(), vec![Reply::sse(text_reply("Done."))]);
+    let outcome = run_task(&host, repo.path(), RunSelection::New, "legacy");
+    let session_dir = home.path().join("sessions").join(&outcome.session_id);
+    let last_seq = host
+        .events(&outcome.session_id)
+        .unwrap()
+        .last()
+        .map_or(0, |stored| stored.seq);
+    let legacy = json!({
+        "seq": last_seq + 1,
+        "timestamp": "2026-12-21T00:00:00Z",
+        "event": {
+            "type": "checkpoint_created",
+            "session_id": outcome.session_id.clone(),
+            "checkpoint": {
+                "id": "checkpoint-legacy",
+                "turn": 99,
+                "created_at": "2026-12-21T00:00:00Z",
+                "turn_status": "completed",
+                "steps": [],
+                "files": [],
+                "file_count": 0
+            }
+        }
+    });
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(session_dir.join("events.jsonl"))
+        .unwrap();
+    writeln!(file, "{}", serde_json::to_string(&legacy).unwrap()).unwrap();
+
+    let preview = host
+        .preview_rewind_to_checkpoint(&outcome.session_id, "checkpoint-legacy")
+        .unwrap();
+    assert!(!preview.context_available);
+    assert!(!preview.can_rewind);
+    assert_eq!(
+        preview.reason.as_deref(),
+        Some("This session has no pre-turn context snapshot.")
+    );
+    let error = host
+        .rewind_to_checkpoint(&outcome.session_id, "checkpoint-legacy", false)
+        .unwrap_err();
+    assert_eq!(rewind_failure(error).code, "context_unavailable");
 }

@@ -418,6 +418,59 @@ impl Workbench {
         }
     }
 
+    pub fn preview_rewind_to_checkpoint(
+        &self,
+        session_id: String,
+        checkpoint_id: String,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.preview_rewind_to_checkpoint(&session_id, &checkpoint_id) {
+            Ok(preview) => json!({"ok": true, "preview": preview}).to_string(),
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn rewind_to_checkpoint(
+        &mut self,
+        session_id: String,
+        checkpoint_id: String,
+        overwrite_confirmed: bool,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.rewind_to_checkpoint(&session_id, &checkpoint_id, overwrite_confirmed) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn rewind_to_turn(
+        &mut self,
+        session_id: String,
+        turn: u32,
+        overwrite_confirmed: bool,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.rewind_to_turn(&session_id, turn, overwrite_confirmed) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
     pub fn set_approval_policy(&mut self, policy: String) -> String {
         let parsed: ApprovalPolicy = match policy.parse() {
             Ok(policy) => policy,
@@ -1761,6 +1814,24 @@ impl Drop for Workbench {
 
 fn error_json(message: impl Into<String>) -> String {
     json!({"ok": false, "error": message.into()}).to_string()
+}
+
+fn host_error_json(error: HostError) -> String {
+    let (code, details) = match &error {
+        HostError::SessionNotFound(_) => (Some("session_not_found"), None),
+        HostError::AmbiguousSession(_) => (Some("ambiguous_session"), None),
+        HostError::SessionBusy(_) => (Some("session_busy"), None),
+        HostError::Rewind(error) => (Some(error.code), error.details.clone()),
+        _ => (None, None),
+    };
+    let mut value = json!({"ok": false, "error": error.to_string()});
+    if let Some(code) = code {
+        value["code"] = json!(code);
+    }
+    if let Some(details) = details {
+        value["details"] = details;
+    }
+    value.to_string()
 }
 
 #[cfg(test)]
@@ -3115,6 +3186,138 @@ mod tests {
         assert_eq!(project_skill["scope"], "project");
         assert_eq!(project_skill["description"], "Project deploy");
         assert_eq!(project_skill["modelInvocation"], true);
+    }
+
+    #[test]
+    fn rewind_commands_return_envelopes_and_refresh_the_snapshot() {
+        let (api_base, server) = start_text_server();
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["commit", "-q", "-m", "initial"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("rewind me".to_string(), Vec::new()));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["checkpoints"]
+                    .as_array()
+                    .is_some_and(|checkpoints| checkpoints.len() == 1)
+        });
+        let session_id = done["activeId"].as_str().unwrap().to_string();
+        let checkpoint_id = done["checkpoints"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(done["checkpoints"][0]["title"], "rewind me");
+        assert_eq!(done["checkpoints"][0]["contextAvailable"], true);
+        assert_eq!(done["checkpoints"][0]["reverted"], false);
+        assert_eq!(done["checkpoints"][0]["current"], true);
+        let revision = done["revision"].as_u64().unwrap();
+
+        let preview: Value = serde_json::from_str(
+            &workbench.preview_rewind_to_checkpoint(session_id.clone(), checkpoint_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["preview"]["sessionId"], session_id);
+        assert_eq!(preview["preview"]["checkpointId"], checkpoint_id);
+        assert_eq!(preview["preview"]["canRewind"], true);
+        assert_eq!(preview["preview"]["contextAvailable"], true);
+        assert_eq!(preview["preview"]["overwriteCount"], 0);
+        let untouched = read_snapshot(&workbench);
+        assert_eq!(untouched["revision"], revision);
+        assert_eq!(untouched["checkpoints"][0]["reverted"], false);
+
+        let rewound: Value = serde_json::from_str(&workbench.rewind_to_checkpoint(
+            session_id.clone(),
+            checkpoint_id.clone(),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rewound["ok"], true);
+        assert_eq!(rewound["result"]["turn"], 1);
+        assert_eq!(rewound["result"]["revertedCheckpointIds"][0], checkpoint_id);
+        assert_eq!(rewound["result"]["restoredContext"], true);
+        let after = read_snapshot(&workbench);
+        assert_ne!(after["revision"], revision);
+        assert_eq!(after["checkpoints"][0]["reverted"], true);
+        assert_eq!(after["checkpoints"][0]["current"], false);
+        assert!(after["events"].as_array().unwrap().is_empty());
+        let restored_tokens = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .events(&session_id)
+            .unwrap()
+            .into_iter()
+            .find_map(|stored| match stored.event {
+                dot_code_host::Event::RewindApplied {
+                    restored_context_tokens,
+                    ..
+                } => Some(restored_context_tokens),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            after["contextTokens"].as_u64().unwrap(),
+            restored_tokens as u64
+        );
+
+        let already: Value = serde_json::from_str(&workbench.rewind_to_checkpoint(
+            session_id.clone(),
+            checkpoint_id,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(already["ok"], false);
+        assert_eq!(already["code"], "already_reverted");
+        let missing: Value =
+            serde_json::from_str(&workbench.rewind_to_turn(session_id, 99, false)).unwrap();
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["code"], "turn_not_found");
+        server.join().unwrap();
     }
 
     fn decode_query(value: &str) -> String {

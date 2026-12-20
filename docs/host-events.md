@@ -27,6 +27,7 @@ the answer, and `dot-code-native` exposes the resulting state in its snapshot.
 | `usage_updated` | yes | agent loop after each provider response |
 | `reconnect_changed` | no | agent provider retry loop |
 | `checkpoint_created` | yes | host after a turn in a Git repository |
+| `rewind_applied` | yes | `Host::rewind_to_checkpoint` / `Host::rewind_to_turn` |
 
 Every event carries `session_id`. `approval_requested`,
 `question_requested`, `tasks_updated`, and `plan_updated` accept an `id` on
@@ -428,6 +429,7 @@ Repositories without change tracking do not emit the event.
   "checkpoint": {
     "id": "checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59",
     "turn": 2,
+    "title": "Fix parser edge cases",
     "created_at": "2026-12-20T12:41:08Z",
     "turn_status": "completed",
     "steps": [
@@ -447,7 +449,8 @@ Repositories without change tracking do not emit the event.
         "binary": false
       }
     ],
-    "file_count": 1
+    "file_count": 1,
+    "context_path": "checkpoints/checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59/context.before.json"
   }
 }
 ```
@@ -457,6 +460,26 @@ per step; `file_count` counts unique paths across the whole turn. File
 statuses are `added`, `modified`, and `deleted`. Existing `changes` events
 remain available per Bash call, and the patch files referenced by `steps` are
 read through the existing chunked patch APIs.
+
+`title` is the cleaned first line of the turn's task, and `context_path` is
+the session-relative path to the canonical context snapshot captured before
+the turn's user message is appended. The host writes the snapshot after
+reloading and repairing the context (or from an empty `ContextFile` on a fresh
+session) so the snapshot never contains the turn's own user message. Old
+checkpoint events without `title` or `context_path` deserialize with an empty
+title and no snapshot; they cannot be rewound.
+
+`Event::UserMessage` carries `turn: Option<u32>` (serde default `null` for old
+logs). The host computes the monotonic turn number before appending the user
+message so native replay can map user messages to checkpoints without waiting
+for `turn_started`. `user_turns` increments for every started turn, including
+turns that fail after recording change steps, so a retry never reuses a turn
+number.
+
+Active prefix snapshots are retained without garbage collection in Wave 4a.
+Any future cleanup must keep the snapshots for active checkpoints and use an
+explicit retention policy before pruning reverted prefixes; large base64
+images are duplicated per snapshot until that policy exists.
 
 `CheckpointActions` and `UndoPreviewDialog` use `id`, `turn`, `created_at`,
 `turn_status`, `steps`, and `files` to render the handoff and preview. The host
@@ -517,6 +540,94 @@ patches and overlapping later edits are classified as `overwrite`; the dialog
 requires a second confirmation before calling `revert_step`. When no file is
 safe to revert, `can_revert` is false and `reason` explains why.
 
+### Checkpoint rewind
+
+Checkpoint-level rewind reverses the target checkpoint and every active
+checkpoint after it, latest checkpoint first and latest step first, then
+restores the target's pre-turn context. Step-level `revert_step` /
+`preview_revert` remain single-step operations and never mark a checkpoint
+reverted.
+
+```rust
+host.preview_rewind_to_checkpoint(session_id, checkpoint_id)? -> RewindPreview
+host.rewind_to_checkpoint(session_id, checkpoint_id, overwrite_confirmed: bool)? -> RewindOutcome
+host.rewind_to_turn(session_id, turn, overwrite_confirmed: bool)? -> RewindOutcome
+```
+
+`preview_rewind_to_checkpoint` is a read-only dry-run: it locks nothing,
+reports `session_busy` when the session lock is held, and simulates the full
+reverse-apply chain in a temporary directory without writing the session or
+project. `rewind_to_checkpoint` and `rewind_to_turn` acquire the `SessionLock`
+and recompute conflicts under it. The preview DTO is:
+
+```json
+{
+  "sessionId": "session-1",
+  "checkpointId": "checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59",
+  "turn": 2,
+  "checkpointIds": ["checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59"],
+  "stepIds": [3],
+  "files": [
+    {
+      "path": "src/lib.rs",
+      "status": "restore",
+      "added": 14,
+      "removed": 2,
+      "binary": false,
+      "detail": "The turn's edits will be removed from this file."
+    }
+  ],
+  "canRewind": true,
+  "overwriteCount": 0,
+  "reason": null,
+  "contextAvailable": true
+}
+```
+
+`checkpointIds` lists the target and later checkpoints in creation order;
+`stepIds` lists the steps in reverse-apply order. Files are aggregated per
+path across the reverted suffix. `status` is `restore`, `delete`, `preserve`,
+or `overwrite`. Binary patches and files changed after the checkpoint are
+`overwrite`; without `overwrite_confirmed: true` the rewind returns
+`conflict` with `details.paths` and writes nothing. With confirmation the host
+reconstructs conflicting files from the recorded chain and the tracker's
+stored baseline, backing up every touched file first.
+
+On success the host restores the context snapshot by parsing and validating
+it and saving through `DiskContextStore::save` (updating both `context.json`
+and `context.last-good.json`), appends:
+
+```json
+{
+  "type": "rewind_applied",
+  "session_id": "session-1",
+  "checkpoint_id": "checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59",
+  "turn": 2,
+  "reverted_checkpoint_ids": ["checkpoint-6e7c6bc6b4994c9885b1a1ec78294c59"],
+  "restored_context": true,
+  "restored_context_tokens": 1820,
+  "overwrite_confirmed": false
+}
+```
+
+and marks the session `idle` with an updated timestamp. It does not decrement
+`user_turns` or roll back billing, usage, or cost. The `RewindOutcome` DTO
+carries `sessionId`, `checkpointId`, `turn`, `revertedCheckpointIds`,
+`restoredContext`, and `overwriteApplied`. Checkpoint state is derived from
+`checkpoint_created` and `rewind_applied` events: every recorded id is
+reverted, and the current checkpoint is the last non-reverted one.
+
+Opening a conflicting file writes the reconstructed pre-turn state over the
+working tree (or removes a file the chain created); rollback restores backups
+when any step fails. Failure codes are stable: `session_not_found`,
+`ambiguous_session`, `session_busy`, `checkpoint_not_found`, `turn_not_found`,
+`ambiguous_turn`, `already_reverted`, `expired`, `context_unavailable`,
+`not_git_repository`, `conflict`, `read_only_session`, `permission_denied`,
+`apply_failed`, and `rollback_failed`. Old sessions without a context snapshot
+are rejected with `context_unavailable`; there is no files-only fallback.
+Rewinds restore working-tree content only and never rewrite commits or index
+history.
+
 ## Run loop, broker, and native bridge
 
 Interactive runs in the host use a host-owned `UserInput` implementation:
@@ -545,6 +656,13 @@ The `dot-code-native` snapshot now adds:
 - `checkpoints`
 - `reconnect`
 
+Checkpoint rows serialize `id`, `turn`, `title`, `createdAt`, `turnStatus`,
+`steps`, `files`, `fileCount`, `contextAvailable`, `reverted`, and `current`;
+event rows carry `turn` (`null` outside user messages and old logs). Replay
+marks checkpoints listed in `rewindApplied`, updates `contextTokens` from
+`restoredContextTokens`, and trims the active transcript from the target
+turn's user message onward while keeping reverted checkpoints in the list.
+
 `Workbench` exposes the matching calls:
 
 ```ts
@@ -552,9 +670,17 @@ resolveApproval(sessionId, requestId, optionId, note): string
 resolveQuestion(sessionId, responseJson): string
 previewRevert(sessionId, step): string
 revertStep(sessionId, step): string
+previewRewindToCheckpoint(sessionId, checkpointId): string
+rewindToCheckpoint(sessionId, checkpointId, overwriteConfirmed): string
+rewindToTurn(sessionId, turn, overwriteConfirmed): string
 setApprovalPolicy(policy): string
 ```
 
+The rewind commands follow the existing `{ok: ...}` envelope: preview returns
+`{ "ok": true, "preview": RewindPreview }`, rewind returns
+`{ "ok": true, "result": RewindOutcome }` after refreshing the snapshot, and
+errors carry `error`, `code`, and optional `details`. Preview never refreshes
+the snapshot.
 `ApprovalCard`, `QuestionCard`, `PlanCard`, `CheckpointActions`,
 `UndoPreviewDialog`, `ContextMeter`, and `ThinkingBlock` consume those
 snapshots directly. `ProjectPicker`, `TrustPrompt`, `ModelEffortPicker`,

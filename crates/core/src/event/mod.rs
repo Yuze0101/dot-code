@@ -61,6 +61,8 @@ pub enum Event {
         text: String,
         #[serde(default)]
         images: Vec<ImageSummary>,
+        #[serde(default)]
+        turn: Option<u32>,
     },
     TurnStarted {
         session_id: String,
@@ -153,6 +155,16 @@ pub enum Event {
     CheckpointCreated {
         session_id: String,
         checkpoint: Checkpoint,
+    },
+    RewindApplied {
+        session_id: String,
+        checkpoint_id: String,
+        turn: u32,
+        reverted_checkpoint_ids: Vec<String>,
+        restored_context: bool,
+        restored_context_tokens: u32,
+        #[serde(default)]
+        overwrite_confirmed: bool,
     },
     Note {
         session_id: String,
@@ -424,6 +436,7 @@ mod tests {
         let checkpoint = Checkpoint {
             id: "checkpoint-1".to_string(),
             turn: 2,
+            title: "Fix parser".to_string(),
             created_at: "2026-12-20T12:41:08Z".to_string(),
             turn_status: "completed".to_string(),
             steps: vec![CheckpointStep {
@@ -440,6 +453,7 @@ mod tests {
                 binary: false,
             }],
             file_count: 1,
+            context_path: Some("checkpoints/checkpoint-1/context.before.json".to_string()),
         };
         let event = Event::CheckpointCreated {
             session_id: "session-1".to_string(),
@@ -448,7 +462,70 @@ mod tests {
         let value = serde_json::to_value(&event).unwrap();
         assert_eq!(value["type"], "checkpoint_created");
         assert_eq!(value["checkpoint"]["files"][0]["status"], "modified");
+        assert_eq!(value["checkpoint"]["title"], "Fix parser");
+        assert_eq!(
+            value["checkpoint"]["context_path"],
+            "checkpoints/checkpoint-1/context.before.json"
+        );
         assert!(event.is_durable());
+    }
+
+    #[test]
+    fn old_checkpoint_and_user_message_events_keep_their_defaults() {
+        let checkpoint: Event = serde_json::from_value(json!({
+            "type": "checkpoint_created",
+            "session_id": "session-1",
+            "checkpoint": {
+                "id": "checkpoint-1",
+                "turn": 1,
+                "created_at": "2026-12-20T12:41:08Z",
+                "turn_status": "completed",
+                "steps": [],
+                "files": [],
+                "file_count": 0
+            }
+        }))
+        .unwrap();
+        let Event::CheckpointCreated { checkpoint, .. } = checkpoint else {
+            panic!("expected checkpoint event");
+        };
+        assert_eq!(checkpoint.title, "");
+        assert_eq!(checkpoint.context_path, None);
+
+        let user: Event = serde_json::from_value(json!({
+            "type": "user_message",
+            "session_id": "session-1",
+            "text": "hello"
+        }))
+        .unwrap();
+        let Event::UserMessage { turn, .. } = user else {
+            panic!("expected user message event");
+        };
+        assert_eq!(turn, None);
+    }
+
+    #[test]
+    fn rewind_applied_is_durable_and_round_trips() {
+        let event = Event::RewindApplied {
+            session_id: "session-1".to_string(),
+            checkpoint_id: "checkpoint-2".to_string(),
+            turn: 2,
+            reverted_checkpoint_ids: vec!["checkpoint-2".to_string(), "checkpoint-3".to_string()],
+            restored_context: true,
+            restored_context_tokens: 1820,
+            overwrite_confirmed: true,
+        };
+        assert!(event.is_durable());
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["type"], "rewind_applied");
+        assert_eq!(value["checkpoint_id"], "checkpoint-2");
+        assert_eq!(value["reverted_checkpoint_ids"][1], "checkpoint-3");
+        assert_eq!(value["restored_context_tokens"], 1820);
+        let decoded: Event = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap(),
+            serde_json::to_value(&event).unwrap()
+        );
     }
 
     #[test]
