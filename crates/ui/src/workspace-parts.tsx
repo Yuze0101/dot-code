@@ -175,6 +175,8 @@ export function SessionRail(props: {
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
+  onGit: () => void;
+  onInbox: () => void;
   onSearchRef: (node: ViewRef | undefined) => void;
 }) {
   const terminal = platform.idiom === "terminal";
@@ -270,6 +272,20 @@ export function SessionRail(props: {
       return "NO PROJECTS";
     }
     return "NO SESSIONS";
+  };
+  const gitReason = () =>
+    (props.snapshot().currentProject.cwd || props.snapshot().cwd).length > 0
+      ? null
+      : "没有当前项目。";
+  const inboxReason = () => {
+    const inbox = props.snapshot().inbox;
+    if (!inbox.available) {
+      return inbox.reason ?? "宿主未提供跨会话消息。";
+    }
+    if (inbox.messages.length === 0) {
+      return "没有跨会话消息。";
+    }
+    return null;
   };
   return (
     <View
@@ -518,6 +534,32 @@ export function SessionRail(props: {
         </View>
       </Scroll>
       <View class="flex shrink-0 flex-col gap-1 border-t border-border p-2">
+        <View class="grid w-full min-w-0 grid-cols-2 gap-1">
+          <Button
+            label="GIT"
+            variant="outline"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[11px]"
+            accessibilityLabel="打开 Git 与工作树"
+            accessibilityHint={gitReason() ?? undefined}
+            disabled={gitReason() !== null}
+            onPress={props.onGit}
+          />
+          <Button
+            label={
+              props.snapshot().inbox.unreadCount > 0
+                ? `INBOX ${props.snapshot().inbox.unreadCount}`
+                : "INBOX"
+            }
+            variant="outline"
+            size="xs"
+            class="min-w-0 w-full px-1 text-[11px]"
+            accessibilityLabel="打开跨会话消息"
+            accessibilityHint={inboxReason() ?? undefined}
+            disabled={inboxReason() !== null}
+            onPress={props.onInbox}
+          />
+        </View>
         <View class={`grid w-full min-w-0 gap-1 ${terminal ? "grid-cols-2" : "grid-cols-4"}`}>
           <Button
             label="INFO"

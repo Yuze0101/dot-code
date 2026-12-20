@@ -23,6 +23,8 @@ export interface WorktreeView {
   runningSessions?: number;
   merging?: boolean;
   removing?: boolean;
+  canMerge?: boolean;
+  mergeReason?: string | null;
   canRemove?: boolean;
   removeReason?: string | null;
   notice?: string | null;
@@ -61,6 +63,9 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
   const busy = () =>
     worktree()?.merging === true || worktree()?.removing === true;
   const mergeReason = () => {
+    if (worktree()?.canMerge === false) {
+      return worktree()?.mergeReason ?? "当前不可合并工作树";
+    }
     if (worktree()?.dirty === true) {
       return "有未提交改动，先提交或暂存后再合并";
     }

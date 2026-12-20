@@ -28,7 +28,9 @@ export interface RecoveryView {
   backupAvailable?: boolean;
   backupReason?: string | null;
   dataDirAvailable?: boolean;
+  dataDirReason?: string | null;
   diagnosticsAvailable?: boolean;
+  diagnosticsReason?: string | null;
   error?: string | null;
   recoveredLabel?: string | null;
 }
@@ -59,10 +61,10 @@ export function RecoveryCard(props: RecoveryCardProps) {
       parts.push(backupReason());
     }
     if (!dataDirAvailable()) {
-      parts.push("数据目录不可读");
+      parts.push(view()?.dataDirReason ?? "数据目录不可读");
     }
     if (!diagnosticsAvailable()) {
-      parts.push("诊断导出不可用");
+      parts.push(view()?.diagnosticsReason ?? "诊断导出不可用");
     }
     if (props.onViewDiagnostics === undefined && state() === "recovered") {
       parts.push("查看诊断不可用：宿主未提供回调");

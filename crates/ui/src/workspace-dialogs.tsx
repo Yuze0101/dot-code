@@ -1,6 +1,8 @@
 import {
   Clipboard,
+  effect,
   linkedSignal,
+  openUrl,
   platform,
   Scroll,
   Text,
@@ -30,7 +32,20 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "nsh-glyph";
-import { SessionInfoPanel, type SessionInfoView } from "./components";
+import {
+  CommitBox,
+  GitActionMenu,
+  IncomingMessageRow,
+  ReviewHeader,
+  SessionInfoPanel,
+  WorktreeBadge,
+  type CommitView,
+  type GitAction,
+  type GitMenuView,
+  type ReviewHeaderView,
+  type SessionInfoView,
+  type WorktreeView,
+} from "./components";
 import {
   CONTEXT_CHUNK_BYTES,
   emptyContextView,
@@ -43,6 +58,7 @@ import type {
   DirInfo,
   PreparedImage,
   Snapshot,
+  WorktreeInfoRow,
   WorkbenchClient,
 } from "./workspace-types";
 
@@ -1292,6 +1308,831 @@ export function AttachDialog(props: {
             variant="ghost"
             size="sm"
             accessibilityLabel="Done attaching images"
+            onPress={() => props.onOpenChange(false)}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+type WorktreeOperation = {
+  merging?: boolean;
+  removing?: boolean;
+  notice?: string | null;
+  error?: string | null;
+};
+
+export function ProjectGitDialog(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  snapshot: () => Snapshot;
+  client: WorkbenchClient;
+  onRefresh: () => void;
+}) {
+  const gitRunning = linkedSignal<GitAction | null>(() => {
+    props.open();
+    return null;
+  });
+  const gitNotice = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const gitError = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const commitSubmitting = linkedSignal(() => {
+    props.open();
+    return false;
+  });
+  const commitNotice = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const commitError = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const worktreeOps = linkedSignal<Record<string, WorktreeOperation>>(() => {
+    props.open();
+    return {};
+  });
+  const worktreeBranch = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const worktreePath = linkedSignal(() => {
+    props.open();
+    return "";
+  });
+  const worktreeCreating = linkedSignal(() => {
+    props.open();
+    return false;
+  });
+  const worktreeNotice = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const worktreeError = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+  const reviewError = linkedSignal<string | null>(() => {
+    props.open();
+    return null;
+  });
+
+  const cwd = () =>
+    props.snapshot().cwd || props.snapshot().currentProject.cwd || "";
+  const git = () => props.snapshot().git;
+  const commit = () => props.snapshot().commit;
+  const worktrees = () => props.snapshot().worktrees;
+  const review = () => props.snapshot().review;
+
+  const refreshReview = () => {
+    const target = cwd();
+    if (!target) {
+      return;
+    }
+    reviewError.set(null);
+    props.client.loadReview(target);
+    props.onRefresh();
+  };
+
+  effect(() => {
+    if (!props.open()) {
+      return;
+    }
+    const target = cwd();
+    if (!target) {
+      return;
+    }
+    const current = review();
+    const unloaded =
+      current.status.reason === "PR status has not been loaded.";
+    if (current.loading || (current.cwd === target && !unloaded)) {
+      return;
+    }
+    props.client.loadReview(target);
+  });
+
+  const gitView = (): GitMenuView => {
+    const current = git();
+    const busy = props.snapshot().busy;
+    return {
+      isRepo: current.isRepo,
+      notRepoReason: current.reason,
+      hasRemote: current.hasRemote,
+      remoteLabel: current.remote,
+      branch: current.branch ?? (current.detached ? "detached HEAD" : ""),
+      ahead: current.ahead,
+      behind: current.behind,
+      dirty: current.dirty,
+      canFastForwardPull: current.canFastForwardPull ?? undefined,
+      pullReason: current.pullReason,
+      running: gitRunning(),
+      readOnly: busy,
+      readOnlyReason: busy ? "当前有轮次在运行，Git 动作暂不可用。" : null,
+      pushCommits: current.ahead,
+      stashOverwrite: false,
+      notice: gitNotice(),
+      error: gitError(),
+    };
+  };
+
+  const runGit = (action: GitAction) => {
+    const target = cwd();
+    if (!target || gitRunning() !== null) {
+      return;
+    }
+    gitNotice.set(null);
+    gitError.set(null);
+    gitRunning.set(action);
+    const result = parseActionResult(
+      props.client.gitAction(target, action),
+    );
+    gitRunning.set(null);
+    if (!result.ok) {
+      gitError.set(result.error ?? `Git ${action} 失败。`);
+      return;
+    }
+    gitNotice.set(result.message ?? `Git ${action} 完成。`);
+    props.onRefresh();
+  };
+
+  const commitView = (): CommitView => {
+    const current = commit();
+    const last = current.lastCommit;
+    const lastNotice = last
+      ? `上次提交 ${last.shortHash} ${last.subject}`
+      : null;
+    return {
+      isRepo: current.isRepo,
+      notRepoReason: current.reason,
+      stagedCount: current.stagedCount,
+      additions: current.additions,
+      deletions: current.deletions,
+      unstagedCount: current.unstagedCount + current.untrackedCount,
+      conflict: current.conflict,
+      submitting: commitSubmitting(),
+      error: commitError(),
+      notice: commitNotice() ?? lastNotice,
+      canUndo: current.canUndo,
+      undoExpired: current.undoExpired,
+      undoReason: current.undoReason,
+    };
+  };
+
+  const runCommit = (message: string) => {
+    const target = cwd();
+    if (!target || commitSubmitting()) {
+      return;
+    }
+    commitSubmitting.set(true);
+    commitNotice.set(null);
+    commitError.set(null);
+    const result = parseActionResult(props.client.commit(target, message));
+    commitSubmitting.set(false);
+    if (!result.ok) {
+      commitError.set(result.error ?? "提交失败。");
+      return;
+    }
+    commitNotice.set(result.message ?? "提交成功。");
+    props.onRefresh();
+  };
+
+  const runUndo = () => {
+    const target = cwd();
+    if (!target || commitSubmitting()) {
+      return;
+    }
+    commitSubmitting.set(true);
+    commitNotice.set(null);
+    commitError.set(null);
+    const result = parseActionResult(props.client.undoCommit(target));
+    commitSubmitting.set(false);
+    if (!result.ok) {
+      commitError.set(result.error ?? "撤销提交失败。");
+      return;
+    }
+    commitNotice.set(result.message ?? "已撤销上次提交。");
+    props.onRefresh();
+  };
+
+  const runUnstage = () => {
+    const target = cwd();
+    if (!target || commitSubmitting()) {
+      return;
+    }
+    commitSubmitting.set(true);
+    commitNotice.set(null);
+    commitError.set(null);
+    const result = parseActionResult(props.client.unstage(target, []));
+    commitSubmitting.set(false);
+    if (!result.ok) {
+      commitError.set(result.error ?? "取消暂存失败。");
+      return;
+    }
+    commitNotice.set(result.message ?? "已取消全部暂存。");
+    props.onRefresh();
+  };
+
+  const updateWorktreeOp = (
+    path: string,
+    patch: WorktreeOperation,
+  ) => {
+    worktreeOps.update((current) => ({
+      ...current,
+      [path]: { ...current[path], ...patch },
+    }));
+  };
+
+  const runWorktree = (path: string, kind: "merge" | "remove") => {
+    const target = cwd();
+    const current = worktreeOps()[path];
+    if (
+      !target ||
+      current?.merging === true ||
+      current?.removing === true
+    ) {
+      return;
+    }
+    updateWorktreeOp(path, {
+      merging: kind === "merge",
+      removing: kind === "remove",
+      notice: null,
+      error: null,
+    });
+    const result = parseActionResult(
+      kind === "merge"
+        ? props.client.mergeWorktree(target, path)
+        : props.client.removeWorktree(target, path),
+    );
+    updateWorktreeOp(path, {
+      merging: false,
+      removing: false,
+      notice: result.ok
+        ? (result.message ?? (kind === "merge" ? "已合并。" : "已移除。"))
+        : null,
+      error: result.ok
+        ? null
+        : (result.error ??
+          (kind === "merge" ? "合并工作树失败。" : "移除工作树失败。")),
+    });
+    if (result.ok) {
+      props.onRefresh();
+    }
+  };
+
+  const createWorktree = () => {
+    const target = cwd();
+    const branch = worktreeBranch().trim();
+    if (!target || !branch || worktreeCreating()) {
+      return;
+    }
+    worktreeCreating.set(true);
+    worktreeNotice.set(null);
+    worktreeError.set(null);
+    const path = worktreePath().trim() || null;
+    const result = parseActionResult(
+      props.client.createWorktree(target, branch, path),
+    );
+    worktreeCreating.set(false);
+    if (!result.ok) {
+      worktreeError.set(result.error ?? "创建工作树失败。");
+      return;
+    }
+    worktreeNotice.set(result.message ?? "已创建工作树。");
+    worktreeBranch.set("");
+    worktreePath.set("");
+    props.onRefresh();
+  };
+
+  const worktreeView = (info: WorktreeInfoRow): WorktreeView => {
+    const op = worktreeOps()[info.path];
+    return {
+      branch:
+        info.branch ??
+        (info.detached ? "detached HEAD" : (info.shortPath ?? info.path)),
+      path: info.path,
+      shortPath: info.shortPath,
+      dirty: info.dirty === null ? undefined : info.dirty,
+      dirtyLabel:
+        info.dirty === true
+          ? "有未提交改动"
+          : (info.dirtyReason ?? null),
+      runningSessions: info.runningSessions,
+      merging: op?.merging === true,
+      removing: op?.removing === true,
+      canMerge: info.canMerge,
+      mergeReason: info.mergeReason,
+      canRemove: info.canRemove,
+      removeReason: info.removeReason,
+      notice: op?.notice ?? null,
+      error: op?.error ?? null,
+    };
+  };
+
+  const reviewView = (): ReviewHeaderView | null => {
+    const status = review().status;
+    const pr = status.pr;
+    if (!pr) {
+      return null;
+    }
+    return {
+      number: pr.number,
+      title: pr.title,
+      author: pr.author,
+      headBranch: pr.headBranch,
+      baseBranch: pr.baseBranch,
+      additions: pr.additions,
+      deletions: pr.deletions,
+      mergeable: pr.mergeable,
+      checks: {
+        state: pr.checks.state,
+        passed: pr.checks.passed,
+        total: pr.checks.total,
+        failedName: pr.checks.failedName,
+      },
+      url: pr.url,
+    };
+  };
+
+  const openReviewLink = () => {
+    const url = reviewView()?.url;
+    if (!url) {
+      return;
+    }
+    reviewError.set(null);
+    Promise.resolve(openUrl(url))
+      .then((result) => {
+        if (!result.opened) {
+          reviewError.set("无法打开 PR 链接。");
+        }
+      })
+      .catch((error: unknown) => {
+        reviewError.set(
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+  };
+
+  const copyReviewLink = () => {
+    const url = reviewView()?.url;
+    if (url) {
+      void Clipboard.writeText(url);
+    }
+  };
+
+  return (
+    <Dialog
+      open={props.open()}
+      onOpenChange={({ open }) => props.onOpenChange(open)}
+    >
+      <DialogContent showCloseButton={false} class="max-w-[960px]">
+        <DialogHeader>
+          <DialogTitle text="Git 与工作树" />
+          <DialogDescription text="PR、Git 动作、提交与工作树都来自当前宿主；不可用项会置灰并显示原因。" />
+        </DialogHeader>
+        <DialogBody
+          testID="project-git-dialog"
+          size="lg"
+          accessibilityLabel="Git 与工作树"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-4">
+            <If when={cwd().length === 0}>
+              <Alert title="NO PROJECT" tone="warning" class="w-full">
+                <Text class="w-full font-mono text-[11px] text-foreground">
+                  选择项目后才能查看 Git、PR 和提交状态。
+                </Text>
+              </Alert>
+            </If>
+
+            <View
+              testID="git-review-section"
+              class="flex w-full min-w-0 flex-col gap-2"
+            >
+              <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  :: PULL REQUEST
+                </Text>
+                <View class="flex-1" />
+                <Button
+                  label="刷新 PR"
+                  variant="ghost"
+                  size="xs"
+                  disabled={cwd().length === 0 || review().loading}
+                  accessibilityLabel="刷新 PR 状态"
+                  onPress={refreshReview}
+                />
+              </View>
+              <If when={review().loading}>
+                <View class="flex w-full flex-row items-center gap-2 border border-border bg-card p-2">
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel="Loading pull request"
+                  />
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    正在加载 PR 状态…
+                  </Text>
+                </View>
+              </If>
+              <If when={!review().loading && review().status.reason !== null}>
+                <Alert title="PR STATUS UNAVAILABLE" tone="warning" class="w-full">
+                  <Text
+                    testID="review-unavailable"
+                    class="w-full font-mono text-[11px] text-foreground"
+                  >
+                    {review().status.reason ?? ""}
+                  </Text>
+                </Alert>
+              </If>
+              <If
+                when={
+                  !review().loading &&
+                  review().status.reason === null &&
+                  review().status.pr === null
+                }
+              >
+                <ReviewHeader view={() => null} />
+                <If when={(review().status.noPrReason ?? "").length > 0}>
+                  <Text
+                    testID="review-empty-reason"
+                    class="w-full font-mono text-[11px] text-muted-foreground"
+                  >
+                    {review().status.noPrReason ?? ""}
+                  </Text>
+                </If>
+              </If>
+              <If
+                when={!review().loading && review().status.pr !== null}
+              >
+                <ReviewHeader
+                  view={reviewView}
+                  onOpen={openReviewLink}
+                  onCopyLink={copyReviewLink}
+                />
+              </If>
+              <If when={reviewError() !== null}>
+                <Text
+                  testID="review-error"
+                  class="w-full font-mono text-[11px] text-destructive"
+                >
+                  {`[!] ${reviewError() ?? ""}`}
+                </Text>
+              </If>
+            </View>
+
+            <View
+              testID="git-actions-section"
+              class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3"
+            >
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                :: GIT
+              </Text>
+              <GitActionMenu
+                view={gitView}
+                onFetch={() => runGit("fetch")}
+                onPull={() => runGit("pull")}
+                onPush={() => runGit("push")}
+                onStash={() => runGit("stash")}
+              />
+            </View>
+
+            <View
+              testID="commit-section"
+              class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3"
+            >
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  :: COMMIT
+                </Text>
+                <View class="flex-1" />
+                <If when={!commit().available}>
+                  <Text
+                    testID="commit-unavailable"
+                    class="font-mono text-[11px] text-muted-foreground"
+                  >
+                    {commit().reason ?? "提交状态不可用。"}
+                  </Text>
+                </If>
+                <If when={commit().available && !commit().canCommit}>
+                  <Text
+                    testID="commit-reason"
+                    class="font-mono text-[11px] text-muted-foreground"
+                  >
+                    {commit().commitReason ?? commit().reason ?? ""}
+                  </Text>
+                </If>
+              </View>
+              <Text
+                testID="commit-meta"
+                class="w-full font-mono text-[11px] text-muted-foreground"
+              >
+                {`已暂存 ${commit().stagedCount} · 未暂存 ${commit().unstagedCount} · 未跟踪 ${commit().untrackedCount} · 二进制 ${commit().binaryCount}`}
+              </Text>
+              <If when={commit().lastCommit !== null}>
+                <Text
+                  testID="last-commit"
+                  class="w-full font-mono text-[11px] text-muted-foreground"
+                >
+                  {`上次提交 ${commit().lastCommit?.shortHash ?? ""} ${
+                    commit().lastCommit?.subject ?? ""
+                  } · ${commit().lastCommit?.author ?? ""}`}
+                </Text>
+              </If>
+              <If when={!commit().canUndo && (commit().undoReason ?? "").length > 0}>
+                <Text
+                  testID="undo-reason"
+                  class="w-full font-mono text-[11px] text-muted-foreground"
+                >
+                  {`撤销不可用 · ${commit().undoReason ?? ""}`}
+                </Text>
+              </If>
+              <CommitBox
+                view={commitView}
+                onSubmit={runCommit}
+                onUndo={runUndo}
+                onUnstage={runUnstage}
+              />
+            </View>
+
+            <View
+              testID="worktree-section"
+              class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3"
+            >
+              <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  :: WORKTREES
+                </Text>
+                <View class="flex-1" />
+                <If when={!worktrees().available}>
+                  <Text
+                    testID="worktrees-reason"
+                    class="font-mono text-[11px] text-muted-foreground"
+                  >
+                    {worktrees().reason ?? "工作树不可用。"}
+                  </Text>
+                </If>
+              </View>
+              <If
+                when={
+                  worktrees().available && worktrees().worktrees.length === 0
+                }
+              >
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  没有工作树
+                </Text>
+              </If>
+              <If when={worktrees().available}>
+                {worktrees().worktrees.map((info) => (
+                  <View
+                    testID={`worktree-row-${info.path}`}
+                    class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border py-2 last:border-b-0"
+                  >
+                    <WorktreeBadge
+                      worktree={() => worktreeView(info)}
+                      onMerge={() => runWorktree(info.path, "merge")}
+                      onRemove={() => runWorktree(info.path, "remove")}
+                      onCopyPath={(path) => {
+                        void Clipboard.writeText(path);
+                      }}
+                    />
+                    <If
+                      when={
+                        (worktreeOps()[info.path]?.notice ?? "").length > 0
+                      }
+                    >
+                      <Text
+                        testID={`worktree-row-notice-${info.path}`}
+                        class="font-mono text-[11px] font-bold text-primary"
+                      >
+                        {`[OK] ${worktreeOps()[info.path]?.notice ?? ""}`}
+                      </Text>
+                    </If>
+                    <If
+                      when={
+                        (worktreeOps()[info.path]?.error ?? "").length > 0
+                      }
+                    >
+                      <Text
+                        testID={`worktree-row-error-${info.path}`}
+                        class="font-mono text-[11px] text-destructive"
+                      >
+                        {`[!] ${worktreeOps()[info.path]?.error ?? ""}`}
+                      </Text>
+                    </If>
+                    <If when={info.isCurrent}>
+                      <Badge label="当前" variant="outline" />
+                    </If>
+                    <If when={info.isMain}>
+                      <Badge label="主工作树" variant="outline" />
+                    </If>
+                    <If when={(info.dirtyReason ?? "").length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {info.dirtyReason ?? ""}
+                      </Text>
+                    </If>
+                    <If when={(info.lockReason ?? "").length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {info.lockReason ?? ""}
+                      </Text>
+                    </If>
+                    <If when={(info.prunableReason ?? "").length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {info.prunableReason ?? ""}
+                      </Text>
+                    </If>
+                  </View>
+                ))}
+              </If>
+              <View
+                testID="worktree-create"
+                class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-2"
+              >
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  :: 新建工作树
+                </Text>
+                <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                  <Input
+                    value={worktreeBranch()}
+                    placeholder="分支名"
+                    accessibilityLabel="工作树分支"
+                    disabled={!worktrees().available || worktreeCreating()}
+                    class="min-w-[180px] flex-1"
+                    onChange={(event) => worktreeBranch.set(event.value)}
+                  />
+                  <Input
+                    value={worktreePath()}
+                    placeholder="路径（可选）"
+                    accessibilityLabel="工作树路径"
+                    disabled={!worktrees().available || worktreeCreating()}
+                    class="min-w-[220px] flex-1"
+                    onChange={(event) => worktreePath.set(event.value)}
+                  />
+                  <Button
+                    label={worktreeCreating() ? "[~] 创建中…" : "创建工作树"}
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      !worktrees().available ||
+                      worktreeBranch().trim().length === 0 ||
+                      worktreeCreating()
+                    }
+                    accessibilityLabel="创建工作树"
+                    accessibilityHint={
+                      !worktrees().available
+                        ? (worktrees().reason ?? "工作树不可用。")
+                        : undefined
+                    }
+                    onPress={createWorktree}
+                  />
+                </View>
+                <If when={worktreeNotice() !== null}>
+                  <Text
+                    testID="worktree-notice"
+                    class="w-full font-mono text-[11px] font-bold text-primary"
+                  >
+                    {`[OK] ${worktreeNotice() ?? ""}`}
+                  </Text>
+                </If>
+                <If when={worktreeError() !== null}>
+                  <Text
+                    testID="worktree-error"
+                    class="w-full font-mono text-[11px] text-destructive"
+                  >
+                    {`[!] ${worktreeError() ?? ""}`}
+                  </Text>
+                </If>
+              </View>
+            </View>
+          </View>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            label="关闭"
+            variant="ghost"
+            size="sm"
+            accessibilityLabel="关闭 Git 与工作树"
+            onPress={() => props.onOpenChange(false)}
+          />
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function InboxDialog(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  snapshot: () => Snapshot;
+  client: WorkbenchClient;
+  onRefresh: () => void;
+  onSelectSession: (id: string) => void;
+  onError: (message: string | null) => void;
+}) {
+  const inbox = () => props.snapshot().inbox;
+  const expandedMessages = linkedSignal<Record<string, boolean>>(() => {
+    props.open();
+    return {};
+  });
+  const setExpanded = (id: string, expanded: boolean) => {
+    expandedMessages.update((current) => ({
+      ...current,
+      [id]: expanded,
+    }));
+  };
+  const markRead = (sessionId: string) => {
+    const result = parseActionResult(props.client.markMessageRead(sessionId));
+    if (!result.ok) {
+      props.onError(result.error ?? "无法标记消息为已读。");
+      return false;
+    }
+    props.onError(null);
+    props.onRefresh();
+    return true;
+  };
+
+  return (
+    <Dialog
+      open={props.open()}
+      onOpenChange={({ open }) => props.onOpenChange(open)}
+    >
+      <DialogContent showCloseButton={false} class="max-w-[760px]">
+        <DialogHeader>
+          <DialogTitle text="跨会话消息" />
+          <DialogDescription
+            text={`未读 ${inbox().unreadCount} · 来自其他会话的最新消息；不会自动成为命令或输入内容。`}
+          />
+        </DialogHeader>
+        <DialogBody
+          testID="inbox-dialog"
+          size="md"
+          accessibilityLabel="跨会话消息"
+        >
+          <View class="flex w-full min-w-0 flex-col gap-2">
+            <If when={!inbox().available}>
+              <Alert title="INBOX UNAVAILABLE" tone="warning" class="w-full">
+                <Text
+                  testID="inbox-reason"
+                  class="w-full font-mono text-[11px] text-foreground"
+                >
+                  {inbox().reason ?? "宿主未提供跨会话消息。"}
+                </Text>
+              </Alert>
+            </If>
+            <If when={inbox().available && inbox().messages.length === 0}>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                没有跨会话消息
+              </Text>
+            </If>
+            {inbox().messages.map((message) => (
+              <View
+                testID={`inbox-message-${message.id}`}
+                class="flex w-full min-w-0 flex-col gap-0.5 border-b border-border pb-2 last:border-b-0"
+              >
+                <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                  <Text class="font-mono text-[10px] text-muted-foreground">
+                    {`${message.kind.toUpperCase()} · #${message.eventSeq}`}
+                  </Text>
+                  <View class="flex-1" />
+                  <Text class="min-w-0 max-w-[260px] truncate font-mono text-[10px] text-muted-foreground">
+                    {message.sessionId}
+                  </Text>
+                </View>
+                <IncomingMessageRow
+                  message={() => ({
+                    id: message.id,
+                    sender: message.sender,
+                    body: message.body,
+                    time: message.time,
+                    unread: message.unread,
+                  })}
+                  expanded={() => expandedMessages()[message.id] === true}
+                  onExpandedChange={(expanded) =>
+                    setExpanded(message.id, expanded)
+                  }
+                  onMarkRead={() => {
+                    markRead(message.sessionId);
+                  }}
+                  onOpen={() => {
+                    markRead(message.sessionId);
+                    props.onSelectSession(message.sessionId);
+                    props.onOpenChange(false);
+                  }}
+                />
+              </View>
+            ))}
+          </View>
+        </DialogBody>
+        <DialogFooter>
+          <Button
+            label="关闭"
+            variant="ghost"
+            size="sm"
+            accessibilityLabel="关闭跨会话消息"
             onPress={() => props.onOpenChange(false)}
           />
         </DialogFooter>
