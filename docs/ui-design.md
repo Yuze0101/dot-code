@@ -355,7 +355,7 @@ monochrome. TUI dark support is required, not optional.
 
 ## 10. Showcase and acceptance
 
-The primary UI acceptance surface is the P0 showcase page in `crates/ui`:
+The primary UI acceptance surface is the P0 + P1 showcase page in `crates/ui`:
 
 ```sh
 nsh run crates/ui/Showcase.tsx
@@ -363,11 +363,11 @@ nsh run crates/ui/Showcase.tsx --target tui
 nsh check crates/ui/Showcase.tsx
 ```
 
-The showcase renders the state matrices for all 13 project components plus
-`QuestionCard`, with real theme tokens, light/dark/system switching, ASCII /
-Amber / Monochrome themes, and live local interactions for the states that
-need them. It also shows the library `ReconnectBar` next to the explicit
-host-degradation note.
+The showcase renders the state matrices for all 13 P0 project components plus
+`QuestionCard`, the 21 P1 project components and `SettingsWindow`, with real
+theme tokens, light/dark/system switching, ASCII / Amber / Monochrome themes,
+and live local interactions for the states that need them. It also shows the
+library `ReconnectBar` next to the explicit host-degradation note.
 
 Review checklist:
 
@@ -385,6 +385,7 @@ Keep CI small. The required gate is:
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
 - `nsh check crates/ui`
+- `nsh check crates/ui/Showcase.tsx`
 - existing `nsh test crates/ui` smoke coverage
 
 Do not add a snapshot matrix for every component or a large new UI test suite.
@@ -403,9 +404,14 @@ on the right; changes apply immediately with no Save button, unavailable
 controls stay disabled with a reason, narrow layouts wrap the navigation
 horizontally, and Shortcuts filters rows live.
 
-`SettingsList`, `SettingsRow`, `ThemeSwatches` and Dot Code's
-`SettingsWindow` remain P1 work. Until then the model/connection dialog
-carries the session model, connections, OAuth and approval-policy controls.
+Dot Code's `SettingsWindow` composes `SettingsList`, `ThemeSwatches`,
+`Switch`, `ToggleGroup`, `Input`, `ListPicker`, `Kbd`, `KeyValueList` and
+`NoticeBanner` from `nsh-glyph` 0.4.0. The workspace wires its pages to real
+host state and callbacks for theme/scheme, approval policy, connections,
+models, defaults, credentials, OAuth, session visibility, archive/restore and
+project actions; capabilities the host does not expose render disabled with
+the reason. The model/connection dialog remains available for full credential
+management and from the status bar.
 
 ## 12. Open issues
 

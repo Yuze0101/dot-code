@@ -1846,7 +1846,7 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
   expect(containsText(app, "NEW")).toBe(true);
   expect(containsText(app, "PROJECT")).toBe(true);
   expect(containsText(app, "CANCEL/FOCUS")).toBe(true);
-  expect(containsText(app, "MODELS")).toBe(true);
+  expect(containsText(app, "SETTINGS")).toBe(true);
 
   await app.keyboard.press("tab");
   await app.keyboard.press("enter");
@@ -1940,6 +1940,7 @@ test("keyboard shortcuts, sidebar arrows, and tab order work without a pointer",
     }
   }
   expect(transcriptFocused).toBe(true);
+  await app.keyboard.press("tab");
   await app.keyboard.press("tab");
   await app.keyboard.press("z");
   await app.waitUntil(() => app.value("id:composer-input") === "z");
@@ -2220,7 +2221,7 @@ test("sidebar footer keeps session actions compact", async () => {
   }
 });
 
-test("mod+comma opens model settings and escape returns to the composer", async () => {
+test("mod+comma opens settings and escape returns to the composer", async () => {
   const app = await openHarness({
     snapshot: snapshot({
       sessions,
@@ -2234,11 +2235,34 @@ test("mod+comma opens model settings and escape returns to the composer", async 
   });
   await app.waitFor("id:session-rail");
   await app.keyboard.press("mod+,");
-  await app.waitFor("Model and connections");
+  await app.waitFor("id:settings-window");
+  expect(app.shows("id:settings-page-general")).toBe(true);
+  await app.keyboard.press("mod+i");
+  expect(app.shows("id:session-info-panel")).toBe(false);
   await app.keyboard.press("escape");
-  await app.waitFor("Model and connections", { state: "gone" });
+  await app.waitFor("id:settings-window", { state: "gone" });
   await app.keyboard.press("m");
   await app.waitUntil(() => app.value("id:composer-input") === "m");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:command-palette");
+  await app.type("id:command-palette", "settings");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:settings-window");
+  expect(app.shows("id:settings-page-general")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:settings-window", { state: "gone" });
+  await app.keyboard.press("n");
+  await app.waitUntil(() => app.value("id:composer-input") === "n");
+  await app.clear("id:composer-input");
+
+  await app.keyboard.press("mod+i");
+  await app.waitFor("id:session-info-panel");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:session-info-panel", { state: "gone" });
+  await app.keyboard.press("i");
+  await app.waitUntil(() => app.value("id:composer-input") === "i");
 });
 
 test("glyph tool call parts expose status, changes, diff entry, and full output", async () => {

@@ -41,6 +41,7 @@ import {
   type TrustPromptState,
   type UndoPreviewView,
 } from "./components";
+import { ShowcaseP1 } from "./showcase-p1";
 
 Theme.selectTheme("ascii");
 setColorScheme("light");
@@ -1706,9 +1707,9 @@ export function Showcase() {
     >
       <View class="flex w-full shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-3">
         <Text class="font-mono text-sm font-bold text-foreground">
-          DOT CODE · P0 SHOWCASE
+          DOT CODE · P0 + P1 SHOWCASE
         </Text>
-        <Badge label="13 PROJECT COMPONENTS + QUESTIONCARD" variant="accent" />
+        <Badge label="35 PROJECT COMPONENTS + SETTINGSWINDOW" variant="accent" />
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
           State matrices · theme tokens only · desktop and TUI share one tree
         </Text>
@@ -1870,6 +1871,7 @@ export function Showcase() {
           >
             <ReconnectDemo />
           </Section>
+          <ShowcaseP1 />
         </View>
       </Scroll>
     </View>

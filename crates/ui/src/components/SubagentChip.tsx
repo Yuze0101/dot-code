@@ -1,0 +1,118 @@
+import { Text, View } from "nsh";
+import { Badge, PixelIcon } from "nsh-glyph";
+import { read, type Readable } from "./shared";
+
+export type SubagentChipStatus = "running" | "completed" | "failed" | "stopped";
+
+export interface SubagentChipProps {
+  name: Readable<string>;
+  status: Readable<SubagentChipStatus>;
+  reason?: Readable<string | null>;
+  readonly?: Readable<boolean>;
+  collapsed?: Readable<boolean>;
+  onOpen?: () => void;
+}
+
+function statusSymbol(status: SubagentChipStatus): string {
+  switch (status) {
+    case "running":
+      return "●";
+    case "completed":
+      return "[OK]";
+    case "failed":
+      return "[!]";
+    case "stopped":
+      return "/";
+  }
+}
+
+function statusWord(status: SubagentChipStatus): string {
+  switch (status) {
+    case "running":
+      return "running";
+    case "completed":
+      return "done";
+    case "failed":
+      return "failed";
+    case "stopped":
+      return "stopped";
+  }
+}
+
+function statusTone(status: SubagentChipStatus): string {
+  switch (status) {
+    case "running":
+      return "text-primary";
+    case "completed":
+      return "text-foreground";
+    case "failed":
+      return "text-destructive";
+    case "stopped":
+      return "text-muted-foreground";
+  }
+}
+
+export function SubagentChip(props: SubagentChipProps) {
+  const name = () => read(props.name);
+  const status = () => read(props.status);
+  const reason = () => read(props.reason ?? null);
+  const readonly = () => read(props.readonly ?? false);
+  const collapsed = () => read(props.collapsed ?? false);
+  const interactive = () => !readonly() && props.onOpen !== undefined;
+
+  return (
+    <View
+      testID={`subagent-chip-${name()}`}
+      role={interactive() ? "button" : "group"}
+      focusable={interactive()}
+      accessibilityLabel={
+        interactive()
+          ? `查看 ${name()} 的转录 · ${statusWord(status())}`
+          : `via 子代理 ${name()} · ${statusWord(status())}`
+      }
+      accessibilityHint={reason() ?? undefined}
+      captureKeys="all"
+      onPress={interactive() ? props.onOpen : undefined}
+      onKeyDown={(event) => {
+        if (
+          interactive() &&
+          (event.key === "Enter" || event.key === " ")
+        ) {
+          props.onOpen?.();
+        }
+      }}
+      class={`inline-flex min-h-6 max-w-full shrink-0 cursor-default flex-row flex-wrap items-center gap-1.5 border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] ${
+        interactive()
+          ? "cursor-pointer hover:border-foreground hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : "opacity-80"
+      }`}
+    >
+      <If when={!collapsed()}>
+        <Text class="shrink-0 text-muted-foreground">via 子代理</Text>
+      </If>
+      <Text class="min-w-0 max-w-[180px] truncate font-bold text-foreground">
+        {name()}
+      </Text>
+      <Text class={`shrink-0 font-bold ${statusTone(status())}`}>
+        {`${statusSymbol(status())} ${statusWord(status())}`}
+      </Text>
+      <If when={interactive()}>
+        <PixelIcon name="external-link" size="xs" tone="muted" />
+      </If>
+      <If when={interactive()}>
+        <Text class="shrink-0 text-[10px] text-muted-foreground">打开</Text>
+      </If>
+      <If when={!interactive() && !readonly() && props.onOpen === undefined}>
+        <Badge label="无跳转" variant="outline" />
+      </If>
+      <If when={readonly()}>
+        <Badge label="只读" variant="outline" />
+      </If>
+      <If when={(reason() ?? "").length > 0}>
+        <Text class="min-w-0 max-w-[220px] truncate text-[11px] text-destructive">
+          {reason() ?? ""}
+        </Text>
+      </If>
+    </View>
+  );
+}
