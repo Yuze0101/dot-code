@@ -172,7 +172,16 @@ overwrite conflicts open `UndoPreviewDialog` before
 `rewindToCheckpoint(overwrite_confirmed=true)`. Reverted markers and the
 current checkpoint come from the host snapshot, never local inference, and the
 legacy `CheckpointActions` strip stays hidden when no active checkpoint
-remains.
+remains. The selected checkpoint concatenates every recorded step patch,
+loaded in chunks through `loadPatch`, for its inline diff preview.
+
+Each user message in the transcript carries a `RewindButton` resolved from
+`EventRow.turn`. The button is disabled with the host/provider reason when a
+checkpoint is missing, duplicated, reverted, running, archived, or lacks a
+context snapshot. Its preview reuses `UndoPreviewDialog`; confirming runs the
+same checkpoint rewind path as the timeline and puts the original message back
+into the composer without sending it. Failed restores leave the existing
+draft untouched and show the error.
 
 ## 6. Conversation and visual revisions
 

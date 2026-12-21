@@ -1,11 +1,12 @@
 # Rewind protocol plan for checkpoints
 
-Status: Wave 4a host, core, and native contract implemented. UI wiring for
-`CheckpointTimeline` and the Wave 4b `RewindButton` path remain.
+Status: Wave 4a host, core, native, and `CheckpointTimeline` UI contract
+implemented. Wave 4b per-message `RewindButton` wiring and timeline patch
+previews are implemented.
 
 Base: `origin/main` at `3c4eb4f`.
 
-## 0. Implementation status (Wave 4a)
+## 0. Implementation status (Waves 4a-4b)
 
 - Core: `Checkpoint` carries `title` and `context_path` with serde defaults,
   `UserMessage` carries `turn: Option<u32>`, and durable `Event::RewindApplied`
@@ -24,9 +25,19 @@ Base: `origin/main` at `3c4eb4f`.
   and truncating active events at the target turn's user message. The three
   rewind commands return the `{ok: ...}` envelope with `code` and optional
   `details` on errors.
-- Remaining: `crates/ui/src` wiring for `CheckpointTimeline` (Worker U), the
-  Wave 4b `RewindButton` flow, non-Git rewind, snapshot garbage collection,
-  and chunked checkpoint patch loading.
+- UI timeline: `CheckpointTimeline` previews and confirms checkpoints through
+  `previewRewindToCheckpoint` / `rewindToCheckpoint`, including overwrite
+  confirmation. The selected checkpoint loads every step patch with
+  `loadPatch` in chunks until EOF, concatenates them for `DiffView`, and
+  clears host-scoped patch state when the active session changes.
+- UI transcript: user events map `EventRow.turn` to one current-session
+  checkpoint. `RewindButton` is disabled with an explicit reason for missing
+  or ambiguous turns, reverted checkpoints, running sessions, archived
+  read-only sessions, and missing context snapshots. Preview and confirm use
+  the same checkpoint rewind path as the timeline, and the original message
+  returns to the composer only after a successful result.
+- Remaining: non-Git conversation rewind, snapshot garbage collection, and
+  patch paging that does not keep the selected checkpoint preview in memory.
 
 ## 1. Current baseline and gaps
 
@@ -568,6 +579,14 @@ Approximate locations in `crates/ui/src/workspace.tsx` (no code in this wave):
   - `onCancelTurn` is optional; omit it for completed turns. For an in-flight
     turn, disable rewind (`canRewind=false`, reason) or wire it only to the
     existing `cancel` command, not to `rewind_to_turn`.
+
+**Wave 4b implementation note:** `WorkspaceView` resolves each user event's
+turn to a unique checkpoint, passes a `TranscriptRewindContext` through
+`Transcript` to `EventView`, and keys transient preview state by active
+session and checkpoint. The per-message confirm path calls the shared
+`rewindToCheckpoint` executor using the resolved checkpoint id. The composer
+restore keyed to that request is set only after an `ok` result with a rewind
+payload; failures surface in the action error and leave the draft untouched.
 
 ## 5. Compatibility, risks, and mitigations
 
