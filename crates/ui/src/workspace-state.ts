@@ -330,7 +330,21 @@ export function parseSnapshot(raw: string): Snapshot {
       tasks: value.tasks ?? null,
       plans: Array.isArray(value.plans) ? value.plans : [],
       contextDetails: value.contextDetails ?? null,
-      checkpoints: Array.isArray(value.checkpoints) ? value.checkpoints : [],
+      checkpoints: Array.isArray(value.checkpoints)
+        ? value.checkpoints.map((checkpoint) => ({
+            id: checkpoint.id ?? "",
+            turn: checkpoint.turn ?? 0,
+            title: checkpoint.title ?? "",
+            createdAt: checkpoint.createdAt ?? "",
+            turnStatus: checkpoint.turnStatus ?? "",
+            steps: Array.isArray(checkpoint.steps) ? checkpoint.steps : [],
+            files: Array.isArray(checkpoint.files) ? checkpoint.files : [],
+            fileCount: checkpoint.fileCount ?? 0,
+            contextAvailable: checkpoint.contextAvailable ?? false,
+            reverted: checkpoint.reverted ?? false,
+            current: checkpoint.current ?? false,
+          }))
+        : [],
       reconnect: value.reconnect ?? null,
       retryText: value.retryText ?? null,
       sessions: value.sessions.map((session) => ({
@@ -341,6 +355,7 @@ export function parseSnapshot(raw: string): Snapshot {
       })),
       events: value.events.map((event) => ({
         ...event,
+        turn: event.turn ?? null,
         images: Array.isArray(event.images) ? event.images : [],
         step: event.step ?? 0,
         patchPath: event.patchPath ?? "",

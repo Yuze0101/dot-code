@@ -37,6 +37,7 @@ import {
 import {
   BranchSelector,
   CheckpointActions,
+  CheckpointTimeline,
   HighlightsDialog,
   PlanCard,
   ProviderNotice,
@@ -47,6 +48,7 @@ import {
   UndoPreviewDialog,
   UsageLimitBanner,
   type CheckpointActionState,
+  type CheckpointTimelineItem,
   type ProviderNoticeView,
   type RecoveryState,
   type RecoveryView,
@@ -67,10 +69,14 @@ import {
   parseSnapshot,
 } from "./workspace-state";
 import type {
+  ActionResult,
+  CheckpointRow,
   DirInfo,
   EventRow,
   PermissionEffectRow,
   PreparedImage,
+  RewindPreviewRow,
+  RewindResultRow,
   Snapshot,
   ToolDiffView,
   ToolOutputView,
@@ -150,6 +156,57 @@ function firstLine(text: string): string {
       .find((line) => line.length > 0)
       ?.slice(0, 120) ?? ""
   );
+}
+
+function formatCheckpointTime(value: string): string {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(
+    date.getSeconds(),
+  )}`;
+}
+
+function checkpointTimelineFiles(
+  checkpoint: CheckpointRow,
+): { path: string; added: number; removed: number }[] {
+  const byPath = new Map<string, { path: string; added: number; removed: number }>();
+  for (const file of checkpoint.files) {
+    const existing = byPath.get(file.path);
+    if (existing) {
+      existing.added += file.added;
+      existing.removed += file.removed;
+    } else {
+      byPath.set(file.path, {
+        path: file.path,
+        added: file.added,
+        removed: file.removed,
+      });
+    }
+  }
+  return Array.from(byPath.values());
+}
+
+function defaultCheckpointId(snapshot: Snapshot): string | null {
+  const list = snapshot.checkpoints;
+  return (
+    list.find((checkpoint) => checkpoint.current)?.id ??
+    list[list.length - 1]?.id ??
+    null
+  );
+}
+
+function formatActionError(result: ActionResult): string {
+  const message = result.error?.trim() || "Host rejected the request.";
+  const paths = Array.isArray(result.details?.paths) ? result.details.paths : [];
+  const pathSuffix = paths.length > 0 ? ` (${paths.join(", ")})` : "";
+  const codeSuffix = result.code ? ` [${result.code}]` : "";
+  return `${message}${pathSuffix}${codeSuffix}`;
 }
 
 function highlightsReady(snapshot: Snapshot): boolean {
@@ -240,6 +297,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const undoError = signal<string | null>(null);
   const undoStep = signal<number | null>(null);
   const undoConfirming = signal(false);
+  const selectedCheckpointId = signal<string | null>(
+    defaultCheckpointId(initialSnapshot),
+  );
+  const rewindPreview = signal<RewindPreviewRow | null>(null);
+  const rewindLoading = signal(false);
+  const rewindError = signal<string | null>(null);
+  const rewindPreviewError = signal<string | null>(null);
+  const rewindConfirmingId = signal<string | null>(null);
+  const rewindConfirming = signal(false);
+  const rewindDialogOpen = signal(false);
+  const rewindDialogTargetId = signal<string | null>(null);
   const turnNotices = signal<TurnDoneNotice[]>([]);
   const turnObservations = new Map<string, TurnObservation>();
   let turnNoticeSeq = 0;
@@ -256,7 +324,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   const latestCheckpoint = () => {
     const list = state().checkpoints;
-    return list.length > 0 ? list[list.length - 1] : null;
+    const current = list.find((checkpoint) => checkpoint.current);
+    if (current) {
+      return current;
+    }
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      if (!list[index].reverted) {
+        return list[index];
+      }
+    }
+    return null;
   };
   const providerNotice = computed<ProviderNoticeView | null>(() => {
     const current = state() as WorkspaceSnapshot;
@@ -547,6 +624,206 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       ? resolution.state
       : "pending";
   };
+  const resetRewindState = () => {
+    rewindPreview.set(null);
+    rewindLoading.set(false);
+    rewindError.set(null);
+    rewindPreviewError.set(null);
+    rewindConfirmingId.set(null);
+    rewindConfirming.set(false);
+    rewindDialogOpen.set(false);
+    rewindDialogTargetId.set(null);
+  };
+  const checkpointPreviewAvailable = () =>
+    typeof props.client.previewRewindToCheckpoint === "function";
+  const timelineItems = (): CheckpointTimelineItem[] =>
+    state().checkpoints.map((checkpoint) => ({
+      id: checkpoint.id,
+      turn: checkpoint.turn,
+      title: checkpoint.title.trim() || "未命名轮次",
+      time: formatCheckpointTime(checkpoint.createdAt),
+      fileCount: checkpoint.fileCount,
+      files: checkpointTimelineFiles(checkpoint),
+      current: checkpoint.current,
+      reverted: checkpoint.reverted,
+    }));
+  const rewindDialogPreview = (): UndoPreviewView | null => {
+    const preview = rewindPreview();
+    if (!preview) {
+      return null;
+    }
+    return {
+      sessionId: preview.sessionId,
+      step: preview.turn,
+      title: `Rewind to turn ${preview.turn}?`,
+      targetLabel: preview.checkpointId,
+      files: preview.files.map((file) => ({ ...file })),
+      canRevert: preview.canRewind,
+      overwriteCount: preview.overwriteCount,
+      reason: preview.reason,
+    };
+  };
+  const requestCheckpointPreview = (
+    id: string,
+    snapshot = state(),
+  ): RewindPreviewRow | null => {
+    const sessionId = snapshot.activeId;
+    const checkpoint = snapshot.checkpoints.find((item) => item.id === id);
+    if (!sessionId || !checkpoint) {
+      rewindPreview.set(null);
+      rewindLoading.set(false);
+      rewindPreviewError.set(null);
+      return null;
+    }
+    rewindConfirmingId.set(null);
+    rewindLoading.set(false);
+    rewindError.set(null);
+    rewindPreview.set(null);
+    if (checkpoint.reverted) {
+      rewindPreviewError.set("该检查点已撤销，不能再次回滚。");
+      return null;
+    }
+    if (!checkpointPreviewAvailable()) {
+      rewindPreviewError.set("宿主未提供检查点回滚预览，无法确认文件状态。");
+      return null;
+    }
+    rewindPreviewError.set(null);
+    rewindLoading.set(true);
+    let parsed: ActionResult & { preview?: RewindPreviewRow };
+    try {
+      parsed = parseActionResult(
+        props.client.previewRewindToCheckpoint(sessionId, id),
+      ) as ActionResult & { preview?: RewindPreviewRow };
+    } catch (error) {
+      rewindLoading.set(false);
+      rewindPreviewError.set(
+        error instanceof Error ? error.message : String(error),
+      );
+      return null;
+    }
+    rewindLoading.set(false);
+    if (!parsed.ok || !parsed.preview) {
+      rewindPreviewError.set(
+        parsed.ok ? "Invalid rewind preview response." : formatActionError(parsed),
+      );
+      return null;
+    }
+    rewindPreview.set(parsed.preview);
+    if (!parsed.preview.canRewind) {
+      rewindPreviewError.set(
+        parsed.preview.reason ?? "无法回滚到该检查点。",
+      );
+    }
+    return parsed.preview;
+  };
+  const selectCheckpoint = (id: string) => {
+    selectedCheckpointId.set(id);
+    rewindLoading.set(false);
+    rewindError.set(null);
+    rewindPreviewError.set(null);
+    rewindConfirmingId.set(null);
+    rewindDialogOpen.set(false);
+    rewindDialogTargetId.set(null);
+    requestCheckpointPreview(id);
+  };
+  const requestRewindCheckpoint = (id: string) => {
+    const checkpoint = state().checkpoints.find((item) => item.id === id);
+    if (!checkpoint) {
+      rewindPreviewError.set("该检查点已不存在。");
+      return;
+    }
+    if (checkpoint.reverted) {
+      rewindPreviewError.set("该检查点已撤销，不能再次回滚。");
+      return;
+    }
+    selectedCheckpointId.set(id);
+    rewindError.set(null);
+    rewindConfirmingId.set(null);
+    rewindDialogOpen.set(false);
+    rewindDialogTargetId.set(null);
+    const cached = rewindPreview();
+    const preview =
+      cached && cached.checkpointId === id
+        ? cached
+        : requestCheckpointPreview(id);
+    if (!preview) {
+      rewindPreviewError.set(
+        rewindPreviewError() ?? "无法预览该检查点，不能回滚。",
+      );
+      return;
+    }
+    if (!preview.canRewind) {
+      rewindPreviewError.set(preview.reason ?? "无法回滚到该检查点。");
+      return;
+    }
+    rewindPreviewError.set(null);
+    if (preview.overwriteCount > 0) {
+      rewindDialogTargetId.set(id);
+      rewindDialogOpen.set(true);
+      return;
+    }
+    rewindConfirmingId.set(id);
+  };
+  const cancelRewindCheckpoint = () => {
+    rewindConfirmingId.set(null);
+    rewindError.set(null);
+    if (rewindPreview()?.canRewind) {
+      rewindPreviewError.set(null);
+    }
+    rewindDialogOpen.set(false);
+    rewindDialogTargetId.set(null);
+  };
+  const confirmRewindCheckpoint = (
+    id: string,
+    overwriteConfirmed: boolean,
+  ) => {
+    const sessionId = state().activeId;
+    if (!sessionId || rewindConfirming()) {
+      return;
+    }
+    const checkpoint = state().checkpoints.find((item) => item.id === id);
+    if (!checkpoint || checkpoint.reverted) {
+      rewindPreviewError.set("该检查点已撤销，不能再次回滚。");
+      return;
+    }
+    rewindConfirming.set(true);
+    rewindConfirmingId.set(id);
+    rewindError.set(null);
+    let parsed: ActionResult & { result?: RewindResultRow };
+    try {
+      parsed = parseActionResult(
+        props.client.rewindToCheckpoint(sessionId, id, overwriteConfirmed),
+      ) as ActionResult & { result?: RewindResultRow };
+    } catch (error) {
+      rewindConfirming.set(false);
+      const message =
+        error instanceof Error ? error.message : String(error);
+      rewindError.set(message);
+      rewindPreviewError.set(message);
+      actionError.set(message);
+      return;
+    }
+    rewindConfirming.set(false);
+    if (!parsed.ok || !parsed.result) {
+      const message = parsed.ok
+        ? "Invalid rewind response."
+        : formatActionError(parsed);
+      rewindError.set(message);
+      rewindPreviewError.set(message);
+      actionError.set(message);
+      return;
+    }
+    rewindPreview.set(null);
+    rewindLoading.set(false);
+    rewindError.set(null);
+    rewindPreviewError.set(null);
+    rewindConfirmingId.set(null);
+    rewindDialogOpen.set(false);
+    rewindDialogTargetId.set(null);
+    actionError.set(null);
+    refresh();
+    focusComposer(true);
+  };
   const reconnect = () => state().reconnect;
   const reconnectTitle = () => {
     const current = reconnect();
@@ -599,6 +876,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const applySnapshot = (next: Snapshot) => {
     const previous = state();
     const now = Date.now();
+    const activeChanged = previous.activeId !== next.activeId;
     const wasRunning =
       previous.activeId === next.activeId && previous.running;
     const isRunning = next.running;
@@ -617,6 +895,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         list.filter((notice) => notice.sessionId !== next.activeId),
       );
     }
+    const selected = selectedCheckpointId();
+    if (
+      activeChanged ||
+      selected === null ||
+      !next.checkpoints.some((checkpoint) => checkpoint.id === selected)
+    ) {
+      const nextSelected = defaultCheckpointId(next);
+      selectedCheckpointId.set(nextSelected);
+      resetRewindState();
+      if (nextSelected) {
+        requestCheckpointPreview(nextSelected, next);
+      }
+    }
     if (!highlightsChecked && highlightsReady(next)) {
       highlightsChecked = true;
       if (shouldPromptHighlights(next)) {
@@ -627,11 +918,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   seedTurns(initialSnapshot);
   const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
+  let initialCheckpointPreviewed = false;
 
   const timer = setInterval(() => {
     const raw = props.client.poll(seen);
     if (raw !== null) {
       applySnapshot(parseSnapshot(raw));
+    }
+    if (!initialCheckpointPreviewed) {
+      const checkpointId = selectedCheckpointId();
+      if (checkpointId) {
+        initialCheckpointPreviewed = true;
+        requestCheckpointPreview(checkpointId);
+      }
     }
     const current = state();
     if (!current.running) {
@@ -2468,6 +2767,26 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               <TurnStatsRow stats={turnStats} />
             </View>
           </If>
+          <If when={state().checkpoints.length > 0}>
+            <View
+              testID="checkpoint-timeline-strip"
+              class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-4 py-2"
+            >
+              <CheckpointTimeline
+                checkpoints={timelineItems}
+                selectedId={selectedCheckpointId}
+                onSelect={selectCheckpoint}
+                previewRevertAvailable={checkpointPreviewAvailable}
+                previewLoading={rewindLoading}
+                previewError={rewindPreviewError}
+                confirmingId={rewindConfirmingId}
+                onRequestRevert={requestRewindCheckpoint}
+                onRevert={(id) => confirmRewindCheckpoint(id, false)}
+                onCancelRevert={cancelRewindCheckpoint}
+                hideWhenEmpty
+              />
+            </View>
+          </If>
           <If
             when={
               latestCheckpoint() !== null &&
@@ -2764,6 +3083,32 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           }
         }}
         onConfirm={() => confirmUndo()}
+      />
+
+      <UndoPreviewDialog
+        open={rewindDialogOpen}
+        preview={rewindDialogPreview}
+        error={rewindError}
+        confirming={rewindConfirming}
+        onOpenChange={(open) => {
+          rewindDialogOpen.set(open);
+          if (!open) {
+            rewindDialogTargetId.set(null);
+            rewindConfirmingId.set(null);
+            rewindError.set(null);
+            if (rewindPreview()?.canRewind) {
+              rewindPreviewError.set(null);
+            }
+            rewindConfirming.set(false);
+            focusComposer(true);
+          }
+        }}
+        onConfirm={(_preview, overwriteConfirmed) => {
+          const targetId = rewindDialogTargetId();
+          if (targetId) {
+            confirmRewindCheckpoint(targetId, overwriteConfirmed);
+          }
+        }}
       />
 
       <Dialog

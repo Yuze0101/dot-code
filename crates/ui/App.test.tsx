@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import type {
+  CheckpointRow,
   EventRow,
   ModelInfo,
   PreparedImage,
@@ -8,13 +9,24 @@ import type {
   SessionRow,
   Snapshot,
 } from "./src/workspace";
-import { EMPTY_SNAPSHOT } from "./src/workspace-state";
+import { EMPTY_SNAPSHOT, parseSnapshot } from "./src/workspace-state";
 
 type App = Awaited<ReturnType<typeof open>>;
 
 interface StreamChunk {
   afterPolls: number;
   text: string;
+}
+
+interface RewindFixture {
+  preview?: Record<string, unknown>;
+  previewError?: string;
+  previewCode?: string;
+  previewDetails?: { paths?: string[] };
+  resultError?: string;
+  resultCode?: string;
+  resultDetails?: { paths?: string[] };
+  requireOverwrite?: boolean;
 }
 
 interface Fixture {
@@ -47,6 +59,7 @@ interface Fixture {
   pickedImages?: string[];
   images?: Record<string, Partial<PreparedImage> & { error?: string }>;
   reverts?: Record<string, unknown>;
+  rewinds?: Record<string, RewindFixture>;
   reviewOnLoad?: Snapshot["review"];
 }
 
@@ -69,6 +82,27 @@ function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
     patchPath: "",
     files: [],
     error: false,
+    ...values,
+  };
+}
+
+function checkpoint(
+  id: string,
+  turn: number,
+  values: Partial<CheckpointRow> = {},
+): CheckpointRow {
+  return {
+    id,
+    turn,
+    title: `Turn ${turn}`,
+    createdAt: "2026-12-20T09:00:00Z",
+    turnStatus: "completed",
+    steps: [],
+    files: [],
+    fileCount: 0,
+    contextAvailable: true,
+    reverted: false,
+    current: false,
     ...values,
   };
 }
@@ -3570,6 +3604,7 @@ test("checkpoint discard previews before reverting the whole step", async () => 
         {
           id: "cp-1",
           turn: 1,
+          title: "Notes",
           createdAt: "2026-12-20T09:00:00Z",
           turnStatus: "completed",
           steps: [
@@ -3590,6 +3625,9 @@ test("checkpoint discard previews before reverting the whole step", async () => 
             },
           ],
           fileCount: 1,
+          contextAvailable: true,
+          reverted: false,
+          current: true,
         },
       ],
     }),
@@ -3624,6 +3662,149 @@ test("checkpoint discard previews before reverting the whole step", async () => 
   await app.waitFor("id:undo-preview-body", { state: "gone" });
   await app.waitUntil(() => containsText(app, "Discarded checkpoint"));
   expect(app.shows("id:checkpoint-strip")).toBe(true);
+});
+
+test("legacy snapshots default checkpoint rewind fields", () => {
+  const parsed = parseSnapshot(
+    JSON.stringify({
+      sessions: [session("legacy-session", "Legacy")],
+      events: [event("user", { text: "Legacy prompt" })],
+      checkpoints: [
+        {
+          id: "legacy-checkpoint",
+          turn: 1,
+          createdAt: "not-a-date",
+          turnStatus: "completed",
+          steps: [],
+          files: [],
+          fileCount: 0,
+        },
+      ],
+    }),
+  );
+  expect(parsed.checkpoints[0].title).toBe("");
+  expect(parsed.checkpoints[0].reverted).toBe(false);
+  expect(parsed.checkpoints[0].current).toBe(false);
+  expect(parsed.checkpoints[0].contextAvailable).toBe(false);
+  expect(parsed.events[0].turn).toBeNull();
+});
+
+test("checkpoint timeline previews selection and rewinds without overwrite", async () => {
+  const checkpointSession = session("timeline-session", "Timeline");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [checkpointSession],
+      totalSessions: 1,
+      activeId: checkpointSession.id,
+      title: checkpointSession.title,
+      events: [
+        event("user", { text: "First prompt", turn: 1 }),
+        event("assistant", { text: "First done" }),
+        event("user", { text: "Second prompt", turn: 2 }),
+        event("assistant", { text: "Second done" }),
+      ],
+      checkpoints: [
+        checkpoint("cp-1", 1, { title: "First change", fileCount: 1 }),
+        checkpoint("cp-2", 2, {
+          title: "Second change",
+          fileCount: 2,
+          current: true,
+        }),
+      ],
+    }),
+    rewinds: {
+      [`${checkpointSession.id}:cp-1`]: {
+        preview: { canRewind: false, reason: "preview selected cp-1" },
+      },
+      [`${checkpointSession.id}:cp-2`]: {
+        preview: { canRewind: true, overwriteCount: 0, reason: null },
+      },
+    },
+  });
+
+  await app.waitFor("id:checkpoint-timeline");
+  expect(containsText(app, "检查点时间线")).toBe(true);
+  expect(containsText(app, "First change")).toBe(true);
+  await app.press("id:checkpoint-cp-1");
+  await app.waitUntil(() => containsText(app, "preview selected cp-1"));
+  expect(app.enabled("label:回滚到第 1 轮")).toBe(false);
+  await app.press("id:checkpoint-cp-2");
+  await app.waitUntil(
+    () =>
+      !containsText(app, "preview selected cp-1") &&
+      app.enabled("label:回滚到第 2 轮"),
+  );
+  await app.press("label:回滚到第 2 轮");
+  await app.waitFor("label:确认回滚到第 2 轮");
+  await app.press("label:确认回滚到第 2 轮");
+  await app.waitUntil(() => containsText(app, "已撤销"));
+  expect(app.shows("id:undo-preview-body")).toBe(false);
+});
+
+test("checkpoint rewind uses the overwrite dialog and hides a reverted strip", async () => {
+  const checkpointSession = session("overwrite-session", "Overwrite");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [checkpointSession],
+      totalSessions: 1,
+      activeId: checkpointSession.id,
+      title: checkpointSession.title,
+      events: [
+        event("user", { text: "Change notes", turn: 1 }),
+        event("assistant", { text: "Updated notes." }),
+      ],
+      checkpoints: [
+        checkpoint("cp-overwrite", 1, {
+          title: "Change notes",
+          fileCount: 1,
+          current: true,
+          files: [
+            {
+              step: 1,
+              path: "notes.txt",
+              status: "modified",
+              added: 3,
+              removed: 1,
+              binary: false,
+            },
+          ],
+        }),
+      ],
+    }),
+    rewinds: {
+      [`${checkpointSession.id}:cp-overwrite`]: {
+        preview: {
+          canRewind: true,
+          overwriteCount: 1,
+          reason: "Conflicting files need explicit overwrite confirmation.",
+          files: [
+            {
+              path: "notes.txt",
+              status: "overwrite",
+              added: 3,
+              removed: 1,
+              binary: false,
+              detail: "Newer changes overlap this checkpoint.",
+            },
+          ],
+        },
+        requireOverwrite: true,
+      },
+    },
+  });
+
+  await app.waitFor("id:checkpoint-strip");
+  expect(containsText(app, "Change notes")).toBe(true);
+  await app.press("label:回滚到第 1 轮");
+  await app.waitFor("id:undo-preview-body");
+  expect(containsText(app, "Rewind to turn 1?")).toBe(true);
+  expect(containsText(app, "Undo step 1?")).toBe(false);
+  await app.press("label:Review overwrite before undo");
+  await app.waitFor("label:Confirm overwrite and revert step");
+  await app.press("label:Confirm overwrite and revert step");
+  await app.waitFor("id:undo-preview-body", { state: "gone" });
+  await app.waitFor("id:checkpoint-strip", { state: "gone" });
+  await app.waitUntil(() => containsText(app, "已撤销"));
 });
 
 test("startup highlights and recovery actions use host state", async () => {
