@@ -232,6 +232,7 @@ fn rewind_resolved(
         ApplyPlan {
             dir,
             root,
+            timeline,
             chain: &chain,
             summaries: &summaries,
             context: &context,
@@ -357,6 +358,7 @@ struct Section {
 
 struct ChainStep {
     step: u32,
+    checkpoint: usize,
     sections: Vec<Section>,
 }
 
@@ -371,7 +373,7 @@ fn load_chain(
         .map(|checkpoint| checkpoint.id.clone())
         .collect();
     let mut chain = Vec::new();
-    for checkpoint in suffix.iter().rev() {
+    for (offset, checkpoint) in suffix.iter().enumerate().rev() {
         if timeline.reverted.contains(&checkpoint.id) {
             continue;
         }
@@ -439,6 +441,7 @@ fn load_chain(
             }
             chain.push(ChainStep {
                 step: step.step,
+                checkpoint: target + offset,
                 sections,
             });
         }
@@ -677,6 +680,7 @@ fn seed_file(root: &Path, scratch: &Path, path: &str) -> Result<bool, RewindErro
 struct ApplyPlan<'a> {
     dir: &'a Path,
     root: &'a Path,
+    timeline: &'a Timeline,
     chain: &'a [ChainStep],
     summaries: &'a [FileSummary],
     context: &'a ContextFile,
@@ -689,6 +693,7 @@ fn apply_with_rollback(plan: ApplyPlan<'_>, meta: &mut SessionMeta) -> Result<bo
     let ApplyPlan {
         dir,
         root,
+        timeline,
         chain,
         summaries,
         context,
@@ -711,14 +716,22 @@ fn apply_with_rollback(plan: ApplyPlan<'_>, meta: &mut SessionMeta) -> Result<bo
             if summary.status == "preserve" {
                 continue;
             }
-            let sections: Vec<&Section> = chain
+            let steps: Vec<&ChainStep> = chain
                 .iter()
-                .flat_map(|step| step.sections.iter())
-                .filter(|section| section.path == summary.path)
+                .filter(|step| {
+                    step.sections
+                        .iter()
+                        .any(|section| section.path == summary.path)
+                })
                 .collect();
             if summary.status == "overwrite" {
-                reconstruct_overwrite(root, &base_dir, &summary.path, &sections, &patches)?;
+                reconstruct_overwrite(root, &base_dir, &summary.path, &steps, timeline, &patches)?;
             } else {
+                let sections: Vec<&Section> = steps
+                    .iter()
+                    .flat_map(|step| step.sections.iter())
+                    .filter(|section| section.path == summary.path)
+                    .collect();
                 apply_sections(root, &sections, &patches)?;
             }
         }
@@ -813,9 +826,30 @@ fn reconstruct_overwrite(
     root: &Path,
     base_dir: &Path,
     path: &str,
-    sections: &[&Section],
+    steps: &[&ChainStep],
+    timeline: &Timeline,
     patches: &TempDir,
 ) -> Result<(), HostError> {
+    let sections: Vec<&Section> = steps
+        .iter()
+        .flat_map(|step| step.sections.iter())
+        .filter(|section| section.path == path)
+        .collect();
+    let newest = steps.first().map(|step| step.checkpoint);
+    let latest = timeline
+        .checkpoints
+        .len()
+        .checked_sub(1)
+        .filter(|index| !timeline.reverted.contains(&timeline.checkpoints[*index].id));
+    let safe_baseline = match (newest, latest) {
+        (Some(newest), Some(latest)) => {
+            newest == latest && steps.iter().all(|step| step.checkpoint == newest)
+        }
+        _ => false,
+    };
+    if !safe_baseline {
+        return Err(unsafe_overwrite(path, steps, timeline));
+    }
     let created_by_chain = sections.last().is_some_and(|section| section.is_added);
     if created_by_chain {
         let target = root.join(path);
@@ -871,7 +905,7 @@ fn reconstruct_overwrite(
             }
         }
     }
-    apply_sections(&scratch.path, sections, patches).map_err(|error| {
+    apply_sections(&scratch.path, &sections, patches).map_err(|error| {
         HostError::Rewind(RewindError::new(
             "apply_failed",
             format!("Cannot reconstruct the conflicting file {path}: {}", error),
@@ -902,6 +936,51 @@ fn reconstruct_overwrite(
         })?;
     }
     Ok(())
+}
+
+fn unsafe_overwrite(path: &str, steps: &[&ChainStep], timeline: &Timeline) -> HostError {
+    let mut checkpoints = Vec::new();
+    let mut turns = Vec::new();
+    for step in steps.iter().rev() {
+        if !checkpoints.contains(&step.checkpoint) {
+            checkpoints.push(step.checkpoint);
+            let turn = timeline.checkpoints[step.checkpoint].turn;
+            if !turns.contains(&turn) {
+                turns.push(turn);
+            }
+        }
+    }
+    let latest_reverted = timeline
+        .checkpoints
+        .last()
+        .is_some_and(|checkpoint| timeline.reverted.contains(&checkpoint.id));
+    let (reason, explanation) = if checkpoints.len() > 1 {
+        (
+            "multi_turn_overwrite",
+            "its recorded changes span more than one turn, and the stored baseline only covers the latest turn",
+        )
+    } else if latest_reverted {
+        (
+            "baseline_invalidated_by_rewind",
+            "the stored baseline predates a rewind and no longer matches the working tree",
+        )
+    } else {
+        (
+            "stale_baseline",
+            "later turns refreshed the stored baseline after the turn that changed this file",
+        )
+    };
+    HostError::Rewind(
+        RewindError::new(
+            "apply_failed",
+            format!("Cannot safely reconstruct the conflicting file {path}: {explanation}."),
+        )
+        .with_details(json!({
+            "path": path,
+            "reason": reason,
+            "turns": turns,
+        })),
+    )
 }
 
 struct Backup {
