@@ -283,7 +283,7 @@ impl SessionData {
                 if let Some(index) = self
                     .events
                     .iter()
-                    .position(|event| event.kind == "user" && event.turn == Some(*turn))
+                    .rposition(|event| event.kind == "user" && event.turn == Some(*turn))
                 {
                     self.events.truncate(index);
                 }
@@ -1430,5 +1430,96 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["turn"], 1);
         assert_eq!(events[0]["text"], "first");
+    }
+
+    #[test]
+    fn snapshot_rewind_trims_legacy_duplicate_turn_at_last_user_message() {
+        let meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        let stored = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "first attempt".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "partial".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 3,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-legacy-1",
+                        1,
+                        "First attempt",
+                        Some("checkpoints/checkpoint-legacy-1/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 4,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "second attempt".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 5,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "done".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 6,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-legacy-2",
+                        1,
+                        "Second attempt",
+                        Some("checkpoints/checkpoint-legacy-2/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 7,
+                timestamp: String::new(),
+                event: Event::RewindApplied {
+                    session_id: "session".to_string(),
+                    checkpoint_id: "checkpoint-legacy-2".to_string(),
+                    turn: 1,
+                    reverted_checkpoint_ids: vec!["checkpoint-legacy-2".to_string()],
+                    restored_context: true,
+                    restored_context_tokens: 12,
+                    overwrite_confirmed: false,
+                },
+            },
+        ];
+        let data = SessionData::from_events(&meta, &stored);
+        let texts: Vec<&str> = data
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["first attempt", "partial"]);
+        assert!(!data.checkpoints[0].reverted);
+        assert!(data.checkpoints[1].reverted);
     }
 }
