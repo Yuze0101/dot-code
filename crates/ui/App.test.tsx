@@ -3807,6 +3807,326 @@ test("checkpoint rewind uses the overwrite dialog and hides a reverted strip", a
   await app.waitUntil(() => containsText(app, "已撤销"));
 });
 
+test("user messages resolve rewind availability per turn", async () => {
+  const rewindSession = session("rewind-reasons", "Rewind reasons");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [rewindSession],
+      totalSessions: 1,
+      activeId: rewindSession.id,
+      title: rewindSession.title,
+      cwd: rewindSession.cwd,
+      trusted: true,
+      git: {
+        ...EMPTY_SNAPSHOT.git,
+        available: true,
+        isRepo: true,
+        root: rewindSession.cwd,
+        branch: "main",
+      },
+      events: [
+        event("user", { text: "Legacy prompt", turn: null }),
+        event("user", { text: "Ready prompt", turn: 1 }),
+        event("user", { text: "Reverted prompt", turn: 2 }),
+        event("user", { text: "Ambiguous prompt", turn: 3 }),
+        event("user", { text: "Missing prompt", turn: 4 }),
+      ],
+      checkpoints: [
+        checkpoint("cp-ready", 1, { current: true }),
+        checkpoint("cp-reverted", 2, { reverted: true }),
+        checkpoint("cp-ambiguous-a", 3),
+        checkpoint("cp-ambiguous-b", 3),
+      ],
+    }),
+  });
+
+  await app.waitFor("id:user-message");
+  expect(app.shows("id:rewind-button")).toBe(true);
+  expect(app.enabled("label:回到这条消息：Ready prompt")).toBe(true);
+  expect(app.enabled("label:回到这条消息：Legacy prompt")).toBe(false);
+  expect(app.enabled("label:回到这条消息：Reverted prompt")).toBe(false);
+  expect(app.enabled("label:回到这条消息：Ambiguous prompt")).toBe(false);
+  expect(app.enabled("label:回到这条消息：Missing prompt")).toBe(false);
+  expect(containsText(app, "缺少轮次信息")).toBe(true);
+  expect(containsText(app, "回退不可用 · 已撤销")).toBe(true);
+  expect(containsText(app, "ambiguous_turn")).toBe(true);
+  expect(containsText(app, "该轮没有已保存的检查点")).toBe(true);
+});
+
+test("per-message rewind restores the original message and does not send it", async () => {
+  const rewindSession = session("rewind-success", "Rewind success");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [rewindSession],
+      totalSessions: 1,
+      activeId: rewindSession.id,
+      title: rewindSession.title,
+      cwd: rewindSession.cwd,
+      trusted: true,
+      events: [
+        event("user", { text: "First prompt", turn: 1 }),
+        event("assistant", { text: "First reply" }),
+        event("user", { text: "Second prompt", turn: 2 }),
+        event("assistant", { text: "Second reply" }),
+      ],
+      checkpoints: [
+        checkpoint("cp-first", 1),
+        checkpoint("cp-second", 2, { current: true }),
+      ],
+    }),
+    rewinds: {
+      [`${rewindSession.id}:cp-first`]: {
+        preview: {
+          canRewind: true,
+          overwriteCount: 0,
+          reason: null,
+          files: [
+            {
+              path: "notes.txt",
+              status: "restore",
+              added: 2,
+              removed: 0,
+              binary: false,
+              detail: "Restore the file from before this turn.",
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  await app.waitFor("label:回到这条消息：First prompt");
+  await app.type("id:composer-input", "existing draft");
+  await app.press("label:回到这条消息：First prompt");
+  await app.waitFor("id:undo-preview-body");
+  expect(containsText(app, "Rewind to turn 1?")).toBe(true);
+  await app.press("label:Revert step");
+  await app.waitFor("id:undo-preview-body", { state: "gone" });
+  await app.waitUntil(() => app.value("id:composer-input") === "First prompt");
+  expect(app.shows("label:回到这条消息：First prompt")).toBe(false);
+  expect(app.shows("label:回到这条消息：Second prompt")).toBe(false);
+  await app.waitUntil(() => containsText(app, "已撤销"));
+});
+
+test("per-message rewind keeps the draft and shows failure errors", async () => {
+  const rewindSession = session("rewind-failure", "Rewind failure");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [rewindSession],
+      totalSessions: 1,
+      activeId: rewindSession.id,
+      title: rewindSession.title,
+      cwd: rewindSession.cwd,
+      trusted: true,
+      events: [
+        event("user", { text: "Failed prompt", turn: 1 }),
+        event("assistant", { text: "Still here" }),
+      ],
+      checkpoints: [
+        checkpoint("cp-fail", 1, { current: true }),
+      ],
+    }),
+    rewinds: {
+      [`${rewindSession.id}:cp-fail`]: {
+        preview: {
+          canRewind: true,
+          overwriteCount: 0,
+          reason: null,
+        },
+        resultError: "rewind failed: conflict.txt",
+      },
+    },
+  });
+
+  await app.waitFor("label:回到这条消息：Failed prompt");
+  await app.type("id:composer-input", "keep this draft");
+  await app.press("label:回到这条消息：Failed prompt");
+  await app.waitFor("id:undo-preview-body");
+  await app.press("label:Revert step");
+  await app.waitFor("id:action-error");
+  expect(containsText(app, "rewind failed: conflict.txt")).toBe(true);
+  expect(app.value("id:composer-input")).toBe("keep this draft");
+  expect(app.shows("label:回到这条消息：Failed prompt")).toBe(true);
+});
+
+test("per-message rewind disables unavailable sessions and snapshots", async () => {
+  const runningSession = session("rewind-running", "Running rewind", true);
+  const running = await openHarness({
+    snapshot: snapshot({
+      sessions: [runningSession],
+      totalSessions: 1,
+      activeId: runningSession.id,
+      title: runningSession.title,
+      cwd: runningSession.cwd,
+      trusted: true,
+      running: true,
+      busy: true,
+      status: "running",
+      events: [event("user", { text: "Running prompt", turn: 1 })],
+      checkpoints: [checkpoint("cp-running", 1, { current: true })],
+    }),
+  });
+  await running.waitFor("label:回到这条消息：Running prompt");
+  expect(running.enabled("label:回到这条消息：Running prompt")).toBe(false);
+  expect(containsText(running, "运行中不可回退")).toBe(true);
+
+  const noContextSession = session("rewind-no-context", "No context");
+  const noContext = await openHarness({
+    snapshot: snapshot({
+      sessions: [noContextSession],
+      totalSessions: 1,
+      activeId: noContextSession.id,
+      title: noContextSession.title,
+      cwd: noContextSession.cwd,
+      trusted: true,
+      events: [event("user", { text: "No context prompt", turn: 1 })],
+      checkpoints: [
+        checkpoint("cp-no-context", 1, {
+          current: true,
+          contextAvailable: false,
+        }),
+      ],
+    }),
+  });
+  await noContext.waitFor("label:回到这条消息：No context prompt");
+  expect(
+    noContext.enabled("label:回到这条消息：No context prompt"),
+  ).toBe(false);
+  expect(containsText(noContext, "context_unavailable")).toBe(true);
+
+  const archivedSession = session(
+    "rewind-archived",
+    "Archived rewind",
+    false,
+    "test-model",
+    undefined,
+    { archived: true },
+  );
+  const archived = await openHarness({
+    snapshot: snapshot({
+      sessions: [archivedSession],
+      totalSessions: 1,
+      activeId: archivedSession.id,
+      title: archivedSession.title,
+      cwd: archivedSession.cwd,
+      trusted: true,
+      archivedView: true,
+      activeArchived: true,
+      events: [event("user", { text: "Archived prompt", turn: 1 })],
+      checkpoints: [checkpoint("cp-archived", 1, { current: true })],
+    }),
+  });
+  await archived.waitFor("label:回到这条消息：Archived prompt");
+  expect(
+    archived.enabled("label:回到这条消息：Archived prompt"),
+  ).toBe(false);
+  expect(containsText(archived, "归档只读")).toBe(true);
+});
+
+test("checkpoint timeline loads multi-step patch previews across chunks", async () => {
+  const timelineSession = session("timeline-patch", "Timeline patch");
+  const otherSession = session("timeline-other", "Timeline other");
+  const patchOne = [
+    "diff --git a/one.ts b/one.ts",
+    "--- a/one.ts",
+    "+++ b/one.ts",
+    "@@ -1 +1 @@",
+    "-const one = 0;",
+    "+const one = 1;",
+    "",
+  ].join("\n");
+  const patchTwo = [
+    "diff --git a/two.ts b/two.ts",
+    "--- /dev/null",
+    "+++ b/two.ts",
+    "@@ -0,0 +1 @@",
+    "+const two = 2;",
+    "",
+  ].join("\n");
+  const patchThree = [
+    "diff --git a/three.ts b/three.ts",
+    "--- /dev/null",
+    "+++ b/three.ts",
+    "@@ -0,0 +1 @@",
+    "+const three = 3;",
+    "",
+  ].join("\n");
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [timelineSession, otherSession],
+      totalSessions: 2,
+      activeId: timelineSession.id,
+      title: timelineSession.title,
+      cwd: timelineSession.cwd,
+      trusted: true,
+      git: {
+        ...EMPTY_SNAPSHOT.git,
+        available: true,
+        isRepo: true,
+        root: timelineSession.cwd,
+        branch: "main",
+      },
+      events: [event("user", { text: "Patch previews", turn: 1 })],
+      checkpoints: [
+        checkpoint("cp-one", 1, {
+          current: true,
+          steps: [
+            {
+              step: 1,
+              callId: "call-1",
+              patchPath: "/tmp/dot-code/changes/0001.patch",
+            },
+          ],
+        }),
+        checkpoint("cp-two", 2, {
+          steps: [
+            {
+              step: 2,
+              callId: "call-2",
+              patchPath: "/tmp/dot-code/changes/0002.patch",
+            },
+            {
+              step: 3,
+              callId: "call-3",
+              patchPath: "/tmp/dot-code/changes/0003.patch",
+            },
+          ],
+        }),
+      ],
+    }),
+    eventsBySession: { [otherSession.id]: [] },
+    patches: {
+      [`${timelineSession.id}:1`]: patchOne,
+      [`${timelineSession.id}:2`]: patchTwo,
+      [`${timelineSession.id}:3`]: patchThree,
+    },
+    patchChunkSize: 32,
+    rewinds: {
+      [`${timelineSession.id}:cp-one`]: {},
+      [`${timelineSession.id}:cp-two`]: {},
+    },
+  });
+
+  await app.waitFor("id:checkpoint-diff-preview");
+  await app.waitUntil(() => containsText(app, "const one = 1;"));
+  expect(containsText(app, "const two = 2;")).toBe(false);
+
+  await app.press("id:checkpoint-cp-two");
+  await app.waitUntil(
+    () =>
+      !containsText(app, "const one = 1;") &&
+      containsText(app, "const two = 2;") &&
+      containsText(app, "const three = 3;"),
+  );
+
+  await app.press(`id:session-row-${otherSession.id}`);
+  await app.waitUntil(
+    () =>
+      !containsText(app, "const two = 2;") &&
+      !containsText(app, "const three = 3;"),
+  );
+});
+
 test("startup highlights and recovery actions use host state", async () => {
   const app = await openHarness({
     snapshot: snapshot({

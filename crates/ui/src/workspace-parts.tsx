@@ -41,11 +41,13 @@ import {
   ContextMeter,
   HomeStart,
   QuestionCard,
+  RewindButton,
   ThinkingBlock,
   TrustPrompt,
   type HomeProject,
   type HomeSample,
   type QuestionCardResponse,
+  type UndoPreviewView,
   type TrustPromptState,
 } from "./components";
 import {
@@ -77,6 +79,30 @@ const HOME_SAMPLES: HomeSample[] = [
   { id: "review", label: "检查当前 diff 的边界情况" },
   { id: "docs", label: "更新 README 的组件说明" },
 ];
+
+export interface EventRewindViewState {
+  canRewind: boolean;
+  reason: string | null;
+  readonly: boolean;
+  previewAvailable: boolean;
+  open: boolean;
+  preview: UndoPreviewView | null;
+  loading: boolean;
+  error: string | null;
+  confirming: boolean;
+}
+
+export interface TranscriptRewindContext {
+  view: (event: EventRow) => EventRewindViewState;
+  onOpenPreview: (event: EventRow) => void;
+  onOpenChange: (event: EventRow, open: boolean) => void;
+  onConfirmRestore: (
+    event: EventRow,
+    preview: UndoPreviewView | null,
+    overwriteConfirmed: boolean,
+  ) => void;
+  onReturnToComposer: (event: EventRow, text: string) => void;
+}
 
 export function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
   const terminal = platform.idiom === "terminal";
@@ -919,7 +945,9 @@ export function EventView(props: {
   onToggleDiffSize: (event: EventRow) => void;
   onDiffParseError: (event: EventRow, message: string) => void;
   onOpenPatch: (event: EventRow) => void;
+  rewind: TranscriptRewindContext;
 }) {
+  const rewind = () => props.rewind.view(props.event());
   return (
     <View testID={props.last() ? "last-event" : undefined} class="w-full min-w-0">
       <If when={props.event().kind === "user"}>
@@ -948,6 +976,32 @@ export function EventView(props: {
           <Text class="w-full font-mono text-sm leading-relaxed text-foreground">
             {props.event().text}
           </Text>
+          <RewindButton
+            messageText={() => props.event().text}
+            canRewind={() => rewind().canRewind}
+            reason={() => rewind().reason}
+            readonly={() => rewind().readonly}
+            open={() => rewind().open}
+            preview={() => rewind().preview}
+            loading={() => rewind().loading}
+            error={() => rewind().error}
+            confirming={() => rewind().confirming}
+            previewAvailable={() => rewind().previewAvailable}
+            onOpenPreview={() => props.rewind.onOpenPreview(props.event())}
+            onOpenChange={(open) =>
+              props.rewind.onOpenChange(props.event(), open)
+            }
+            onConfirmRestore={(preview, overwriteConfirmed) =>
+              props.rewind.onConfirmRestore(
+                props.event(),
+                preview,
+                overwriteConfirmed,
+              )
+            }
+            onReturnToComposer={(text) =>
+              props.rewind.onReturnToComposer(props.event(), text)
+            }
+          />
         </View>
       </If>
       <If when={props.event().kind === "assistant"}>
@@ -1038,6 +1092,7 @@ export function Transcript(props: {
   outputs: Signal<Record<string, ToolOutputView>>;
   diffs: Signal<Record<string, ToolDiffView>>;
   onRefresh: () => void;
+  rewind: TranscriptRewindContext;
 }) {
   const events = () => props.snapshot().events;
   const outputs = props.outputs;
@@ -1408,6 +1463,7 @@ export function Transcript(props: {
               onToggleDiffSize={toggleDiffSize}
               onDiffParseError={setDiffParseError}
               onOpenPatch={openPatch}
+              rewind={props.rewind}
             />
           ))}
         </MessageScroller>
