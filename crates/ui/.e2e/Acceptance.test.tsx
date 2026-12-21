@@ -51,22 +51,22 @@ test("acceptance: coding flow against fake server and isolated host", async () =
 
   await app.press("label:Add or switch project");
   await app.waitFor("id:project-panel");
-  await app.clear("id:project-path");
-  await app.type("id:project-path", project);
+  await app.clear("id:project-picker-path");
+  await app.type("id:project-picker-path", project);
   await app.press("label:Check directory");
-  await app.waitFor("PROJECT NOT TRUSTED");
-  expect(contains(app, "BRANCH main")).toBe(true);
-  await app.press("label:Add or switch to project");
+  await app.waitFor("id:project-picker-status");
+  await app.waitUntil(() => contains(app, "[OK] git · main"));
+  expect(contains(app, "UNTRUSTED")).toBe(true);
+  await app.waitUntil(() => app.enabled("label:Add project"));
+  await app.press("label:Add project");
   await app.waitFor("id:project-panel", { state: "gone" });
   await app.waitUntil(
     () => contains(app, "dot-code-ui-e2e/project") && contains(app, "BRANCH main"),
   );
 
-  const trustLabel = findLabel(app.accessibility(), "Trust project ");
-  expect(trustLabel.length).toBeGreaterThan(0);
-  await app.press(`label:${trustLabel}`);
-  await app.waitUntil(() => app.texts().includes("TRUSTED"));
-  expect(app.texts()).not.toContain("UNTRUSTED");
+  await app.press("label:Trust project and continue");
+  await app.waitUntil(() => contains(app, "[OK] TRUSTED"));
+  expect(contains(app, "UNTRUSTED")).toBe(false);
 
   const newChatLabel = findLabel(app.accessibility(), "New chat in ");
   expect(newChatLabel.length).toBeGreaterThan(0);
@@ -78,12 +78,20 @@ test("acceptance: coding flow against fake server and isolated host", async () =
 
   await app.type("id:composer-input", "Update notes and run the check");
   await app.keyboard.press("enter");
-  await app.waitUntil(() => contains(app, "STREAMING"), { timeout: 15000 });
+  await app.waitUntil(
+    () =>
+      app.shows("label:CANCEL") &&
+      contains(app, "I will update notes.txt and run the check."),
+    { timeout: 15000 },
+  );
   await shot("02-streaming");
   await app.waitUntil(() => contains(app, "Check complete. notes.txt was updated."), {
     timeout: 20000,
   });
   await app.waitUntil(() => app.texts().includes("COMPLETED"), { timeout: 10000 });
+  await app.waitFor("id:checkpoint-decision", { timeout: 10000 });
+  await app.press("label:Keep");
+  await app.waitFor("id:checkpoint-decision", { state: "gone", timeout: 10000 });
   await app.waitFor("id:tool-call", { timeout: 10000 });
   expect(contains(app, "I will update notes.txt and run the check.")).toBe(true);
   expect(contains(app, "Append notes and run the output check")).toBe(true);
@@ -105,6 +113,24 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   expect(outputText(app).length).toBeLessThanOrEqual(65536);
   expect(outputText(app)).not.toContain("FULL OUTPUT TAIL");
   await shot("05-output-chunk");
+  if (app.shows("label:Scroll to latest")) {
+    await app.press("label:Scroll to latest");
+    await app.waitFor("label:Scroll to latest", { state: "gone", timeout: 10000 });
+  }
+  await app.waitUntil(
+    () => {
+      const list = app.layout("id:transcript-list");
+      const control = app.layout("label:Load more output");
+      return Boolean(
+        list &&
+          control &&
+          !control.clipped &&
+          control.y + control.height > list.y &&
+          control.y < list.y + list.height,
+      );
+    },
+    { timeout: 10000 },
+  );
   for (let index = 0; index < 8 && app.shows("label:Load more output"); index += 1) {
     await app.press("label:Load more output");
   }
@@ -156,4 +182,4 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   await app.waitFor("id:user-images", { timeout: 10000 });
   expect(contains(app, "attached")).toBe(true);
   await shot("10-image");
-});
+}, 120_000);
