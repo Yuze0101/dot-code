@@ -4641,6 +4641,178 @@ fn preview_rewind_is_dry_run_and_requires_overwrite_confirmation() {
 }
 
 #[test]
+fn rewind_overwrite_across_turns_fails_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let original: String = (1..=16).map(|line| format!("line{line:02}\n")).collect();
+    fs::write(repo.path().join("main.rs"), &original).unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "sed -i 's/line02/agent-one/' main.rs",
+                "call_first",
+            )),
+            Reply::sse(text_reply("First.")),
+            Reply::sse(function_calls_reply(&[
+                ("sed -i 's/agent-one/agent-two/' main.rs", "call_second"),
+                ("printf 'temp\\n' > added.txt", "call_added"),
+            ])),
+            Reply::sse(text_reply("Second.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first edit");
+    let session_id = first.session_id.clone();
+    let manual_before = fs::read_to_string(repo.path().join("main.rs"))
+        .unwrap()
+        .replace("line10\n", "manual-before\n");
+    fs::write(repo.path().join("main.rs"), manual_before).unwrap();
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(session_id.clone())),
+        "second edit",
+    );
+    let checkpoints = checkpoints_of(&host, &session_id);
+    assert_eq!(checkpoints.len(), 2);
+    let conflicted = fs::read_to_string(repo.path().join("main.rs"))
+        .unwrap()
+        .replace("agent-two\n", "manual-after\n");
+    fs::write(repo.path().join("main.rs"), &conflicted).unwrap();
+    let session_dir = home.path().join("sessions").join(&session_id);
+    let context_before = fs::read(session_dir.join("context.json")).unwrap();
+    let events_before = host.events(&session_id).unwrap().len();
+
+    let preview = host
+        .preview_rewind_to_checkpoint(&session_id, &checkpoints[0].id)
+        .unwrap();
+    assert_eq!(preview.overwrite_count, 1);
+    let status = |path: &str| {
+        preview
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.status.as_str())
+            .unwrap()
+    };
+    assert_eq!(status("main.rs"), "overwrite");
+    assert_eq!(status("added.txt"), "delete");
+
+    let error = host
+        .rewind_to_checkpoint(&session_id, &checkpoints[0].id, false)
+        .unwrap_err();
+    let error = rewind_failure(error);
+    assert_eq!(error.code, "conflict");
+    assert_eq!(error.details.unwrap()["paths"][0], "main.rs");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        conflicted
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("added.txt")).unwrap(),
+        "temp\n"
+    );
+    assert_eq!(host.events(&session_id).unwrap().len(), events_before);
+
+    let error = host
+        .rewind_to_checkpoint(&session_id, &checkpoints[0].id, true)
+        .unwrap_err();
+    let error = rewind_failure(error);
+    assert_eq!(error.code, "apply_failed");
+    let details = error.details.unwrap();
+    assert_eq!(details["path"], "main.rs");
+    assert_eq!(details["reason"], "multi_turn_overwrite");
+    assert_eq!(details["turns"], json!([1, 2]));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        conflicted
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("added.txt")).unwrap(),
+        "temp\n"
+    );
+    assert_eq!(host.events(&session_id).unwrap().len(), events_before);
+    assert_eq!(
+        fs::read(session_dir.join("context.json")).unwrap(),
+        context_before
+    );
+}
+
+#[test]
+fn rewind_overwrite_after_previous_rewind_fails_closed() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let original: String = (1..=16).map(|line| format!("line{line:02}\n")).collect();
+    fs::write(repo.path().join("main.rs"), &original).unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "sed -i 's/line02/agent-one/' main.rs",
+                "call_first",
+            )),
+            Reply::sse(text_reply("First.")),
+            Reply::sse(function_call_reply(
+                "sed -i 's/line12/agent-two/' main.rs",
+                "call_second",
+            )),
+            Reply::sse(text_reply("Second.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first edit");
+    let session_id = first.session_id.clone();
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(session_id.clone())),
+        "second edit",
+    );
+    let checkpoints = checkpoints_of(&host, &session_id);
+    assert_eq!(checkpoints.len(), 2);
+    let restored = host
+        .rewind_to_checkpoint(&session_id, &checkpoints[1].id, false)
+        .unwrap();
+    assert_eq!(restored.turn, 2);
+    let after_rewind = original.replace("line02\n", "agent-one\n");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        after_rewind
+    );
+    let manual = after_rewind.replace("agent-one\n", "manual-after\n");
+    fs::write(repo.path().join("main.rs"), &manual).unwrap();
+    let session_dir = home.path().join("sessions").join(&session_id);
+    let context_before = fs::read(session_dir.join("context.json")).unwrap();
+    let events_before = host.events(&session_id).unwrap().len();
+
+    let preview = host
+        .preview_rewind_to_checkpoint(&session_id, &checkpoints[0].id)
+        .unwrap();
+    assert_eq!(preview.overwrite_count, 1);
+    assert_eq!(preview.files[0].status, "overwrite");
+
+    let error = host
+        .rewind_to_checkpoint(&session_id, &checkpoints[0].id, true)
+        .unwrap_err();
+    let error = rewind_failure(error);
+    assert_eq!(error.code, "apply_failed");
+    let details = error.details.unwrap();
+    assert_eq!(details["path"], "main.rs");
+    assert_eq!(details["reason"], "baseline_invalidated_by_rewind");
+    assert_eq!(details["turns"], json!([1]));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        manual
+    );
+    assert_eq!(host.events(&session_id).unwrap().len(), events_before);
+    assert_eq!(
+        fs::read(session_dir.join("context.json")).unwrap(),
+        context_before
+    );
+}
+
+#[test]
 fn rewind_reverses_multiple_steps_in_reverse_order() {
     let home = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
