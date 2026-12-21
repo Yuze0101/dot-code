@@ -116,6 +116,7 @@ re-exported from `crates/ui/src/components/index.ts`. They import `nsh`,
 | `ThinkingBlock` | `Collapsible`, `ElapsedTimer` | Collapsed/expanded reasoning, live elapsed time, tail window, interrupted and paused states. |
 | `ContextMeter` | `Popover`, `AsciiMeter`, `StatusLine`, `Button` | Context readout, breakdown, cache hit, free tokens, threshold, explicit disabled compaction. |
 | `CheckpointActions` | `DecisionCard`, `NoticeBanner` | Pending/kept/discarded/editing/expired checkpoint handoff with inline revise note. |
+| `CheckpointTimeline` | `Button`, `Badge`, `DiffView`, `NoticeBanner` | Turn checkpoint history with host-derived current/reverted state, selection preview, inline safe rewind and overwrite confirmation entry. |
 | `UndoPreviewDialog` | `AlertDialog`, `Badge`, `NoticeBanner`, `Spinner` | Dry-run per-file undo preview, overwrite-risk second confirmation, no-safe-file and error states. |
 | `ActivityInbox` | `Tabs`, `Badge`, `Spinner`, `Button` | Running/unread/failed/idle background session groups for each session's latest message (up to 50), expandable body preview, open/mark-read and optional host-supplied stop/error actions, plus read-only state. |
 | `ProviderCard` | `Card`, `Badge`, `Button`, `Spinner` | Connection list with protocol, state, model count, default marker, error reason and unavailable add. |
@@ -163,7 +164,15 @@ open the shared model dialog.
 P0 status: rail, stage, dock and status bar are present in the shared tree.
 The dedicated inspection pane, terminal drawer and resizable columns remain
 follow-up work; transcript diffs are inline for now and undo is reached from
-the checkpoint handoff.
+the checkpoint timeline and the step-level checkpoint handoff.
+
+`CheckpointTimeline` consumes the snapshot's checkpoint rows directly:
+selection requests `previewRewindToCheckpoint`, safe rewinds confirm inline, and
+overwrite conflicts open `UndoPreviewDialog` before
+`rewindToCheckpoint(overwrite_confirmed=true)`. Reverted markers and the
+current checkpoint come from the host snapshot, never local inference, and the
+legacy `CheckpointActions` strip stays hidden when no active checkpoint
+remains.
 
 ## 6. Conversation and visual revisions
 

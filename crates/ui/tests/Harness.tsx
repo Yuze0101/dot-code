@@ -33,6 +33,17 @@ interface SessionMetaFixture {
   connection?: string;
 }
 
+interface RewindFixture {
+  preview?: Record<string, unknown>;
+  previewError?: string;
+  previewCode?: string;
+  previewDetails?: { paths?: string[] };
+  resultError?: string;
+  resultCode?: string;
+  resultDetails?: { paths?: string[] };
+  requireOverwrite?: boolean;
+}
+
 interface Fixture {
   snapshot: Snapshot;
   eventsBySession?: Record<string, EventRow[]>;
@@ -64,6 +75,7 @@ interface Fixture {
     Partial<PreparedImage> & { error?: string }
   >;
   reverts?: Record<string, unknown>;
+  rewinds?: Record<string, RewindFixture>;
   reviewOnLoad?: Snapshot["review"];
 }
 
@@ -279,6 +291,12 @@ class FakeWorkbench implements WorkbenchClient {
   pickedImages?: string[];
   imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
   reverts: Record<string, unknown>;
+  rewinds: Record<string, RewindFixture>;
+  pendingRewind: {
+    sessionId: string;
+    checkpointId: string;
+    overwriteConfirmed: boolean;
+  } | null = null;
   reviewOnLoad?: Snapshot["review"];
   lastSentImages: string[] = [];
   shutdownCount = 0;
@@ -461,11 +479,17 @@ class FakeWorkbench implements WorkbenchClient {
     this.pickedImages = fixture.pickedImages;
     this.imageFiles = fixture.images ?? {};
     this.reverts = fixture.reverts ?? {};
+    this.rewinds = fixture.rewinds ?? {};
     this.reviewOnLoad = fixture.reviewOnLoad;
     this.publish();
   }
 
   refresh(): string {
+    if (this.pendingRewind) {
+      const pending = this.pendingRewind;
+      this.pendingRewind = null;
+      this.applyPendingRewind(pending);
+    }
     return JSON.stringify(this.current);
   }
 
@@ -1424,6 +1448,166 @@ class FakeWorkbench implements WorkbenchClient {
 
   revertStep(_sessionId: string, _step: number): string {
     return JSON.stringify({ ok: true });
+  }
+
+  previewRewindToCheckpoint(sessionId: string, checkpointId: string): string {
+    const entry = this.rewinds[`${sessionId}:${checkpointId}`];
+    if (!entry) {
+      return JSON.stringify({
+        ok: false,
+        error: `checkpoint ${checkpointId} has no preview`,
+        code: "checkpoint_not_found",
+      });
+    }
+    if (entry.previewError) {
+      return JSON.stringify({
+        ok: false,
+        error: entry.previewError,
+        code: entry.previewCode ?? "checkpoint_not_found",
+        details: entry.previewDetails,
+      });
+    }
+    const checkpoint = this.current.checkpoints.find(
+      (item) => item.id === checkpointId,
+    );
+    if (!checkpoint) {
+      return JSON.stringify({
+        ok: false,
+        error: `checkpoint ${checkpointId} is not in the active snapshot`,
+        code: "checkpoint_not_found",
+      });
+    }
+    return JSON.stringify({
+      ok: true,
+      preview: {
+        sessionId,
+        checkpointId,
+        turn: checkpoint.turn,
+        checkpointIds: [checkpointId],
+        stepIds: [],
+        files: [],
+        canRewind: true,
+        overwriteCount: 0,
+        reason: null,
+        contextAvailable: true,
+        ...(entry.preview ?? {}),
+      },
+    });
+  }
+
+  rewindToCheckpoint(
+    sessionId: string,
+    checkpointId: string,
+    overwriteConfirmed: boolean,
+  ): string {
+    const entry = this.rewinds[`${sessionId}:${checkpointId}`];
+    if (!entry) {
+      return JSON.stringify({
+        ok: false,
+        error: `checkpoint ${checkpointId} has no rewind fixture`,
+        code: "checkpoint_not_found",
+      });
+    }
+    if (entry.resultError) {
+      return JSON.stringify({
+        ok: false,
+        error: entry.resultError,
+        code: entry.resultCode ?? "apply_failed",
+        details: entry.resultDetails,
+      });
+    }
+    const preview = (entry.preview ?? {}) as { overwriteCount?: number };
+    const requiresOverwrite =
+      entry.requireOverwrite ?? (preview.overwriteCount ?? 0) > 0;
+    if (requiresOverwrite !== overwriteConfirmed) {
+      return JSON.stringify({
+        ok: false,
+        error: requiresOverwrite
+          ? "Conflicting files need explicit overwrite confirmation."
+          : "Overwrite confirmation was not required for this checkpoint.",
+        code: "conflict",
+        details: { paths: ["conflict.txt"] },
+      });
+    }
+    const index = this.current.checkpoints.findIndex(
+      (item) => item.id === checkpointId,
+    );
+    if (index < 0) {
+      return JSON.stringify({
+        ok: false,
+        error: `checkpoint ${checkpointId} is not in the active snapshot`,
+        code: "checkpoint_not_found",
+      });
+    }
+    const target = this.current.checkpoints[index];
+    this.pendingRewind = { sessionId, checkpointId, overwriteConfirmed };
+    return JSON.stringify({
+      ok: true,
+      result: {
+        sessionId,
+        checkpointId,
+        turn: target.turn,
+        revertedCheckpointIds: this.current.checkpoints
+          .slice(index)
+          .map((item) => item.id),
+        restoredContext: true,
+        overwriteApplied: overwriteConfirmed,
+      },
+    });
+  }
+
+  rewindToTurn(
+    _sessionId: string,
+    _turn: number,
+    _overwriteConfirmed: boolean,
+  ): string {
+    return JSON.stringify({
+      ok: false,
+      error: "rewind_to_turn is not wired in the checkpoint timeline",
+      code: "turn_not_found",
+    });
+  }
+
+  private applyPendingRewind(pending: {
+    sessionId: string;
+    checkpointId: string;
+    overwriteConfirmed: boolean;
+  }) {
+    const index = this.current.checkpoints.findIndex(
+      (item) => item.id === pending.checkpointId,
+    );
+    if (index < 0) {
+      return;
+    }
+    const checkpoints = this.current.checkpoints.map((checkpoint, position) => ({
+      ...checkpoint,
+      reverted: position >= index ? true : checkpoint.reverted,
+      current: false,
+    }));
+    let currentIndex = -1;
+    for (let position = checkpoints.length - 1; position >= 0; position -= 1) {
+      if (!checkpoints[position].reverted) {
+        currentIndex = position;
+        break;
+      }
+    }
+    if (currentIndex >= 0) {
+      checkpoints[currentIndex] = {
+        ...checkpoints[currentIndex],
+        current: true,
+      };
+    }
+    const target = this.current.checkpoints[index];
+    const userIndex = this.current.events.findIndex(
+      (item) => item.kind === "user" && item.turn === target.turn,
+    );
+    this.current = {
+      ...this.current,
+      checkpoints,
+      events:
+        userIndex >= 0 ? this.current.events.slice(0, userIndex) : this.current.events,
+      revision: this.current.revision + 1,
+    };
   }
 
   setApprovalPolicy(policy: string): string {

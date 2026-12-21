@@ -27,6 +27,7 @@ export interface PreparedImage {
 
 export interface EventRow {
   kind: "user" | "assistant" | "thinking" | "tool" | "note" | "cancelled";
+  turn?: number | null;
   text: string;
   images: ImageAttachmentRow[];
   streaming: boolean;
@@ -285,11 +286,15 @@ export interface CheckpointFileRow {
 export interface CheckpointRow {
   id: string;
   turn: number;
+  title: string;
   createdAt: string;
   turnStatus: string;
   steps: CheckpointStepRow[];
   files: CheckpointFileRow[];
   fileCount: number;
+  contextAvailable?: boolean;
+  reverted: boolean;
+  current: boolean;
 }
 
 export interface ReconnectRow {
@@ -664,10 +669,43 @@ export interface OutputChunk {
   error?: string;
 }
 
+export interface RewindFileRow {
+  path: string;
+  status: "restore" | "delete" | "preserve" | "overwrite";
+  added: number;
+  removed: number;
+  binary: boolean;
+  detail: string;
+}
+
+export interface RewindPreviewRow {
+  sessionId: string;
+  checkpointId: string;
+  turn: number;
+  checkpointIds: string[];
+  stepIds: number[];
+  files: RewindFileRow[];
+  canRewind: boolean;
+  overwriteCount: number;
+  reason: string | null;
+  contextAvailable: boolean;
+}
+
+export interface RewindResultRow {
+  sessionId: string;
+  checkpointId: string;
+  turn: number;
+  revertedCheckpointIds: string[];
+  restoredContext: boolean;
+  overwriteApplied: boolean;
+}
+
 export interface ActionResult {
   ok: boolean;
   cancelled?: boolean;
   error?: string;
+  code?: string;
+  details?: { paths?: string[] } | null;
   message?: string;
   cwd?: string;
   root?: string;
@@ -732,6 +770,13 @@ export interface WorkbenchClient {
   resolveQuestion(sessionId: string, responseJson: string): string;
   previewRevert(sessionId: string, step: number): string;
   revertStep(sessionId: string, step: number): string;
+  previewRewindToCheckpoint(sessionId: string, checkpointId: string): string;
+  rewindToCheckpoint(
+    sessionId: string,
+    checkpointId: string,
+    overwriteConfirmed: boolean,
+  ): string;
+  rewindToTurn(sessionId: string, turn: number, overwriteConfirmed: boolean): string;
   setApprovalPolicy(policy: string): string;
   gitAction(cwd: string, action: GitActionRow): string;
   commit(cwd: string, message: string): string;

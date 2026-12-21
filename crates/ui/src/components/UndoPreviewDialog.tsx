@@ -28,6 +28,8 @@ export interface UndoPreviewFile {
 export interface UndoPreviewView {
   sessionId: string;
   step: number;
+  title?: string;
+  targetLabel?: string;
   files: UndoPreviewFile[];
   canRevert: boolean;
   overwriteCount: number;
@@ -82,12 +84,17 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
 
   let lastKey = "";
   effect(() => {
-    const key = `${open()}:${preview()?.sessionId ?? ""}:${preview()?.step ?? 0}`;
+    const key = `${open()}:${preview()?.sessionId ?? ""}:${
+      preview()?.targetLabel ?? preview()?.step ?? 0
+    }`;
     if (key !== lastKey) {
       lastKey = key;
       overwriteArmed.set(false);
     }
   });
+  const dialogTitle = () =>
+    preview()?.title ??
+    (preview() ? `Undo step ${preview()!.step}?` : "Undo recent changes?");
 
   const overwriteCount = () =>
     preview()?.overwriteCount ??
@@ -116,11 +123,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
       <AlertDialogContent class="max-w-[760px]">
         <AlertDialogHeader>
           <AlertDialogTitle
-            text={
-              preview()
-                ? `Undo step ${preview()!.step}?`
-                : "Undo recent changes?"
-            }
+            text={dialogTitle()}
           />
           <AlertDialogDescription text="This is a dry run. No project files have been written yet." />
         </AlertDialogHeader>

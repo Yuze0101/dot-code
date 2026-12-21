@@ -224,7 +224,11 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                     variant="destructive"
                     size="xs"
                     icon="undo"
-                    disabled={props.onRevert === undefined}
+                    disabled={
+                      props.onRevert === undefined ||
+                      previewLoading() ||
+                      previewError() !== null
+                    }
                     accessibilityLabel={`回滚到第 ${selected()!.turn} 轮`}
                     onPress={askRevert}
                   />
