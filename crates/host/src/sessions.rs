@@ -3,19 +3,24 @@ use crate::changes;
 use crate::config::Config;
 use crate::error::HostError;
 use crate::files::{self, ContextChunk, OutputChunk};
+use crate::home::{ensure_dir, write_atomic};
 use crate::host::{Host, TraceOptions, TraceReport};
 use crate::revert::{self, RevertPreview};
 use crate::rewind::{self, RewindOutcome, RewindPreview};
 use crate::session_store::{
-    canonical_string, export_markdown, find_session, fork_session, list_sessions, new_session_dir,
-    now_string, read_events, remove_session, rename_session, save_session, try_load_session,
-    DiskContextStore, EventLog, SessionLock, SessionMeta, StoredEvent,
+    canonical_string, copy_dir_contents, export_markdown, find_session, fork_session,
+    list_sessions, new_session_dir, now_string, outputs_dir, read_events, remove_session,
+    rename_session, save_session, try_load_session, DiskContextStore, EventLog, SessionLock,
+    SessionMeta, StoredEvent,
 };
 use crate::trace;
 use dot_code_core::context::ContextFile;
 use dot_code_core::event::{
     ApprovalRequest, ApprovalResolution, Event, Plan, QuestionRequest, QuestionResponse, TaskList,
+    Usage,
 };
+use serde_json::Value;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 impl Host {
@@ -29,6 +34,15 @@ impl Host {
 
     pub fn restore_session(&self, id: &str) -> Result<SessionMeta, HostError> {
         self.set_session_archived(id, false)
+    }
+
+    pub fn set_session_pinned(&self, id: &str, pinned: bool) -> Result<SessionMeta, HostError> {
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        meta.pinned = pinned;
+        save_session(&dir, &meta)?;
+        Ok(meta)
     }
 
     fn set_session_archived(&self, id: &str, archived: bool) -> Result<SessionMeta, HostError> {
@@ -445,7 +459,23 @@ impl Host {
         checkpoint_id: &str,
         overwrite_confirmed: bool,
     ) -> Result<RewindOutcome, HostError> {
-        rewind::rewind_to_checkpoint(self, id, checkpoint_id, overwrite_confirmed)
+        self.rewind_to_checkpoint_mode(id, checkpoint_id, overwrite_confirmed, true)
+    }
+
+    pub fn rewind_to_checkpoint_mode(
+        &self,
+        id: &str,
+        checkpoint_id: &str,
+        overwrite_confirmed: bool,
+        revert_files: bool,
+    ) -> Result<RewindOutcome, HostError> {
+        rewind::rewind_to_checkpoint_mode(
+            self,
+            id,
+            checkpoint_id,
+            overwrite_confirmed,
+            revert_files,
+        )
     }
 
     pub fn rewind_to_turn(
@@ -454,7 +484,179 @@ impl Host {
         turn: u32,
         overwrite_confirmed: bool,
     ) -> Result<RewindOutcome, HostError> {
-        rewind::rewind_to_turn(self, id, turn, overwrite_confirmed)
+        self.rewind_to_turn_mode(id, turn, overwrite_confirmed, true)
+    }
+
+    pub fn rewind_to_turn_mode(
+        &self,
+        id: &str,
+        turn: u32,
+        overwrite_confirmed: bool,
+        revert_files: bool,
+    ) -> Result<RewindOutcome, HostError> {
+        rewind::rewind_to_turn_mode(self, id, turn, overwrite_confirmed, revert_files)
+    }
+
+    pub fn put_back_rewind(&self, id: &str) -> Result<rewind::PutBackOutcome, HostError> {
+        rewind::put_back(self, id)
+    }
+
+    pub fn revert_files(&self, id: &str, paths: Vec<String>) -> Result<Vec<String>, HostError> {
+        rewind::revert_files(self, id, paths)
+    }
+
+    pub fn branch_session(
+        &self,
+        session_id: &str,
+        turn: u32,
+        name: Option<String>,
+    ) -> Result<SessionMeta, HostError> {
+        if turn == 0 {
+            return Err(HostError::message("turn must be at least 1"));
+        }
+        let (source_meta, source_dir) = find_session(&self.home, session_id)?;
+        let _lock = SessionLock::acquire(&source_dir, &source_meta.id)?;
+        let source = try_load_session(&source_dir)?.unwrap_or(source_meta);
+        let events = read_events(&source_dir)?;
+        let mut included = Vec::new();
+        let mut seen_user_turns = 0_u32;
+        let mut found_turn = false;
+        for stored in events.iter().cloned() {
+            let (effective_turn, is_user) = match &stored.event {
+                Event::UserMessage {
+                    turn: Some(value), ..
+                } => (Some(*value), true),
+                Event::UserMessage { turn: None, .. } => {
+                    seen_user_turns += 1;
+                    (Some(seen_user_turns), true)
+                }
+                Event::TurnStarted { turn, .. } => (Some(*turn), false),
+                Event::CheckpointCreated { checkpoint, .. } => (Some(checkpoint.turn), false),
+                Event::RewindApplied { turn, .. } => (Some(*turn), false),
+                _ => (None, false),
+            };
+            if let Some(value) = effective_turn {
+                if value > turn {
+                    break;
+                }
+                if value == turn {
+                    found_turn = true;
+                }
+                if is_user && value > seen_user_turns {
+                    seen_user_turns = value;
+                }
+            }
+            included.push(stored);
+        }
+        if !found_turn {
+            return Err(HostError::message(format!(
+                "turn {turn} not found in session {}",
+                source.id
+            )));
+        }
+        let restored_context = next_turn_context(&source_dir, &events, turn)
+            .or_else(|| {
+                fs::read(source_dir.join("context.json"))
+                    .ok()
+                    .and_then(|bytes| ContextFile::parse(&bytes).ok())
+            })
+            .ok_or_else(|| HostError::message("the session context is unavailable"))?;
+        let (new_id, target_dir) = new_session_dir(&self.home)?;
+        copy_dir_contents(&source_dir.join("outputs"), &outputs_dir(&target_dir)).map_err(
+            |error| HostError::message(format!("failed to copy session outputs: {error}")),
+        )?;
+        if source_dir.join("changes").is_dir() {
+            ensure_dir(&target_dir.join("changes"), true)?;
+            copy_dir_contents(&source_dir.join("changes"), &target_dir.join("changes")).map_err(
+                |error| HostError::message(format!("failed to copy session changes: {error}")),
+            )?;
+        }
+        for stored in &included {
+            if let Event::CheckpointCreated { checkpoint, .. } = &stored.event {
+                if let Some(relative) = checkpoint.context_path.as_deref() {
+                    let source_file = source_dir.join(relative);
+                    if source_file.is_file() {
+                        let target_file = target_dir.join(relative);
+                        if let Some(parent) = target_file.parent() {
+                            ensure_dir(parent, true)?;
+                        }
+                        fs::copy(&source_file, &target_file).map_err(|error| {
+                            HostError::message(format!(
+                                "failed to copy checkpoint context {}: {error}",
+                                source_file.display()
+                            ))
+                        })?;
+                    }
+                }
+            }
+        }
+        DiskContextStore::initialize(&target_dir, &restored_context).map_err(|error| {
+            HostError::message(format!("failed to write branch context: {error}"))
+        })?;
+        let title = match name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => value.chars().take(120).collect(),
+            None => format!("{} (branch)", source.title),
+        };
+        let mut meta = source.clone();
+        meta.id = new_id.clone();
+        meta.title = title.clone();
+        meta.created_at = now_string();
+        meta.updated_at = meta.created_at.clone();
+        meta.status = "idle".to_string();
+        meta.archived = false;
+        meta.pinned = false;
+        let mut usage = Usage::default();
+        let mut cost_usd: Option<f64> = None;
+        let mut last_elapsed_ms = 0_u64;
+        let mut user_turns = 0_u32;
+        for stored in &included {
+            match &stored.event {
+                Event::UserMessage { .. } => user_turns += 1,
+                Event::TurnFinished {
+                    usage: turn_usage,
+                    cost_usd: turn_cost,
+                    elapsed_ms,
+                    ..
+                } => {
+                    usage.add_assign(*turn_usage);
+                    if let Some(cost) = turn_cost {
+                        cost_usd = Some(cost_usd.unwrap_or(0.0) + cost);
+                    }
+                    last_elapsed_ms = *elapsed_ms;
+                }
+                _ => {}
+            }
+        }
+        meta.user_turns = user_turns;
+        meta.usage = usage;
+        meta.cost_usd = cost_usd;
+        meta.last_elapsed_ms = last_elapsed_ms;
+        let mut event_bytes = Vec::new();
+        for (index, stored) in included.iter().enumerate() {
+            let mut value = serde_json::to_value(&stored.event)?;
+            if let Some(object) = value.as_object_mut() {
+                object.insert("session_id".to_string(), Value::String(new_id.clone()));
+                if object.get("type").and_then(Value::as_str) == Some("session") {
+                    object.insert("title".to_string(), Value::String(title.clone()));
+                    object.insert("cwd".to_string(), Value::String(meta.cwd.clone()));
+                }
+            }
+            let event: Event = serde_json::from_value(value)?;
+            let rewritten = StoredEvent {
+                seq: (index as u64) + 1,
+                timestamp: stored.timestamp.clone(),
+                event,
+            };
+            serde_json::to_writer(&mut event_bytes, &rewritten)?;
+            event_bytes.push(b'\n');
+        }
+        write_atomic(&target_dir.join("events.jsonl"), &event_bytes, true)?;
+        save_session(&target_dir, &meta)?;
+        Ok(meta)
     }
 
     pub fn trace(&self, options: &TraceOptions) -> Result<TraceReport, HostError> {
@@ -514,5 +716,56 @@ impl Host {
             text,
             verified,
         })
+    }
+}
+
+fn next_turn_context(source_dir: &Path, events: &[StoredEvent], turn: u32) -> Option<ContextFile> {
+    let relative = events.iter().find_map(|stored| {
+        if let Event::CheckpointCreated { checkpoint, .. } = &stored.event {
+            if checkpoint.turn == turn + 1 {
+                checkpoint.context_path.clone()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    })?;
+    let bytes = fs::read(source_dir.join(relative)).ok()?;
+    ContextFile::parse(&bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinning_persists_across_reload_and_keeps_updated_at() {
+        let home_root = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home_root.path().to_path_buf()).unwrap();
+        let created = host.create_session(work.path()).unwrap();
+        assert!(!created.pinned);
+        let pinned = host.set_session_pinned(&created.id, true).unwrap();
+        assert!(pinned.pinned);
+        assert_eq!(pinned.updated_at, created.updated_at);
+        let reloaded = Host::at(home_root.path().to_path_buf()).unwrap();
+        let meta = reloaded
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|meta| meta.id == created.id)
+            .unwrap();
+        assert!(meta.pinned);
+        let unpinned = reloaded.set_session_pinned(&created.id, false).unwrap();
+        assert!(!unpinned.pinned);
+        let meta = Host::at(home_root.path().to_path_buf())
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|meta| meta.id == created.id)
+            .unwrap();
+        assert!(!meta.pinned);
     }
 }

@@ -1,7 +1,8 @@
 use crate::config::Config;
 use crate::host::Host;
-use crate::session_store::{find_session, read_events, SessionMeta, StoredEvent};
+use crate::session_store::{find_session, list_sessions, read_events, SessionMeta, StoredEvent};
 use dot_code_core::event::Event;
+use dot_code_core::pricing::price_for;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -81,7 +82,80 @@ pub struct RecapStatus {
     pub required_turns: u32,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHistoryItem {
+    pub id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub connection: String,
+    pub provider: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub cost_known: bool,
+    pub user_turns: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHistoryTotals {
+    pub sessions: usize,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub cost_usd: Option<f64>,
+    pub cost_known: bool,
+    pub user_turns: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageHistory {
+    pub items: Vec<UsageHistoryItem>,
+    pub totals: UsageHistoryTotals,
+}
+
 impl Host {
+    pub fn usage_history(&self) -> UsageHistory {
+        let sessions = list_sessions(&self.home).unwrap_or_default();
+        let mut items = Vec::with_capacity(sessions.len());
+        let mut totals = UsageHistoryTotals::default();
+        let mut known_cost = 0.0_f64;
+        let mut any_cost = false;
+        for meta in sessions {
+            let cost_known = meta.cost_usd.is_some() || price_for(&meta.model).is_some();
+            if let Some(cost) = meta.cost_usd {
+                known_cost += cost;
+                any_cost = true;
+            }
+            totals.input_tokens += meta.usage.input_tokens;
+            totals.output_tokens += meta.usage.output_tokens;
+            totals.cached_tokens += meta.usage.cached_tokens;
+            totals.user_turns += meta.user_turns;
+            totals.sessions += 1;
+            items.push(UsageHistoryItem {
+                id: meta.id,
+                title: meta.title,
+                updated_at: meta.updated_at,
+                connection: meta.connection.unwrap_or_default(),
+                provider: meta.provider.as_str().to_string(),
+                model: meta.model,
+                input_tokens: meta.usage.input_tokens,
+                output_tokens: meta.usage.output_tokens,
+                cached_tokens: meta.usage.cached_tokens,
+                cost_usd: meta.cost_usd,
+                cost_known,
+                user_turns: meta.user_turns,
+            });
+        }
+        totals.cost_usd = any_cost.then_some(known_cost);
+        totals.cost_known = !items.is_empty() && items.iter().all(|item| item.cost_known);
+        UsageHistory { items, totals }
+    }
+
     pub fn usage_summary(&self, id: Option<&str>) -> UsageSummary {
         let max_cost_usd = Config::load(&self.home)
             .ok()

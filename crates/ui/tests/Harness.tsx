@@ -2,13 +2,27 @@ import { host, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh-glyph";
 import {
+  type AttachmentInspectRow,
   type EventRow,
+  type FileBrowseRow,
+  type FileContentRow,
+  type GitBranchRow,
+  type GitFileRow,
+  type GitLogEntryRow,
+  type McpServerRow,
+  type McpToolRow,
   type ModelInfo,
   type PreparedImage,
   type ProfileInfo,
   type ProjectRow,
+  type ProjectScriptRow,
   type SessionRow,
+  type SettingsInfoRow,
   type Snapshot,
+  type TerminalReadRow,
+  type TrashEntryRow,
+  type UsageHistoryItemRow,
+  type UserCommandRow,
   type WorkbenchClient,
   WorkspaceView,
 } from "../src/workspace";
@@ -77,6 +91,26 @@ interface Fixture {
   reverts?: Record<string, unknown>;
   rewinds?: Record<string, RewindFixture>;
   reviewOnLoad?: Snapshot["review"];
+  fileListings?: Record<string, FileBrowseRow>;
+  fileContents?: Record<string, FileContentRow>;
+  settings?: Partial<SettingsInfoRow>;
+  trash?: TrashEntryRow[];
+  git?: {
+    files?: GitFileRow[];
+    diff?: Record<string, string>;
+    log?: GitLogEntryRow[];
+    branches?: GitBranchRow[];
+    remotes?: { name: string; url: string }[];
+  };
+  attachments?: Record<string, AttachmentInspectRow>;
+  terminals?: TerminalReadRow[];
+  searchFiles?: string[];
+  suggestions?: Record<string, string>;
+  usageHistory?: UsageHistoryItemRow[];
+  mcpServers?: McpServerRow[];
+  mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
+  projectScripts?: Record<string, ProjectScriptRow[]>;
+  commands?: UserCommandRow[];
 }
 
 const fallback: Fixture = {
@@ -296,8 +330,35 @@ class FakeWorkbench implements WorkbenchClient {
     sessionId: string;
     checkpointId: string;
     overwriteConfirmed: boolean;
+    revertFiles: boolean;
   } | null = null;
   reviewOnLoad?: Snapshot["review"];
+  fileListings: Record<string, FileBrowseRow>;
+  fileContents: Record<string, FileContentRow>;
+  settingsInfo: SettingsInfoRow;
+  trashItems: TrashEntryRow[];
+  gitFixture: NonNullable<Fixture["git"]>;
+  attachments: Record<string, AttachmentInspectRow>;
+  terminals: TerminalReadRow[];
+  searchableFiles: string[];
+  suggestions: Record<string, string>;
+  usageHistoryItems: UsageHistoryItemRow[];
+  mcpServers: McpServerRow[];
+  mcpTools: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
+  projectScripts: Record<string, ProjectScriptRow[]>;
+  commands: UserCommandRow[];
+  suggestion: Snapshot["suggestion"] = null;
+  shellRunning: Snapshot["shellRunning"] = null;
+  lastRevertedFiles: string[] = [];
+  lastBranchTurn: number | null = null;
+  lastRewindRevertFiles: boolean | null = null;
+  lastShellCommand: string | null = null;
+  lastSuggestRequest: { sessionId: string; turn: number } | null = null;
+  lastSavedConnection: { name: string; config: unknown; apiKey: string | null } | null = null;
+  lastAdvanced: unknown = null;
+  lastSavedSkill: { name: string; text: string; replace: boolean } | null = null;
+  lastRemovedSkill: string | null = null;
+  lastSavedScripts: Record<string, ProjectScriptRow[]> = {};
   lastSentImages: string[] = [];
   shutdownCount = 0;
   onChange?: () => void;
@@ -481,6 +542,40 @@ class FakeWorkbench implements WorkbenchClient {
     this.reverts = fixture.reverts ?? {};
     this.rewinds = fixture.rewinds ?? {};
     this.reviewOnLoad = fixture.reviewOnLoad;
+    this.fileListings = fixture.fileListings ?? {};
+    this.fileContents = fixture.fileContents ?? {};
+    this.settingsInfo = {
+      ok: true,
+      approvalPolicy: fixture.snapshot.approvalPolicy ?? "allow_all",
+      progressUpdates: true,
+      maxCostUsd: null,
+      defaultConnection: null,
+      defaultModel: null,
+      dataDir: "/tmp/dot-code/data",
+      configPath: "/tmp/dot-code/config.json",
+      sessionsPath: "/tmp/dot-code/data/sessions",
+      trashPath: "/tmp/dot-code/data/trash",
+      home: "/tmp/dot-code/data",
+      ...fixture.settings,
+    };
+    this.trashItems = fixture.trash ?? [];
+    this.gitFixture = fixture.git ?? {};
+    this.attachments = fixture.attachments ?? {};
+    this.terminals = (fixture.terminals ?? []).map((item) => ({ ...item }));
+    this.searchableFiles = fixture.searchFiles ?? [];
+    this.suggestions = fixture.suggestions ?? {};
+    this.usageHistoryItems = fixture.usageHistory ?? [];
+    this.mcpServers = (fixture.mcpServers ?? []).map((item) => ({ ...item }));
+    this.mcpTools = { ...(fixture.mcpTools ?? {}) };
+    this.projectScripts = Object.fromEntries(
+      Object.entries(fixture.projectScripts ?? {}).map(([cwd, items]) => [
+        cwd,
+        items.map((item) => ({ ...item })),
+      ]),
+    );
+    this.commands = (fixture.commands ?? []).map((item) => ({ ...item }));
+    this.suggestion = fixture.snapshot.suggestion ?? null;
+    this.shellRunning = fixture.snapshot.shellRunning ?? null;
     this.publish();
   }
 
@@ -1495,11 +1590,71 @@ class FakeWorkbench implements WorkbenchClient {
     });
   }
 
+  createSession(cwd: string): string {
+    const target = cwd.trim() || this.currentProjectCwd;
+    if (!target) {
+      return JSON.stringify({ ok: false, error: "project directory is required" });
+    }
+    const info = this.resolveDir(target);
+    if (!info.exists) {
+      return JSON.stringify({ ok: false, error: "project does not exist" });
+    }
+    let index = 1;
+    while (this.allSessions.some((item) => item.id === `session-new-${index}`)) {
+      index += 1;
+    }
+    const id = `session-new-${index}`;
+    const row: SessionRow = {
+      id,
+      title: "New chat",
+      model: this.defaultProfile()?.model || "test-model",
+      status: "idle",
+      updatedAt: "now",
+      running: false,
+      cwd: info.cwd,
+      branch: info.branch,
+      archived: false,
+    };
+    this.allSessions = [row, ...this.allSessions];
+    this.eventsBySession[id] = [];
+    this.currentProjectCwd = info.cwd;
+    this.updateProject(info.cwd, {
+      root: info.root,
+      branch: info.branch,
+      trusted: info.trusted,
+      exists: true,
+    });
+    this.current = {
+      ...this.current,
+      activeId: id,
+      title: row.title,
+      model: row.model,
+      events: [],
+      cwd: info.cwd,
+      projectRoot: info.root,
+      trusted: info.trusted,
+      loading: false,
+      error: null,
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, id, title: row.title, cwd: info.cwd });
+  }
+
   rewindToCheckpoint(
     sessionId: string,
     checkpointId: string,
     overwriteConfirmed: boolean,
   ): string {
+    return this.rewindToCheckpointMode(sessionId, checkpointId, overwriteConfirmed, true);
+  }
+
+  rewindToCheckpointMode(
+    sessionId: string,
+    checkpointId: string,
+    overwriteConfirmed: boolean,
+    revertFiles: boolean,
+  ): string {
+    this.lastRewindRevertFiles = revertFiles;
     const entry = this.rewinds[`${sessionId}:${checkpointId}`];
     if (!entry) {
       return JSON.stringify({
@@ -1518,13 +1673,11 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const preview = (entry.preview ?? {}) as { overwriteCount?: number };
     const requiresOverwrite =
-      entry.requireOverwrite ?? (preview.overwriteCount ?? 0) > 0;
-    if (requiresOverwrite !== overwriteConfirmed) {
+      revertFiles && (entry.requireOverwrite ?? (preview.overwriteCount ?? 0) > 0);
+    if (requiresOverwrite && !overwriteConfirmed) {
       return JSON.stringify({
         ok: false,
-        error: requiresOverwrite
-          ? "Conflicting files need explicit overwrite confirmation."
-          : "Overwrite confirmation was not required for this checkpoint.",
+        error: "Conflicting files need explicit overwrite confirmation.",
         code: "conflict",
         details: { paths: ["conflict.txt"] },
       });
@@ -1540,7 +1693,7 @@ class FakeWorkbench implements WorkbenchClient {
       });
     }
     const target = this.current.checkpoints[index];
-    this.pendingRewind = { sessionId, checkpointId, overwriteConfirmed };
+    this.pendingRewind = { sessionId, checkpointId, overwriteConfirmed, revertFiles };
     return JSON.stringify({
       ok: true,
       result: {
@@ -1559,8 +1712,18 @@ class FakeWorkbench implements WorkbenchClient {
   rewindToTurn(
     _sessionId: string,
     _turn: number,
-    _overwriteConfirmed: boolean,
+    overwriteConfirmed: boolean,
   ): string {
+    return this.rewindToTurnMode(_sessionId, _turn, overwriteConfirmed, true);
+  }
+
+  rewindToTurnMode(
+    _sessionId: string,
+    _turn: number,
+    _overwriteConfirmed: boolean,
+    revertFiles: boolean,
+  ): string {
+    this.lastRewindRevertFiles = revertFiles;
     return JSON.stringify({
       ok: false,
       error: "rewind_to_turn is not wired in the checkpoint timeline",
@@ -1568,10 +1731,418 @@ class FakeWorkbench implements WorkbenchClient {
     });
   }
 
+  putBackRewind(_sessionId: string): string {
+    return JSON.stringify({ ok: true, restored: [], message: "Nothing to put back" });
+  }
+
+  revertFiles(sessionId: string, paths: string[]): string {
+    this.lastRevertedFiles = [...paths];
+    const checkpoints = this.current.checkpoints.map((checkpoint) => {
+      if (!checkpoint.current) return checkpoint;
+      return {
+        ...checkpoint,
+        files: checkpoint.files.filter((file) => !paths.includes(file.path)),
+        fileCount: Math.max(0, checkpoint.fileCount - paths.length),
+      };
+    });
+    const note = {
+      ...blankEvent("note"),
+      text: `reverted ${paths.length} file${paths.length === 1 ? "" : "s"}`,
+    };
+    this.eventsBySession[sessionId] = [...this.copyEvents(sessionId), note];
+    this.current = {
+      ...this.current,
+      checkpoints,
+      events: [...this.current.events, note],
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, reverted: paths });
+  }
+
+  branchSession(sessionId: string, turn: number, name: string | null): string {
+    const source = this.allSessions.find((item) => item.id === sessionId);
+    if (!source) {
+      return JSON.stringify({ ok: false, error: "session not found" });
+    }
+    let index = 1;
+    while (this.allSessions.some((item) => item.id === `session-branch-${index}`)) {
+      index += 1;
+    }
+    const id = `session-branch-${index}`;
+    this.lastBranchTurn = turn;
+    const events: EventRow[] = [];
+    let currentTurn = 0;
+    for (const item of this.copyEvents(sessionId)) {
+      if (item.kind === "user" && typeof item.turn === "number") {
+        currentTurn = item.turn;
+      }
+      if (currentTurn === 0 || currentTurn <= turn) {
+        events.push(item);
+      }
+    }
+    const row: SessionRow = {
+      ...source,
+      id,
+      title: name || `${source.title} (branch)`,
+      status: "idle",
+      running: false,
+      updatedAt: "now",
+    };
+    this.allSessions = [row, ...this.allSessions];
+    this.eventsBySession[id] = events;
+    this.publish();
+    return JSON.stringify({ ok: true, id, title: row.title, cwd: row.cwd });
+  }
+
+  searchFiles(_cwd: string, query: string): string {
+    const needle = query.trim().toLowerCase();
+    const files = this.searchableFiles
+      .filter((file) => file.toLowerCase().includes(needle))
+      .slice(0, 30);
+    return JSON.stringify({ ok: true, files });
+  }
+
+  runShell(sessionId: string, command: string, share: boolean): boolean {
+    if (this.runningSession !== null || this.shellRunning) {
+      return false;
+    }
+    if (!sessionId) {
+      const created = JSON.parse(this.createSession(this.currentProjectCwd)) as {
+        ok?: boolean;
+        id?: string;
+      };
+      if (!created.ok || !created.id) {
+        return false;
+      }
+      sessionId = created.id;
+    }
+    this.lastShellCommand = command;
+    const events = this.copyEvents(sessionId);
+    const callId = `shell-${share ? "shared" : "local"}-${events.length + 1}`;
+    const started = {
+      ...blankEvent("tool"),
+      callId,
+      command,
+      description: command,
+      running: true,
+    };
+    const finished = {
+      ...blankEvent("tool"),
+      callId,
+      command,
+      description: command,
+      running: false,
+      exitCode: 0,
+      status: "you ran this",
+      outputPath: "/tmp/outputs/shell.txt",
+      outputPreview: "shell output",
+    };
+    this.eventsBySession[sessionId] = [...events, started, finished];
+    this.current = {
+      ...this.current,
+      events: [...events, started, finished],
+    };
+    this.publish();
+    return true;
+  }
+
+  steer(text: string, images: string[]): boolean {
+    if (this.runningSession === null || images.length > 0 || !text.trim()) {
+      return false;
+    }
+    const events = this.copyEvents(this.runningSession);
+    const user = { ...blankEvent("user"), text: text.trim() };
+    this.eventsBySession[this.runningSession] = [...events, user];
+    this.current = {
+      ...this.current,
+      events: [...events, user],
+    };
+    this.publish();
+    return true;
+  }
+
+  requestSuggestion(sessionId: string, turn: number): boolean {
+    this.lastSuggestRequest = { sessionId, turn };
+    this.suggestion = {
+      sessionId,
+      turn,
+      status: "ready",
+      text: this.suggestions[String(turn)] ?? "Continue with the next step",
+    };
+    this.publish();
+    return true;
+  }
+
+  cancelSuggestion(sessionId: string, turn: number): boolean {
+    if (
+      this.suggestion &&
+      this.suggestion.sessionId === sessionId &&
+      this.suggestion.turn === turn
+    ) {
+      this.suggestion = { ...this.suggestion, status: "cancelled", text: "" };
+    }
+    this.publish();
+    return true;
+  }
+
+  saveSkill(name: string, text: string, replace: boolean): string {
+    this.lastSavedSkill = { name, text, replace };
+    if (!replace && this.current.skills.some((skill) => skill.name === name && skill.scope === "user")) {
+      return JSON.stringify({ ok: false, error: `${name} already exists` });
+    }
+    const existing = this.current.skills.filter((skill) => !(skill.name === name && skill.scope === "user"));
+    const description = text.match(/^description:\s*["']?(.+?)["']?\s*$/m)?.[1] ?? "";
+    this.current = {
+      ...this.current,
+      skills: [
+        ...existing,
+        {
+          name,
+          description,
+          path: `/tmp/dot-code/data/skills/${name}/SKILL.md`,
+          scope: "user",
+          modelInvocation: true,
+          content: text,
+        },
+      ],
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, message: "Skill saved" });
+  }
+
+  removeSkill(path: string): string {
+    this.lastRemovedSkill = path;
+    this.current = {
+      ...this.current,
+      skills: this.current.skills.filter((skill) => skill.path !== path),
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, message: "Skill removed" });
+  }
+
+  usageHistory(): string {
+    return JSON.stringify({ ok: true, items: this.usageHistoryItems });
+  }
+
+  saveConnection(
+    name: string,
+    configJson: string,
+    apiKey: string | null,
+    removeKey: boolean,
+    makeDefault: boolean,
+  ): string {
+    let config: Record<string, unknown>;
+    try {
+      config = JSON.parse(configJson) as Record<string, unknown>;
+    } catch {
+      return JSON.stringify({ ok: false, error: "invalid connection config JSON" });
+    }
+    this.lastSavedConnection = { name, config, apiKey };
+    const existing = this.current.profiles.find((profile) => profile.name === name);
+    const apiKeyEnv =
+      typeof config.apiKeyEnv === "string" ? config.apiKeyEnv : existing?.apiKeyEnv ?? null;
+    const profile: ProfileInfo = {
+      name,
+      label: existing?.label ?? name,
+      builtIn: existing?.builtIn ?? false,
+      saved: true,
+      default: makeDefault || existing?.default || false,
+      provider: typeof config.provider === "string" ? config.provider : existing?.provider ?? "openai-chat",
+      apiBase: typeof config.apiBase === "string" ? config.apiBase : existing?.apiBase ?? "",
+      model: typeof config.model === "string" ? config.model : existing?.model ?? "",
+      defaultModel: existing?.defaultModel ?? (typeof config.model === "string" ? config.model : null),
+      apiKeyEnv,
+      credential: apiKey || existing?.credentialReady || !apiKeyEnv ? "saved" : "missing",
+      credentialKind: apiKeyEnv ? "api_key" : "none",
+      credentialReady: Boolean(apiKey || existing?.credentialReady || !apiKeyEnv) && !removeKey,
+      oauth: existing?.oauth ?? false,
+      oauthAccount: existing?.oauthAccount ?? null,
+      oauthExpiresAt: existing?.oauthExpiresAt ?? null,
+      guidance: existing?.guidance ?? null,
+      models: Array.isArray(config.models)
+        ? (config.models as string[])
+        : existing?.models ?? [],
+      reasoningEffort:
+        typeof config.reasoningEffort === "string"
+          ? config.reasoningEffort
+          : existing?.reasoningEffort ?? null,
+      contextWindow:
+        typeof config.contextWindow === "number"
+          ? config.contextWindow
+          : existing?.contextWindow ?? null,
+      maxOutputTokens:
+        typeof config.maxOutputTokens === "number"
+          ? config.maxOutputTokens
+          : existing?.maxOutputTokens ?? null,
+      requestTimeoutS:
+        typeof config.requestTimeoutS === "number"
+          ? config.requestTimeoutS
+          : existing?.requestTimeoutS ?? null,
+      streamTimeoutS:
+        typeof config.streamTimeoutS === "number"
+          ? config.streamTimeoutS
+          : existing?.streamTimeoutS ?? null,
+      streamIdleTimeoutMs:
+        typeof config.streamIdleTimeoutMs === "number"
+          ? config.streamIdleTimeoutMs
+          : existing?.streamIdleTimeoutMs ?? null,
+      requestMaxRetries:
+        typeof config.requestMaxRetries === "number"
+          ? config.requestMaxRetries
+          : existing?.requestMaxRetries ?? null,
+      streamMaxRetries:
+        typeof config.streamMaxRetries === "number"
+          ? config.streamMaxRetries
+          : existing?.streamMaxRetries ?? null,
+      headers:
+        config.headers && typeof config.headers === "object"
+          ? (config.headers as Record<string, string>)
+          : existing?.headers ?? {},
+      requestExtra: config.requestExtra ?? existing?.requestExtra ?? null,
+    };
+    const profiles = makeDefault
+      ? this.current.profiles.map((item) => ({ ...item, default: false }))
+      : [...this.current.profiles];
+    const index = profiles.findIndex((item) => item.name === name);
+    if (index >= 0) profiles[index] = profile;
+    else profiles.push(profile);
+    this.current = {
+      ...this.current,
+      profiles,
+      connection: makeDefault ? name : this.current.connection,
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, message: "Connection saved" });
+  }
+
+  deleteConnection(name: string, confirm: boolean): string {
+    if (!confirm) {
+      return JSON.stringify({ ok: false, error: "confirmation required" });
+    }
+    const profile = this.current.profiles.find((item) => item.name === name);
+    if (!profile) return JSON.stringify({ ok: false, error: "unknown connection" });
+    if (profile.default) return JSON.stringify({ ok: false, error: "cannot delete the default connection" });
+    this.current = {
+      ...this.current,
+      profiles: this.current.profiles.filter((item) => item.name !== name),
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, message: "Connection deleted" });
+  }
+
+  setConnectionModels(name: string, models: string[]): string {
+    this.current = {
+      ...this.current,
+      profiles: this.current.profiles.map((profile) =>
+        profile.name === name ? { ...profile, models: [...models] } : profile,
+      ),
+    };
+    this.publish();
+    return JSON.stringify({ ok: true, message: "Model list saved" });
+  }
+
+  setAdvanced(valuesJson: string): string {
+    let values: Record<string, unknown> = {};
+    try {
+      values = JSON.parse(valuesJson) as Record<string, unknown>;
+    } catch {
+      return JSON.stringify({ ok: false, error: "invalid advanced settings JSON" });
+    }
+    this.lastAdvanced = values;
+    this.settingsInfo = {
+      ...this.settingsInfo,
+      bashTimeoutS:
+        values.bashTimeoutS === null || typeof values.bashTimeoutS === "number"
+          ? (values.bashTimeoutS as number | null)
+          : this.settingsInfo.bashTimeoutS,
+      requestMaxRetries:
+        values.requestMaxRetries === null || typeof values.requestMaxRetries === "number"
+          ? (values.requestMaxRetries as number | null)
+          : this.settingsInfo.requestMaxRetries,
+      streamMaxRetries:
+        values.streamMaxRetries === null || typeof values.streamMaxRetries === "number"
+          ? (values.streamMaxRetries as number | null)
+          : this.settingsInfo.streamMaxRetries,
+      streamIdleTimeoutMs:
+        values.streamIdleTimeoutMs === null || typeof values.streamIdleTimeoutMs === "number"
+          ? (values.streamIdleTimeoutMs as number | null)
+          : this.settingsInfo.streamIdleTimeoutMs,
+      retryBudgetS:
+        values.retryBudgetS === null || typeof values.retryBudgetS === "number"
+          ? (values.retryBudgetS as number | null)
+          : this.settingsInfo.retryBudgetS,
+      unboundedConnectionRetries:
+        typeof values.unboundedConnectionRetries === "boolean"
+          ? values.unboundedConnectionRetries
+          : this.settingsInfo.unboundedConnectionRetries,
+      shellEnvironmentPolicy:
+        values.shellEnvironmentPolicy !== undefined
+          ? values.shellEnvironmentPolicy
+          : this.settingsInfo.shellEnvironmentPolicy,
+    };
+    return JSON.stringify({ ok: true });
+  }
+
+  setSessionProgressUpdates(_sessionId: string, enabled: boolean | null): string {
+    void enabled;
+    return JSON.stringify({ ok: true });
+  }
+
+  getMcpServers(): string {
+    return JSON.stringify({ ok: true, items: this.mcpServers });
+  }
+
+  addMcpServer(name: string, target: string, _pairs: string, replace: boolean): string {
+    const trimmed = name.trim();
+    if (!trimmed || !target.trim()) {
+      return JSON.stringify({ ok: false, error: "server name and target are required" });
+    }
+    if (this.mcpServers.some((item) => item.name === trimmed) && !replace) {
+      return JSON.stringify({ ok: false, error: "server already exists" });
+    }
+    this.mcpServers = [
+      ...this.mcpServers.filter((item) => item.name !== trimmed),
+      { name: trimmed, target: target.trim() },
+    ];
+    return JSON.stringify({ ok: true, message: `${trimmed} added` });
+  }
+
+  removeMcpServer(name: string): string {
+    this.mcpServers = this.mcpServers.filter((item) => item.name !== name);
+    return JSON.stringify({ ok: true, message: `${name} removed` });
+  }
+
+  checkMcpServer(name: string): string {
+    const result = this.mcpTools[name] ?? { ok: true, tools: [] };
+    return JSON.stringify(result);
+  }
+
+  getProjectScripts(cwd: string): string {
+    const items = this.projectScripts[cwd] ?? this.projectScripts["*"] ?? [];
+    return JSON.stringify({ ok: true, items });
+  }
+
+  saveProjectScripts(cwd: string, itemsJson: string): string {
+    let items: ProjectScriptRow[] = [];
+    try {
+      items = JSON.parse(itemsJson) as ProjectScriptRow[];
+    } catch {
+      return JSON.stringify({ ok: false, error: "invalid scripts JSON" });
+    }
+    this.projectScripts[cwd] = items.map((item) => ({ ...item }));
+    this.lastSavedScripts[cwd] = items.map((item) => ({ ...item }));
+    return JSON.stringify({ ok: true, items: this.projectScripts[cwd] });
+  }
+
+  getCommands(_cwd: string): string {
+    return JSON.stringify({ ok: true, commands: this.commands });
+  }
+
   private applyPendingRewind(pending: {
     sessionId: string;
     checkpointId: string;
     overwriteConfirmed: boolean;
+    revertFiles: boolean;
   }) {
     const index = this.current.checkpoints.findIndex(
       (item) => item.id === pending.checkpointId,
@@ -2364,6 +2935,269 @@ class FakeWorkbench implements WorkbenchClient {
     });
   }
 
+  setSessionPinned(id: string, pinned: boolean): boolean {
+    const session = this.allSessions.find((item) => item.id === id);
+    if (!session) {
+      return false;
+    }
+    session.pinned = pinned;
+    this.publish();
+    return true;
+  }
+
+  searchSessions(query: string): string {
+    const needle = query.trim().toLowerCase();
+    const hits = this.allSessions
+      .filter((session) => session.title.toLowerCase().includes(needle))
+      .map((session) => ({
+        id: session.id,
+        title: session.title,
+        cwd: session.cwd,
+        project: projectName(session.cwd),
+        archived: session.archived,
+        updatedAt: session.updatedAt,
+        line: `matched ${query.trim()}`,
+      }));
+    return JSON.stringify({
+      ok: true,
+      query,
+      hits,
+      projects: [],
+    });
+  }
+
+  exportSession(id: string, format: string, destination: string | null): string {
+    const session = this.allSessions.find((item) => item.id === id);
+    const title = session?.title ?? "conversation";
+    if (destination === null) {
+      return JSON.stringify({ ok: true, text: `# ${title} (${format})` });
+    }
+    return JSON.stringify({ ok: true, path: destination });
+  }
+
+  browseFiles(root: "work" | "session", path: string): string {
+    const key = `${root}:${path || "."}`;
+    const listing = this.fileListings[key];
+    if (listing) {
+      return JSON.stringify(listing);
+    }
+    const rootPath = root === "work" ? this.current.cwd : this.settingsInfo.sessionsPath;
+    return JSON.stringify({
+      ok: true,
+      root,
+      rootPath,
+      folder: path || ".",
+      relative: path === "." ? "" : path,
+      items: [],
+    });
+  }
+
+  readFile(root: "work" | "session", path: string): string {
+    const content = this.fileContents[`${root}:${path}`];
+    if (content) {
+      return JSON.stringify(content);
+    }
+    return JSON.stringify({ ok: false, error: "file not available" });
+  }
+
+  inspectAttachment(path: string): string {
+    const attachment = this.attachments[path];
+    if (attachment) {
+      return JSON.stringify(attachment);
+    }
+    const image = this.imageFiles[path];
+    if (image && !("error" in image && image.error)) {
+      return JSON.stringify({
+        ok: true,
+        attachment: {
+          name: image.name || path.split("/").pop() || path,
+          path,
+          mime: image.mime || "image/png",
+          kind: "image",
+          size: image.bytes || 0,
+        },
+      });
+    }
+    return JSON.stringify({ ok: false, error: "attachment not available" });
+  }
+
+  fileAction(
+    _root: "work" | "session",
+    _path: string,
+    _action: string,
+    _editor: string | null,
+  ): string {
+    return JSON.stringify({ ok: true });
+  }
+
+  listTrash(): string {
+    return JSON.stringify({ ok: true, items: this.trashItems });
+  }
+
+  restoreTrash(id: string): string {
+    const entry = this.trashItems.find((item) => item.id === id);
+    if (!entry) {
+      return JSON.stringify({ ok: false, error: "trash entry not found" });
+    }
+    this.trashItems = this.trashItems.filter((item) => item.id !== id);
+    return JSON.stringify({ ok: true, message: `restored ${entry.title}` });
+  }
+
+  purgeTrash(id: string): string {
+    this.trashItems = this.trashItems.filter((item) => item.id !== id);
+    return JSON.stringify({ ok: true, message: "permanently deleted" });
+  }
+
+  getSettings(): string {
+    return JSON.stringify({
+      ...this.settingsInfo,
+      approvalPolicy: this.current.approvalPolicy,
+    });
+  }
+
+  setProgressUpdates(enabled: boolean): string {
+    this.settingsInfo.progressUpdates = enabled;
+    return JSON.stringify({ ok: true, message: enabled ? "progress updates on" : "progress updates off" });
+  }
+
+  setMaxCostUsd(value: number | null): string {
+    this.settingsInfo.maxCostUsd = value;
+    return JSON.stringify({ ok: true, message: "max cost saved" });
+  }
+
+  setReasoningEffort(effort: string | null): string {
+    this.current = { ...this.current, reasoningEffort: effort };
+    this.publish();
+    return JSON.stringify({ ok: true });
+  }
+
+  gitFiles(_cwd: string): string {
+    return JSON.stringify({ ok: true, files: this.gitFixture.files ?? [] });
+  }
+
+  gitDiff(_cwd: string, path: string, staged: boolean): string {
+    const patch =
+      this.gitFixture.diff?.[`${staged ? "staged:" : ""}${path}`] ??
+      this.gitFixture.diff?.[path] ??
+      "";
+    return JSON.stringify({ ok: true, patch, cut: false });
+  }
+
+  stagePaths(_cwd: string, paths: string[]): string {
+    return JSON.stringify({ ok: true, message: `staged ${paths.length}` });
+  }
+
+  discardPaths(_cwd: string, paths: string[], confirmed: boolean): string {
+    if (!confirmed) {
+      return JSON.stringify({ ok: false, code: "conflict", error: "overwrite not confirmed", details: { paths } });
+    }
+    return JSON.stringify({ ok: true, message: `discarded ${paths.length}` });
+  }
+
+  gitLog(_cwd: string, _limit: number): string {
+    return JSON.stringify({ ok: true, entries: this.gitFixture.log ?? [] });
+  }
+
+  gitBranches(_cwd: string): string {
+    return JSON.stringify({ ok: true, branches: this.gitFixture.branches ?? [] });
+  }
+
+  gitBranchAction(_cwd: string, action: string, branch: string): string {
+    return JSON.stringify({ ok: true, message: `${action} ${branch}` });
+  }
+
+  gitRemotes(_cwd: string): string {
+    return JSON.stringify({ ok: true, remotes: this.gitFixture.remotes ?? [] });
+  }
+
+  gitRemoteAction(_cwd: string, action: string, name: string, _url: string | null): string {
+    return JSON.stringify({ ok: true, message: `${action} ${name}` });
+  }
+
+  terminalList(sessionId: string): string {
+    return JSON.stringify({
+      ok: true,
+      items: this.terminals
+        .filter((item) => item.sessionId === sessionId)
+        .map(({ output: _output, cursor: _cursor, reset: _reset, ...info }) => info),
+    });
+  }
+
+  terminalStart(
+    sessionId: string,
+    cols: number,
+    rows: number,
+    command: string | null = null,
+    name: string | null = null,
+  ): string {
+    const id = `term-${this.terminals.length + 1}`;
+    const terminal: TerminalReadRow = {
+      id,
+      sessionId,
+      name: name ?? "Terminal",
+      cwd: this.current.cwd || "/work/current",
+      cols,
+      rows,
+      started: 1,
+      running: true,
+      exit: null,
+      output: command ? `$ ${command}\r\n` : "$ ",
+      cursor: command ? command.length + 4 : 2,
+      reset: false,
+    };
+    this.terminals.push(terminal);
+    return JSON.stringify({ ok: true, terminal });
+  }
+
+  terminalRead(sessionId: string, id: string, after: number): string {
+    const terminal = this.terminals.find((item) => item.id === id && item.sessionId === sessionId);
+    if (!terminal) {
+      return JSON.stringify({ ok: false, error: "terminal not found" });
+    }
+    const reset = after > terminal.output.length;
+    const start = reset ? 0 : after;
+    return JSON.stringify({
+      ok: true,
+      item: {
+        ...terminal,
+        output: terminal.output.slice(start),
+        cursor: terminal.output.length,
+        reset,
+      },
+    });
+  }
+
+  terminalWrite(sessionId: string, id: string, data: string): string {
+    const terminal = this.terminals.find((item) => item.id === id && item.sessionId === sessionId);
+    if (!terminal) {
+      return JSON.stringify({ ok: false, error: "terminal not found" });
+    }
+    terminal.output += data;
+    return JSON.stringify({ ok: true });
+  }
+
+  terminalResize(sessionId: string, id: string, cols: number, rows: number): boolean {
+    const terminal = this.terminals.find((item) => item.id === id && item.sessionId === sessionId);
+    if (!terminal) {
+      return false;
+    }
+    terminal.cols = cols;
+    terminal.rows = rows;
+    return true;
+  }
+
+  terminalClose(sessionId: string, id: string): boolean {
+    const before = this.terminals.length;
+    this.terminals = this.terminals.filter((item) => !(item.id === id && item.sessionId === sessionId));
+    return this.terminals.length !== before;
+  }
+
+  terminalCloseSession(sessionId: string): boolean {
+    const before = this.terminals.length;
+    this.terminals = this.terminals.filter((item) => item.sessionId !== sessionId);
+    return this.terminals.length !== before;
+  }
+
   copyEvents(id: string): EventRow[] {
     return (this.eventsBySession[id] ?? []).map(copyEvent);
   }
@@ -2495,7 +3329,13 @@ class FakeWorkbench implements WorkbenchClient {
       activeId: active?.id ?? null,
       activeArchived: active?.archived ?? false,
       title: active?.title ?? "NEW CHAT",
-      model: active ? active.model : profile?.model || this.current.model || "NO MODEL",
+      model: active
+        ? active.model
+        : profile?.credentialReady
+          ? profile.model
+          : this.current.model && this.current.model !== "NO MODEL"
+            ? this.current.model
+            : "NO MODEL",
       connection: active
         ? this.sessionConnections[active.id] || this.current.connection || profile?.name || ""
         : this.current.connection || profile?.name || "",
@@ -2511,6 +3351,8 @@ class FakeWorkbench implements WorkbenchClient {
       running: activeRunning,
       cancelling: this.current.cancelling,
       status,
+      suggestion: this.suggestion,
+      shellRunning: this.shellRunning,
     };
     this.onChange?.();
   }

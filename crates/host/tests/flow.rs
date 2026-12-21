@@ -6,10 +6,11 @@ use dot_code_core::progress::REMINDER;
 use dot_code_host::{
     ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalPolicy,
     ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint,
-    Event, Host, HostError, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate, PlanRevision,
-    PlanStatus, ProviderKind, QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome,
-    QuestionPrompt, QuestionRequest, QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions,
-    RunOutcome, RunSelection, StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
+    Connection, Event, Host, HostError, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate,
+    PlanRevision, PlanStatus, ProjectScript, ProviderKind, QuestionAnswer, QuestionKind,
+    QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest, QuestionResponse,
+    ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection, StoredEvent, TaskItem,
+    TaskList, TaskStatus, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -33,6 +34,7 @@ fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
         max_turns: None,
         interactive: false,
         cancel: CancelToken::new(),
+        steer: None,
     }
 }
 
@@ -5033,4 +5035,843 @@ fn old_checkpoint_without_context_snapshot_returns_context_unavailable() {
         .rewind_to_checkpoint(&outcome.session_id, "checkpoint-legacy", false)
         .unwrap_err();
     assert_eq!(rewind_failure(error).code, "context_unavailable");
+}
+
+#[test]
+fn session_reasoning_effort_is_sent_on_resume() {
+    let server = FakeServer::start(vec![
+        Reply::sse(text_reply("First answer")),
+        Reply::sse(text_reply("Second answer")),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "test-model",
+    );
+    let first = host
+        .run(
+            base_options("hello", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    let updated = host
+        .set_session_effort(&first.session_id, Some("high".to_string()))
+        .unwrap();
+    assert_eq!(updated.reasoning_effort.as_deref(), Some("high"));
+    let second = host
+        .run(
+            base_options(
+                "again",
+                work.path(),
+                RunSelection::Resume(Some(first.session_id.clone())),
+            ),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(second.session_id, first.session_id);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    assert_eq!(body["reasoning"]["effort"], "high");
+}
+
+#[test]
+fn rewind_modes_put_back_and_context_only_rewind() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_one",
+            )),
+            Reply::sse(text_reply("First done.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_two",
+            )),
+            Reply::sse(text_reply("Second done.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "first task");
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "second task",
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let checkpoints = checkpoints_of(&host, &first.session_id);
+    let second_checkpoint = checkpoints[1].clone();
+    let outcome = host
+        .rewind_to_turn_mode(&first.session_id, 2, false, true)
+        .unwrap();
+    assert!(outcome.restored_context);
+    assert!(!outcome.overwrite_applied);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\n"
+    );
+
+    let put_back = host.put_back_rewind(&first.session_id).unwrap();
+    assert_eq!(put_back.restored, vec!["main.rs".to_string()]);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    assert!(host.put_back_rewind(&first.session_id).is_err());
+
+    let first_checkpoint = checkpoints[0].clone();
+    let context_only = host
+        .rewind_to_checkpoint_mode(&first.session_id, &first_checkpoint.id, false, false)
+        .unwrap();
+    assert!(context_only.restored_context);
+    assert!(!context_only.overwrite_applied);
+    assert!(context_only
+        .reverted_checkpoint_ids
+        .contains(&first_checkpoint.id));
+    assert!(context_only
+        .reverted_checkpoint_ids
+        .contains(&second_checkpoint.id));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let session_dir = home.path().join("sessions").join(&first.session_id);
+    let restored =
+        ContextFile::parse(&fs::read(session_dir.join("context.json")).unwrap()).unwrap();
+    assert!(restored.items.is_empty());
+    let events = host.events(&first.session_id).unwrap();
+    let rewind_events: Vec<&Event> = events
+        .iter()
+        .filter_map(|stored| match &stored.event {
+            Event::RewindApplied {
+                checkpoint_id,
+                restored_context,
+                ..
+            } if checkpoint_id == &first_checkpoint.id && *restored_context => Some(&stored.event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rewind_events.len(), 1);
+    assert!(host
+        .preview_rewind_to_checkpoint(&first.session_id, &second_checkpoint.id)
+        .is_err());
+}
+
+#[test]
+fn revert_files_reverts_requested_paths_and_rejects_conflicts() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("a.txt"), "a1\n").unwrap();
+    fs::write(repo.path().join("b.txt"), "b1\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'a2\\n' > a.txt && printf 'b2\\n' > b.txt",
+                "call_one",
+            )),
+            Reply::sse(text_reply("Edited both.")),
+        ],
+    );
+    let outcome = run_task(&host, repo.path(), RunSelection::New, "edit both");
+    let reverted = host
+        .revert_files(&outcome.session_id, vec!["a.txt".to_string()])
+        .unwrap();
+    assert_eq!(reverted, vec!["a.txt".to_string()]);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "a1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b2\n"
+    );
+    let error = host
+        .revert_files(&outcome.session_id, vec!["missing.txt".to_string()])
+        .unwrap_err();
+    assert!(error.to_string().contains("no pending changes"), "{error}");
+    fs::write(repo.path().join("b.txt"), "conflict\n").unwrap();
+    let conflict = host
+        .revert_files(&outcome.session_id, vec!["b.txt".to_string()])
+        .unwrap_err();
+    assert!(conflict.to_string().contains("conflicting"), "{conflict}");
+}
+
+#[test]
+fn branch_session_copies_events_context_and_outputs() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("main.rs"), "one\n").unwrap();
+    init_repo(repo.path());
+    let (host, _server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\n' > main.rs",
+                "call_one",
+            )),
+            Reply::sse(text_reply("First done.")),
+            Reply::sse(function_call_reply(
+                "printf 'one\\ntwo\\nthree\\n' > main.rs",
+                "call_two",
+            )),
+            Reply::sse(text_reply("Second done.")),
+        ],
+    );
+    let first = run_task(&host, repo.path(), RunSelection::New, "First task");
+    run_task(
+        &host,
+        repo.path(),
+        RunSelection::Resume(Some(first.session_id.clone())),
+        "Second task",
+    );
+    let branch = host
+        .branch_session(&first.session_id, 1, Some("Branch one".to_string()))
+        .unwrap();
+    assert_ne!(branch.id, first.session_id);
+    assert_eq!(branch.title, "Branch one");
+    assert_eq!(branch.status, "idle");
+    assert_eq!(branch.user_turns, 1);
+    assert_eq!(
+        branch.cwd,
+        repo.path().canonicalize().unwrap().display().to_string()
+    );
+    let branch_events = host.events(&branch.id).unwrap();
+    assert!(!branch_events.is_empty());
+    let serialized = serde_json::to_string(&branch_events).unwrap();
+    assert!(serialized.contains("First done."));
+    assert!(!serialized.contains("Second task"));
+    assert!(!serialized.contains("Second done."));
+    for stored in &branch_events {
+        match &stored.event {
+            Event::UserMessage { session_id, .. }
+            | Event::AssistantMessage { session_id, .. }
+            | Event::ToolStarted { session_id, .. }
+            | Event::ToolFinished { session_id, .. } => {
+                assert_eq!(session_id, &branch.id);
+            }
+            _ => {}
+        }
+    }
+    let branch_dir = home.path().join("sessions").join(&branch.id);
+    let context = ContextFile::parse(&fs::read(branch_dir.join("context.json")).unwrap()).unwrap();
+    let context_text = serde_json::to_string(&context.items).unwrap();
+    assert!(context_text.contains("First done."));
+    assert!(!context_text.contains("Second task"));
+    let output_file = branch_events.iter().find_map(|stored| match &stored.event {
+        Event::ToolFinished { output_path, .. } if !output_path.is_empty() => {
+            Path::new(output_path)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        }
+        _ => None,
+    });
+    let output_file = output_file.expect("branch has a tool output");
+    assert!(branch_dir.join("outputs").join(output_file).is_file());
+    let branch_checkpoints = checkpoints_of(&host, &branch.id);
+    assert_eq!(branch_checkpoints.len(), 1);
+    assert!(
+        host.preview_rewind_to_checkpoint(&branch.id, &branch_checkpoints[0].id)
+            .unwrap()
+            .can_rewind
+    );
+    let source = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == first.session_id)
+        .unwrap();
+    assert_eq!(source.user_turns, 2);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("main.rs")).unwrap(),
+        "one\ntwo\nthree\n"
+    );
+    let default_branch = host.branch_session(&first.session_id, 2, None).unwrap();
+    assert_eq!(default_branch.title, "First task (branch)");
+}
+
+#[test]
+fn search_files_ranks_matches_and_skips_noise() {
+    let work = tempfile::tempdir().unwrap();
+    fs::create_dir_all(work.path().join("src")).unwrap();
+    fs::create_dir_all(work.path().join("docs")).unwrap();
+    fs::create_dir_all(work.path().join("node_modules").join("app")).unwrap();
+    fs::create_dir_all(work.path().join(".hidden")).unwrap();
+    fs::create_dir_all(work.path().join("__pycache__")).unwrap();
+    fs::write(work.path().join("src").join("app.rs"), "fn main() {}\n").unwrap();
+    fs::write(work.path().join("docs").join("apple.md"), "# Apple\n").unwrap();
+    fs::write(work.path().join("src").join("myapp.rs"), "fn x() {}\n").unwrap();
+    fs::write(work.path().join("src").join("other.txt"), "other\n").unwrap();
+    fs::write(
+        work.path()
+            .join("node_modules")
+            .join("app")
+            .join("index.js"),
+        "x",
+    )
+    .unwrap();
+    fs::write(work.path().join(".hidden").join("app.txt"), "x").unwrap();
+    fs::write(work.path().join("__pycache__").join("app.py"), "x").unwrap();
+    let files = Host::search_files(work.path(), "app", 30).unwrap();
+    assert_eq!(files[0], "src/app.rs");
+    assert!(files.contains(&"docs/apple.md".to_string()));
+    assert!(files.contains(&"src/myapp.rs".to_string()));
+    assert!(!files.iter().any(|path| path.contains("node_modules")));
+    assert!(!files.iter().any(|path| path.starts_with(".hidden")));
+    assert!(!files.iter().any(|path| path.contains("__pycache__")));
+    assert!(!files.contains(&"src/other.txt".to_string()));
+    let limited = Host::search_files(work.path(), "app", 1).unwrap();
+    assert_eq!(limited, vec!["src/app.rs".to_string()]);
+
+    let repo = tempfile::tempdir().unwrap();
+    fs::write(repo.path().join("tracked.txt"), "tracked\n").unwrap();
+    fs::write(repo.path().join(".gitignore"), "*.log\n").unwrap();
+    fs::write(repo.path().join("ignored.log"), "ignored\n").unwrap();
+    init_repo(repo.path());
+    let all = Host::search_files(repo.path(), "", 30).unwrap();
+    assert!(all.contains(&"tracked.txt".to_string()));
+    assert!(!all.contains(&"ignored.log".to_string()));
+    assert!(!all.iter().any(|path| path.starts_with(".git/")));
+}
+
+#[test]
+fn skills_can_be_saved_listed_updated_and_removed() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let text = "---\nname: review\ndescription: My review\n---\nReview body";
+    host.save_skill("review", text, false).unwrap();
+    let file = home.path().join("skills").join("review").join("SKILL.md");
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    let skills = host.skills(work.path());
+    assert_eq!(skills.len(), 1);
+    assert_eq!(skills[0].name, "review");
+    assert_eq!(skills[0].description, "My review");
+    assert_eq!(skills[0].content, text);
+    let exists = host.save_skill("review", "other", false).unwrap_err();
+    assert_eq!(exists.to_string(), "already exists");
+    host.save_skill(
+        "review",
+        "---\nname: review\ndescription: Changed\n---\nNew body",
+        true,
+    )
+    .unwrap();
+    let skills = host.skills(work.path());
+    assert!(skills[0].content.contains("New body"));
+    assert_eq!(skills[0].description, "Changed");
+    host.save_skill("plain", "Plain body line", false).unwrap();
+    let plain = host
+        .skills(work.path())
+        .into_iter()
+        .find(|skill| skill.name == "plain")
+        .unwrap();
+    assert!(plain.content.starts_with("---\nname: plain\n"));
+    assert_eq!(plain.description, "Plain body line");
+    assert!(host.save_skill("bad/name", "x", false).is_err());
+    assert!(host.save_skill("~bad", "x", false).is_err());
+    let huge = "a".repeat(1_048_577);
+    assert!(host.save_skill("huge", &huge, false).is_err());
+    let path = host
+        .skills(work.path())
+        .into_iter()
+        .find(|skill| skill.name == "review")
+        .unwrap()
+        .path;
+    host.remove_skill(&path.display().to_string()).unwrap();
+    assert!(!file.exists());
+    fs::create_dir_all(work.path().join(".dot-code").join("skills").join("deploy")).unwrap();
+    fs::write(
+        work.path()
+            .join(".dot-code")
+            .join("skills")
+            .join("deploy")
+            .join("SKILL.md"),
+        "---\nname: deploy\ndescription: deploy\n---\nbody",
+    )
+    .unwrap();
+    let project_path = work
+        .path()
+        .join(".dot-code")
+        .join("skills")
+        .join("deploy")
+        .join("SKILL.md");
+    assert!(host
+        .remove_skill(&project_path.display().to_string())
+        .is_err());
+}
+
+#[test]
+fn usage_history_lists_sessions_and_totals() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (host, _server) = host_with_server(home.path(), vec![Reply::sse(text_reply("Hello."))]);
+    let outcome = run_task(&host, work.path(), RunSelection::New, "hello history");
+    let history = host.usage_history();
+    assert_eq!(history.items.len(), 1);
+    let item = &history.items[0];
+    assert_eq!(item.id, outcome.session_id);
+    assert_eq!(item.title, "hello history");
+    assert_eq!(item.connection, "local");
+    assert_eq!(item.provider, "openai-responses");
+    assert_eq!(item.model, "test-model");
+    assert_eq!(item.input_tokens, 20);
+    assert_eq!(item.output_tokens, 2);
+    assert_eq!(item.cached_tokens, 3);
+    assert_eq!(item.user_turns, 1);
+    assert_eq!(history.totals.sessions, 1);
+    assert_eq!(history.totals.input_tokens, 20);
+    assert_eq!(history.totals.output_tokens, 2);
+    assert_eq!(history.totals.cached_tokens, 3);
+    let meta = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == outcome.session_id)
+        .unwrap();
+    assert_eq!(item.updated_at, meta.updated_at);
+    assert_eq!(item.cost_usd, meta.cost_usd);
+}
+
+#[test]
+fn connections_save_edit_models_profiles_and_delete() {
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let mut connection = Connection::new(ProviderKind::Chat, "http://127.0.0.1:9/v1", "model-x");
+    connection.api_key_env = Some("MY_CUSTOM_KEY".to_string());
+    connection.reasoning_effort = Some("high".to_string());
+    connection.context_window = Some(128_000);
+    connection.max_output_tokens = Some(4096);
+    connection.request_timeout_s = Some(30);
+    connection.stream_timeout_s = Some(90);
+    connection.stream_idle_timeout_ms = Some(1500);
+    connection.request_max_retries = Some(2);
+    connection.stream_max_retries = Some(3);
+    connection
+        .headers
+        .insert("X-Test".to_string(), "yes".to_string());
+    connection.request_extra = Some(json!({"service_tier": "fast"}));
+    connection.models = vec!["model-a".to_string(), "model-b".to_string()];
+    host.save_connection(
+        "custom",
+        connection.clone(),
+        Some("secret-value"),
+        false,
+        true,
+    )
+    .unwrap();
+    let config_text = fs::read_to_string(home.path().join("config.json")).unwrap();
+    assert!(config_text.contains("\"custom\""));
+    assert!(!config_text.contains("secret-value"));
+    let auth_text = fs::read_to_string(home.path().join("auth.json")).unwrap();
+    assert!(auth_text.contains("secret-value"));
+    assert!(auth_text.contains("MY_CUSTOM_KEY"));
+    let profiles = host.profiles().unwrap();
+    let custom = profiles
+        .iter()
+        .find(|profile| profile.name == "custom")
+        .unwrap();
+    assert!(custom.saved);
+    assert!(custom.default);
+    assert_eq!(custom.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(custom.context_window, Some(128_000));
+    assert_eq!(custom.max_output_tokens, Some(4096));
+    assert_eq!(custom.request_timeout_s, Some(30));
+    assert_eq!(custom.stream_timeout_s, Some(90));
+    assert_eq!(custom.stream_idle_timeout_ms, Some(1500));
+    assert_eq!(custom.request_max_retries, Some(2));
+    assert_eq!(custom.stream_max_retries, Some(3));
+    assert_eq!(
+        custom.headers.get("X-Test").map(String::as_str),
+        Some("yes")
+    );
+    assert_eq!(custom.request_extra, Some(json!({"service_tier": "fast"})));
+    assert_eq!(
+        custom.models,
+        vec!["model-a".to_string(), "model-b".to_string()]
+    );
+    let openai = profiles
+        .iter()
+        .find(|profile| profile.name == "openai")
+        .unwrap();
+    assert!(openai.models.is_empty());
+
+    host.set_connection_models(
+        "custom",
+        vec![
+            " model-b ".to_string(),
+            "model-c".to_string(),
+            "model-c".to_string(),
+        ],
+    )
+    .unwrap();
+    let custom = host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "custom")
+        .unwrap();
+    assert_eq!(
+        custom.models,
+        vec!["model-b".to_string(), "model-c".to_string()]
+    );
+    assert!(host
+        .set_connection_models("custom", vec!["x".repeat(1001)])
+        .is_err());
+    let many: Vec<String> = (0..1001).map(|index| format!("m{index}")).collect();
+    assert!(host.set_connection_models("custom", many).is_err());
+    host.set_connection_models("custom", Vec::new()).unwrap();
+    assert!(host
+        .profiles()
+        .unwrap()
+        .into_iter()
+        .find(|profile| profile.name == "custom")
+        .unwrap()
+        .models
+        .is_empty());
+    host.save_connection("custom", connection.clone(), None, true, false)
+        .unwrap();
+    let auth_text = fs::read_to_string(home.path().join("auth.json")).unwrap();
+    assert!(!auth_text.contains("secret-value"));
+    assert!(host.delete_connection("custom", false).is_err());
+    assert!(host.delete_connection("custom", true).is_err());
+    host.set_default_connection("openai").unwrap();
+    host.delete_connection("custom", true).unwrap();
+    assert!(!host
+        .profiles()
+        .unwrap()
+        .iter()
+        .any(|profile| profile.name == "custom"));
+    assert!(host.delete_connection("zai", true).is_err());
+    let mut invalid = Connection::new(ProviderKind::Chat, "not-a-url", "m");
+    invalid.api_key_env = Some("1BAD".to_string());
+    assert!(host
+        .save_connection("bad", invalid.clone(), None, false, false)
+        .is_err());
+    invalid.api_base = "http://127.0.0.1:9/v1".to_string();
+    assert!(host
+        .save_connection("bad", invalid.clone(), None, false, false)
+        .is_err());
+    invalid.api_key_env = Some("GOOD_KEY".to_string());
+    invalid.model = " ".to_string();
+    assert!(host
+        .save_connection("bad", invalid, None, false, false)
+        .is_err());
+}
+
+#[test]
+fn mcp_servers_persist_list_remove_and_check_missing_command() {
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.add_mcp_server(
+        "fs",
+        "definitely-not-a-real-mcp-command-dotcode",
+        vec![("TOKEN".to_string(), "${HOME}".to_string())],
+    )
+    .unwrap();
+    let servers = host.mcp_servers();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "fs");
+    assert_eq!(
+        servers[0].target,
+        "definitely-not-a-real-mcp-command-dotcode"
+    );
+    assert!(host
+        .add_mcp_server("fs", "/bin/true", Vec::new())
+        .unwrap_err()
+        .to_string()
+        .contains("already exists"));
+    assert!(host
+        .add_mcp_server(
+            "bad",
+            "/bin/true",
+            vec![("1BAD".to_string(), "x".to_string())]
+        )
+        .is_err());
+    assert!(host
+        .add_mcp_server("badurl", "http://", Vec::new())
+        .is_err());
+    let config_text = fs::read_to_string(home.path().join("config.json")).unwrap();
+    assert!(config_text.contains("mcp_servers"));
+    assert!(config_text.contains("env_pairs"));
+    let error = host.check_mcp_server("fs").unwrap_err();
+    assert!(
+        error.to_string().contains("failed to start MCP server"),
+        "{error}"
+    );
+    assert!(host.check_mcp_server("missing").is_err());
+    host.remove_mcp_server("fs").unwrap();
+    assert!(host.mcp_servers().is_empty());
+    assert!(host.remove_mcp_server("fs").is_err());
+    let reloaded = Host::at(home.path().to_path_buf()).unwrap();
+    assert!(reloaded.mcp_servers().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_stdio_check_handles_newline_and_content_length_frames() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let script = work.path().join("mcp_server.py");
+    fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys
+def send(msg, framed):
+    payload = json.dumps(msg)
+    if framed:
+        sys.stdout.write('Content-Length: %d\r\n\r\n%s' % (len(payload), payload))
+    else:
+        sys.stdout.write(payload + '\n')
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get('method')
+    if method == 'initialize':
+        send({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2024-11-05', 'capabilities': {}, 'serverInfo': {'name': 'test', 'version': '1'}}}, True)
+    elif method == 'tools/list':
+        send({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'tools': [{'name': 'echo', 'description': 'Echo text'}]}}, False)
+"#,
+    )
+    .unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.add_mcp_server(
+        "local",
+        &format!("python3 {}", script.display()),
+        vec![("TEST_MCP_TOKEN".to_string(), "value".to_string())],
+    )
+    .unwrap();
+    let tools = host.check_mcp_server("local").unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "echo");
+    assert_eq!(tools[0].description, "Echo text");
+}
+
+#[test]
+fn project_scripts_read_package_and_keep_saved_overrides() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    fs::write(
+        work.path().join("package.json"),
+        json!({"scripts": {"build": "tsc", "test": "vitest"}}).to_string(),
+    )
+    .unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let scripts = host.project_scripts(work.path()).unwrap();
+    let names: Vec<&str> = scripts
+        .items
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect();
+    assert!(names.contains(&"build"));
+    assert!(names.contains(&"test"));
+    assert!(scripts.items.iter().all(|item| !item.setup));
+    let saved = host
+        .save_project_scripts(
+            work.path(),
+            vec![
+                ProjectScript {
+                    name: "dev".to_string(),
+                    command: "vite".to_string(),
+                    setup: true,
+                },
+                ProjectScript {
+                    name: "lint".to_string(),
+                    command: "eslint .".to_string(),
+                    setup: false,
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(saved.items.len(), 2);
+    let loaded = host.project_scripts(work.path()).unwrap();
+    assert_eq!(loaded.items.len(), 2);
+    assert_eq!(loaded.items[0].name, "dev");
+    assert!(loaded.items[0].setup);
+    let reloaded = Host::at(home.path().to_path_buf()).unwrap();
+    assert_eq!(
+        reloaded.project_scripts(work.path()).unwrap().items.len(),
+        2
+    );
+    assert!(host
+        .save_project_scripts(
+            work.path(),
+            vec![ProjectScript {
+                name: " ".to_string(),
+                command: "x".to_string(),
+                setup: false,
+            }],
+        )
+        .is_err());
+    let other = tempfile::tempdir().unwrap();
+    assert!(host.project_scripts(other.path()).unwrap().items.is_empty());
+}
+
+#[test]
+fn user_commands_merge_files_and_skills_with_trust() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir_all(repo.path().join(".git")).unwrap();
+    let user_commands = home.path().join("commands");
+    fs::create_dir_all(&user_commands).unwrap();
+    fs::write(
+        user_commands.join("review.md"),
+        "---\nname: review\ndescription: Review changes\n---\nReview body",
+    )
+    .unwrap();
+    let project_commands = repo.path().join(".dot-code").join("commands");
+    fs::create_dir_all(&project_commands).unwrap();
+    fs::write(
+        project_commands.join("deploy.md"),
+        "---\ndescription: Deploy app\n---\nDeploy body",
+    )
+    .unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.save_skill(
+        "notes",
+        "---\nname: notes\ndescription: Take notes\n---\nNotes body",
+        false,
+    )
+    .unwrap();
+    let untrusted = host.user_commands(repo.path());
+    assert!(untrusted
+        .iter()
+        .any(|command| command.name == "review" && command.kind == "command"));
+    assert!(untrusted
+        .iter()
+        .any(|command| command.name == "notes" && command.kind == "skill"));
+    assert!(!untrusted.iter().any(|command| command.name == "deploy"));
+    host.set_trust(repo.path(), true).unwrap();
+    let commands = host.user_commands(repo.path());
+    let deploy = commands
+        .iter()
+        .find(|command| command.name == "deploy")
+        .unwrap();
+    assert_eq!(deploy.kind, "command");
+    assert_eq!(deploy.description, "Deploy app");
+    assert_eq!(
+        deploy.body,
+        "---\ndescription: Deploy app\n---\nDeploy body"
+    );
+    let skill = commands
+        .iter()
+        .find(|command| command.name == "notes")
+        .unwrap();
+    assert_eq!(skill.kind, "skill");
+    assert_eq!(skill.description, "Take notes");
+    assert!(skill.body.contains("Notes body"));
+}
+
+#[test]
+fn shell_commands_share_context_only_when_requested() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let session = host.create_session(work.path()).unwrap();
+    let cancel = CancelToken::new();
+    let shared_body = "printf 'hello shell\\n'";
+    let local = host
+        .run_shell(&session.id, shared_body, false, &cancel)
+        .unwrap();
+    assert_eq!(local.exit_code, Some(0));
+    assert_eq!(local.status, "you ran this");
+    assert!(!local.share);
+    assert!(local.call_id.starts_with("shell-local-"));
+    assert!(!local.context_updated);
+    assert!(local.output_path.contains("shell-"));
+    assert!(Path::new(&local.output_path).is_file());
+    assert!(local.output_preview.contains("hello shell"));
+    let session_dir = home.path().join("sessions").join(&session.id);
+    let unchanged =
+        ContextFile::parse(&fs::read(session_dir.join("context.json")).unwrap()).unwrap();
+    assert!(unchanged.items.is_empty());
+    let shared = host
+        .run_shell(&session.id, shared_body, true, &cancel)
+        .unwrap();
+    assert_eq!(shared.exit_code, Some(0));
+    assert_eq!(shared.status, "you ran this");
+    assert!(shared.share);
+    assert!(shared.call_id.starts_with("shell-shared-"));
+    assert!(shared.context_updated);
+    let context = ContextFile::parse(&fs::read(session_dir.join("context.json")).unwrap()).unwrap();
+    let text = context
+        .items
+        .iter()
+        .flat_map(|item| {
+            item.get("content")
+                .and_then(|content| content.as_array())
+                .map(|array| array.as_slice())
+                .unwrap_or(&[])
+        })
+        .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("I ran this command myself:"));
+    assert!(text.contains(&format!("$ {shared_body}")));
+    assert!(text.contains("hello shell"));
+    assert!(text.contains("[exit 0]"));
+    let failure = host
+        .run_shell(&session.id, "printf 'bad\\n'; exit 3", false, &cancel)
+        .unwrap();
+    assert_eq!(failure.exit_code, Some(3));
+    assert_eq!(failure.status, "you ran this · exit 3");
+    let events = host.events(&session.id).unwrap();
+    let started = events.iter().filter(|stored| matches!(
+        &stored.event,
+        Event::ToolStarted { call_id, description, command, .. }
+            if call_id == &local.call_id && description == shared_body && command == shared_body
+    )).count();
+    assert_eq!(started, 1);
+    let finished = events
+        .iter()
+        .filter(|stored| {
+            matches!(
+                &stored.event,
+                Event::ToolFinished { call_id, description, status, output_path, .. }
+                    if call_id == &local.call_id
+                        && description == shared_body
+                        && status == "you ran this"
+                        && output_path == &local.output_path
+            )
+        })
+        .count();
+    assert_eq!(finished, 1);
+}
+
+#[test]
+fn suggest_next_uses_the_session_model_and_cleans_the_reply() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (host, server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(text_reply("First reply.")),
+            Reply::sse(text_reply("  Please add tests next.  ")),
+        ],
+    );
+    let outcome = run_task(&host, work.path(), RunSelection::New, "hello suggestion");
+    let suggestion = host.suggest_next(&outcome.session_id, 1).unwrap();
+    assert_eq!(suggestion, "Please add tests next.");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let body: Value = serde_json::from_str(&requests[1].body).unwrap();
+    let input = serde_json::to_string(&body["input"]).unwrap();
+    assert!(input.contains("hello suggestion"));
+    assert!(input.contains("First reply."));
 }

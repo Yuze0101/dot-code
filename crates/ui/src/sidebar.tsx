@@ -1,0 +1,858 @@
+import { appInfo, Clipboard, effect, platform, Scroll, signal, Text, View } from "nsh";
+import {
+  Badge,
+  Input,
+  PixelIcon,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Tooltip,
+  TooltipContent,
+} from "nsh-glyph";
+import type { AppModel } from "./app-model";
+import { exportSessionFile } from "./header";
+import {
+  MANUAL_UNREAD,
+  isRunningSession,
+  isSessionUnread,
+  markManualUnread,
+  markSeen,
+  seenValue,
+  updatedSeconds,
+} from "./seen";
+import {
+  Divider,
+  formatTime,
+  IconButton,
+  MenuHeading,
+  MenuPanel,
+  MenuRow,
+} from "./ui-kit";
+import type {
+  SearchResultsRow,
+  SessionRow,
+  Snapshot,
+} from "./workspace-types";
+import { parseJson } from "./workspace-state";
+import { compactUi, tr } from "./i18n";
+
+function searchMatchProjects(snapshot: Snapshot, query: string) {
+  const lower = query.toLowerCase();
+  return snapshot.projects.filter(
+    (project) =>
+      project.exists &&
+      (project.name.toLowerCase().includes(lower) ||
+        project.cwd.toLowerCase().includes(lower)),
+  );
+}
+
+function flattenProjectSessions(projects: Snapshot["projects"]): SessionRow[] {
+  const seen = new Set<string>();
+  const rows: SessionRow[] = [];
+  for (const project of projects) {
+    for (const session of project.sessions) {
+      if (!seen.has(session.id)) {
+        seen.add(session.id);
+        rows.push(session);
+      }
+    }
+  }
+  return rows;
+}
+
+export function SidebarView(props: { model: AppModel }) {
+  const model = props.model;
+  const snapshot = () => model.state();
+  const menuKey = signal<string | null>(null);
+  const foldedProjects = signal<Record<string, boolean>>({});
+  const expandedProjects = signal<Record<string, boolean>>({});
+  const foldedSections = signal<Record<string, boolean>>({});
+  const searchResults = signal<SearchResultsRow | null>(null);
+  const searchPending = signal(false);
+
+  effect(() => {
+    const query = model.sidebarFilter().trim();
+    if (query.length === 0) {
+      searchResults.set(null);
+      searchPending.set(false);
+      return;
+    }
+    searchPending.set(true);
+    const timer = setTimeout(() => {
+      const raw = model.client.searchSessions?.(query) ?? "";
+      if (model.sidebarFilter().trim() !== query) {
+        return;
+      }
+      searchResults.set(
+        parseJson<SearchResultsRow | null>(raw, null),
+      );
+      searchPending.set(false);
+    }, 160);
+    return () => clearTimeout(timer);
+  });
+
+  const copyProjectPath = (path: string) => {
+    Promise.resolve(Clipboard.writeText(path))
+      .then((result) => {
+        if (result === "failed") {
+          model.toast("Could not copy to the clipboard.", undefined, "danger");
+        } else {
+          model.toast("path copied");
+        }
+      })
+      .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
+  };
+
+  const mod = platform.os === "macos" ? "⌘" : "Ctrl+";
+  const allSessions = () => {
+    const seen = new Set<string>();
+    const rows: SessionRow[] = [];
+    for (const project of snapshot().projects) {
+      for (const session of project.sessions) {
+        if (!seen.has(session.id)) {
+          seen.add(session.id);
+          rows.push(session);
+        }
+      }
+    }
+    for (const session of snapshot().sessions) {
+      if (!seen.has(session.id)) {
+        seen.add(session.id);
+        rows.push(session);
+      }
+    }
+    return rows;
+  };
+  const runningCount = () =>
+    allSessions().filter(isRunningSession).length;
+  const unreadCount = () =>
+    allSessions().filter(isSessionUnread).length;
+  const filterActive = () =>
+    model.sidebarFilterOpen() && model.sidebarFilter().trim().length > 0;
+
+  let activeSeenKey = "";
+  effect(() => {
+    const active = snapshot().activeId;
+    if (!active) {
+      activeSeenKey = "";
+      return;
+    }
+    const local = seenValue(active);
+    if (local === MANUAL_UNREAD) {
+      return;
+    }
+    const row = allSessions().find((session) => session.id === active);
+    if (!row) {
+      return;
+    }
+    const key = `${active}:${row.updatedAt}:${local ?? ""}`;
+    if (key === activeSeenKey) {
+      return;
+    }
+    activeSeenKey = key;
+    const stamp = updatedSeconds(row.updatedAt);
+    if (stamp > 0) {
+      markSeen(active, stamp);
+    } else if (local === undefined) {
+      markSeen(active);
+    }
+  });
+
+  const openSession = (session: SessionRow) => {
+    const stamp = updatedSeconds(session.updatedAt);
+    markSeen(session.id, stamp > 0 ? stamp : Date.now() / 1000);
+    model.selectSession(session.id);
+  };
+
+  const sectionFolded = (name: string) => foldedSections()[name] === true;
+  const toggleSection = (name: string) => {
+    foldedSections.update((current) => ({
+      ...current,
+      [name]: !current[name],
+    }));
+  };
+  const projectFolded = (cwd: string) =>
+    foldedProjects()[cwd] === true;
+  const toggleProject = (cwd: string) => {
+    foldedProjects.update((current) => ({
+      ...current,
+      [cwd]: !current[cwd],
+    }));
+  };
+  const projectExpanded = (cwd: string) =>
+    expandedProjects()[cwd] === true;
+  const toggleExpanded = (cwd: string) => {
+    expandedProjects.update((current) => ({
+      ...current,
+      [cwd]: !current[cwd],
+    }));
+  };
+
+  const closeMenu = () => menuKey.set(null);
+
+  const renameWithPrompt = (session: SessionRow) => {
+    model.prompt({
+      title: "Rename",
+      body: "A title for this session.",
+      value: session.title,
+      placeholder: "Session title",
+      confirmLabel: "Rename",
+      onConfirm: (value) => {
+        model.renameSession(session.id, value);
+      },
+    });
+  };
+
+  const startFilter = () => {
+    model.sidebarFilterOpen.set(true);
+  };
+
+  const projects = () => snapshot().projects;
+
+  const orderedSessions = (projectSessions: SessionRow[]) => {
+    const rank = (session: SessionRow) =>
+      isRunningSession(session) ? 0 : isSessionUnread(session) ? 1 : 2;
+    return [...projectSessions].sort(
+      (left, right) =>
+        rank(left) - rank(right) ||
+        Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) ||
+        right.updatedAt.localeCompare(left.updatedAt),
+    );
+  };
+
+  const pinnedSessions = () => {
+    const seen = new Set<string>();
+    const rows: SessionRow[] = [];
+    for (const project of projects()) {
+      for (const session of project.sessions) {
+        if (session.pinned && !seen.has(session.id)) {
+          seen.add(session.id);
+          rows.push(session);
+        }
+      }
+    }
+    return rows;
+  };
+
+  const projectForSession = (sessionId: string): string => {
+    for (const project of projects()) {
+      if (project.sessions.some((session) => session.id === sessionId)) {
+        return project.name;
+      }
+    }
+    return "";
+  };
+
+  const menuContent = (session: SessionRow) => {
+    const key = `session:${session.id}`;
+    return (
+      <PopoverContent contentClass="min-w-[230px] p-0">
+        <MenuPanel>
+          <MenuRow
+            label="Rename"
+            icon="pencil"
+            onPress={() => {
+              closeMenu();
+              renameWithPrompt(session);
+            }}
+          />
+          <MenuRow
+            label={session.pinned ? "Unpin" : "Pin to the top"}
+            icon="bookmark"
+            onPress={() => {
+              closeMenu();
+              model.pinSession(session.id, !session.pinned);
+            }}
+          />
+          <If when={!session.archived && !isRunningSession(session) && !isSessionUnread(session)}>
+            <MenuRow
+              label="Mark as unread"
+              icon="inbox"
+              onPress={() => {
+                closeMenu();
+                markManualUnread(session.id);
+              }}
+            />
+          </If>
+          <MenuRow
+            label={session.archived ? "Unarchive" : "Archive"}
+            icon="archive"
+            onPress={() => {
+              closeMenu();
+              model.archiveSession(session.id, !session.archived);
+            }}
+          />
+          <MenuRow
+            label="Export as Markdown"
+            icon="download"
+            onPress={() => {
+              closeMenu();
+              void exportSessionFile(model, "md", session.id);
+            }}
+          />
+          <MenuRow
+            label="Export as a web page"
+            icon="download"
+            onPress={() => {
+              closeMenu();
+              void exportSessionFile(model, "html", session.id);
+            }}
+          />
+          <Divider />
+          <MenuRow
+            label="Delete"
+            icon="trash"
+            danger
+            onPress={() => {
+              closeMenu();
+              model.deleteSession(session.id);
+            }}
+          />
+        </MenuPanel>
+      </PopoverContent>
+    );
+  };
+
+  const sessionRow = (
+    session: SessionRow,
+    meta: string | null,
+    keyPrefix = "",
+  ) => {
+    const key = `${keyPrefix}session:${session.id}`;
+    const current = snapshot().activeId === session.id;
+    const running = isRunningSession(session);
+    const unread = isSessionUnread(session);
+    return (
+      <View
+        testID={`session-row-${session.id}`}
+        class={`flex w-full min-w-0 flex-row items-center gap-0.5 rounded-none ${
+          current ? "bg-secondary" : "hover:bg-secondary"
+        }`}
+      >
+        <View
+          role="button"
+          focusable
+          accessibilityLabel={session.title || "Untitled session"}
+          onPress={() => openSession(session)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              openSession(session);
+            }
+          }}
+          class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2 ${
+            compactUi() ? "py-1" : "py-1.5"
+          }`}
+        >
+          <View class="flex w-4 shrink-0 items-center justify-center">
+            <If when={running}>
+              <Text class="font-mono text-[11px] text-primary">●</Text>
+            </If>
+            <If when={!running && unread}>
+              <Text class="font-mono text-[11px] text-primary">●</Text>
+            </If>
+            <If when={!running && !unread && session.pinned}>
+              <PixelIcon name="bookmark" size="xs" tone="muted" />
+            </If>
+          </View>
+          <Text
+            class={`min-w-0 flex-1 truncate font-mono text-xs ${
+              current ? "font-bold text-foreground" : "text-foreground"
+            }`}
+          >
+            {session.title || "(no title)"}
+          </Text>
+          <If when={(meta ?? "").length > 0}>
+            <Text class="max-w-[40%] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+              {meta ?? ""}
+            </Text>
+          </If>
+        </View>
+        <Popover
+          placement="bottom"
+          align="end"
+          open={menuKey() === key}
+          onOpenChange={({ open }) => menuKey.set(open ? key : null)}
+        >
+          <PopoverTrigger
+            label={null}
+            accessibilityLabel={`Menu of ${session.title || "this session"}`}
+            class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+          >
+            <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+          </PopoverTrigger>
+          {menuContent(session)}
+        </Popover>
+      </View>
+    );
+  };
+
+  const projectMenuKey = (cwd: string) => `project:${cwd}`;
+  const projectMenu = (project: Snapshot["projects"][number]) => (
+    <PopoverContent contentClass="min-w-[220px] p-0">
+      <MenuPanel>
+        <If when={project.exists}>
+          <MenuRow
+            label={tr("New conversation here")}
+            icon="plus-box"
+            onPress={() => {
+              closeMenu();
+              model.newChat(project.cwd);
+            }}
+          />
+        </If>
+        <MenuRow
+          label={tr("Copy its path")}
+          icon="copy"
+          onPress={() => {
+            closeMenu();
+            copyProjectPath(project.cwd);
+          }}
+        />
+        <MenuRow
+          label={
+            snapshot().archivedView
+              ? "Hide archived conversations"
+              : "Show archived conversations"
+          }
+          icon="archive"
+          selected={snapshot().archivedView}
+          onPress={() => {
+            closeMenu();
+            if (model.client.setArchivedView(!snapshot().archivedView)) {
+              model.refresh();
+            }
+          }}
+        />
+        <Divider />
+        <MenuRow
+          label="Remove from the sidebar"
+          icon="close"
+          danger
+          onPress={() => {
+            closeMenu();
+            model.removeProject(project.cwd);
+          }}
+        />
+      </MenuPanel>
+    </PopoverContent>
+  );
+
+  const renderProject = (project: Snapshot["projects"][number]) => {
+    const open = !projectFolded(project.cwd);
+    const sessions = orderedSessions(project.sessions);
+    const limit = projectExpanded(project.cwd) ? sessions.length : 6;
+    const shown = sessions.slice(0, limit);
+    const more = sessions.length - shown.length;
+    const here = snapshot().currentProject.cwd === project.cwd;
+    const key = projectMenuKey(project.cwd);
+    return (
+      <View testID={`project-row-${project.cwd}`} class="flex w-full min-w-0 flex-col">
+        <View
+          class={`flex w-full min-w-0 flex-row items-center gap-0.5 ${
+            here ? "text-foreground" : "text-muted-foreground"
+          }`}
+        >
+          <View
+            role="button"
+            focusable
+            accessibilityLabel={`${open ? "Collapse" : "Expand"} project ${project.name}`}
+            onPress={() => toggleProject(project.cwd)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                toggleProject(project.cwd);
+              }
+            }}
+            class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1.5 px-2 py-1 hover:bg-secondary"
+          >
+            <PixelIcon name={open ? "folder" : "folder"} size="sm" tone="muted" />
+            <Text
+              class={`min-w-0 flex-1 truncate font-mono text-xs ${
+                here ? "font-bold text-foreground" : "text-foreground"
+              }`}
+            >
+              {project.name}
+            </Text>
+            <If when={!project.exists}>
+              <Badge label="missing" variant="destructive" />
+            </If>
+          </View>
+          <If when={project.exists}>
+            <IconButton
+              icon="plus"
+              label={`New conversation in ${project.name}`}
+              onPress={() => model.newChat(project.cwd)}
+            />
+          </If>
+          <Popover
+            placement="bottom"
+            align="end"
+            open={menuKey() === key}
+            onOpenChange={({ open: next }) => menuKey.set(next ? key : null)}
+          >
+            <PopoverTrigger
+              label={null}
+              accessibilityLabel={`Project menu for ${project.name}`}
+              class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+            >
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </PopoverTrigger>
+            {projectMenu(project)}
+          </Popover>
+        </View>
+        <If when={open}>
+          <View class="flex w-full min-w-0 flex-col pl-4">
+            <If when={sessions.length === 0}>
+              <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                {tr("No sessions yet")}
+              </Text>
+            </If>
+            {shown.map((session) =>
+              sessionRow(
+                session,
+                session.archived ? `archived · ${formatTime(session.updatedAt)}` : formatTime(session.updatedAt),
+                `${project.cwd}:`,
+              ),
+            )}
+            <If when={more > 0}>
+              <View
+                role="button"
+                focusable
+                accessibilityLabel={`Show ${more} more sessions`}
+                onPress={() => toggleExpanded(project.cwd)}
+                class="cursor-pointer px-2 py-1 hover:bg-secondary"
+              >
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {`Show ${more} more`}
+                </Text>
+              </View>
+            </If>
+          </View>
+        </If>
+      </View>
+    );
+  };
+
+  const renderFilter = () => {
+    const query = model.sidebarFilter().trim().toLowerCase();
+    const result = searchResults();
+    const matchedProjects = searchMatchProjects(snapshot(), query);
+    const hitRows = result?.hits ?? [];
+    const localSessions = flattenProjectSessions(projects()).filter((session) =>
+      `${session.title} ${session.model} ${session.cwd} ${session.branch}`
+        .toLowerCase()
+        .includes(query),
+    );
+    const hitIds = new Set(hitRows.map((hit) => hit.id));
+    const localOnly = localSessions.filter((session) => !hitIds.has(session.id));
+    return (
+      <View class="flex w-full min-w-0 flex-col gap-2 py-1">
+        <MenuHeading text="PROJECTS" />
+        <If when={matchedProjects.length === 0}>
+          <Text class="px-2.5 font-mono text-[11px] text-muted-foreground">
+            No project matches
+          </Text>
+        </If>
+        {matchedProjects.map((project) => (
+          <View
+            role="button"
+            focusable
+            accessibilityLabel={`Open ${project.name}`}
+            onPress={() => model.newChat(project.cwd)}
+            class="flex w-full min-w-0 flex-row items-center gap-1.5 px-2.5 py-1.5 hover:bg-secondary"
+          >
+            <PixelIcon name="chevron-right" size="xs" tone="muted" />
+            <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+              {project.name}
+            </Text>
+            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              {`${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`}
+            </Text>
+          </View>
+        ))}
+        <MenuHeading text="SESSIONS" />
+        {hitRows.map((hit) => (
+          <View
+            role="button"
+            focusable
+            accessibilityLabel={hit.title || "Untitled session"}
+            onPress={() => {
+              markSeen(hit.id);
+              model.selectSession(hit.id);
+            }}
+            class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
+          >
+            <View class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <Text class="min-w-0 truncate font-mono text-xs text-foreground">
+                {hit.title || "(no title)"}
+              </Text>
+              <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                {hit.line ? hit.line : hit.project}
+              </Text>
+            </View>
+            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              {hit.project}
+            </Text>
+          </View>
+        ))}
+        {localOnly.map((session) =>
+          sessionRow(
+            session,
+            projectForSession(session.id) || formatTime(session.updatedAt),
+            "filter:",
+          ),
+        )}
+        <If when={hitRows.length === 0 && localOnly.length === 0 && matchedProjects.length === 0}>
+          <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+            {searchPending() ? "Searching conversations…" : "No session matches."}
+          </Text>
+        </If>
+        <If when={(result?.hits.length ?? 0) === 0 && localOnly.length === 0 && matchedProjects.length > 0}>
+          <Text class="px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
+            {searchPending() ? "Searching conversations…" : "No session matches."}
+          </Text>
+        </If>
+      </View>
+    );
+  };
+
+  const pinned = () => pinnedSessions();
+
+  const serviceName = () => {
+    const current = snapshot();
+    if (!current.connection) {
+      return "No model";
+    }
+    const profile = current.profiles.find((item) => item.name === current.connection);
+    return profile?.label ?? current.connection;
+  };
+
+  const usageTooltip = () => {
+    const limit = snapshot().usageLimit;
+    const parts: string[] = [];
+    if (limit.remainingLabel) {
+      parts.push(`Remaining: ${limit.remainingLabel}`);
+    } else if (limit.remainingUsd !== null) {
+      parts.push(`Remaining: $${limit.remainingUsd.toFixed(2)}`);
+    } else if (limit.remainingPercent !== null) {
+      parts.push(`Remaining: ${Math.round(limit.remainingPercent)}%`);
+    }
+    if (limit.limitUsd !== null) {
+      parts.push(`Limit: $${limit.limitUsd.toFixed(2)}`);
+    }
+    if (limit.resetAt) {
+      parts.push(`Resets: ${limit.resetAt}`);
+    }
+    if (parts.length > 0) {
+      return parts.join(" · ");
+    }
+    return limit.available ? limit.message : null;
+  };
+
+  const serviceRow = () => {
+    const percent = snapshot().usageLimit.remainingPercent;
+    const tip = usageTooltip();
+    const row = (
+      <View
+        role="button"
+        focusable
+        accessibilityLabel={serviceName()}
+        onPress={() => model.openSettings("usage")}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            model.openSettings("usage");
+          }
+        }}
+        class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2.5 hover:bg-secondary ${
+          compactUi() ? "min-h-7 py-1" : "min-h-8 py-1.5"
+        }`}
+      >
+        <PixelIcon name="globe" size="sm" tone="muted" />
+        <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+          {serviceName()}
+        </Text>
+        <If when={percent !== null && percent !== undefined}>
+          <Badge label={`${Math.round(percent ?? 0)}%`} variant="secondary" />
+        </If>
+      </View>
+    );
+    if (!tip) {
+      return row;
+    }
+    return (
+      <Tooltip placement="top" align="end" trigger={row}>
+        <TooltipContent text={tip} />
+      </Tooltip>
+    );
+  };
+
+  return (
+    <View
+      testID="sidebar"
+      class="flex h-full w-[264px] shrink-0 flex-col border-r border-border bg-card"
+    >
+      <View class="flex w-full shrink-0 flex-row items-center justify-between px-2 pb-2 pt-3">
+        <Text class="pl-1.5 font-mono text-sm font-bold tracking-[0.18em] text-foreground">
+          DOT CODE
+        </Text>
+        <IconButton
+          icon="layout"
+          label={`Hide the sidebar (${mod}B)`}
+          onPress={() => model.sidebarHidden.set(true)}
+        />
+      </View>
+      <View class={`flex w-full shrink-0 flex-col gap-0.5 px-2 ${compactUi() ? "pb-0.5" : ""}`}>
+        <MenuRow
+          label={tr("New conversation")}
+          icon="plus-box"
+          hint={`${mod}N`}
+          onPress={() => model.newChat()}
+        />
+        <MenuRow
+          label={tr("Search")}
+          icon="search"
+          hint={`${mod}K`}
+          onPress={() => model.paletteOpen.set(true)}
+        />
+        <View
+          role="button"
+          focusable
+          accessibilityLabel={`Activity: running and unread conversations`}
+          onPress={() => model.openDrawer("activity")}
+          class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2.5 hover:bg-secondary ${
+            compactUi() ? "min-h-7 py-1" : "min-h-8 py-1.5"
+          }`}
+        >
+          <PixelIcon name="inbox" size="sm" tone="muted" />
+          <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+            {tr("Activity")}
+          </Text>
+          <If when={runningCount() > 0}>
+            <Badge label={`${runningCount()}`} variant="accent" />
+          </If>
+          <If when={unreadCount() > 0}>
+            <Badge label={`${unreadCount()}`} variant="secondary" />
+          </If>
+        </View>
+      </View>
+
+      <If when={model.sidebarFilterOpen()}>
+        <View class="flex w-full shrink-0 flex-row items-center gap-1 px-2 pb-1 pt-2">
+          <Input
+            value={model.sidebarFilter()}
+            placeholder={tr("Search sessions")}
+            accessibilityLabel={tr("Search sessions")}
+            autoFocus
+            autoCorrect={false}
+            class="h-8 min-w-0 flex-1"
+            onChange={(event) => model.sidebarFilter.set(event.value)}
+            onKeyPress={(event) => {
+              if (event.key === "Escape") {
+                model.sidebarFilterOpen.set(false);
+                model.sidebarFilter.set("");
+              } else if (event.key === "Enter") {
+                const first = snapshot().sessions.find((session) =>
+                  session.title.toLowerCase().includes(model.sidebarFilter().trim().toLowerCase()),
+                );
+                if (first) {
+                  model.selectSession(first.id);
+                }
+              }
+            }}
+          />
+          <IconButton
+            icon="close"
+            label="Close search"
+            onPress={() => {
+              model.sidebarFilterOpen.set(false);
+              model.sidebarFilter.set("");
+            }}
+          />
+        </View>
+      </If>
+
+      <Scroll class="min-h-0 flex-1">
+        <View class="flex w-full min-w-0 flex-col gap-1 px-2 pb-3">
+          <If when={filterActive()}>{renderFilter()}</If>
+          <If when={!filterActive()}>
+            <If when={pinned().length > 0}>
+              <View class="flex w-full min-w-0 flex-col">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel="Pinned"
+                  onPress={() => toggleSection("pinned")}
+                  class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-1 px-2 py-1"
+                >
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                    {tr("Pinned")}
+                  </Text>
+                </View>
+                <If when={!sectionFolded("pinned")}>
+                  {pinned().map((session) =>
+                    sessionRow(session, projectForSession(session.id) || formatTime(session.updatedAt), "pinned:"),
+                  )}
+                </If>
+              </View>
+            </If>
+
+            <View class="flex w-full min-w-0 flex-col">
+              <View class="flex w-full min-w-0 flex-row items-center px-2 py-1">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel="Projects"
+                  onPress={() => toggleSection("projects")}
+                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1"
+                >
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                    {tr("Projects")}
+                  </Text>
+                </View>
+                <IconButton
+                  icon="plus"
+                  label={tr("Add a project")}
+                  onPress={() => {
+                    if (platform.idiom === "terminal") {
+                      model.prompt({
+                        title: "Add project",
+                        body: "Absolute path to the project folder.",
+                        placeholder: "/path/to/project",
+                        confirmLabel: "Add project",
+                        onConfirm: (value) => {
+                          void model.addProject(value);
+                        },
+                      });
+                    } else {
+                      void model.addProject();
+                    }
+                  }}
+                />
+              </View>
+              <If when={!sectionFolded("projects")}>
+                <If when={projects().length === 0}>
+                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                    {tr("No projects yet")}
+                  </Text>
+                </If>
+                {projects().map((project) => renderProject(project))}
+              </If>
+            </View>
+          </If>
+        </View>
+      </Scroll>
+
+      <View class="flex w-full shrink-0 flex-col gap-0.5 border-t border-border p-2">
+        <MenuRow
+          label={tr("Settings")}
+          icon="settings-2"
+          hint={`${mod},`}
+          onPress={() => model.openSettings()}
+        />
+        {serviceRow()}
+        <Text class="px-2.5 pt-1 font-mono text-[10px] text-muted-foreground">
+          {`v${appInfo().version ?? "1.0.0"}`}
+        </Text>
+      </View>
+    </View>
+  );
+}

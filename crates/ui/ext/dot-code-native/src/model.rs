@@ -1,9 +1,9 @@
 use crate::view::*;
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ChangeStatus, CommitSummary, Event, FileChange, GitStatus,
-    HighlightsStatus, ImageSummary, InboxStatus, ModelInfo, ProfileInfo, ProjectInfo, RecapStatus,
-    RecoveryStatus, ReviewStatus, SessionMeta, SkillInfo, StoredEvent, ToolPermissionMatrix,
-    TurnStats, UsageLimitStatus, UsageSummary, WorktreeList,
+    ApprovalOutcome, ApprovalPolicy, CancelToken, ChangeStatus, CommitSummary, Event, FileChange,
+    GitStatus, HighlightsStatus, ImageSummary, InboxStatus, ModelInfo, ProfileInfo, ProjectInfo,
+    RecapStatus, RecoveryStatus, ReviewStatus, SessionMeta, SkillInfo, StoredEvent,
+    ToolPermissionMatrix, TurnStats, UsageLimitStatus, UsageSummary, WorktreeList,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -452,6 +452,9 @@ pub(crate) struct State {
     pub(crate) usage_limit: UsageLimitStatus,
     pub(crate) turn_stats: TurnStats,
     pub(crate) recap: RecapStatus,
+    pub(crate) suggestion_cache: BTreeMap<(String, u32), UiSuggestion>,
+    pub(crate) suggestion_last: Option<UiSuggestion>,
+    pub(crate) shell: Option<ShellState>,
 }
 
 impl State {
@@ -525,6 +528,7 @@ impl State {
             cwd: meta.cwd.clone(),
             branch: branch_for(&meta.cwd),
             archived: meta.archived,
+            pinned: meta.pinned,
         };
         let mut scope_cwds = Vec::new();
         let mut push_cwd = |value: &str| {
@@ -591,6 +595,26 @@ impl State {
             .iter()
             .map(|cwd| self.project_row(cwd, Vec::new()))
             .collect();
+        let suggestion = match &self.active {
+            Some(active) => self
+                .suggestion_cache
+                .iter()
+                .filter(|((session, _), _)| session == active)
+                .max_by_key(|((_, turn), _)| *turn)
+                .map(|(_, suggestion)| suggestion.clone())
+                .or_else(|| {
+                    self.suggestion_last
+                        .as_ref()
+                        .filter(|suggestion| &suggestion.session_id == active)
+                        .cloned()
+                }),
+            None => self.suggestion_last.clone(),
+        };
+        let shell_running = self.shell.as_ref().map(|shell| ShellRunning {
+            session_id: shell.session_id.clone(),
+            command: shell.command.clone(),
+            share: shell.share,
+        });
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -676,6 +700,8 @@ impl State {
             usage_limit: self.usage_limit.clone(),
             turn_stats: self.turn_stats.clone(),
             recap: self.recap.clone(),
+            suggestion,
+            shell_running,
         }
     }
 
@@ -736,6 +762,34 @@ fn session_matches(meta: &SessionMeta, default_model: &str, query: &str, branch:
     .any(|value| value.to_lowercase().contains(query))
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiSuggestion {
+    pub(crate) session_id: String,
+    pub(crate) turn: u32,
+    pub(crate) status: String,
+    pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShellRunning {
+    pub(crate) session_id: String,
+    pub(crate) command: String,
+    pub(crate) share: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShellState {
+    pub(crate) session_id: String,
+    pub(crate) command: String,
+    pub(crate) share: bool,
+    pub(crate) run_id: u64,
+    pub(crate) cancel: CancelToken,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -793,6 +847,8 @@ struct Snapshot {
     usage_limit: UsageLimitStatus,
     turn_stats: TurnStats,
     recap: RecapStatus,
+    suggestion: Option<UiSuggestion>,
+    shell_running: Option<ShellRunning>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -807,6 +863,7 @@ struct SessionRow {
     cwd: String,
     branch: String,
     archived: bool,
+    pinned: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -921,6 +978,7 @@ struct UiSkill {
     path: String,
     scope: String,
     model_invocation: bool,
+    content: String,
 }
 
 impl From<&SkillInfo> for UiSkill {
@@ -931,6 +989,7 @@ impl From<&SkillInfo> for UiSkill {
             path: skill.path.display().to_string(),
             scope: skill.scope.clone(),
             model_invocation: skill.model_invocation,
+            content: skill.content.clone(),
         }
     }
 }
@@ -943,6 +1002,7 @@ struct UiImage {
     bytes: u64,
     original_bytes: u64,
     resized: bool,
+    data_url: Option<String>,
 }
 
 impl From<&ImageSummary> for UiImage {
@@ -953,6 +1013,7 @@ impl From<&ImageSummary> for UiImage {
             bytes: image.bytes,
             original_bytes: image.original_bytes,
             resized: image.resized,
+            data_url: image.data_url.clone(),
         }
     }
 }

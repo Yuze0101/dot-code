@@ -10,5 +10,8 @@ nsh-core = "0.10.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+nix = { version = "0.29", default-features = false, features = ["term", "process", "signal", "poll"] }
+
 [dev-dependencies]
 tempfile.workspace = true

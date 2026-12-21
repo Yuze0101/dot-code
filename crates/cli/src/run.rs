@@ -66,6 +66,7 @@ pub fn run_task(cli: Cli) -> i32 {
         max_turns: cli.max_turns,
         interactive: false,
         cancel,
+        steer: None,
     };
     let json = cli.json;
     let mut printed_delta = false;

@@ -1,9 +1,10 @@
 use crate::changes;
-use crate::config::Config;
+use crate::config::{Config, ProjectScript, ProjectScripts};
 use crate::error::HostError;
 use crate::home::Home;
 use crate::host::{Host, ProjectInfo};
 use crate::skills::{discover_skills, SkillInfo};
+use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,102 @@ impl Host {
 
     pub fn recent_dirs(&self) -> Result<Vec<String>, HostError> {
         Ok(Config::load(&self.home)?.recent_dirs)
+    }
+
+    pub fn project_scripts(&self, cwd: &Path) -> Result<ProjectScripts, HostError> {
+        let canonical = cwd
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("working directory not found: {error}")))?;
+        if !canonical.is_dir() {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                canonical.display()
+            )));
+        }
+        let key = canonical.to_string_lossy().into_owned();
+        let config = Config::load(&self.home)?;
+        if let Some(items) = config.project_scripts.get(&key) {
+            return Ok(ProjectScripts {
+                items: items.clone(),
+            });
+        }
+        let package = canonical.join("package.json");
+        let text = match fs::read_to_string(&package) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(ProjectScripts::default());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| HostError::message(format!("invalid package.json: {error}")))?;
+        let items = value
+            .get("scripts")
+            .and_then(Value::as_object)
+            .map(|scripts| {
+                scripts
+                    .iter()
+                    .filter_map(|(name, command)| {
+                        command.as_str().map(|command| ProjectScript {
+                            name: name.clone(),
+                            command: command.to_string(),
+                            setup: false,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ProjectScripts { items })
+    }
+
+    pub fn save_project_scripts(
+        &self,
+        cwd: &Path,
+        items: Vec<ProjectScript>,
+    ) -> Result<ProjectScripts, HostError> {
+        let canonical = cwd
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("working directory not found: {error}")))?;
+        if !canonical.is_dir() {
+            return Err(HostError::message(format!(
+                "working directory not found: {}",
+                canonical.display()
+            )));
+        }
+        if items.len() > 200 {
+            return Err(HostError::message("too many project scripts; limit 200"));
+        }
+        let mut normalized = Vec::with_capacity(items.len());
+        for item in items {
+            let name = item.name.trim();
+            let command = item.command.trim();
+            if name.is_empty() {
+                return Err(HostError::message("script name is required"));
+            }
+            if name.chars().count() > 120 || name.chars().any(char::is_control) {
+                return Err(HostError::message("script name is invalid"));
+            }
+            if command.is_empty() {
+                return Err(HostError::message(format!(
+                    "script command is required for {name}"
+                )));
+            }
+            if command.chars().count() > 4000 || command.contains('\0') {
+                return Err(HostError::message(format!(
+                    "script command is invalid for {name}"
+                )));
+            }
+            normalized.push(ProjectScript {
+                name: name.to_string(),
+                command: command.to_string(),
+                setup: item.setup,
+            });
+        }
+        let key = canonical.to_string_lossy().into_owned();
+        let mut config = Config::load(&self.home)?;
+        config.project_scripts.insert(key, normalized.clone());
+        config.save(&self.home)?;
+        Ok(ProjectScripts { items: normalized })
     }
 
     pub fn forget_dir(&self, cwd: &Path) -> Result<(), HostError> {

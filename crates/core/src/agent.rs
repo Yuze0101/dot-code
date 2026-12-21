@@ -26,7 +26,7 @@ use crate::shellenv::ShellEnvironmentPolicy;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -59,6 +59,9 @@ pub struct AgentOptions {
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
     pub price: Option<Price>,
     pub trace: Option<Arc<dyn TraceSink>>,
+    pub steer: Option<Arc<Mutex<Vec<String>>>>,
+    pub retry_budget_s: Option<u64>,
+    pub unbounded_connection_retries: bool,
 }
 
 pub struct Agent {
@@ -206,6 +209,7 @@ impl Agent {
             }
             self.reload_context(&session_id, emit)?;
             self.flush_notes(&session_id, emit)?;
+            let _ = self.drain_steer(&session_id, emit)?;
             steps += 1;
             let mut progress_noted = false;
             let output = loop {
@@ -478,6 +482,9 @@ impl Agent {
             self.emit_usage(&session_id, usage, cost_usd, context_tokens, emit);
             if calls.is_empty() {
                 if truncated.is_some() {
+                    continue;
+                }
+                if self.drain_steer(&session_id, emit)? {
                     continue;
                 }
                 return Ok(finish(
@@ -852,6 +859,41 @@ impl Agent {
         self.save_context(session_id, emit)
     }
 
+    fn drain_steer(
+        &mut self,
+        session_id: &str,
+        emit: &mut dyn FnMut(Event),
+    ) -> Result<bool, AgentError> {
+        let Some(queue) = &self.options.steer else {
+            return Ok(false);
+        };
+        let items: Vec<String> = {
+            let mut queue = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *queue)
+        };
+        let items: Vec<String> = items
+            .into_iter()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect();
+        if items.is_empty() {
+            return Ok(false);
+        }
+        for text in items {
+            self.current.items.push(user_message(&text));
+            emit(Event::UserMessage {
+                session_id: session_id.to_string(),
+                text,
+                images: Vec::new(),
+                turn: Some(self.options.turn_number),
+            });
+        }
+        self.save_context(session_id, emit)?;
+        Ok(true)
+    }
+
     fn save_context(
         &mut self,
         session_id: &str,
@@ -1069,6 +1111,7 @@ impl Agent {
         stream_visible: bool,
     ) -> Result<ProviderOutput, ProviderError> {
         let session_id = &self.options.session_id;
+        let retry_started = Instant::now();
         let mut stream_attempts = 0_u32;
         let mut reconnected = false;
         let mut disconnected_sent = false;
@@ -1189,7 +1232,12 @@ impl Agent {
                             && error.is_retryable()
                             && !error.is_context_overflow()
                             && !error.is_unpaired_tool_error()
-                            && request_attempts < self.options.request_max_retries =>
+                            && request_attempts < self.options.request_max_retries
+                            && self.retry_allowed(
+                                retry_started,
+                                request_attempts + 1,
+                                error.retry_after,
+                            ) =>
                     {
                         request_attempts += 1;
                         reconnected = true;
@@ -1264,6 +1312,7 @@ impl Agent {
                 && error.is_retryable()
                 && !error.is_context_overflow()
                 && stream_attempts < self.options.stream_max_retries
+                && self.retry_allowed(retry_started, stream_attempts + 1, error.retry_after)
             {
                 stream_attempts += 1;
                 reconnected = true;
@@ -1438,6 +1487,22 @@ impl Agent {
                 .items
                 .push(function_call(&call.call_id, &call.name, &call.arguments));
         }
+    }
+
+    fn retry_allowed(
+        &self,
+        started: Instant,
+        next_attempt: u32,
+        retry_after: Option<Duration>,
+    ) -> bool {
+        if self.options.unbounded_connection_retries {
+            return true;
+        }
+        let Some(budget) = self.options.retry_budget_s else {
+            return true;
+        };
+        let delay = retry_delay(next_attempt, retry_after);
+        started.elapsed().saturating_add(delay) <= Duration::from_secs(budget)
     }
 
     fn strip_refused_turn_images(&mut self) -> usize {

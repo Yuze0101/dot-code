@@ -214,6 +214,8 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     extraTimeSupported: false,
     message: null,
   },
+  suggestion: null,
+  shellRunning: null,
   turnStats: {
     available: false,
     reason: "No turn has been recorded.",
@@ -319,8 +321,11 @@ export function parseSnapshot(raw: string): Snapshot {
             path: skill.path ?? "",
             scope: skill.scope ?? "",
             modelInvocation: skill.modelInvocation ?? true,
+            content: typeof skill.content === "string" ? skill.content : "",
           }))
         : [],
+      suggestion: value.suggestion ?? null,
+      shellRunning: value.shellRunning ?? null,
       models: value.models ?? EMPTY_SNAPSHOT.models,
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",
@@ -352,6 +357,7 @@ export function parseSnapshot(raw: string): Snapshot {
         cwd: session.cwd ?? value.cwd ?? "",
         branch: session.branch ?? "",
         archived: session.archived ?? false,
+        pinned: session.pinned ?? false,
       })),
       events: value.events.map((event) => ({
         ...event,
@@ -437,6 +443,14 @@ export function parseSnapshot(raw: string): Snapshot {
     };
   } catch {
     return EMPTY_SNAPSHOT;
+  }
+}
+
+export function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
 }
 

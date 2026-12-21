@@ -39,6 +39,22 @@ pub struct Config {
     pub session_reads: BTreeMap<String, u64>,
     #[serde(default)]
     pub hidden_release_versions: Vec<String>,
+    #[serde(default)]
+    pub bash_timeout_s: Option<u64>,
+    #[serde(default)]
+    pub request_max_retries: Option<u32>,
+    #[serde(default)]
+    pub stream_max_retries: Option<u32>,
+    #[serde(default)]
+    pub stream_idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub retry_budget_s: Option<u64>,
+    #[serde(default)]
+    pub unbounded_connection_retries: Option<bool>,
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    #[serde(default)]
+    pub project_scripts: BTreeMap<String, Vec<ProjectScript>>,
 }
 
 impl Default for Config {
@@ -56,6 +72,14 @@ impl Default for Config {
             tool_permissions: BTreeMap::new(),
             session_reads: BTreeMap::new(),
             hidden_release_versions: Vec::new(),
+            bash_timeout_s: None,
+            request_max_retries: None,
+            stream_max_retries: None,
+            stream_idle_timeout_ms: None,
+            retry_budget_s: None,
+            unbounded_connection_retries: None,
+            mcp_servers: BTreeMap::new(),
+            project_scripts: BTreeMap::new(),
         }
     }
 }
@@ -93,6 +117,8 @@ pub struct Connection {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub request_extra: Option<Value>,
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 impl Connection {
@@ -117,6 +143,7 @@ impl Connection {
             stream_max_retries: None,
             headers: BTreeMap::new(),
             request_extra: None,
+            models: Vec::new(),
         }
     }
 }
@@ -205,4 +232,27 @@ impl Config {
     pub fn forget_dir(&mut self, dir: &str) {
         self.recent_dirs.retain(|existing| existing != dir);
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub target: String,
+    #[serde(default)]
+    pub env_pairs: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScript {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub setup: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScripts {
+    pub items: Vec<ProjectScript>,
 }

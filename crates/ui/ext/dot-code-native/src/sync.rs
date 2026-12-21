@@ -1,8 +1,8 @@
 use crate::model::{ReviewState, SessionData, State};
 use crate::run::{ActiveRun, run_blocking};
 use dot_code_host::{
-    CommitSummary, GitStatus, Host, OAuthOptions, ProfileInfo, ProjectInfo, ReviewStatus,
-    SessionMeta, WorktreeList, clean_title,
+    CancelToken, CommitSummary, GitStatus, Host, OAuthOptions, ProfileInfo, ProjectInfo,
+    ReviewStatus, SessionMeta, WorktreeList, clean_title,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -280,4 +280,84 @@ pub(crate) fn resolve_image_path(state: &State, raw: &str) -> PathBuf {
                 .unwrap_or_default()
         });
     PathBuf::from(base).join(path)
+}
+
+pub(crate) fn spawn_shell(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    session_id: String,
+    command: String,
+    share: bool,
+    cancel: CancelToken,
+    run_id: u64,
+) {
+    run_blocking(move || {
+        let result = host.run_shell(&session_id, &command, share, &cancel);
+        let mut state = lock_state(&state);
+        match result {
+            Ok(outcome) => {
+                state.apply_stored(&session_id, &outcome.started, true);
+                state.apply_stored(&session_id, &outcome.finished, true);
+                if state.active.as_deref() == Some(session_id.as_str()) {
+                    state.error = None;
+                }
+            }
+            Err(error) => {
+                if state.active.as_deref() == Some(session_id.as_str()) {
+                    state.error = Some(error.to_string());
+                }
+            }
+        }
+        if state
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.run_id == run_id)
+        {
+            state.shell = None;
+        }
+        state.revision = state.revision.wrapping_add(1);
+    });
+}
+
+pub(crate) fn spawn_suggestion(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    session_id: String,
+    turn: u32,
+) {
+    run_blocking(move || {
+        let result = host.suggest_next(&session_id, turn);
+        let mut state = lock_state(&state);
+        let key = (session_id.clone(), turn);
+        let updated = match state.suggestion_cache.get_mut(&key) {
+            Some(entry) => {
+                if entry.status == "cancelled" {
+                    return;
+                }
+                match result {
+                    Ok(text) => {
+                        entry.status = "ready".to_string();
+                        entry.text = text;
+                        entry.error = None;
+                    }
+                    Err(error) => {
+                        entry.status = "failed".to_string();
+                        entry.text.clear();
+                        entry.error = Some(error.to_string());
+                    }
+                }
+                Some(entry.clone())
+            }
+            None => None,
+        };
+        if let Some(updated) = updated {
+            let current = state.suggestion_last.as_ref().is_some_and(|suggestion| {
+                suggestion.session_id == session_id && suggestion.turn == turn
+            });
+            if current || state.active.as_deref() == Some(session_id.as_str()) {
+                state.suggestion_last = Some(updated);
+            }
+            state.revision = state.revision.wrapping_add(1);
+        }
+    });
 }

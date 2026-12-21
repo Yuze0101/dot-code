@@ -9,7 +9,7 @@ use crate::session_store::{
 };
 use dot_code_core::context::{ContextFile, ContextStore};
 use dot_code_core::event::{Checkpoint, Event};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 const BASE_DIR: &str = "base";
+const BACKUP_DIR: &str = "rewind-backup";
 
 #[derive(Clone, Debug)]
 pub struct RewindError {
@@ -75,6 +76,14 @@ pub struct RewindOutcome {
     pub reverted_checkpoint_ids: Vec<String>,
     pub restored_context: bool,
     pub overwrite_applied: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PutBackOutcome {
+    pub session_id: String,
+    pub restored: Vec<String>,
+    pub message: Option<String>,
 }
 
 pub(crate) fn context_snapshot_path(checkpoint_id: &str) -> String {
@@ -150,58 +159,64 @@ pub(crate) fn preview(
     })
 }
 
-pub(crate) fn rewind_to_checkpoint(
+pub(crate) fn rewind_to_checkpoint_mode(
     host: &Host,
     session_id: &str,
     checkpoint_id: &str,
     overwrite_confirmed: bool,
+    revert_files: bool,
 ) -> Result<RewindOutcome, HostError> {
     let (meta, dir) = find_session(&host.home, session_id)?;
     let _lock = SessionLock::acquire(&dir, &meta.id)?;
     let mut meta = try_load_session(&dir)?.unwrap_or(meta);
     ensure_writable(&meta)?;
-    let root = git_root(&meta)?;
+    if revert_files {
+        git_root(&meta)?;
+    }
     let timeline = timeline(&dir)?;
     let target = resolve_target(&timeline, checkpoint_id)?;
     rewind_resolved(
         &dir,
-        &root,
         &timeline,
         target,
         overwrite_confirmed,
+        revert_files,
         &mut meta,
     )
 }
 
-pub(crate) fn rewind_to_turn(
+pub(crate) fn rewind_to_turn_mode(
     host: &Host,
     session_id: &str,
     turn: u32,
     overwrite_confirmed: bool,
+    revert_files: bool,
 ) -> Result<RewindOutcome, HostError> {
     let (meta, dir) = find_session(&host.home, session_id)?;
     let _lock = SessionLock::acquire(&dir, &meta.id)?;
     let mut meta = try_load_session(&dir)?.unwrap_or(meta);
     ensure_writable(&meta)?;
-    let root = git_root(&meta)?;
+    if revert_files {
+        git_root(&meta)?;
+    }
     let timeline = timeline(&dir)?;
     let target = resolve_turn(&timeline, turn)?;
     rewind_resolved(
         &dir,
-        &root,
         &timeline,
         target,
         overwrite_confirmed,
+        revert_files,
         &mut meta,
     )
 }
 
 fn rewind_resolved(
     dir: &Path,
-    root: &Path,
     timeline: &Timeline,
     target: usize,
     overwrite_confirmed: bool,
+    revert_files: bool,
     meta: &mut SessionMeta,
 ) -> Result<RewindOutcome, HostError> {
     let checkpoint = &timeline.checkpoints[target];
@@ -213,8 +228,31 @@ fn rewind_resolved(
     })?;
     let context = load_context_snapshot(dir, context_relative)?;
     let restored_context_tokens = u32::try_from(context.tokens_estimate()).unwrap_or(u32::MAX);
+    if !revert_files {
+        let checkpoint_ids: Vec<String> = timeline.checkpoints[target..]
+            .iter()
+            .map(|checkpoint| checkpoint.id.clone())
+            .collect();
+        apply_context_only(
+            dir,
+            &context,
+            restored_context_tokens,
+            checkpoint,
+            &checkpoint_ids,
+            meta,
+        )?;
+        return Ok(RewindOutcome {
+            session_id: meta.id.clone(),
+            checkpoint_id: checkpoint.id.clone(),
+            turn: checkpoint.turn,
+            reverted_checkpoint_ids: checkpoint_ids,
+            restored_context: true,
+            overwrite_applied: false,
+        });
+    }
+    let root = git_root(meta)?;
     let (checkpoint_ids, chain) = load_chain(dir, timeline, target)?;
-    let summaries = simulate(root, &chain)?;
+    let summaries = simulate(&root, &chain)?;
     let conflicts: Vec<String> = summaries
         .iter()
         .filter(|summary| summary.status == "overwrite")
@@ -231,7 +269,7 @@ fn rewind_resolved(
     let overwrite_applied = apply_with_rollback(
         ApplyPlan {
             dir,
-            root,
+            root: &root,
             timeline,
             chain: &chain,
             summaries: &summaries,
@@ -250,6 +288,70 @@ fn rewind_resolved(
         restored_context: true,
         overwrite_applied,
     })
+}
+
+fn apply_context_only(
+    dir: &Path,
+    context: &ContextFile,
+    restored_context_tokens: u32,
+    checkpoint: &Checkpoint,
+    checkpoint_ids: &[String],
+    meta: &mut SessionMeta,
+) -> Result<(), HostError> {
+    let context_backup = ContextBackup::capture(dir)?;
+    let meta_before = meta.clone();
+    let result = (|| -> Result<(), HostError> {
+        let mut store = DiskContextStore::new(dir);
+        store
+            .save(context)
+            .map_err(|error| apply_failure(format!("Failed to restore the context: {error}")))?;
+        meta.status = "idle".to_string();
+        meta.updated_at = now_string();
+        save_session(dir, meta)?;
+        let mut log = EventLog::open(dir)?;
+        log.append(Event::RewindApplied {
+            session_id: meta.id.clone(),
+            checkpoint_id: checkpoint.id.clone(),
+            turn: checkpoint.turn,
+            reverted_checkpoint_ids: checkpoint_ids.to_vec(),
+            restored_context: true,
+            restored_context_tokens,
+            overwrite_confirmed: false,
+        });
+        if let Some(error) = log.write_error() {
+            return Err(HostError::Rewind(RewindError::new(
+                "apply_failed",
+                format!("Failed to write the session event log: {error}"),
+            )));
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let context_result = context_backup.restore();
+            *meta = meta_before;
+            let meta_result = save_session(dir, meta);
+            let mut problems = Vec::new();
+            if let Err(problem) = context_result {
+                problems.push(format!("context: {problem}"));
+            }
+            if let Err(problem) = meta_result {
+                problems.push(format!("session: {problem}"));
+            }
+            if problems.is_empty() {
+                Err(error)
+            } else {
+                Err(HostError::Rewind(RewindError::new(
+                    "rollback_failed",
+                    format!(
+                        "The rewind failed ({error}) and rollback was incomplete ({}).",
+                        problems.join("; ")
+                    ),
+                )))
+            }
+        }
+    }
 }
 
 fn ensure_writable(meta: &SessionMeta) -> Result<(), HostError> {
@@ -346,6 +448,7 @@ fn resolve_turn(timeline: &Timeline, turn: u32) -> Result<usize, RewindError> {
     }
 }
 
+#[derive(Clone)]
 struct Section {
     path: String,
     bytes: Vec<u8>,
@@ -356,10 +459,67 @@ struct Section {
     removed: u32,
 }
 
+#[derive(Clone)]
 struct ChainStep {
     step: u32,
     checkpoint: usize,
     sections: Vec<Section>,
+}
+
+fn load_step_sections(dir: &Path, step: u32) -> Result<Vec<Section>, RewindError> {
+    let patch_path = changes::patch_file(&dir.join("changes"), step);
+    let bytes = fs::read(&patch_path).map_err(|error| {
+        RewindError::new(
+            "expired",
+            format!("the recorded patch for step {step} is unavailable: {error}"),
+        )
+    })?;
+    let raw_sections = revert::patch_sections(&bytes);
+    if raw_sections.is_empty() {
+        return Err(RewindError::new(
+            "expired",
+            format!("the recorded patch for step {step} is empty or invalid"),
+        ));
+    }
+    let mut sections = Vec::with_capacity(raw_sections.len());
+    for raw in raw_sections {
+        let path = revert::section_path(raw).ok_or_else(|| {
+            RewindError::new(
+                "expired",
+                format!("a recorded patch for step {step} has no file path"),
+            )
+        })?;
+        if !safe_relative(&path) {
+            return Err(RewindError::new(
+                "expired",
+                format!("the recorded patch for step {step} contains an unsafe path"),
+            ));
+        }
+        let binary = raw
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.starts_with(b"Binary files "));
+        let mut is_added = false;
+        let mut is_deleted = false;
+        for line in raw.split(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(line);
+            let line = line.trim();
+            if line == "--- /dev/null" {
+                is_added = true;
+            } else if line == "+++ /dev/null" {
+                is_deleted = true;
+            }
+        }
+        sections.push(Section {
+            path,
+            binary,
+            is_added,
+            is_deleted,
+            added: changes::count_patch_lines(raw, b'+'),
+            removed: changes::count_patch_lines(raw, b'-'),
+            bytes: raw.to_vec(),
+        });
+    }
+    Ok(sections)
 }
 
 fn load_chain(
@@ -378,67 +538,7 @@ fn load_chain(
             continue;
         }
         for step in checkpoint.steps.iter().rev() {
-            let patch_path = changes::patch_file(&dir.join("changes"), step.step);
-            let bytes = fs::read(&patch_path).map_err(|error| {
-                RewindError::new(
-                    "expired",
-                    format!(
-                        "the recorded patch for step {} is unavailable: {error}",
-                        step.step
-                    ),
-                )
-            })?;
-            let raw_sections = revert::patch_sections(&bytes);
-            if raw_sections.is_empty() {
-                return Err(RewindError::new(
-                    "expired",
-                    format!(
-                        "the recorded patch for step {} is empty or invalid",
-                        step.step
-                    ),
-                ));
-            }
-            let mut sections = Vec::with_capacity(raw_sections.len());
-            for raw in raw_sections {
-                let path = revert::section_path(raw).ok_or_else(|| {
-                    RewindError::new(
-                        "expired",
-                        format!("a recorded patch for step {} has no file path", step.step),
-                    )
-                })?;
-                if !safe_relative(&path) {
-                    return Err(RewindError::new(
-                        "expired",
-                        format!(
-                            "the recorded patch for step {} contains an unsafe path",
-                            step.step
-                        ),
-                    ));
-                }
-                let binary = raw
-                    .split(|byte| *byte == b'\n')
-                    .any(|line| line.starts_with(b"Binary files "));
-                let mut is_added = false;
-                let mut is_deleted = false;
-                for line in raw.split(|byte| *byte == b'\n') {
-                    let line = String::from_utf8_lossy(line);
-                    let line = line.trim();
-                    if line == "--- /dev/null" {
-                        is_added = true;
-                    } else if line == "+++ /dev/null" {
-                        is_deleted = true;
-                    }
-                }
-                sections.push(Section {
-                    path,
-                    binary,
-                    is_added,
-                    is_deleted,
-                    added: changes::count_patch_lines(raw, b'+'),
-                    removed: changes::count_patch_lines(raw, b'-'),
-                    bytes: raw.to_vec(),
-                });
-            }
+            let sections = load_step_sections(dir, step.step)?;
             chain.push(ChainStep {
                 step: step.step,
                 checkpoint: target + offset,
@@ -758,6 +858,14 @@ fn apply_with_rollback(plan: ApplyPlan<'_>, meta: &mut SessionMeta) -> Result<bo
                 format!("Failed to write the session event log: {error}"),
             )));
         }
+        let changed: Vec<String> = summaries
+            .iter()
+            .filter(|summary| summary.status != "preserve")
+            .map(|summary| summary.path.clone())
+            .collect();
+        if !changed.is_empty() {
+            backup.persist(dir, &changed)?;
+        }
         Ok(())
     })();
     match result {
@@ -983,6 +1091,18 @@ fn unsafe_overwrite(path: &str, steps: &[&ChainStep], timeline: &Timeline) -> Ho
     )
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct BackupEntry {
+    path: String,
+    existed: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct BackupManifest {
+    #[serde(default)]
+    entries: Vec<BackupEntry>,
+}
+
 struct Backup {
     dir: TempDir,
     entries: Vec<(String, bool)>,
@@ -1058,6 +1178,72 @@ impl Backup {
             } else if target.is_file() {
                 fs::remove_file(&target).map_err(|error| error.to_string())?;
             }
+        }
+        Ok(())
+    }
+
+    fn persist(&self, session_dir: &Path, paths: &[String]) -> Result<(), HostError> {
+        let selected: Vec<&(String, bool)> = self
+            .entries
+            .iter()
+            .filter(|(path, _)| paths.iter().any(|wanted| wanted == path))
+            .collect();
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let temp = session_dir.join(format!(".rewind-backup-{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(temp.join("files")).map_err(|error| {
+            io_rewind_error("apply_failed", "failed to prepare the rewind backup", error)
+        })?;
+        let mut entries = Vec::with_capacity(selected.len());
+        for (path, existed) in selected {
+            if *existed {
+                let source = self.dir.path.join(path);
+                let target = temp.join("files").join(path);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|error| {
+                        io_rewind_error(
+                            "apply_failed",
+                            "failed to prepare the rewind backup",
+                            error,
+                        )
+                    })?;
+                }
+                fs::copy(&source, &target).map_err(|error| {
+                    io_rewind_error("apply_failed", "failed to persist the rewind backup", error)
+                })?;
+            }
+            entries.push(BackupEntry {
+                path: path.clone(),
+                existed: *existed,
+            });
+        }
+        let manifest = serde_json::to_vec_pretty(&BackupManifest { entries })?;
+        fs::write(temp.join("manifest.json"), manifest).map_err(|error| {
+            io_rewind_error(
+                "apply_failed",
+                "failed to write the rewind backup manifest",
+                error,
+            )
+        })?;
+        let destination = session_dir.join(BACKUP_DIR);
+        if destination.exists() {
+            fs::remove_dir_all(&destination).map_err(|error| {
+                io_rewind_error(
+                    "apply_failed",
+                    "failed to replace the previous rewind backup",
+                    error,
+                )
+            })?;
+        }
+        if let Err(error) = fs::rename(&temp, &destination) {
+            let _ = fs::remove_dir_all(&temp);
+            return Err(io_rewind_error(
+                "apply_failed",
+                "failed to store the rewind backup",
+                error,
+            )
+            .into());
         }
         Ok(())
     }
@@ -1171,4 +1357,338 @@ fn apply_failure(message: String) -> HostError {
         "apply_failed"
     };
     HostError::Rewind(RewindError::new(code, message))
+}
+
+pub(crate) fn put_back(host: &Host, session_id: &str) -> Result<PutBackOutcome, HostError> {
+    let (meta, dir) = find_session(&host.home, session_id)?;
+    let _lock = SessionLock::acquire(&dir, &meta.id)?;
+    let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+    ensure_writable(&meta)?;
+    let backup_dir = dir.join(BACKUP_DIR);
+    if !backup_dir.is_dir() {
+        return Err(HostError::message("no rewound files to put back"));
+    }
+    let manifest_path = backup_dir.join("manifest.json");
+    let manifest_text = fs::read_to_string(&manifest_path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            HostError::message("no rewound files to put back")
+        } else {
+            io_rewind_error("apply_failed", "failed to read the rewind backup", error).into()
+        }
+    })?;
+    let manifest: BackupManifest = serde_json::from_str(&manifest_text)
+        .map_err(|error| HostError::message(format!("invalid rewind backup: {error}")))?;
+    if manifest.entries.is_empty() {
+        let _ = fs::remove_dir_all(&backup_dir);
+        return Ok(PutBackOutcome {
+            session_id: meta.id.clone(),
+            restored: Vec::new(),
+            message: Some("No overwritten files to restore.".to_string()),
+        });
+    }
+    let root = git_root(&meta)?;
+    let backup_root = backup_dir
+        .canonicalize()
+        .map_err(|error| HostError::message(format!("rewind backup is unavailable: {error}")))?;
+    for entry in &manifest.entries {
+        if !safe_relative(&entry.path) {
+            return Err(HostError::message("rewind backup contains an unsafe path"));
+        }
+        let target = root.join(&entry.path);
+        if entry.existed {
+            let source = backup_root.join("files").join(&entry.path);
+            let real = source.canonicalize().map_err(|error| {
+                HostError::message(format!(
+                    "rewind backup for {} is incomplete: {error}",
+                    entry.path
+                ))
+            })?;
+            if !real.starts_with(&backup_root) {
+                return Err(HostError::message("rewind backup contains an unsafe path"));
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|error| {
+                    io_rewind_error(
+                        "apply_failed",
+                        "failed to prepare the working tree directory",
+                        error,
+                    )
+                })?;
+            }
+            fs::copy(&real, &target).map_err(|error| {
+                io_rewind_error(
+                    "apply_failed",
+                    &format!("failed to restore {}", entry.path),
+                    error,
+                )
+            })?;
+        } else if target.is_file() || target.is_symlink() {
+            fs::remove_file(&target).map_err(|error| {
+                io_rewind_error(
+                    "apply_failed",
+                    &format!("failed to remove {}", entry.path),
+                    error,
+                )
+            })?;
+        }
+    }
+    fs::remove_dir_all(&backup_dir).map_err(|error| {
+        io_rewind_error("apply_failed", "failed to clear the rewind backup", error)
+    })?;
+    meta.updated_at = now_string();
+    save_session(&dir, &meta)?;
+    let restored: Vec<String> = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    Ok(PutBackOutcome {
+        session_id: meta.id.clone(),
+        message: Some(format!(
+            "Restored {} file(s) from the rewind.",
+            restored.len()
+        )),
+        restored,
+    })
+}
+
+pub(crate) fn revert_files(
+    host: &Host,
+    session_id: &str,
+    paths: Vec<String>,
+) -> Result<Vec<String>, HostError> {
+    if paths.is_empty() {
+        return Err(HostError::message("no files specified"));
+    }
+    let mut requested: Vec<String> = Vec::new();
+    for raw in &paths {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(HostError::message("file path is empty"));
+        }
+        if !requested.iter().any(|existing| existing == raw) {
+            requested.push(raw.to_string());
+        }
+    }
+    let (meta, dir) = find_session(&host.home, session_id)?;
+    let _lock = SessionLock::acquire(&dir, &meta.id)?;
+    let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+    ensure_writable(&meta)?;
+    let root = git_root(&meta)?;
+    let timeline = timeline(&dir)?;
+    let chain = pending_chain(&dir, &timeline)?;
+    if chain.is_empty() {
+        return Err(HostError::message(
+            "this session has no pending file changes",
+        ));
+    }
+    let mut available: Vec<String> = Vec::new();
+    for step in &chain {
+        for section in &step.sections {
+            if !available.iter().any(|existing| existing == &section.path) {
+                available.push(section.path.clone());
+            }
+        }
+    }
+    let mut planned: Vec<(String, String)> = Vec::with_capacity(requested.len());
+    for raw in &requested {
+        let path = normalize_requested(raw, &meta.cwd, &root, &available)?;
+        if planned.iter().any(|(_, planned)| planned == &path) {
+            continue;
+        }
+        let path_chain: Vec<ChainStep> = chain
+            .iter()
+            .filter_map(|step| {
+                let sections: Vec<Section> = step
+                    .sections
+                    .iter()
+                    .filter(|section| section.path == path)
+                    .cloned()
+                    .collect();
+                (!sections.is_empty()).then_some(ChainStep {
+                    step: step.step,
+                    checkpoint: step.checkpoint,
+                    sections,
+                })
+            })
+            .collect();
+        let summaries = simulate(&root, &path_chain)?;
+        let summary = summaries
+            .first()
+            .ok_or_else(|| HostError::message(format!("no pending changes for {raw}")))?;
+        if summary.binary || summary.status == "overwrite" {
+            return Err(HostError::message(format!(
+                "cannot revert {raw}: it has conflicting changes that need manual review"
+            )));
+        }
+        if summary.status == "preserve" {
+            return Err(HostError::message(format!(
+                "cannot revert {raw}: it already matches its saved state"
+            )));
+        }
+        planned.push((raw.clone(), path));
+    }
+    let summaries: Vec<FileSummary> = planned
+        .iter()
+        .map(|(_, path)| FileSummary {
+            path: path.clone(),
+            status: "restore",
+            added: 0,
+            removed: 0,
+            binary: false,
+        })
+        .collect();
+    let backup = Backup::capture(&root, &summaries)?;
+    let meta_before = meta.clone();
+    let changed_paths: Vec<String> = planned.iter().map(|(_, path)| path.clone()).collect();
+    let result = (|| -> Result<(), HostError> {
+        let patches = TempDir::new("apply")?;
+        for (_, path) in &planned {
+            let sections: Vec<&Section> = chain
+                .iter()
+                .flat_map(|step| step.sections.iter())
+                .filter(|section| &section.path == path)
+                .collect();
+            apply_sections(&root, &sections, &patches)?;
+        }
+        backup.persist(&dir, &changed_paths)?;
+        meta.updated_at = now_string();
+        save_session(&dir, &meta)?;
+        let mut log = EventLog::open(&dir)?;
+        log.append(Event::Note {
+            session_id: meta.id.clone(),
+            message: format!("reverted {}", changed_paths.join(", ")),
+            error: false,
+        });
+        if let Some(error) = log.write_error() {
+            return Err(HostError::message(format!(
+                "failed to write the session event log: {error}"
+            )));
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(planned.into_iter().map(|(raw, _)| raw).collect()),
+        Err(error) => {
+            let files = backup.restore(&root);
+            meta = meta_before;
+            let saved = save_session(&dir, &meta);
+            let mut problems = Vec::new();
+            if let Err(problem) = files {
+                problems.push(format!("files: {problem}"));
+            }
+            if let Err(problem) = saved {
+                problems.push(format!("session: {problem}"));
+            }
+            if problems.is_empty() {
+                Err(error)
+            } else {
+                Err(HostError::message(format!(
+                    "reverting failed ({error}) and rollback was incomplete ({}).",
+                    problems.join("; ")
+                )))
+            }
+        }
+    }
+}
+
+fn pending_chain(dir: &Path, timeline: &Timeline) -> Result<Vec<ChainStep>, HostError> {
+    if !timeline.checkpoints.is_empty() {
+        let (_, chain) = load_chain(dir, timeline, 0)?;
+        return Ok(chain);
+    }
+    let events = read_events(dir)?;
+    let mut steps: Vec<u32> = Vec::new();
+    for stored in events {
+        if let Event::Changes { step, .. } = &stored.event {
+            if !steps.contains(step) {
+                steps.push(*step);
+            }
+        }
+    }
+    let mut chain = Vec::new();
+    for step in steps.into_iter().rev() {
+        let sections = load_step_sections(dir, step)?;
+        chain.push(ChainStep {
+            step,
+            checkpoint: 0,
+            sections,
+        });
+    }
+    Ok(chain)
+}
+
+fn normalize_requested(
+    raw: &str,
+    cwd: &str,
+    root: &Path,
+    available: &[String],
+) -> Result<String, HostError> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Err(HostError::message("file path is empty"));
+    }
+    let raw_path = Path::new(raw);
+    let cwd_path = Path::new(cwd);
+    let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical_cwd = cwd_path
+        .canonicalize()
+        .unwrap_or_else(|_| cwd_path.to_path_buf());
+    let cwd_relative = canonical_cwd
+        .strip_prefix(&canonical_root)
+        .ok()
+        .map(Path::to_path_buf);
+    let mut candidates: Vec<String> = Vec::new();
+    if raw_path.is_absolute() {
+        if let Ok(relative) = raw_path.strip_prefix(&canonical_root) {
+            let text = relative.to_string_lossy().replace('\\', "/");
+            if safe_relative(&text) {
+                candidates.push(text);
+            }
+        }
+        if let (Some(cwd_relative), Ok(relative)) = (
+            cwd_relative.as_deref(),
+            raw_path.strip_prefix(&canonical_cwd),
+        ) {
+            if let Some(normalized) = lexical_join(cwd_relative, relative) {
+                candidates.push(normalized);
+            }
+        }
+    } else {
+        let text = raw.replace('\\', "/");
+        let text = text.strip_prefix("./").unwrap_or(&text).to_string();
+        if safe_relative(&text) {
+            candidates.push(text.clone());
+        }
+        if let Some(cwd_relative) = cwd_relative.as_deref() {
+            if let Some(normalized) = lexical_join(cwd_relative, Path::new(&text)) {
+                candidates.push(normalized);
+            }
+        }
+    }
+    for candidate in candidates {
+        if available.iter().any(|path| path == &candidate) {
+            return Ok(candidate);
+        }
+    }
+    Err(HostError::message(format!("no pending changes for {raw}")))
+}
+
+fn lexical_join(base: &Path, relative: &Path) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for component in base.components().chain(relative.components()) {
+        match component {
+            Component::Normal(value) => parts.push(value.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("/"))
+    }
 }

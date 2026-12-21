@@ -12,6 +12,7 @@ export interface ImageAttachmentRow {
   bytes: number;
   originalBytes: number;
   resized: boolean;
+  dataUrl?: string | null;
 }
 
 export interface PreparedImage {
@@ -23,6 +24,7 @@ export interface PreparedImage {
   width: number;
   height: number;
   resized: boolean;
+  dataUrl?: string | null;
 }
 
 export interface EventRow {
@@ -56,6 +58,7 @@ export interface SessionRow {
   cwd: string;
   branch: string;
   archived: boolean;
+  pinned?: boolean;
 }
 
 export interface ProjectRow {
@@ -86,6 +89,17 @@ export interface ProfileInfo {
   oauthAccount: string | null;
   oauthExpiresAt: number | null;
   guidance: string | null;
+  models?: string[];
+  reasoningEffort?: string | null;
+  contextWindow?: number | null;
+  maxOutputTokens?: number | null;
+  requestTimeoutS?: number | null;
+  streamTimeoutS?: number | null;
+  streamIdleTimeoutMs?: number | null;
+  requestMaxRetries?: number | null;
+  streamMaxRetries?: number | null;
+  headers?: Record<string, string>;
+  requestExtra?: unknown;
 }
 
 export interface SkillRow {
@@ -94,6 +108,7 @@ export interface SkillRow {
   path: string;
   scope: string;
   modelInvocation: boolean;
+  content?: string;
 }
 
 export interface ModelInfo {
@@ -309,7 +324,7 @@ export interface ReconnectRow {
   canCancel: boolean;
 }
 
-export type GitActionRow = "fetch" | "pull" | "push" | "stash";
+export type GitActionRow = "fetch" | "pull" | "push" | "stash" | "stash-pop";
 
 export interface GitStatusRow {
   available: boolean;
@@ -657,6 +672,84 @@ export interface Snapshot {
   usageLimit: UsageLimitRow;
   turnStats: TurnStatsRow;
   recap: RecapStatusRow;
+  suggestion?: SuggestionRow | null;
+  shellRunning?: ShellRunningRow | null;
+}
+
+export interface SuggestionRow {
+  sessionId: string;
+  turn: number;
+  status: "idle" | "pending" | "ready" | "failed" | "cancelled";
+  text: string;
+  error?: string | null;
+}
+
+export interface ShellRunningRow {
+  sessionId: string;
+  command: string;
+  share: boolean;
+}
+
+export interface UsageHistoryItemRow {
+  id: string;
+  title: string;
+  updatedAt: string;
+  connection: string;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsd: number | null;
+  costKnown: boolean;
+  userTurns: number;
+}
+
+export interface UsageHistoryRow {
+  ok: boolean;
+  items: UsageHistoryItemRow[];
+  error?: string;
+}
+
+export interface McpServerRow {
+  name: string;
+  target: string;
+}
+
+export interface McpToolRow {
+  name: string;
+  description: string;
+}
+
+export interface ProjectScriptRow {
+  name: string;
+  command: string;
+  setup: boolean;
+}
+
+export interface UserCommandRow {
+  name: string;
+  description: string;
+  body: string;
+  kind: string;
+}
+
+export interface ConnectionConfigRow {
+  provider: string;
+  apiBase: string;
+  model: string;
+  apiKeyEnv?: string | null;
+  reasoningEffort?: string | null;
+  maxOutputTokens?: number | null;
+  requestTimeoutS?: number | null;
+  streamTimeoutS?: number | null;
+  streamIdleTimeoutMs?: number | null;
+  contextWindow?: number | null;
+  requestMaxRetries?: number | null;
+  streamMaxRetries?: number | null;
+  headers?: Record<string, string>;
+  requestExtra?: unknown;
+  models?: string[];
 }
 
 export interface OutputChunk {
@@ -714,6 +807,8 @@ export interface ActionResult {
   branch?: string | null;
   paths?: string[];
   image?: PreparedImage;
+  path?: string;
+  filename?: string;
 }
 
 export interface DirInfo {
@@ -724,11 +819,166 @@ export interface DirInfo {
   exists: boolean;
 }
 
+export interface SearchHitRow {
+  id: string;
+  title: string;
+  cwd: string;
+  project: string;
+  archived: boolean;
+  updatedAt: string;
+  line: string;
+}
+
+export interface SearchProjectRow {
+  cwd: string;
+  name: string;
+  exists: boolean;
+  count: number;
+}
+
+export interface SearchResultsRow {
+  ok: boolean;
+  query: string;
+  hits: SearchHitRow[];
+  projects: SearchProjectRow[];
+  error?: string;
+}
+
+export interface FileEntryRow {
+  name: string;
+  path: string;
+  relative: string;
+  directory: boolean;
+  size: number;
+  modified: string | null;
+}
+
+export interface FileBrowseRow {
+  ok: boolean;
+  root: "work" | "session";
+  rootPath: string;
+  folder: string;
+  relative: string;
+  items: FileEntryRow[];
+  error?: string;
+}
+
+export interface FileContentRow {
+  ok: boolean;
+  root: "work" | "session";
+  path: string;
+  absPath: string;
+  name: string;
+  kind: "text" | "markdown" | "image" | "html" | "pdf" | "binary";
+  size: number;
+  mime: string;
+  content?: string | null;
+  dataUrl?: string | null;
+  truncated?: boolean;
+  error?: string;
+}
+
+export type AttachmentKindRow = "image" | "text" | "file";
+
+export interface AttachmentInspectRow {
+  ok: boolean;
+  attachment?: {
+    name: string;
+    path: string;
+    mime: string;
+    kind: AttachmentKindRow;
+    size: number;
+    text?: string | null;
+    truncated?: boolean;
+    chars?: number;
+  };
+  error?: string;
+}
+
+export interface TrashEntryRow {
+  id: string;
+  title: string;
+  cwd: string;
+  deletedAt: string | null;
+}
+
+export interface SettingsInfoRow {
+  ok: boolean;
+  approvalPolicy: string;
+  progressUpdates: boolean;
+  maxCostUsd: number | null;
+  defaultConnection: string | null;
+  defaultModel: string | null;
+  dataDir: string;
+  configPath: string;
+  sessionsPath: string;
+  trashPath: string;
+  home: string;
+  bashTimeoutS?: number | null;
+  requestMaxRetries?: number | null;
+  streamMaxRetries?: number | null;
+  streamIdleTimeoutMs?: number | null;
+  retryBudgetS?: number | null;
+  unboundedConnectionRetries?: boolean | null;
+  shellEnvironmentPolicy?: unknown;
+  error?: string;
+}
+
+export interface GitFileRow {
+  path: string;
+  index: string;
+  worktree: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface GitLogEntryRow {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface GitBranchRow {
+  name: string;
+  current: boolean;
+  merged: boolean;
+}
+
+export interface TerminalExitRow {
+  code: number | null;
+  signal: number | null;
+}
+
+export interface TerminalInfoRow {
+  id: string;
+  sessionId: string;
+  name: string;
+  cwd: string;
+  cols: number;
+  rows: number;
+  started: number;
+  running: boolean;
+  exit: TerminalExitRow | null;
+}
+
+export interface TerminalReadRow extends TerminalInfoRow {
+  output: string;
+  cursor: number;
+  reset: boolean;
+}
+
 export interface WorkbenchClient {
   refresh(): string;
   poll(since: number): string | null;
   select(id: string): boolean;
   newChat(cwd: string): boolean;
+  createSession?(cwd: string): string;
   addProject(path: string): string;
   selectProject(cwd: string): string;
   forgetProject(cwd: string): string;
@@ -777,6 +1027,47 @@ export interface WorkbenchClient {
     overwriteConfirmed: boolean,
   ): string;
   rewindToTurn(sessionId: string, turn: number, overwriteConfirmed: boolean): string;
+  rewindToCheckpointMode?(
+    sessionId: string,
+    checkpointId: string,
+    overwriteConfirmed: boolean,
+    revertFiles: boolean,
+  ): string;
+  rewindToTurnMode?(
+    sessionId: string,
+    turn: number,
+    overwriteConfirmed: boolean,
+    revertFiles: boolean,
+  ): string;
+  putBackRewind?(sessionId: string): string;
+  revertFiles?(sessionId: string, paths: string[]): string;
+  branchSession?(sessionId: string, turn: number, name: string | null): string;
+  searchFiles?(cwd: string, query: string): string;
+  runShell?(sessionId: string, command: string, share: boolean): boolean;
+  steer?(text: string, images: string[]): boolean;
+  requestSuggestion?(sessionId: string, turn: number): boolean;
+  cancelSuggestion?(sessionId: string, turn: number): boolean;
+  saveSkill?(name: string, text: string, replace: boolean): string;
+  removeSkill?(path: string): string;
+  usageHistory?(): string;
+  saveConnection?(
+    name: string,
+    configJson: string,
+    apiKey: string | null,
+    removeKey: boolean,
+    makeDefault: boolean,
+  ): string;
+  deleteConnection?(name: string, confirm: boolean): string;
+  setConnectionModels?(name: string, models: string[]): string;
+  setAdvanced?(valuesJson: string): string;
+  setSessionProgressUpdates?(sessionId: string, enabled: boolean | null): string;
+  getMcpServers?(): string;
+  addMcpServer?(name: string, target: string, pairs: string, replace: boolean): string;
+  removeMcpServer?(name: string): string;
+  checkMcpServer?(name: string): string;
+  getProjectScripts?(cwd: string): string;
+  saveProjectScripts?(cwd: string, itemsJson: string): string;
+  getCommands?(cwd: string): string;
   setApprovalPolicy(policy: string): string;
   gitAction(cwd: string, action: GitActionRow): string;
   commit(cwd: string, message: string): string;
@@ -793,6 +1084,42 @@ export interface WorkbenchClient {
   exportDiagnostics(): string;
   openDataDir(): boolean;
   setHighlightsHidden(version: string, hidden: boolean): string;
+  setSessionPinned?(id: string, pinned: boolean): boolean;
+  searchSessions?(query: string): string;
+  exportSession?(id: string, format: string, destination: string | null): string;
+  browseFiles?(root: "work" | "session", path: string): string;
+  readFile?(root: "work" | "session", path: string): string;
+  inspectAttachment?(path: string): string;
+  fileAction?(root: "work" | "session", path: string, action: string, editor: string | null): string;
+  listTrash?(): string;
+  restoreTrash?(id: string): string;
+  purgeTrash?(id: string): string;
+  getSettings?(): string;
+  setProgressUpdates?(enabled: boolean): string;
+  setMaxCostUsd?(value: number | null): string;
+  setReasoningEffort?(effort: string | null): string;
+  gitFiles?(cwd: string): string;
+  gitDiff?(cwd: string, path: string, staged: boolean): string;
+  stagePaths?(cwd: string, paths: string[]): string;
+  discardPaths?(cwd: string, paths: string[], confirmed: boolean): string;
+  gitLog?(cwd: string, limit: number): string;
+  gitBranches?(cwd: string): string;
+  gitBranchAction?(cwd: string, action: string, branch: string): string;
+  gitRemotes?(cwd: string): string;
+  gitRemoteAction?(cwd: string, action: string, name: string, url: string | null): string;
+  terminalList?(sessionId: string): string;
+  terminalStart?(
+    sessionId: string,
+    cols: number,
+    rows: number,
+    command?: string | null,
+    name?: string | null,
+  ): string;
+  terminalRead?(sessionId: string, id: string, after: number): string;
+  terminalWrite?(sessionId: string, id: string, data: string): string;
+  terminalResize?(sessionId: string, id: string, cols: number, rows: number): boolean;
+  terminalClose?(sessionId: string, id: string): boolean;
+  terminalCloseSession?(sessionId: string): boolean;
 }
 
 export interface ToolOutputView {

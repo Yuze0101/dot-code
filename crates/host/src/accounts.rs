@@ -315,6 +315,17 @@ impl Host {
                 oauth_account: status.oauth_account,
                 oauth_expires_at: status.oauth_expires_at,
                 guidance: status.guidance,
+                reasoning_effort: connection.reasoning_effort.clone(),
+                context_window: connection.context_window,
+                max_output_tokens: connection.max_output_tokens,
+                request_timeout_s: connection.request_timeout_s,
+                stream_timeout_s: connection.stream_timeout_s,
+                stream_idle_timeout_ms: connection.stream_idle_timeout_ms,
+                request_max_retries: connection.request_max_retries,
+                stream_max_retries: connection.stream_max_retries,
+                headers: connection.headers.clone(),
+                request_extra: connection.request_extra.clone(),
+                models: connection.models.clone(),
             });
         }
         for (name, connection) in &config.connections {
@@ -340,6 +351,17 @@ impl Host {
                 oauth_account: status.oauth_account,
                 oauth_expires_at: status.oauth_expires_at,
                 guidance: status.guidance,
+                reasoning_effort: connection.reasoning_effort.clone(),
+                context_window: connection.context_window,
+                max_output_tokens: connection.max_output_tokens,
+                request_timeout_s: connection.request_timeout_s,
+                stream_timeout_s: connection.stream_timeout_s,
+                stream_idle_timeout_ms: connection.stream_idle_timeout_ms,
+                request_max_retries: connection.request_max_retries,
+                stream_max_retries: connection.stream_max_retries,
+                headers: connection.headers.clone(),
+                request_extra: connection.request_extra.clone(),
+                models: connection.models.clone(),
             });
         }
         Ok(profiles)
@@ -507,6 +529,165 @@ impl Host {
         ))
     }
 
+    pub fn save_connection(
+        &self,
+        name: &str,
+        connection: Connection,
+        api_key: Option<&str>,
+        remove_key: bool,
+        make_default: bool,
+    ) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        if !name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '-' || character == '_'
+        }) {
+            return Err(HostError::message(
+                "connection name may contain only letters, digits, '-' and '_'",
+            ));
+        }
+        let api_base = connection.api_base.trim().to_string();
+        if api_base.is_empty() {
+            return Err(HostError::message("base URL is required"));
+        }
+        let parsed = url::Url::parse(&api_base)
+            .map_err(|_| HostError::message("base URL must be a valid http:// or https:// URL"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(HostError::message(
+                "base URL must be a valid http:// or https:// URL",
+            ));
+        }
+        let model = connection.model.trim().to_string();
+        if model.is_empty() {
+            return Err(HostError::message("model is required"));
+        }
+        if model.chars().count() > 500 || model.chars().any(char::is_control) {
+            return Err(HostError::message("model name is invalid"));
+        }
+        let api_key_env = connection
+            .api_key_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(env_name) = api_key_env.as_deref() {
+            validate_env_name(env_name)?;
+        }
+        for (header, value) in &connection.headers {
+            let header = header.trim();
+            if header.is_empty() || header.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                return Err(HostError::message("connection headers are invalid"));
+            }
+        }
+        if remove_key
+            && api_key
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        {
+            return Err(HostError::message(
+                "cannot save and remove an API key at the same time",
+            ));
+        }
+        let mut connection = connection;
+        let models = normalize_models(std::mem::take(&mut connection.models))?;
+        connection.api_base = api_base;
+        connection.model = model;
+        connection.api_key_env = api_key_env;
+        connection.models = models;
+        let mut config = Config::load(&self.home)?;
+        if connection.oauth.is_none() {
+            if let Some(existing) = config.connections.get(name) {
+                connection.oauth = existing.oauth.clone();
+            }
+        }
+        let mut auth = AuthStore::load(&self.home)?;
+        let mut auth_changed = false;
+        if remove_key {
+            if let Some(env_name) = connection.api_key_env.as_deref() {
+                auth_changed |= auth.remove_api_key(env_name);
+            }
+        } else if let Some(key) = api_key {
+            let key = key.trim();
+            if key.is_empty() {
+                return Err(HostError::message("API key is empty"));
+            }
+            let env_name = match connection.api_key_env.clone() {
+                Some(env_name) => env_name,
+                None => {
+                    let env_name = service_env_name(name);
+                    connection.api_key_env = Some(env_name.clone());
+                    env_name
+                }
+            };
+            auth.set_api_key(&env_name, key);
+            auth_changed = true;
+        }
+        let made_default = make_default || config.default_connection.is_none();
+        config.connections.insert(name.to_string(), connection);
+        if made_default {
+            config.default_connection = Some(name.to_string());
+        }
+        config.save(&self.home)?;
+        if auth_changed {
+            auth.save(&self.home)?;
+        }
+        let message = if made_default {
+            format!("Saved connection {name} and made it the default.")
+        } else {
+            format!("Saved connection {name}.")
+        };
+        Ok(message)
+    }
+
+    pub fn delete_connection(&self, name: &str, confirm: bool) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        if !confirm {
+            return Err(HostError::message(
+                "confirm deletion to remove a saved connection",
+            ));
+        }
+        let mut config = Config::load(&self.home)?;
+        if config.default_connection.as_deref() == Some(name) {
+            return Err(HostError::message(format!(
+                "cannot delete the default connection {name}; select another default first"
+            )));
+        }
+        if !config.connections.contains_key(name) {
+            if preset(name).is_some() {
+                return Err(HostError::message(format!(
+                    "{name} is a built-in profile that is not saved; there is nothing to delete"
+                )));
+            }
+            return Err(HostError::message(format!("unknown connection {name}")));
+        }
+        config.connections.remove(name);
+        config.save(&self.home)?;
+        Ok(format!("Deleted connection {name}."))
+    }
+
+    pub fn set_connection_models(
+        &self,
+        name: &str,
+        models: Vec<String>,
+    ) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(HostError::message("connection name is required"));
+        }
+        let models = normalize_models(models)?;
+        let mut config = Config::load(&self.home)?;
+        let mut connection = resolve_connection(&config, name)?;
+        connection.models = models;
+        config.connections.insert(name.to_string(), connection);
+        config.save(&self.home)?;
+        Ok(format!("Updated models for {name}."))
+    }
+
     pub fn set_session_model(
         &self,
         id: &str,
@@ -532,4 +713,51 @@ impl Host {
         save_session(&dir, &meta)?;
         Ok(meta)
     }
+}
+
+fn validate_env_name(env_name: &str) -> Result<(), HostError> {
+    if env_name
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_digit())
+        || !env_name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
+        return Err(HostError::message(
+            "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_models(models: Vec<String>) -> Result<Vec<String>, HostError> {
+    let mut normalized: Vec<String> = Vec::new();
+    for raw in models {
+        let model = raw.trim();
+        if model.is_empty() {
+            continue;
+        }
+        if model.chars().count() > 1000 {
+            return Err(HostError::message(
+                "model name is too long; limit 1000 characters",
+            ));
+        }
+        if model.chars().any(char::is_control) {
+            return Err(HostError::message("model name contains invalid characters"));
+        }
+        if !normalized.iter().any(|existing| existing == model) {
+            normalized.push(model.to_string());
+        }
+    }
+    if normalized.len() > 1000 {
+        return Err(HostError::message("too many models; limit 1000"));
+    }
+    let bytes = serde_json::to_vec(&normalized)?;
+    if bytes.len() > 100_000 {
+        return Err(HostError::message(
+            "models list is too large; limit 100000 bytes",
+        ));
+    }
+    Ok(normalized)
 }

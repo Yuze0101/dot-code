@@ -3,6 +3,7 @@ mod attachment;
 mod auth;
 mod catalog;
 mod changes;
+mod commands;
 mod config;
 mod error;
 mod files;
@@ -12,6 +13,7 @@ mod home;
 mod host;
 mod inbox;
 mod interaction;
+mod mcp;
 mod oauth;
 mod permissions;
 mod project;
@@ -19,15 +21,23 @@ mod recovery;
 mod revert;
 mod review;
 mod rewind;
+mod search;
 mod session_store;
 mod sessions;
+mod settings;
+mod shell;
 mod skills;
+mod suggestion;
 mod trace;
+mod trash;
 mod usage;
+pub mod workspace_files;
 mod worktrees;
 
 pub use attachment::ImageInfo;
 pub use catalog::{preset, presets, Preset};
+pub use commands::UserCommand;
+pub use config::{Connection, McpServerConfig, ProjectScript, ProjectScripts};
 pub use dot_code_core::cancel::CancelToken;
 pub use dot_code_core::event::{
     ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalRequest,
@@ -42,19 +52,31 @@ pub use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
 pub use files::{ContextChunk, OutputChunk};
-pub use git::{CommitInfo, CommitSummary, GitAction, GitStatus};
+pub use git::{
+    CommitInfo, CommitSummary, GitAction, GitBranch, GitDiff, GitFile, GitLogEntry, GitRemote,
+    GitStatus,
+};
 pub use highlights::{HighlightRelease, HighlightsStatus};
 pub use host::{
     ApiLogin, Host, LoginOutcome, OAuthOptions, ProfileInfo, ProjectInfo, RunOptions, RunOutcome,
     RunSelection, StatusReport, TraceOptions, TraceReport,
 };
 pub use inbox::{InboxMessage, InboxStatus};
+pub use mcp::{McpServerInfo, McpToolInfo};
 pub use permissions::{PermissionEffect, ToolPermission, ToolPermissionMatrix};
 pub use recovery::{RecoveryIssue, RecoveryStatus, RecoverySummaryItem};
 pub use revert::{RevertFilePreview, RevertPreview};
 pub use review::{ReviewChecks, ReviewInfo, ReviewStatus};
-pub use rewind::{RewindError, RewindOutcome, RewindPreview};
+pub use rewind::{PutBackOutcome, RewindError, RewindOutcome, RewindPreview};
+pub use search::{SearchHit, SearchProject, SearchResults};
 pub use session_store::{clean_title, SessionMeta, StoredEvent};
+pub use settings::SettingsSummary;
+pub use shell::ShellOutcome;
 pub use skills::SkillInfo;
-pub use usage::{RecapStatus, TurnStats, UsageLimitStatus, UsageSummary};
+pub use trash::TrashItem;
+pub use usage::{
+    RecapStatus, TurnStats, UsageHistory, UsageHistoryItem, UsageHistoryTotals, UsageLimitStatus,
+    UsageSummary,
+};
+pub use workspace_files::{AttachmentInfo, BrowseItem, BrowseResult, ReadFileResult};
 pub use worktrees::{WorktreeInfo, WorktreeList};

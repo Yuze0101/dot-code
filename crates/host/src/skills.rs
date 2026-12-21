@@ -1,4 +1,6 @@
-use crate::home::Home;
+use crate::error::HostError;
+use crate::home::{write_atomic, Home};
+use crate::host::Host;
 use crate::project::project_root;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -12,6 +14,7 @@ pub struct SkillInfo {
     pub path: PathBuf,
     pub scope: String,
     pub model_invocation: bool,
+    pub content: String,
 }
 
 pub fn discover_skills(home: &Home, cwd: &Path, trusted_project: bool) -> Vec<SkillInfo> {
@@ -88,12 +91,13 @@ fn collect_skills(dir: &Path, scope: &str, output: &mut BTreeMap<String, SkillIn
                 path: file,
                 scope: scope.to_string(),
                 model_invocation: !disabled,
+                content: text.clone(),
             },
         );
     }
 }
 
-fn front_matter(text: &str) -> BTreeMap<String, String> {
+pub(crate) fn front_matter(text: &str) -> BTreeMap<String, String> {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("---") {
         return BTreeMap::new();
@@ -137,7 +141,7 @@ fn front_matter(text: &str) -> BTreeMap<String, String> {
     values
 }
 
-fn body_description(text: &str) -> String {
+pub(crate) fn body_description(text: &str) -> String {
     let mut lines = text.lines();
     if lines.clone().next().map(str::trim) == Some("---") {
         for line in lines.by_ref() {
@@ -157,6 +161,86 @@ fn body_description(text: &str) -> String {
         .chars()
         .take(500)
         .collect()
+}
+
+impl Host {
+    pub fn save_skill(&self, name: &str, text: &str, replace: bool) -> Result<String, HostError> {
+        let name = name.trim();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        {
+            return Err(HostError::message(
+                "skill name may contain only letters, digits, and '-'",
+            ));
+        }
+        if text.len() > 1_048_576 {
+            return Err(HostError::message("skill content is too large; limit 1 MB"));
+        }
+        let path = self.home.skills_dir().join(name).join("SKILL.md");
+        if path.exists() && !replace {
+            return Err(HostError::message("already exists"));
+        }
+        let content = compose_skill(name, text);
+        write_atomic(&path, content.as_bytes(), true)?;
+        Ok(format!("Saved skill {name}."))
+    }
+
+    pub fn remove_skill(&self, path: &str) -> Result<String, HostError> {
+        let raw = path.trim();
+        if raw.is_empty() {
+            return Err(HostError::message("skill path is required"));
+        }
+        let base = self.home.skills_dir().canonicalize().map_err(|error| {
+            HostError::message(format!("skills directory is unavailable: {error}"))
+        })?;
+        let target = fs::canonicalize(raw)
+            .map_err(|error| HostError::message(format!("skill not found: {error}")))?;
+        if !target.starts_with(&base) || target == base {
+            return Err(HostError::message(
+                "skill path is outside the user skills directory",
+            ));
+        }
+        let directory = if target.is_dir() {
+            target.clone()
+        } else if target.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
+            target
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| HostError::message("invalid skill path"))?
+        } else {
+            return Err(HostError::message("path is not a skill file"));
+        };
+        if directory == base || directory.parent() != Some(base.as_path()) {
+            return Err(HostError::message(
+                "skill path is outside the user skills directory",
+            ));
+        }
+        let slug = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("skill")
+            .to_string();
+        fs::remove_dir_all(&directory)?;
+        Ok(format!("Removed skill {slug}."))
+    }
+}
+
+fn compose_skill(name: &str, text: &str) -> String {
+    let mut lines = text.lines();
+    let has_front_matter = lines.next().map(str::trim) == Some("---")
+        && text.lines().skip(1).any(|line| line.trim() == "---");
+    if has_front_matter {
+        return text.to_string();
+    }
+    let description = body_description(text);
+    let description = if description.is_empty() {
+        name.to_string()
+    } else {
+        description.replace('"', "\\\"")
+    };
+    format!("---\nname: {name}\ndescription: {description}\n---\n\n{text}")
 }
 
 #[cfg(test)]

@@ -34,9 +34,10 @@ use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -62,6 +63,7 @@ pub struct RunOptions {
     pub max_turns: Option<u32>,
     pub interactive: bool,
     pub cancel: CancelToken,
+    pub steer: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -146,6 +148,17 @@ pub struct ProfileInfo {
     pub oauth_account: Option<String>,
     pub oauth_expires_at: Option<i64>,
     pub guidance: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u32>,
+    pub request_timeout_s: Option<u64>,
+    pub stream_timeout_s: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
+    pub request_max_retries: Option<u32>,
+    pub stream_max_retries: Option<u32>,
+    pub headers: BTreeMap<String, String>,
+    pub request_extra: Option<Value>,
+    pub models: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -420,13 +433,18 @@ impl Host {
             });
             emit(note);
         }
+        let user_images = attachments
+            .iter()
+            .map(|attachment| {
+                let mut summary = attachment.summary.clone();
+                summary.data_url = Some(attachment.data_url.clone());
+                summary
+            })
+            .collect();
         let user_event = log.append(Event::UserMessage {
             session_id: meta.id.clone(),
             text: task.clone(),
-            images: attachments
-                .iter()
-                .map(|attachment| attachment.summary.clone())
-                .collect(),
+            images: user_images,
             turn: Some(turn_number),
         });
         emit(user_event);
@@ -434,7 +452,10 @@ impl Host {
         let absolute_session_dir = session_dir
             .canonicalize()
             .unwrap_or_else(|_| session_dir.clone());
-        let progress_updates = config.progress_updates.unwrap_or(options.interactive);
+        let progress_updates = meta
+            .progress_updates
+            .or(config.progress_updates)
+            .unwrap_or(options.interactive);
         let instructions =
             interactive_system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
         let bash_denied = bash_denied(&config);
@@ -460,12 +481,18 @@ impl Host {
             request_max_retries: resolved
                 .connection
                 .request_max_retries
+                .or(config.request_max_retries)
                 .unwrap_or(4)
                 .min(100),
-            stream_max_retries: resolved.connection.stream_max_retries.unwrap_or(5).min(100),
+            stream_max_retries: resolved
+                .connection
+                .stream_max_retries
+                .or(config.stream_max_retries)
+                .unwrap_or(5)
+                .min(100),
             context_window,
             preview_bytes: 40_000,
-            bash_default_timeout_s: 120,
+            bash_default_timeout_s: config.bash_timeout_s.unwrap_or(120).clamp(1, 86_400),
             bash_max_timeout_s: 86_400,
             interactive: options.interactive,
             progress_updates,
@@ -475,6 +502,9 @@ impl Host {
             shell_environment_policy: config.shell_environment_policy.clone(),
             price: price_for(&resolved.connection.model),
             trace: Some(trace_sink),
+            steer: options.steer.clone(),
+            retry_budget_s: config.retry_budget_s,
+            unbounded_connection_retries: config.unbounded_connection_retries.unwrap_or(false),
         };
         let mut agent = Agent::new(agent_options)?;
         let mut tracker = ChangeTracker::start(&cwd, &session_dir, self.home.root());
@@ -629,6 +659,12 @@ impl Host {
         } else {
             None
         };
+        let config = Config::load(&self.home).ok();
+        let stream_idle_timeout_ms = connection.stream_idle_timeout_ms.or_else(|| {
+            config
+                .as_ref()
+                .and_then(|config| config.stream_idle_timeout_ms)
+        });
         Ok(ProviderConfig {
             kind: connection.provider,
             model: connection.model.clone(),
@@ -642,8 +678,7 @@ impl Host {
             max_output_tokens: connection.max_output_tokens,
             reasoning_effort: connection.reasoning_effort.clone(),
             request_timeout: Duration::from_secs(connection.request_timeout_s.unwrap_or(60)),
-            stream_timeout: connection
-                .stream_idle_timeout_ms
+            stream_timeout: stream_idle_timeout_ms
                 .map(Duration::from_millis)
                 .unwrap_or_else(|| Duration::from_secs(connection.stream_timeout_s.unwrap_or(300))),
             extra: connection.request_extra.clone(),
