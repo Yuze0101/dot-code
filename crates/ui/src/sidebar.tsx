@@ -726,15 +726,7 @@ export function SidebarView(props: { model: AppModel }) {
   return (
     <View
       testID="sidebar"
-      class={`h-full w-[264px] shrink-0 flex-col border-r border-border bg-card ${
-        platform.idiom === "terminal"
-          ? model.drawer() !== null
-            ? "hidden"
-            : "flex"
-          : model.drawer() !== null
-            ? "hidden xl:flex"
-            : "flex"
-      }`}
+      class="flex h-full min-w-0 w-full flex-col bg-card"
     >
       <View class="flex w-full shrink-0 flex-row items-center justify-between px-2 pb-2 pt-3">
         <Text class="pl-1.5 font-mono text-sm font-bold tracking-[0.18em] text-foreground">
@@ -746,7 +738,7 @@ export function SidebarView(props: { model: AppModel }) {
           label={`${tr("Hide the sidebar")} (${shortcutHint("sidebar")})`}
           tooltipPlacement="bottom"
           tooltipAlign="end"
-          onPress={() => model.sidebarHidden.set(true)}
+          onPress={() => model.setSidebarHidden(true)}
         />
       </View>
       <View class={`flex w-full shrink-0 flex-col gap-0.5 px-2 ${compactUi() ? "pb-0.5" : ""}`}>

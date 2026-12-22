@@ -340,7 +340,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         label: "Toggle sidebar",
         icon: "menu",
         hint: prettyShortcut(model.shortcut("sidebar")),
-        run: () => model.sidebarHidden.update((hidden) => !hidden),
+        run: () => model.toggleSidebar(),
       },
     ];
     for (const action of actions) {
