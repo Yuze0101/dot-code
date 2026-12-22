@@ -1085,8 +1085,15 @@ fn find_server_binary() -> Option<PathBuf> {
         }
     }
     let current = std::env::current_exe().ok()?;
-    let mut dir = current.parent();
-    for _ in 0..6 {
+    if let Some(binary) = find_binary_in_ancestors(current.parent()) {
+        return Some(binary);
+    }
+    let cwd = std::env::current_dir().ok()?;
+    find_binary_in_ancestors(Some(&cwd))
+}
+
+fn find_binary_in_ancestors(mut dir: Option<&Path>) -> Option<PathBuf> {
+    for _ in 0..12 {
         let Some(folder) = dir else {
             break;
         };
@@ -1370,4 +1377,22 @@ pub fn data_root() -> PathBuf {
                 .unwrap_or_else(|| PathBuf::from("."))
                 .join(".dot-code")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_binary_in_ancestors;
+
+    #[test]
+    fn finds_server_binary_above_deep_nsh_host_tree() {
+        let root = tempfile::tempdir().unwrap();
+        let host_dir = root
+            .path()
+            .join("crates/ui/.nsh/rust-describe/tui/target/debug");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        let binary = root.path().join("target/debug/dot-code");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, "").unwrap();
+        assert_eq!(find_binary_in_ancestors(Some(&host_dir)), Some(binary));
+    }
 }
