@@ -32,6 +32,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   running: false,
   cancelling: false,
   sessions: [],
+  conversations: [],
   totalSessions: 0,
   query: "",
   activeId: null,
@@ -312,6 +313,16 @@ export function parseSnapshot(raw: string): Snapshot {
       recentDirs: Array.isArray(value.recentDirs) ? value.recentDirs : [],
       currentProject: value.currentProject ?? EMPTY_PROJECT,
       projects: Array.isArray(value.projects) ? value.projects : [],
+      conversations: Array.isArray(value.conversations)
+        ? value.conversations.map((session) => ({
+            ...session,
+            cwd: session.cwd ?? "",
+            branch: session.branch ?? "",
+            archived: session.archived ?? false,
+            pinned: session.pinned ?? false,
+            noProject: session.noProject ?? true,
+          }))
+        : [],
       projectCatalog: Array.isArray(value.projectCatalog) ? value.projectCatalog : [],
       profiles: Array.isArray(value.profiles) ? value.profiles : [],
       skills: Array.isArray(value.skills)
@@ -358,6 +369,7 @@ export function parseSnapshot(raw: string): Snapshot {
         branch: session.branch ?? "",
         archived: session.archived ?? false,
         pinned: session.pinned ?? false,
+        noProject: session.noProject ?? false,
       })),
       events: value.events.map((event) => ({
         ...event,

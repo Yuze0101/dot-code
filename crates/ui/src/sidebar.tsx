@@ -209,6 +209,7 @@ export function SidebarView(props: { model: AppModel }) {
   };
 
   const projects = () => snapshot().projects;
+  const conversations = () => snapshot().conversations ?? [];
 
   const orderedSessions = (projectSessions: SessionRow[]) => {
     const rank = (session: SessionRow) =>
@@ -224,7 +225,7 @@ export function SidebarView(props: { model: AppModel }) {
   const pinnedSessions = () => {
     const seen = new Set<string>();
     const rows: SessionRow[] = [];
-    for (const project of projects()) {
+    for (const project of [...projects(), { sessions: conversations() }]) {
       for (const session of project.sessions) {
         if (session.pinned && !seen.has(session.id)) {
           seen.add(session.id);
@@ -557,7 +558,9 @@ export function SidebarView(props: { model: AppModel }) {
     const result = searchResults();
     const matchedProjects = searchMatchProjects(snapshot(), query);
     const hitRows = result?.hits ?? [];
-    const localSessions = flattenProjectSessions(projects()).filter((session) =>
+    const localSessions = [...flattenProjectSessions(projects()), ...conversations()].filter(
+      (session, index, rows) => rows.findIndex((row) => row.id === session.id) === index,
+    ).filter((session) =>
       `${session.title} ${session.model} ${session.cwd} ${session.branch}`
         .toLowerCase()
         .includes(query),
@@ -843,6 +846,55 @@ export function SidebarView(props: { model: AppModel }) {
                 </If>
               </View>
             </If>
+
+            <View class="flex w-full min-w-0 flex-col">
+              <View class="flex w-full min-w-0 flex-row items-center px-2 py-1">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel="Conversations"
+                  accessibilityState={{ expanded: !sectionFolded("conversations") }}
+                  onPress={() => toggleSection("conversations")}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      toggleSection("conversations");
+                    }
+                  }}
+                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <PixelIcon
+                    name={sectionFolded("conversations") ? "chevron-right" : "chevron-down"}
+                    size="xs"
+                    tone="muted"
+                  />
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                    {tr("Conversations")}
+                  </Text>
+                </View>
+                <IconButton
+                  icon="plus"
+                  terminalGlyph="+"
+                  label={tr("New conversation without a project")}
+                  onPress={() => model.newChat("")}
+                />
+              </View>
+              <If when={!sectionFolded("conversations")}>
+                <If when={conversations().length === 0}>
+                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                    {tr("No conversations yet")}
+                  </Text>
+                </If>
+                {orderedSessions(conversations()).map((session) =>
+                  sessionRow(
+                    session,
+                    session.archived
+                      ? `archived · ${formatTime(session.updatedAt)}`
+                      : formatTime(session.updatedAt),
+                    "conversation:",
+                  ),
+                )}
+              </If>
+            </View>
 
             <View class="flex w-full min-w-0 flex-col">
               <View class="flex w-full min-w-0 flex-row items-center px-2 py-1">

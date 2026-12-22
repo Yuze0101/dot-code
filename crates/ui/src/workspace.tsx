@@ -695,17 +695,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       notice.set("Stop the current turn before starting a new conversation.");
       return;
     }
-    const target = (cwd ?? state().currentProject.cwd ?? state().cwd ?? "").trim();
-    if (!target) {
-      notice.set("Add or select a project first.");
-      return;
-    }
+    const target = (
+      cwd !== undefined ? cwd : (state().currentProject.cwd ?? "")
+    ).trim();
     if (props.client.newChat(target)) {
       notice.set(null);
       refresh();
       focusComposer();
     } else {
-      notice.set(`Could not start a new conversation in ${target}.`);
+      notice.set(
+        target
+          ? `Could not start a new conversation in ${target}.`
+          : "Could not start a new conversation.",
+      );
     }
   };
 
@@ -1036,7 +1038,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       clearComposer();
       return true;
     }
-    notice.set("Could not send this message. Check that a project and model are selected.");
+    notice.set("Could not send this message. Check that a model is selected.");
     return false;
   };
 

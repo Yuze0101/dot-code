@@ -529,10 +529,31 @@ impl State {
             branch: branch_for(&meta.cwd),
             archived: meta.archived,
             pinned: meta.pinned,
+            no_project: meta.no_project,
         };
+        let conversation_cwds: Vec<&str> = self
+            .sessions
+            .iter()
+            .filter(|meta| meta.no_project)
+            .map(|meta| meta.cwd.as_str())
+            .collect();
+        let is_conversation_cwd = |cwd: &str| conversation_cwds.contains(&cwd);
+        let conversations = self
+            .sessions
+            .iter()
+            .filter(|meta| {
+                meta.no_project
+                    && meta.archived == self.archived_view
+                    && session_matches(meta, &self.default_model, &query, "")
+            })
+            .map(&session_row)
+            .collect::<Vec<_>>();
         let mut scope_cwds = Vec::new();
         let mut push_cwd = |value: &str| {
-            if !value.is_empty() && !scope_cwds.iter().any(|existing| existing == value) {
+            if !value.is_empty()
+                && !is_conversation_cwd(value)
+                && !scope_cwds.iter().any(|existing| existing == value)
+            {
                 scope_cwds.push(value.to_string());
             }
         };
@@ -541,20 +562,21 @@ impl State {
                 push_cwd(dir);
             }
             for meta in &self.sessions {
-                if meta.archived == self.archived_view {
+                if meta.archived == self.archived_view && !meta.no_project {
                     push_cwd(&meta.cwd);
                 }
             }
             push_cwd(&self.current_project);
         } else if !self.current_project.is_empty() {
-            scope_cwds.push(self.current_project.clone());
+            push_cwd(&self.current_project);
         }
         let mut projects = Vec::new();
         for cwd in scope_cwds {
             let sessions = self
                 .sessions
                 .iter()
-                .filter(|meta| meta.cwd == cwd && meta.archived == self.archived_view)
+                .filter(|meta| meta.cwd == cwd && !meta.no_project)
+                .filter(|meta| meta.archived == self.archived_view)
                 .filter(|meta| {
                     session_matches(meta, &self.default_model, &query, &branch_for(&meta.cwd))
                 })
@@ -564,23 +586,28 @@ impl State {
                 projects.push(self.project_row(&cwd, sessions));
             }
         }
-        let sessions = projects
+        let mut sessions = projects
             .iter()
             .flat_map(|project| project.sessions.iter().cloned())
             .collect::<Vec<_>>();
-        let current_project = if self.current_project.is_empty() {
-            ProjectRow::empty()
-        } else {
-            let mut row = self.project_row(&self.current_project, Vec::new());
-            if !self.project_meta.contains_key(&self.current_project) {
-                row.root = self.project_root.clone();
-                row.trusted = self.trusted;
-            }
-            row
-        };
+        sessions.extend(conversations.iter().cloned());
+        let current_project =
+            if self.current_project.is_empty() || is_conversation_cwd(&self.current_project) {
+                ProjectRow::empty()
+            } else {
+                let mut row = self.project_row(&self.current_project, Vec::new());
+                if !self.project_meta.contains_key(&self.current_project) {
+                    row.root = self.project_root.clone();
+                    row.trusted = self.trusted;
+                }
+                row
+            };
         let mut catalog_cwds = Vec::new();
         let mut push_catalog = |value: &str| {
-            if !value.is_empty() && !catalog_cwds.iter().any(|existing| existing == value) {
+            if !value.is_empty()
+                && !is_conversation_cwd(value)
+                && !catalog_cwds.iter().any(|existing| existing == value)
+            {
                 catalog_cwds.push(value.to_string());
             }
         };
@@ -588,7 +615,9 @@ impl State {
             push_catalog(dir);
         }
         for meta in &self.sessions {
-            push_catalog(&meta.cwd);
+            if !meta.no_project {
+                push_catalog(&meta.cwd);
+            }
         }
         push_catalog(&self.current_project);
         let project_catalog = catalog_cwds
@@ -625,6 +654,7 @@ impl State {
             running: active_running,
             cancelling: self.cancelling,
             sessions,
+            conversations,
             total_sessions: self.sessions.len(),
             query: self.query.clone(),
             active_id: self.active.clone(),
@@ -639,7 +669,12 @@ impl State {
                 .unwrap_or_else(|| current_project.cwd.clone()),
             project_root: current_project.root.clone(),
             trusted: current_project.trusted,
-            recent_dirs: self.recent_dirs.clone(),
+            recent_dirs: self
+                .recent_dirs
+                .iter()
+                .filter(|dir| !is_conversation_cwd(dir))
+                .cloned()
+                .collect(),
             current_project,
             projects,
             project_catalog,
@@ -800,6 +835,7 @@ struct Snapshot {
     running: bool,
     cancelling: bool,
     sessions: Vec<SessionRow>,
+    conversations: Vec<SessionRow>,
     total_sessions: usize,
     query: String,
     active_id: Option<String>,
@@ -864,6 +900,7 @@ struct SessionRow {
     branch: String,
     archived: bool,
     pinned: bool,
+    no_project: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -1288,6 +1325,41 @@ mod tests {
         assert!(state.snapshot().sessions.is_empty());
         state.query.clear();
         assert_eq!(state.snapshot().sessions.len(), 2);
+    }
+
+    #[test]
+    fn projectless_sessions_group_as_conversations_not_projects() {
+        let mut state = State::default();
+        let mut project = SessionMeta::new("project-session".to_string(), "/work".to_string());
+        project.cwd = "/work".to_string();
+        let mut conversation = SessionMeta::new(
+            "conversation".to_string(),
+            "/home/user/.dot-code/workspaces/conversation".to_string(),
+        );
+        conversation.no_project = true;
+        state.sessions = vec![project, conversation.clone()];
+        state.recent_dirs = vec!["/work".to_string(), conversation.cwd.clone()];
+        state.current_project = "/work".to_string();
+        state.all_sessions = true;
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].cwd, "/work");
+        assert_eq!(snapshot.conversations.len(), 1);
+        assert_eq!(snapshot.conversations[0].id, "conversation");
+        assert!(snapshot.conversations[0].no_project);
+        assert!(snapshot.sessions.iter().any(|row| row.id == "conversation"));
+        assert!(
+            snapshot
+                .project_catalog
+                .iter()
+                .all(|project| project.cwd != conversation.cwd)
+        );
+        assert!(
+            snapshot
+                .recent_dirs
+                .iter()
+                .all(|dir| dir != &conversation.cwd)
+        );
     }
 
     #[test]

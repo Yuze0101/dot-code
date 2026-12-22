@@ -304,6 +304,15 @@ export function Welcome(props: { model: AppModel }) {
                 </Scroll>
                 <Divider />
                 <MenuRow
+                  label={tr("No project")}
+                  icon="plus-box"
+                  onPress={() => {
+                    pickerOpen.set(false);
+                    projectQuery.set("");
+                    model.newChat("");
+                  }}
+                />
+                <MenuRow
                   label="Add project by path…"
                   icon="plus-box"
                   onPress={() => {

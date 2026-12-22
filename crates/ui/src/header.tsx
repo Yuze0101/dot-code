@@ -135,6 +135,16 @@ export function MainHeader(props: { model: AppModel }) {
       : tr("New conversation");
   const projectName = () => {
     const current = snapshot();
+    const activeRow = current.activeId
+      ? current.sessions.find((session) => session.id === current.activeId)
+      : undefined;
+    if (
+      activeRow?.noProject ||
+      (current.activeId &&
+        (current.conversations ?? []).some((session) => session.id === current.activeId))
+    ) {
+      return tr("No project", "无项目");
+    }
     if (current.currentProject.name) {
       return current.currentProject.name;
     }

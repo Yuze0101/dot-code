@@ -182,11 +182,16 @@ impl Host {
                 continue;
             }
             *matched_counts.entry(meta.cwd.clone()).or_default() += 1;
+            let project = if self.is_workspace_dir(Path::new(&meta.cwd)) {
+                "Conversations".to_string()
+            } else {
+                project_name(&meta.cwd)
+            };
             hits.push(SearchHit {
                 id: meta.id.clone(),
                 title: meta.title.clone(),
                 cwd: meta.cwd.clone(),
-                project: project_name(&meta.cwd),
+                project,
                 archived: meta.archived,
                 updated_at: meta.updated_at.clone(),
                 line,
@@ -195,7 +200,10 @@ impl Host {
         hits.truncate(MAX_HITS);
         let mut project_cwds = Vec::new();
         let mut push_project = |cwd: &str| {
-            if !cwd.is_empty() && !project_cwds.iter().any(|existing| existing == cwd) {
+            if !cwd.is_empty()
+                && !self.is_workspace_dir(Path::new(cwd))
+                && !project_cwds.iter().any(|existing| existing == cwd)
+            {
                 project_cwds.push(cwd.to_string());
             }
         };

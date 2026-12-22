@@ -130,6 +130,11 @@ impl Host {
                 project.cwd
             )));
         }
+        if self.is_workspace_dir(Path::new(&project.cwd)) {
+            return Err(HostError::message(
+                "workspace directories cannot be added as projects",
+            ));
+        }
         let mut config = Config::load(&self.home)?;
         config.remember_dir(&project.cwd);
         config.save(&self.home)?;
@@ -137,7 +142,11 @@ impl Host {
     }
 
     pub fn recent_dirs(&self) -> Result<Vec<String>, HostError> {
-        Ok(Config::load(&self.home)?.recent_dirs)
+        Ok(Config::load(&self.home)?
+            .recent_dirs
+            .into_iter()
+            .filter(|dir| !self.is_workspace_dir(Path::new(dir)))
+            .collect())
     }
 
     pub fn project_scripts(&self, cwd: &Path) -> Result<ProjectScripts, HostError> {

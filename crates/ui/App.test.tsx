@@ -400,6 +400,47 @@ test("shell lays out sidebar, header, transcript and composer across the window"
   expect(app.texts().filter((text) => text.includes("Enter sends")).length).toBe(1);
 });
 
+test("new conversation works without a project and lists under Conversations", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      title: "NO SESSION",
+      cwd: "",
+      projectRoot: "",
+      trusted: false,
+      currentProject: {
+        cwd: "",
+        name: "",
+        root: "",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+  });
+  await app.waitFor("id:sidebar");
+  expect(app.texts()).toContain("Conversations");
+  await app.press("New conversation");
+  await app.waitFor("id:composer-input");
+  expect(app.texts()).not.toContain("Add or select a project first.");
+  await app.type("id:composer-input", "No project task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO No project task");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  expect(app.texts()).toContain("No project task");
+  expect(app.texts()).not.toContain("missing");
+});
+
 test("sending, queuing and taking back a message works from the composer", async () => {
   const app = await openHarness(activeFixture({}, { holdRun: true }));
   await app.waitFor("id:composer-input");

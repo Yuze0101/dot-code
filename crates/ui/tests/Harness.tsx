@@ -122,6 +122,7 @@ const fallback: Fixture = {
     running: false,
     cancelling: false,
     sessions: [],
+    conversations: [],
     totalSessions: 0,
     query: "",
     activeId: null,
@@ -413,10 +414,15 @@ class FakeWorkbench implements WorkbenchClient {
     }
 
     const recentDirs = [...(fixture.snapshot.recentDirs ?? [])];
+    const conversationIds = new Set<string>([
+      ...(fixture.snapshot.conversations ?? []).map((item) => item.id),
+      ...fixture.snapshot.sessions
+        .filter((item) => item.noProject)
+        .map((item) => item.id),
+    ]);
     const fixtureCwd =
       fixture.snapshot.currentProject?.cwd ||
-      fixture.snapshot.cwd ||
-      fixture.snapshot.sessions[0]?.cwd ||
+      fixture.snapshot.sessions.find((item) => !conversationIds.has(item.id))?.cwd ||
       recentDirs[0] ||
       "";
     for (const cwd of recentDirs) {
@@ -430,18 +436,30 @@ class FakeWorkbench implements WorkbenchClient {
         : {});
     }
 
-    this.allSessions = fixture.snapshot.sessions.map((session) => {
+    const fixtureSessions = [...fixture.snapshot.sessions];
+    for (const conversation of fixture.snapshot.conversations ?? []) {
+      conversationIds.add(conversation.id);
+      if (!fixtureSessions.some((item) => item.id === conversation.id)) {
+        fixtureSessions.push(conversation);
+      }
+    }
+    this.allSessions = fixtureSessions.map((session) => {
       const meta = fixture.sessionMeta?.[session.id] ?? {};
-      const cwd = session.cwd || meta.cwd || fixtureCwd || "/work/current";
+      const noProject = session.noProject === true || conversationIds.has(session.id);
+      const cwd =
+        session.cwd ||
+        meta.cwd ||
+        (noProject ? `/tmp/dot-code/workspaces/${session.id}` : fixtureCwd || "/work/current");
       const existing = this.projectMeta[cwd];
-      const branch =
-        session.branch ||
-        (meta.cwd ? this.projectMeta[meta.cwd]?.branch : "") ||
-        existing?.branch ||
-        (fixture.snapshot.currentProject?.cwd === cwd
-          ? fixture.snapshot.currentProject.branch
-          : "") ||
-        "";
+      const branch = noProject
+        ? ""
+        : session.branch ||
+          (meta.cwd ? this.projectMeta[meta.cwd]?.branch : "") ||
+          existing?.branch ||
+          (fixture.snapshot.currentProject?.cwd === cwd
+            ? fixture.snapshot.currentProject.branch
+            : "") ||
+          "";
       const row: SessionRow = {
         ...session,
         model:
@@ -460,13 +478,16 @@ class FakeWorkbench implements WorkbenchClient {
         cwd,
         branch,
         archived: session.archived ?? false,
+        noProject,
       };
-      rememberProject(cwd, {
-        root: meta.projectRoot || existing?.root || cwd,
-        branch,
-        trusted: meta.trusted ?? existing?.trusted ?? fixture.snapshot.trusted,
-        exists: existing?.exists ?? true,
-      });
+      if (!noProject) {
+        rememberProject(cwd, {
+          root: meta.projectRoot || existing?.root || cwd,
+          branch,
+          trusted: meta.trusted ?? existing?.trusted ?? fixture.snapshot.trusted,
+          exists: existing?.exists ?? true,
+        });
+      }
       this.sessionConnections[session.id] =
         meta.connection ??
         (fixture.snapshot.activeId === session.id ? fixture.snapshot.connection : "");
@@ -495,11 +516,16 @@ class FakeWorkbench implements WorkbenchClient {
       });
     }
     this.currentProjectCwd = fixtureCwd;
+    const fixtureTotal =
+      fixture.snapshot.sessions.length +
+      (fixture.snapshot.conversations ?? []).filter(
+        (item) => !fixture.snapshot.sessions.some((session) => session.id === item.id),
+      ).length;
     this.current = {
       ...fallback.snapshot,
       ...fixture.snapshot,
       query: fixture.snapshot.query ?? "",
-      totalSessions: fixture.snapshot.sessions.length,
+      totalSessions: fixtureTotal,
       recentDirs,
       profiles: (fixture.snapshot.profiles ?? []).map((profile) => ({ ...profile })),
       models: {
@@ -612,7 +638,7 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const events = this.copyEvents(id);
     const meta = this.sessionMeta[id];
-    this.currentProjectCwd = session.cwd;
+    this.currentProjectCwd = session.noProject ? "" : session.cwd;
     if (meta?.connection) {
       this.sessionConnections[id] = meta.connection;
     }
@@ -626,6 +652,8 @@ class FakeWorkbench implements WorkbenchClient {
       error: null,
       retryText: computeRetry(events, session.status),
       cwd: session.cwd,
+      projectRoot: session.noProject ? "" : this.current.projectRoot,
+      trusted: session.noProject ? false : this.current.trusted,
       contextTokens: 0,
       costUsd: null,
       cancelling: this.runningSession === id && this.current.cancelling,
@@ -790,7 +818,28 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const target = cwd.trim();
     if (!target) {
-      return false;
+      this.currentProjectCwd = "";
+      this.archivedView = false;
+      const profile = this.defaultProfile();
+      this.current = {
+        ...this.current,
+        activeId: null,
+        title: "NEW CHAT",
+        model: profile?.model || this.current.model,
+        connection: profile?.name ?? this.current.connection,
+        events: [],
+        retryText: null,
+        cwd: "",
+        projectRoot: "",
+        trusted: false,
+        contextTokens: 0,
+        costUsd: null,
+        loading: false,
+        cancelling: false,
+        error: null,
+      };
+      this.publish();
+      return true;
     }
     const info = this.resolveDir(target);
     if (!info.exists) {
@@ -998,13 +1047,15 @@ class FakeWorkbench implements WorkbenchClient {
       const hasSessions = this.allSessions.some((session) => session.cwd === key);
       if (!hasSessions) {
         const active = this.allSessions.find(
-          (session) => session.id === this.current.activeId,
+          (session) => session.id === this.current.activeId && !session.noProject,
         );
         const replacement =
           (active && active.cwd !== key ? active.cwd : "") ||
           this.current.recentDirs.find((dir) => this.resolveDir(dir).exists) ||
-          this.allSessions.find((session) => !session.archived && session.cwd !== key)?.cwd ||
-          this.allSessions.find((session) => session.cwd !== key)?.cwd ||
+          this.allSessions.find(
+            (session) => !session.noProject && !session.archived && session.cwd !== key,
+          )?.cwd ||
+          this.allSessions.find((session) => !session.noProject && session.cwd !== key)?.cwd ||
           "";
         this.currentProjectCwd = replacement;
       }
@@ -1070,18 +1121,37 @@ class FakeWorkbench implements WorkbenchClient {
 
   createSessionForSend(text: string): string | null {
     const target = this.currentProjectCwd;
-    if (!target) {
-      return null;
-    }
-    const info = this.resolveDir(target);
-    if (!info.exists) {
-      return null;
+    let cwd = "";
+    let root = "";
+    let branch = "";
+    let trusted = false;
+    let projectInfo: {
+      exists: boolean;
+      cwd: string;
+      root: string;
+      branch: string;
+      trusted: boolean;
+    } | null = null;
+    if (target) {
+      const info = this.resolveDir(target);
+      if (!info.exists) {
+        return null;
+      }
+      projectInfo = info;
+      cwd = info.cwd;
+      root = info.root;
+      branch = info.branch;
+      trusted = info.trusted;
     }
     let index = 1;
     while (this.allSessions.some((item) => item.id === `session-new-${index}`)) {
       index += 1;
     }
     const id = `session-new-${index}`;
+    const noProject = !projectInfo;
+    if (noProject) {
+      cwd = `/tmp/dot-code/workspaces/${id}`;
+    }
     const profile = this.defaultProfile();
     const model =
       this.current.model && this.current.model !== "NO MODEL"
@@ -1094,37 +1164,40 @@ class FakeWorkbench implements WorkbenchClient {
       status: "idle",
       updatedAt: "now",
       running: false,
-      cwd: info.cwd,
-      branch: info.branch,
+      cwd,
+      branch,
       archived: false,
+      noProject,
     };
     const events = this.newSessionEvents.map(copyEvent);
     this.allSessions = [row, ...this.allSessions];
     this.eventsBySession[id] = events;
     this.sessionConnections[id] = profile?.name ?? this.current.connection;
-    this.directories[info.cwd] = {
-      ...(this.directories[info.cwd] ?? {}),
-      exists: true,
-      root: info.root,
-      trusted: info.trusted,
-      branch: info.branch,
-    };
-    this.updateProject(info.cwd, {
-      root: info.root,
-      branch: info.branch,
-      trusted: info.trusted,
-      exists: true,
-    });
-    this.rememberDir(info.cwd);
+    if (projectInfo) {
+      this.directories[projectInfo.cwd] = {
+        ...(this.directories[projectInfo.cwd] ?? {}),
+        exists: true,
+        root: projectInfo.root,
+        trusted: projectInfo.trusted,
+        branch: projectInfo.branch,
+      };
+      this.updateProject(projectInfo.cwd, {
+        root: projectInfo.root,
+        branch: projectInfo.branch,
+        trusted: projectInfo.trusted,
+        exists: true,
+      });
+      this.rememberDir(projectInfo.cwd);
+    }
     this.current = {
       ...this.current,
       activeId: id,
       title: row.title,
       model,
       events,
-      cwd: info.cwd,
-      projectRoot: info.root,
-      trusted: info.trusted,
+      cwd,
+      projectRoot: root,
+      trusted,
       connection: this.sessionConnections[id] ?? this.current.connection,
       retryText: computeRetry(events, row.status),
       contextTokens: 0,
@@ -1591,19 +1664,28 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   createSession(cwd: string): string {
-    const target = cwd.trim() || this.currentProjectCwd;
-    if (!target) {
-      return JSON.stringify({ ok: false, error: "project directory is required" });
-    }
-    const info = this.resolveDir(target);
-    if (!info.exists) {
-      return JSON.stringify({ ok: false, error: "project does not exist" });
+    const target = cwd.trim();
+    let info: {
+      exists: boolean;
+      cwd: string;
+      root: string;
+      branch: string;
+      trusted: boolean;
+    } | null = null;
+    if (target) {
+      const resolved = this.resolveDir(target);
+      if (!resolved.exists) {
+        return JSON.stringify({ ok: false, error: "project does not exist" });
+      }
+      info = resolved;
     }
     let index = 1;
     while (this.allSessions.some((item) => item.id === `session-new-${index}`)) {
       index += 1;
     }
     const id = `session-new-${index}`;
+    const noProject = !info;
+    const sessionCwd = info ? info.cwd : `/tmp/dot-code/workspaces/${id}`;
     const row: SessionRow = {
       id,
       title: "New chat",
@@ -1611,33 +1693,36 @@ class FakeWorkbench implements WorkbenchClient {
       status: "idle",
       updatedAt: "now",
       running: false,
-      cwd: info.cwd,
-      branch: info.branch,
+      cwd: sessionCwd,
+      branch: info?.branch ?? "",
       archived: false,
+      noProject,
     };
     this.allSessions = [row, ...this.allSessions];
     this.eventsBySession[id] = [];
-    this.currentProjectCwd = info.cwd;
-    this.updateProject(info.cwd, {
-      root: info.root,
-      branch: info.branch,
-      trusted: info.trusted,
-      exists: true,
-    });
+    this.currentProjectCwd = info ? info.cwd : "";
+    if (info) {
+      this.updateProject(info.cwd, {
+        root: info.root,
+        branch: info.branch,
+        trusted: info.trusted,
+        exists: true,
+      });
+    }
     this.current = {
       ...this.current,
       activeId: id,
       title: row.title,
       model: row.model,
       events: [],
-      cwd: info.cwd,
-      projectRoot: info.root,
-      trusted: info.trusted,
+      cwd: sessionCwd,
+      projectRoot: info?.root ?? "",
+      trusted: info?.trusted ?? false,
       loading: false,
       error: null,
     };
     this.publish();
-    return JSON.stringify({ ok: true, id, title: row.title, cwd: info.cwd });
+    return JSON.stringify({ ok: true, id, title: row.title, cwd: sessionCwd });
   }
 
   rewindToCheckpoint(
@@ -3258,10 +3343,18 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const query = this.current.query ?? "";
     const queryEmpty = query.trim().length === 0;
+    const conversationCwds = new Set(
+      this.allSessions
+        .filter((session) => session.noProject)
+        .map((session) => session.cwd),
+    );
     const projectSessions = (cwd: string) =>
       this.allSessions
         .filter(
-          (session) => session.cwd === cwd && session.archived === this.archivedView,
+          (session) =>
+            !session.noProject &&
+            session.cwd === cwd &&
+            session.archived === this.archivedView,
         )
         .filter((session) => filterSessions([session], query).length > 0)
         .map((session) => ({
@@ -3270,14 +3363,14 @@ class FakeWorkbench implements WorkbenchClient {
         }));
     const scope: string[] = [];
     const pushScope = (cwd: string) => {
-      if (cwd && !scope.includes(cwd)) {
+      if (cwd && !conversationCwds.has(cwd) && !scope.includes(cwd)) {
         scope.push(cwd);
       }
     };
     if (this.showAllSessions) {
       this.current.recentDirs.forEach(pushScope);
       this.allSessions
-        .filter((session) => session.archived === this.archivedView)
+        .filter((session) => !session.noProject && session.archived === this.archivedView)
         .forEach((session) => pushScope(session.cwd));
       pushScope(this.currentProjectCwd);
     } else {
@@ -3290,18 +3383,42 @@ class FakeWorkbench implements WorkbenchClient {
         projects.push(this.projectRow(cwd, projectRows));
       }
     }
-    const sessions = projects.flatMap((project) => project.sessions);
+    const conversations = this.allSessions
+      .filter(
+        (session) =>
+          session.noProject &&
+          session.archived === this.archivedView &&
+          filterSessions([session], query).length > 0,
+      )
+      .map((session) => ({
+        ...session,
+        running: this.runningSession === session.id,
+      }));
+    const sessions = [
+      ...projects.flatMap((project) => project.sessions),
+      ...conversations,
+    ];
     const currentProject = this.currentProjectCwd
       ? this.projectRow(this.currentProjectCwd, [])
-      : fallback.snapshot.currentProject;
+      : {
+          cwd: "",
+          name: "",
+          root: "",
+          branch: "",
+          trusted: false,
+          exists: false,
+          sessions: [],
+        };
     const catalogCwds: string[] = [];
     const pushCatalog = (cwd: string) => {
-      if (cwd && !catalogCwds.includes(cwd)) {
+      if (cwd && !conversationCwds.has(cwd) && !catalogCwds.includes(cwd)) {
         catalogCwds.push(cwd);
       }
     };
     this.current.recentDirs.forEach(pushCatalog);
-    this.allSessions.forEach((session) => pushCatalog(session.cwd));
+    this.allSessions
+      .filter((session) => !session.noProject)
+      .forEach((session) => pushCatalog(session.cwd));
     pushCatalog(this.currentProjectCwd);
     const projectCatalog = catalogCwds.map((cwd) => this.projectRow(cwd, []));
     const profile = this.defaultProfile();
@@ -3320,6 +3437,7 @@ class FakeWorkbench implements WorkbenchClient {
       ...this.current,
       revision: this.revision,
       sessions,
+      conversations,
       totalSessions: this.allSessions.length,
       projects,
       projectCatalog,

@@ -22,9 +22,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sync::{
-    apply_project, host_metadata, lock_run, lock_state, open_session, project_for, read_session,
-    refresh_capabilities, refresh_metadata, refresh_projects, resolve_image_path, spawn_models,
-    spawn_oauth, spawn_shell, spawn_suggestion,
+    apply_project, host_metadata, lock_run, lock_state, open_session, open_workspace_session,
+    project_for, read_session, refresh_capabilities, refresh_metadata, refresh_projects,
+    resolve_image_path, spawn_models, spawn_oauth, spawn_shell, spawn_suggestion,
 };
 use terminal::TerminalRegistry;
 
@@ -280,8 +280,18 @@ impl Workbench {
         let mut state = lock_state(&self.state);
         match loaded {
             Some(Ok((meta, data))) => {
+                let no_project = meta.no_project || host.is_workspace_dir(Path::new(&meta.cwd));
                 state.active = Some(meta.id.clone());
-                state.current_project = meta.cwd.clone();
+                state.current_project = if no_project {
+                    String::new()
+                } else {
+                    meta.cwd.clone()
+                };
+                state.cwd = meta.cwd.clone();
+                if no_project {
+                    state.project_root.clear();
+                    state.trusted = false;
+                }
                 state.cache.insert(meta.id.clone(), data);
                 state.error = None;
             }
@@ -1077,22 +1087,35 @@ impl Workbench {
                 && state.sessions.iter().any(|meta| meta.id == id)
         };
         if already_live {
-            let cwd = {
+            let (cwd, meta_no_project) = {
                 let state = lock_state(&self.state);
                 state
                     .sessions
                     .iter()
                     .find(|meta| meta.id == id)
-                    .map(|meta| meta.cwd.clone())
+                    .map(|meta| (meta.cwd.clone(), meta.no_project))
                     .unwrap_or_default()
             };
+            let no_project = meta_no_project
+                || self
+                    .host
+                    .as_ref()
+                    .is_ok_and(|host| host.is_workspace_dir(Path::new(&cwd)));
             let project = project_for(&self.host, &cwd);
             let mut state = lock_state(&self.state);
             state.active = Some(id.clone());
-            state.current_project = cwd;
+            state.current_project = if no_project {
+                String::new()
+            } else {
+                cwd.clone()
+            };
+            state.cwd = cwd;
             state.loading = false;
             state.initialized = true;
-            if let Some(project) = project {
+            if no_project {
+                state.project_root.clear();
+                state.trusted = false;
+            } else if let Some(project) = project {
                 state
                     .project_meta
                     .insert(project.cwd.clone(), project.clone());
@@ -1120,8 +1143,18 @@ impl Workbench {
         let mut state = lock_state(&self.state);
         let selected = match result {
             Ok((meta, data)) => {
+                let no_project = meta.no_project
+                    || self
+                        .host
+                        .as_ref()
+                        .is_ok_and(|host| host.is_workspace_dir(Path::new(&meta.cwd)));
                 state.active = Some(meta.id.clone());
-                state.current_project = meta.cwd.clone();
+                state.current_project = if no_project {
+                    String::new()
+                } else {
+                    meta.cwd.clone()
+                };
+                state.cwd = meta.cwd.clone();
                 state.initialized = true;
                 state.cache.insert(meta.id.clone(), data);
                 if let Some(existing) = state
@@ -1133,7 +1166,10 @@ impl Workbench {
                 } else {
                     state.sessions.insert(0, meta);
                 }
-                if let Some(project) = project {
+                if no_project {
+                    state.project_root.clear();
+                    state.trusted = false;
+                } else if let Some(project) = project {
                     state
                         .project_meta
                         .insert(project.cwd.clone(), project.clone());
@@ -1182,18 +1218,35 @@ impl Workbench {
             return false;
         }
         let cwd = cwd.trim();
-        if cwd.is_empty() {
-            return false;
-        }
         let host = match &self.host {
             Ok(host) => host,
             Err(_) => return false,
         };
+        let (default_connection, default_model, profiles) = host_metadata(host);
+        if cwd.is_empty() {
+            let mut state = lock_state(&self.state);
+            state.current_project.clear();
+            state.active = None;
+            state.archived_view = false;
+            state.initialized = true;
+            state.loading = false;
+            state.cancelling = false;
+            state.cwd.clear();
+            state.project_root.clear();
+            state.trusted = false;
+            state.default_connection = default_connection;
+            state.default_model = default_model;
+            state.profiles = profiles;
+            refresh_projects(host, &mut state);
+            refresh_capabilities(host, &mut state);
+            state.error = None;
+            state.revision = state.revision.wrapping_add(1);
+            return true;
+        }
         let project = match host.remember_dir(Path::new(cwd)) {
             Ok(project) if project.exists => project,
             _ => return false,
         };
-        let (default_connection, default_model, profiles) = host_metadata(host);
         let mut state = lock_state(&self.state);
         state.current_project = project.cwd.clone();
         state.active = None;
@@ -1390,24 +1443,35 @@ impl Workbench {
                 state
                     .sessions
                     .iter()
-                    .find(|session| session.id == id)
+                    .find(|session| session.id == id && !session.no_project)
                     .map(|session| session.cwd.clone())
             });
             let replacement = active_cwd
-                .filter(|cwd| !cwd.is_empty() && cwd != &key)
+                .filter(|cwd| {
+                    !cwd.is_empty() && cwd != &key && !host.is_workspace_dir(Path::new(cwd))
+                })
                 .or_else(|| recents.iter().find(|dir| !dir.is_empty()).cloned())
                 .or_else(|| {
                     state
                         .sessions
                         .iter()
-                        .find(|session| !session.archived && session.cwd != key)
+                        .find(|session| {
+                            !session.archived
+                                && !session.no_project
+                                && !host.is_workspace_dir(Path::new(&session.cwd))
+                                && session.cwd != key
+                        })
                         .map(|session| session.cwd.clone())
                 })
                 .or_else(|| {
                     state
                         .sessions
                         .iter()
-                        .find(|session| session.cwd != key)
+                        .find(|session| {
+                            !session.no_project
+                                && !host.is_workspace_dir(Path::new(&session.cwd))
+                                && session.cwd != key
+                        })
                         .map(|session| session.cwd.clone())
                 })
                 .unwrap_or_default();
@@ -1897,13 +1961,24 @@ impl Workbench {
                         .active
                         .as_deref()
                         .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                        .filter(|meta| !meta.no_project)
                         .map(|meta| meta.cwd.clone())
                         .filter(|cwd| !cwd.is_empty())
                         .unwrap_or_else(|| state.current_project.clone())
                 };
+                let current_cwd =
+                    if current_cwd.is_empty() || host.is_workspace_dir(Path::new(&current_cwd)) {
+                        String::new()
+                    } else {
+                        current_cwd
+                    };
                 let root_text = root.display().to_string();
                 let target = host.inspect_project(Path::new(path)).ok();
-                let current = host.inspect_project(Path::new(&current_cwd)).ok();
+                let current = if current_cwd.is_empty() {
+                    None
+                } else {
+                    host.inspect_project(Path::new(&current_cwd)).ok()
+                };
                 let mut state = lock_state(&self.state);
                 for project in state.project_meta.values_mut() {
                     if project.root == root_text {
@@ -2258,18 +2333,17 @@ impl Workbench {
         };
         if lock_state(&self.state).active.is_none() {
             let project = lock_state(&self.state).current_project.clone();
-            if project.is_empty() {
-                let mut state = lock_state(&self.state);
-                state.error = Some("add or select a project before starting a chat".to_string());
-                state.revision = state.revision.wrapping_add(1);
-                return false;
-            }
             let title = if text.is_empty() {
                 "Image attachment"
             } else {
                 text.as_str()
             };
-            if let Err(error) = open_session(&host, &self.state, Path::new(&project), Some(title)) {
+            let created = if project.is_empty() {
+                open_workspace_session(&host, &self.state, Some(title))
+            } else {
+                open_session(&host, &self.state, Path::new(&project), Some(title))
+            };
+            if let Err(error) = created {
                 let mut state = lock_state(&self.state);
                 state.error = Some(error);
                 state.revision = state.revision.wrapping_add(1);
@@ -2355,14 +2429,16 @@ impl Workbench {
 
     pub fn create_session(&mut self, cwd: String) -> String {
         let cwd = cwd.trim();
-        if cwd.is_empty() {
-            return error_json("working directory is required");
-        }
         let host = match self.host_or_error() {
             Ok(host) => host,
             Err(error) => return error_json(error),
         };
-        match open_session(&host, &self.state, Path::new(cwd), None) {
+        let created = if cwd.is_empty() {
+            open_workspace_session(&host, &self.state, None)
+        } else {
+            open_session(&host, &self.state, Path::new(cwd), None)
+        };
+        match created {
             Ok(meta) => json!({
                 "ok": true,
                 "id": meta.id,
@@ -2972,6 +3048,13 @@ impl Workbench {
         let mut sessions = host.sessions().map_err(|error| error.to_string())?;
         let (default_connection, default_model, profiles) = host_metadata(host);
         for meta in &mut sessions {
+            if host.is_workspace_dir(Path::new(&meta.cwd)) {
+                meta.no_project = true;
+                continue;
+            }
+            if meta.no_project {
+                continue;
+            }
             if let Ok(project) = host.inspect_project(Path::new(&meta.cwd))
                 && project.exists
             {
@@ -2994,17 +3077,21 @@ impl Workbench {
                 .find(|meta| !meta.archived)
                 .map(|meta| meta.id.clone())
         };
+        let active_meta = active
+            .as_deref()
+            .and_then(|id| sessions.iter().find(|meta| meta.id == id));
+        let active_cwd = active_meta.map(|meta| meta.cwd.clone());
+        let active_no_project = active_meta.is_some_and(|meta| meta.no_project);
         let mut current_project = if initialized {
             previous_project
         } else {
             String::new()
         };
-        if current_project.is_empty() {
-            current_project = active
-                .as_deref()
-                .and_then(|id| sessions.iter().find(|meta| meta.id == id))
-                .map(|meta| meta.cwd.clone())
-                .unwrap_or_default();
+        if active_no_project || host.is_workspace_dir(Path::new(&current_project)) {
+            current_project.clear();
+        }
+        if current_project.is_empty() && !active_no_project {
+            current_project = active_cwd.clone().unwrap_or_default();
         }
         if current_project.is_empty() {
             current_project = host
@@ -3016,7 +3103,8 @@ impl Workbench {
         }
         if current_project.is_empty() {
             current_project = sessions
-                .first()
+                .iter()
+                .find(|meta| !meta.no_project)
                 .map(|meta| meta.cwd.clone())
                 .unwrap_or_default();
         }
@@ -3046,7 +3134,7 @@ impl Workbench {
         if let Some(project) = state.project_meta.get(&state.current_project).cloned() {
             apply_project(&mut state, project);
         } else {
-            state.cwd = state.current_project.clone();
+            state.cwd = active_cwd.unwrap_or_else(|| state.current_project.clone());
             state.project_root.clear();
             state.trusted = false;
         }
@@ -3059,7 +3147,17 @@ impl Workbench {
     fn resolved_cwd(&self, raw: &str) -> Result<PathBuf, String> {
         let raw = raw.trim();
         let value = if raw.is_empty() {
-            lock_state(&self.state).current_project.clone()
+            let state = lock_state(&self.state);
+            if !state.current_project.is_empty() {
+                state.current_project.clone()
+            } else {
+                state
+                    .active
+                    .as_deref()
+                    .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                    .map(|meta| meta.cwd.clone())
+                    .unwrap_or_default()
+            }
         } else {
             raw.to_string()
         };
@@ -3664,6 +3762,66 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn projectless_conversations_use_workspaces_and_stay_out_of_projects() {
+        let (api_base, server) = start_text_server();
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-test-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(String::new()));
+        let draft = read_snapshot(&workbench);
+        assert!(draft["activeId"].is_null());
+        assert_eq!(draft["currentProject"]["cwd"], "");
+        assert!(draft["recentDirs"].as_array().unwrap().is_empty());
+        assert!(workbench.send("Projectless task".to_string(), Vec::new()));
+        let sent = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false && snapshot["sessions"].as_array().unwrap().len() == 1
+        });
+        server.join().unwrap();
+        let id = sent["activeId"].as_str().unwrap().to_string();
+        let expected = home.path().join("workspaces").join(&id);
+        assert_eq!(
+            sent["sessions"][0]["cwd"].as_str().unwrap(),
+            expected.canonicalize().unwrap().display().to_string()
+        );
+        assert!(expected.is_dir());
+        assert_eq!(sent["sessions"][0]["noProject"], true);
+        assert_eq!(sent["conversations"].as_array().unwrap().len(), 1);
+        assert_eq!(sent["conversations"][0]["id"], id);
+        assert!(sent["projects"].as_array().unwrap().is_empty());
+        assert!(sent["projectCatalog"].as_array().unwrap().is_empty());
+        assert!(sent["recentDirs"].as_array().unwrap().is_empty());
+        assert_eq!(sent["currentProject"]["cwd"], "");
+
+        let marker = expected.join("marker.txt");
+        fs::write(&marker, "keep").unwrap();
+        assert!(workbench.delete_session(id.clone()));
+        assert!(home.path().join("trash").join(&id).is_dir());
+        assert!(marker.is_file());
+        let after_delete = read_snapshot(&workbench);
+        assert!(after_delete["conversations"].as_array().unwrap().is_empty());
+        assert!(after_delete["sessions"].as_array().unwrap().is_empty());
+
+        let raw = workbench.create_session(String::new());
+        let created: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(created["ok"], true);
+        let after_create = read_snapshot(&workbench);
+        assert_eq!(after_create["conversations"].as_array().unwrap().len(), 1);
+        assert!(after_create["projects"].as_array().unwrap().is_empty());
+        assert!(after_create["recentDirs"].as_array().unwrap().is_empty());
     }
 
     #[test]
