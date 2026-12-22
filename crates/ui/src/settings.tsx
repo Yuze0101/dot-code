@@ -1,5 +1,6 @@
 import type { JSX, KeyEvent, ViewRef } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   appInfo,
   cleanup,
@@ -32,8 +33,18 @@ import {
   ToggleGroupItem,
 } from "nsh-glyph";
 import type { AppModel, SettingsPageId } from "./app-model";
-import { compactUi, tr } from "./i18n";
+import {
+  chooseLanguagePreference,
+  compactUi,
+  languageOptions,
+  languagePreference,
+} from "./i18n";
 import { effortLabel } from "./reasoning";
+import {
+  localizeCredential,
+  localizeGuidance,
+  localizeHostMessage,
+} from "./host-messages";
 import {
   baseName,
   EmptyState,
@@ -117,12 +128,13 @@ interface ConnPreset {
   id: string;
   name: string;
   label: string;
+  labelKey?: TranslationKey;
   provider: string;
   apiBase: string;
   model: string;
   apiKeyEnv: string;
   oauth: boolean;
-  hint: string;
+  hintKey: TranslationKey;
 }
 
 interface ModelListDraft {
@@ -133,57 +145,54 @@ interface ModelListDraft {
 
 interface NavEntry {
   id: SettingsPageId;
-  label: string;
-  group?: string;
+  labelKey: TranslationKey;
+  groupKey?: TranslationKey;
 }
 
 const PAGES: NavEntry[] = [
-  { id: "general", label: "General" },
-  { id: "appearance", label: "Appearance" },
-  { id: "shortcuts", label: "Shortcuts" },
-  { id: "models", label: "Models" },
-  { id: "context", label: "Context" },
-  { id: "mcp", label: "MCP servers", group: "Tools" },
-  { id: "skills", label: "Skills" },
-  { id: "usage", label: "Usage", group: "Data" },
-  { id: "workspaces", label: "Workspaces" },
-  { id: "trash", label: "Trash" },
-  { id: "about", label: "About", group: "Dot Code" },
+  { id: "general", labelKey: "settings.pages.general" },
+  { id: "appearance", labelKey: "settings.pages.appearance" },
+  { id: "shortcuts", labelKey: "settings.pages.shortcuts" },
+  { id: "models", labelKey: "settings.pages.models" },
+  { id: "context", labelKey: "settings.pages.context" },
+  { id: "mcp", labelKey: "settings.pages.mcp", groupKey: "settings.pages.tools" },
+  { id: "skills", labelKey: "settings.pages.skills" },
+  { id: "usage", labelKey: "settings.pages.usage", groupKey: "settings.pages.data" },
+  { id: "workspaces", labelKey: "settings.pages.workspaces" },
+  { id: "trash", labelKey: "settings.pages.trash" },
+  { id: "about", labelKey: "settings.pages.about", groupKey: "settings.pages.dot_code" },
 ];
 
-const HEADS: Record<SettingsPageId, [string, string]> = {
-  general: ["General", "How conversations behave, and when Dot Code asks for your attention."],
-  appearance: ["Appearance", "Theme, text and language. Saved on this computer and applied everywhere."],
-  shortcuts: ["Shortcuts", "Keys for what you do most."],
-  models: ["Models", "The model new conversations use, and how Dot Code reaches it. Open conversations keep theirs."],
-  context: ["Context", "What happens when a long conversation outgrows the model's context window."],
-  mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash."],
-  skills: ["Skills", "Instructions you keep for particular kinds of tasks, read by the model when one matches."],
-  usage: ["Usage", "What your conversations cost, estimated from the tokens they used."],
-  workspaces: ["Workspaces", "Folders Dot Code can work in."],
-  trash: ["Trash", "Deleted conversations, with their history, until you delete them for good."],
-  about: ["About", "Version, data locations and health."],
+const HEADS: Record<SettingsPageId, [TranslationKey, TranslationKey]> = {
+  general: ["settings.pages.general", "settings.heading.general.description"],
+  appearance: ["settings.pages.appearance", "settings.heading.appearance.description"],
+  shortcuts: ["settings.pages.shortcuts", "settings.heading.shortcuts.description"],
+  models: ["settings.pages.models", "settings.heading.models.description"],
+  context: ["settings.pages.context", "settings.heading.context.description"],
+  mcp: ["settings.pages.mcp", "settings.heading.mcp.description"],
+  skills: ["settings.pages.skills", "settings.heading.skills.description"],
+  usage: ["settings.pages.usage", "settings.heading.usage.description"],
+  workspaces: ["settings.pages.workspaces", "settings.heading.workspaces.description"],
+  trash: ["settings.pages.trash", "settings.heading.trash.description"],
+  about: ["settings.pages.about", "settings.heading.about.description"],
 };
 
-const EDITORS = [
-  { value: "code", title: "VS Code" },
-  { value: "cursor", title: "Cursor" },
-  { value: "windsurf", title: "Windsurf" },
-  { value: "zed", title: "Zed" },
+const EDITORS: Array<{ value: string; titleKey: TranslationKey }> = [
+  { value: "code", titleKey: "settings.editors.code" },
+  { value: "cursor", titleKey: "settings.editors.cursor" },
+  { value: "windsurf", titleKey: "settings.editors.windsurf" },
+  { value: "zed", titleKey: "settings.editors.zed" },
 ];
 
-const PROVIDERS = [
-  { value: "openai-responses", title: "OpenAI Responses" },
-  { value: "openai-chat", title: "OpenAI Chat Completions" },
-  { value: "anthropic", title: "Anthropic Messages" },
+const PROVIDERS: Array<{ value: string; titleKey: TranslationKey }> = [
+  { value: "openai-responses", titleKey: "settings.providers.openai_responses" },
+  { value: "openai-chat", titleKey: "settings.providers.openai_chat" },
+  { value: "anthropic", titleKey: "settings.providers.anthropic" },
 ];
 
 const FONT_SIZES = [12, 13, 14, 15, 16, 17, 18, 20, 22];
 
 const MAX_SKILL_BYTES = 1_048_576;
-
-const SHORTCUT_ERROR =
-  "Choose a unique modified shortcut. Editing and system shortcuts are reserved.";
 
 const EXTRA_PRESETS: ConnPreset[] = [
   {
@@ -195,7 +204,7 @@ const EXTRA_PRESETS: ConnPreset[] = [
     model: "llama3.2",
     apiKeyEnv: "OLLAMA_API_KEY",
     oauth: false,
-    hint: "Runs on this computer",
+    hintKey: "settings.models.connection.hint_local",
   },
   {
     id: "lmstudio",
@@ -206,18 +215,19 @@ const EXTRA_PRESETS: ConnPreset[] = [
     model: "local-model",
     apiKeyEnv: "LMSTUDIO_API_KEY",
     oauth: false,
-    hint: "Runs on this computer",
+    hintKey: "settings.models.connection.hint_local",
   },
   {
     id: "custom",
     name: "",
     label: "Custom",
+    labelKey: "settings.models.connection.custom_label",
     provider: "openai-chat",
     apiBase: "",
     model: "",
     apiKeyEnv: "OPENAI_API_KEY",
     oauth: false,
-    hint: "Any compatible endpoint",
+    hintKey: "settings.models.connection.hint_custom",
   },
 ];
 
@@ -234,7 +244,7 @@ function SettingRow(props: {
       } ${compactUi() ? "py-1.5" : "py-2.5"}`}
     >
       <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Text class="font-mono text-[13px] font-bold text-foreground">{tr(props.label)}</Text>
+        <Text class="font-mono text-[13px] font-bold text-foreground">{props.label}</Text>
         <If when={(props.detail ?? "").length > 0}>
           <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
             {props.detail ?? ""}
@@ -280,7 +290,7 @@ function Section(props: { title: string; detail?: string | null; children?: JSX.
   return (
     <View class="flex w-full min-w-0 flex-col gap-1.5">
       <View class="flex w-full min-w-0 flex-row items-baseline justify-between gap-2">
-        <MenuHeading text={tr(props.title).toUpperCase()} />
+        <MenuHeading text={props.title.toUpperCase()} />
         <If when={(props.detail ?? "").length > 0}>
           <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
             {props.detail ?? ""}
@@ -296,12 +306,28 @@ function Section(props: { title: string; detail?: string | null; children?: JSX.
 
 function profileStateText(profile: ProfileInfo): string {
   if (profile.credentialKind === "local") {
-    return profile.credentialReady ? "Detected" : "Not running";
+    return profile.credentialReady
+      ? t("settings.models.state.detected")
+      : t("settings.models.state.not_running");
   }
   if (profile.credentialReady) {
-    return "Ready";
+    return t("settings.models.state.ready");
   }
-  return profile.guidance ?? (profile.oauth ? "Needs sign-in" : "Needs an API key");
+  return (
+    localizeGuidance(profile.guidance) ??
+    (profile.oauth
+      ? t("settings.models.state.needs_sign_in")
+      : t("settings.models.state.needs_api_key"))
+  );
+}
+
+function credentialSummary(profile: ProfileInfo): string {
+  if (!profile.credentialReady) {
+    return profileStateText(profile);
+  }
+  return `${profile.credentialKind || t("settings.models.credential.kind_fallback")} · ${localizeCredential(
+    profile.credential || t("settings.models.credential.ready"),
+  )}`;
 }
 
 function profileConfig(profile: ProfileInfo): Record<string, unknown> {
@@ -324,6 +350,10 @@ function profileConfig(profile: ProfileInfo): Record<string, unknown> {
   };
 }
 
+function presetLabel(preset: ConnPreset): string {
+  return preset.labelKey ? t(preset.labelKey) : preset.label;
+}
+
 function connectionPresets(profiles: ProfileInfo[]): ConnPreset[] {
   const list: ConnPreset[] = profiles.map((profile) => ({
     id: profile.name,
@@ -334,7 +364,9 @@ function connectionPresets(profiles: ProfileInfo[]): ConnPreset[] {
     model: profile.model || profile.defaultModel || "",
     apiKeyEnv: profile.apiKeyEnv ?? "",
     oauth: profile.oauth,
-    hint: profile.oauth ? "ChatGPT sign-in, no key" : "API key",
+    hintKey: profile.oauth
+      ? "settings.models.connection.hint_oauth"
+      : "settings.models.connection.hint_api_key",
   }));
   const seen: Record<string, true> = {};
   for (const item of list) {
@@ -655,7 +687,7 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const loadTrash = () => {
     if (!model.client.listTrash) {
-      trashError.set("Trash management is not available in this host build.");
+      trashError.set(t("settings.trash.unavailable"));
       return;
     }
     trashLoading.set(true);
@@ -665,7 +697,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     trashLoading.set(false);
     if (!parsed || !parsed.ok) {
       trashItems.set([]);
-      trashError.set(parsed?.error ?? "Could not read the trash.");
+      trashError.set(localizeHostMessage(parsed?.error, t("settings.trash.read_error")));
       return;
     }
     trashItems.set(parsed.items ?? []);
@@ -674,7 +706,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const loadMcp = () => {
     if (!model.client.getMcpServers) {
       mcpItems.set([]);
-      mcpError.set("MCP servers are not available in this host build.");
+      mcpError.set(t("settings.mcp.unavailable"));
       mcpLoading.set(false);
       return;
     }
@@ -685,7 +717,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     mcpLoading.set(false);
     if (!parsed || parsed.ok === false || !Array.isArray(parsed.items)) {
       mcpItems.set([]);
-      mcpError.set(parsed?.error ?? "Could not read MCP servers.");
+      mcpError.set(localizeHostMessage(parsed?.error, t("settings.mcp.read_error")));
       return;
     }
     mcpItems.set(parsed.items);
@@ -694,7 +726,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const loadUsage = () => {
     if (!model.client.usageHistory) {
       usageItems.set([]);
-      usageError.set("Usage history is not available in this host build.");
+      usageError.set(t("settings.usage.unavailable"));
       usageLoading.set(false);
       usageLoaded.set(true);
       return;
@@ -707,7 +739,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     usageLoaded.set(true);
     if (!parsed || parsed.ok === false || !Array.isArray(parsed.items)) {
       usageItems.set([]);
-      usageError.set(parsed?.error ?? "Could not read usage history.");
+      usageError.set(localizeHostMessage(parsed?.error, t("settings.usage.read_error")));
       return;
     }
     usageItems.set(parsed.items);
@@ -849,7 +881,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const showResult = (raw: string, fallback: string, success?: string) => {
     const result = parseActionResult(raw);
     if (!result.ok) {
-      model.toast(result.error ?? fallback, undefined, "danger");
+      model.toast(localizeHostMessage(result.error, fallback), undefined, "danger");
       return false;
     }
     model.refresh();
@@ -857,7 +889,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     if (success) {
       model.toast(success);
     } else if (result.message) {
-      model.toast(result.message);
+      model.toast(localizeHostMessage(result.message));
     }
     return true;
   };
@@ -866,12 +898,12 @@ export function SettingsDialog(props: { model: AppModel }) {
     Promise.resolve(Clipboard.writeText(value))
       .then((result) => {
         if (result === "failed") {
-          model.toast("Could not copy to the clipboard.", undefined, "danger");
+          model.toast(t("settings.common.copy_failed"), undefined, "danger");
         } else {
           model.toast(message);
         }
       })
-      .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
+      .catch(() => model.toast(t("settings.common.copy_failed"), undefined, "danger"));
   };
 
   const setPage = (next: SettingsPageId) => {
@@ -902,7 +934,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const changeApprovalPolicy = (value: string) => {
     showResult(
       model.client.setApprovalPolicy(value),
-      "Could not change the approval policy.",
+      t("settings.general.approval_policy.save_error"),
     );
     reloadSettings();
   };
@@ -910,7 +942,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const changeProgressUpdates = (checked: boolean) => {
     model.setProgressUpdatesScoped(checked, progressScope());
     if (!checked) {
-      model.toast("Progress updates disabled.");
+      model.toast(t("settings.general.progress_updates.disabled_toast"));
     }
     reloadSettings();
   };
@@ -922,10 +954,9 @@ export function SettingsDialog(props: { model: AppModel }) {
       return;
     }
     model.confirm({
-      title: "Enable next-question suggestions?",
-      body:
-        "This may increase your costs. Each suggestion sends recent conversation text to this conversation's model in a separate request, not included in its cost counter. Cancelling cannot undo tokens already billed. Suggestions never send themselves.",
-      confirmLabel: "Enable suggestions",
+      title: t("settings.general.next_question.confirm_title"),
+      body: t("settings.general.next_question.confirm_body"),
+      confirmLabel: t("settings.general.next_question.confirm_enable"),
       onConfirm: () => model.setNextQuestion(true, scope),
     });
   };
@@ -936,13 +967,15 @@ export function SettingsDialog(props: { model: AppModel }) {
       .setNotify(enabled)
       .then((ok) => {
         if (!ok) {
-          notifyError.set(
-            "Notifications are blocked or unavailable. Allow notifications and try again.",
-          );
+          notifyError.set(t("settings.general.notifications.blocked"));
         }
       })
       .catch((error) => {
-        notifyError.set(error instanceof Error ? error.message : "Notifications are unavailable.");
+        notifyError.set(
+          error instanceof Error
+            ? localizeHostMessage(error.message, t("settings.general.notifications.unavailable"))
+            : t("settings.general.notifications.unavailable"),
+        );
       });
   };
 
@@ -963,23 +996,21 @@ export function SettingsDialog(props: { model: AppModel }) {
     if (raw.length > 0) {
       const parsed = Number(raw);
       if (!Number.isFinite(parsed) || parsed < 0) {
-        model.toast(
-          "Enter a non-negative dollar amount, or leave empty for no limit.",
-          undefined,
-          "danger",
-        );
+        model.toast(t("settings.general.max_cost.invalid"), undefined, "danger");
         return;
       }
       value = parsed;
     }
     if (!model.client.setMaxCostUsd) {
-      model.toast("This setting is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.common.setting_unavailable"), undefined, "danger");
       return;
     }
     showResult(
       model.client.setMaxCostUsd(value),
-      "Could not save the cost limit.",
-      value === null ? "Cost limit cleared." : `Cost limit set to $${value.toFixed(2)}.`,
+      t("settings.general.max_cost.save_error"),
+      value === null
+        ? t("settings.general.max_cost.cleared")
+        : t("settings.general.max_cost.set", { amount: value.toFixed(2) }),
     );
     reloadSettings();
   };
@@ -987,7 +1018,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const selectEditor = (value: string) => {
     editor.set(value);
     Promise.resolve(Storage.setItem("dotcode.editor", value)).catch(() => {});
-    model.toast(`Open files with ${value}`);
+    model.toast(t("settings.general.open_files.toast", { editor: value }));
   };
 
   const changeAppearance = (patch: Partial<{
@@ -996,7 +1027,6 @@ export function SettingsDialog(props: { model: AppModel }) {
     font: "system" | "serif" | "mono";
     size: number;
     density: "comfortable" | "compact";
-    language: "en" | "zh";
   }>) => {
     const next = { ...model.appearance(), ...patch };
     model.setAppearance({ ...next, themeId: normalizeThemeId(next.themeId) });
@@ -1016,28 +1046,53 @@ export function SettingsDialog(props: { model: AppModel }) {
       }
       const value = Number(text);
       if (!Number.isFinite(value) || !Number.isInteger(value) || value < min || value > max) {
-        errors.push(`${label} must be a whole number from ${min} to ${max}.`);
+        errors.push(t("settings.general.advanced.whole_number_error", { label, min, max }));
         return null;
       }
       return value;
     };
-    const bashTimeoutS = parseNumber(advBash(), "Bash timeout", 1, 86_400);
-    const requestMaxRetries = parseNumber(advReqRetries(), "Request max retries", 0, 100);
-    const streamMaxRetries = parseNumber(advStreamRetries(), "Stream max retries", 0, 100);
-    const streamIdleTimeoutMs = parseNumber(advIdle(), "Stream idle timeout ms", 1, 3_600_000);
-    const retryBudgetS = parseNumber(advBudget(), "Retry budget", 0, 86_400);
+    const bashTimeoutS = parseNumber(
+      advBash(),
+      t("settings.general.bash_timeout.label"),
+      1,
+      86_400,
+    );
+    const requestMaxRetries = parseNumber(
+      advReqRetries(),
+      t("settings.general.request_max_retries.label"),
+      0,
+      100,
+    );
+    const streamMaxRetries = parseNumber(
+      advStreamRetries(),
+      t("settings.general.stream_max_retries.label"),
+      0,
+      100,
+    );
+    const streamIdleTimeoutMs = parseNumber(
+      advIdle(),
+      t("settings.general.stream_idle_timeout_ms.label"),
+      1,
+      3_600_000,
+    );
+    const retryBudgetS = parseNumber(
+      advBudget(),
+      t("settings.general.retry_budget.label"),
+      0,
+      86_400,
+    );
     let shellEnvironmentPolicy: unknown = null;
     const policyText = advShellPolicy().trim();
     if (policyText.length > 0) {
       try {
         const parsed = JSON.parse(policyText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          errors.push("Shell environment policy must be a JSON object.");
+          errors.push(t("settings.general.advanced.policy_object_error"));
         } else {
           shellEnvironmentPolicy = parsed;
         }
       } catch {
-        errors.push("Shell environment policy must be valid JSON.");
+        errors.push(t("settings.general.advanced.policy_json_error"));
       }
     }
     if (errors.length > 0) {
@@ -1056,27 +1111,27 @@ export function SettingsDialog(props: { model: AppModel }) {
       shellEnvironmentPolicy,
     };
     model.confirm({
-      title: "Save commands and network settings?",
-      body: "New conversations use these settings. Running conversations keep the ones they started with.",
-      confirmLabel: "Save",
+      title: t("settings.general.advanced.confirm_title"),
+      body: t("settings.general.advanced.confirm_body"),
+      confirmLabel: t("settings.common.save"),
       onConfirm: () => {
         if (!model.client.setAdvanced) {
-          advError.set("Advanced settings are not available in this host build.");
-          model.toast("Advanced settings are not available in this host build.", undefined, "danger");
+          advError.set(t("settings.general.advanced.unavailable"));
+          model.toast(t("settings.general.advanced.unavailable"), undefined, "danger");
           return;
         }
         const raw = model.client.setAdvanced(JSON.stringify(payload));
         const result = parseActionResult(raw);
         if (!result.ok) {
-          advError.set(result.error ?? "Could not save commands and network settings.");
-          model.toast(
-            result.error ?? "Could not save commands and network settings.",
-            undefined,
-            "danger",
+          const message = localizeHostMessage(
+            result.error,
+            t("settings.general.advanced.save_error"),
           );
+          advError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
-        model.toast(result.message ?? "Saved for new conversations.");
+        model.toast(localizeHostMessage(result.message, t("settings.general.advanced.saved")));
         model.refresh();
         reloadSettings();
       },
@@ -1085,15 +1140,15 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const validateKeyCombo = (combo: string | null): string | null => {
     if (!combo) {
-      return SHORTCUT_ERROR;
+      return t("settings.shortcuts.error.reserved_or_conflict");
     }
     if (isReservedShortcut(combo)) {
-      return SHORTCUT_ERROR;
+      return t("settings.shortcuts.error.reserved_or_conflict");
     }
     const parts = combo.split("+");
     const modifiers = parts.slice(0, -1);
     if (!modifiers.some((mod) => mod === "mod" || mod === "alt" || mod === "ctrl")) {
-      return SHORTCUT_ERROR;
+      return t("settings.shortcuts.error.reserved_or_conflict");
     }
     return null;
   };
@@ -1146,10 +1201,11 @@ export function SettingsDialog(props: { model: AppModel }) {
   const commitShortcutCombo = (actionId: string, combo: string | null) => {
     const error = validateKeyCombo(combo);
     if (error || !combo || conflictsWithShortcut(combo, actionId)) {
+      const message = error ?? t("settings.shortcuts.error.reserved_or_conflict");
       recordingId.set(null);
       model.shortcutRecording.set(false);
-      shortcutError.set(error ?? SHORTCUT_ERROR);
-      model.toast(error ?? SHORTCUT_ERROR, undefined, "danger");
+      shortcutError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     model.setShortcut(actionId, combo);
@@ -1221,12 +1277,12 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const resetShortcuts = () => {
     model.confirm({
-      title: "Restore default shortcuts?",
-      body: "Every shortcut returns to its default keys. Your recorded overrides are cleared.",
-      confirmLabel: "Restore defaults",
+      title: t("settings.shortcuts.confirm_reset_title"),
+      body: t("settings.shortcuts.confirm_reset_body"),
+      confirmLabel: t("settings.shortcuts.restore_defaults"),
       onConfirm: () => {
         model.resetShortcuts();
-        model.toast("Default shortcuts restored.");
+        model.toast(t("settings.shortcuts.restored_toast"));
       },
     });
   };
@@ -1234,22 +1290,18 @@ export function SettingsDialog(props: { model: AppModel }) {
   const saveKey = (profile: ProfileInfo) => {
     const key = apiKey().trim();
     if (!key) {
-      model.toast("Paste an API key first.", undefined, "danger");
+      model.toast(t("settings.models.api_key.paste_first"), undefined, "danger");
       return;
     }
     if (profile.oauth) {
-      model.toast(
-        "This connection uses OAuth; sign in instead of saving an API key.",
-        undefined,
-        "danger",
-      );
+      model.toast(t("settings.models.api_key.oauth_rejected"), undefined, "danger");
       return;
     }
     if (
       showResult(
         model.client.saveApiKey(profile.name, key),
-        "Could not save the API key.",
-        `API key saved for ${profile.label}.`,
+        t("settings.models.api_key.save_error"),
+        t("settings.models.api_key.saved", { name: profile.label }),
       )
     ) {
       apiKey.set("");
@@ -1259,7 +1311,7 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const removeKey = (profile: ProfileInfo) => {
     if (!model.client.saveConnection) {
-      model.toast("Removing a saved key is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.models.api_key.remove_unavailable"), undefined, "danger");
       return;
     }
     const raw = model.client.saveConnection(
@@ -1269,14 +1321,24 @@ export function SettingsDialog(props: { model: AppModel }) {
       true,
       false,
     );
-    if (showResult(raw, "Could not remove the saved API key.", "API key removed.")) {
+    if (
+      showResult(
+        raw,
+        t("settings.models.api_key.remove_error"),
+        t("settings.models.api_key.removed"),
+      )
+    ) {
       model.client.loadModels(profile.name);
     }
   };
 
   const signIn = (profile: ProfileInfo) => {
     if (!model.client.startOauth(false)) {
-      model.toast(snapshot().oauth.error ?? "Could not start sign-in.", undefined, "danger");
+      model.toast(
+        localizeHostMessage(snapshot().oauth.error, t("settings.models.oauth.start_error")),
+        undefined,
+        "danger",
+      );
       return;
     }
     model.refresh();
@@ -1285,16 +1347,16 @@ export function SettingsDialog(props: { model: AppModel }) {
   const signOut = (profile: ProfileInfo) => {
     showResult(
       model.client.signOut(profile.name),
-      "Could not sign out.",
-      `Signed out of ${profile.label}.`,
+      t("settings.models.oauth.sign_out_error"),
+      t("settings.models.oauth.signed_out", { name: profile.label }),
     );
   };
 
   const makeDefault = (profile: ProfileInfo) => {
     showResult(
       model.client.setDefaultConnection(profile.name),
-      "Could not make this connection the default.",
-      `${profile.label} is now the default connection.`,
+      t("settings.models.profile.make_default_error"),
+      t("settings.models.profile.now_default", { name: profile.label }),
     );
     reloadSettings();
   };
@@ -1302,19 +1364,19 @@ export function SettingsDialog(props: { model: AppModel }) {
   const setDefaultModel = (profile: ProfileInfo, modelId: string) => {
     const id = modelId.trim();
     if (!id) {
-      model.toast("Enter a model ID first.", undefined, "danger");
+      model.toast(t("settings.models.default_model.enter_model"), undefined, "danger");
       return;
     }
     const ok = showResult(
       model.client.setDefaultModel(profile.name, id),
-      "Could not set the default model.",
-      `Default model set to ${id} for ${profile.label}.`,
+      t("settings.models.default_model.set_error"),
+      t("settings.models.default_model.set_success", { model: id, name: profile.label }),
     );
     if (ok && snapshot().activeId && snapshot().connection === profile.name) {
       showResult(
         model.client.selectModel(profile.name, id),
-        "Could not change this conversation's model.",
-        `This conversation now uses ${id}.`,
+        t("settings.models.default_model.switch_error"),
+        t("settings.models.default_model.switched", { model: id }),
       );
     }
   };
@@ -1322,8 +1384,8 @@ export function SettingsDialog(props: { model: AppModel }) {
   const useModelNow = (profile: ProfileInfo, modelId: string) => {
     showResult(
       model.client.selectModel(profile.name, modelId),
-      "Could not change this conversation's model.",
-      `This conversation now uses ${modelId}.`,
+      t("settings.models.default_model.switch_error"),
+      t("settings.models.default_model.switched", { model: modelId }),
     );
   };
 
@@ -1333,7 +1395,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     success: string,
   ) => {
     if (!model.client.saveConnection) {
-      model.toast("Saving connections is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.models.connection.save_unavailable"), undefined, "danger");
       return false;
     }
     const config = { ...profileConfig(profile), ...patch };
@@ -1344,7 +1406,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       false,
       false,
     );
-    return showResult(raw, "Could not save this connection.", success);
+    return showResult(raw, t("settings.models.connection.save_error"), success);
   };
 
   const checkConnection = (profile: ProfileInfo) => {
@@ -1354,19 +1416,19 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const deleteConnection = (profile: ProfileInfo) => {
     model.confirm({
-      title: "Delete connection?",
-      body: "Only this saved connection is removed. Existing conversations and saved keys are kept.",
-      confirmLabel: "Delete connection",
+      title: t("settings.models.connection.delete_confirm_title"),
+      body: t("settings.models.connection.delete_confirm_body"),
+      confirmLabel: t("settings.models.connection.delete_label"),
       danger: true,
       onConfirm: () => {
         if (!model.client.deleteConnection) {
-          model.toast("Deleting connections is not available in this host build.", undefined, "danger");
+          model.toast(t("settings.models.connection.delete_unavailable"), undefined, "danger");
           return;
         }
         if (
           showResult(
             model.client.deleteConnection(profile.name, true),
-            "Could not delete this connection.",
+            t("settings.models.connection.delete_error"),
           )
         ) {
           if (expandedProfile() === profile.name) {
@@ -1429,31 +1491,31 @@ export function SettingsDialog(props: { model: AppModel }) {
   const modelListReason = (profile: ProfileInfo): string | null => {
     const names = modelListSelection(profile);
     if (names.length === 0) {
-      return "Tick the models to offer — up to 1000.";
+      return t("settings.models.list.reason_empty");
     }
     if (names.length > 1000) {
-      return `At most 1000 models; ${names.length} are ticked.`;
+      return t("settings.models.list.reason_too_many", { count: names.length });
     }
     if (names.some((name) => name.length > 1000)) {
-      return "Each model ID is at most 1000 characters.";
+      return t("settings.models.list.reason_id_length");
     }
     if (JSON.stringify(names).length > 100000) {
-      return "The list is too large to save.";
+      return t("settings.models.list.reason_too_large");
     }
     return null;
   };
 
   const saveModelList = (profile: ProfileInfo) => {
     if (!model.client.setConnectionModels) {
-      model.toast("Saving a model list is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.models.list.save_unavailable"), undefined, "danger");
       return;
     }
     const names = modelListSelection(profile);
     if (
       showResult(
         model.client.setConnectionModels(profile.name, names),
-        "Could not save the model list.",
-        "Model list saved.",
+        t("settings.models.list.save_error"),
+        t("settings.models.list.saved"),
       )
     ) {
       listDraft.set(null);
@@ -1465,14 +1527,14 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const useServiceList = (profile: ProfileInfo) => {
     if (!model.client.setConnectionModels) {
-      model.toast("Saving a model list is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.models.list.save_unavailable"), undefined, "danger");
       return;
     }
     if (
       showResult(
         model.client.setConnectionModels(profile.name, []),
-        "Could not clear the saved model list.",
-        "Saved list removed; pickers ask the service again.",
+        t("settings.models.list.clear_error"),
+        t("settings.models.list.cleared"),
       )
     ) {
       listDraft.set(null);
@@ -1561,7 +1623,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       }
       const value = Number(text);
       if (!Number.isFinite(value) || !Number.isInteger(value) || value < min || value > max) {
-        errors.push(`${label} must be a whole number from ${min} to ${max}.`);
+        errors.push(t("settings.general.advanced.whole_number_error", { label, min, max }));
         return null;
       }
       return value;
@@ -1571,16 +1633,16 @@ export function SettingsDialog(props: { model: AppModel }) {
     const env = advKeyEnv().trim();
     const key = advKey().trim();
     if (!base || !/^https?:\/\/\S+$/i.test(base)) {
-      errors.push("Base URL must be a valid http:// or https:// URL.");
+      errors.push(t("settings.models.connection.base_url_invalid"));
     }
     if (!modelId) {
-      errors.push("A model ID is required.");
+      errors.push(t("settings.models.connection.model_required"));
     }
     if (key && advRemoveKey()) {
-      errors.push("Cannot save and remove an API key at the same time.");
+      errors.push(t("settings.models.connection.key_conflict"));
     }
     if ((key || env) && env && !/^[A-Z_][A-Z0-9_]{0,100}$/.test(env)) {
-      errors.push("Use an uppercase key variable, such as CUSTOM_API_KEY.");
+      errors.push(t("settings.models.connection.key_env_format"));
     }
     let headers: Record<string, string> = {};
     const headersText = advHeaders().trim();
@@ -1588,18 +1650,18 @@ export function SettingsDialog(props: { model: AppModel }) {
       try {
         const parsed = JSON.parse(headersText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          errors.push("Headers must be a JSON object of strings.");
+          errors.push(t("settings.models.connection.headers_object_error"));
         } else {
           for (const [header, value] of Object.entries(parsed as Record<string, unknown>)) {
             if (typeof value !== "string") {
-              errors.push("Headers must be a JSON object of strings.");
+              errors.push(t("settings.models.connection.headers_object_error"));
               break;
             }
             headers[header] = value;
           }
         }
       } catch {
-        errors.push("Headers must be valid JSON.");
+        errors.push(t("settings.models.connection.headers_json_error"));
       }
     }
     let requestExtra: unknown = null;
@@ -1608,12 +1670,12 @@ export function SettingsDialog(props: { model: AppModel }) {
       try {
         const parsed = JSON.parse(extraText) as unknown;
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          errors.push("Request extra must be a JSON object.");
+          errors.push(t("settings.models.connection.extra_object_error"));
         } else {
           requestExtra = parsed;
         }
       } catch {
-        errors.push("Request extra must be valid JSON.");
+        errors.push(t("settings.models.connection.extra_json_error"));
       }
     }
     const config = {
@@ -1622,13 +1684,48 @@ export function SettingsDialog(props: { model: AppModel }) {
       model: modelId,
       apiKeyEnv: env || null,
       reasoningEffort: advReasoning().trim() || null,
-      maxOutputTokens: parseOptional(advMaxOut(), "Max output tokens", 0, 10_000_000),
-      requestTimeoutS: parseOptional(advReqTimeout(), "Request timeout", 0, 86_400),
-      streamTimeoutS: parseOptional(advStreamTimeout(), "Stream timeout", 0, 86_400),
-      streamIdleTimeoutMs: parseOptional(advStreamIdle(), "Stream idle timeout", 0, 3_600_000),
-      contextWindow: parseOptional(advContext(), "Context window", 0, 100_000_000),
-      requestMaxRetries: parseOptional(connReqRetries(), "Request max retries", 0, 100),
-      streamMaxRetries: parseOptional(connStreamRetries(), "Stream max retries", 0, 100),
+      maxOutputTokens: parseOptional(
+        advMaxOut(),
+        t("settings.models.field.max_output_tokens_label"),
+        0,
+        10_000_000,
+      ),
+      requestTimeoutS: parseOptional(
+        advReqTimeout(),
+        t("settings.models.field.request_timeout_label"),
+        0,
+        86_400,
+      ),
+      streamTimeoutS: parseOptional(
+        advStreamTimeout(),
+        t("settings.models.field.stream_timeout_label"),
+        0,
+        86_400,
+      ),
+      streamIdleTimeoutMs: parseOptional(
+        advStreamIdle(),
+        t("settings.models.field.stream_idle_timeout_label"),
+        0,
+        3_600_000,
+      ),
+      contextWindow: parseOptional(
+        advContext(),
+        t("settings.models.field.context_window_label"),
+        0,
+        100_000_000,
+      ),
+      requestMaxRetries: parseOptional(
+        connReqRetries(),
+        t("settings.general.request_max_retries.label"),
+        0,
+        100,
+      ),
+      streamMaxRetries: parseOptional(
+        connStreamRetries(),
+        t("settings.general.stream_max_retries.label"),
+        0,
+        100,
+      ),
       headers,
       requestExtra,
       models: profile.models ?? [],
@@ -1639,7 +1736,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       return;
     }
     if (!model.client.saveConnection) {
-      model.toast("Saving connections is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.models.connection.save_unavailable"), undefined, "danger");
       return;
     }
     const raw = model.client.saveConnection(
@@ -1649,7 +1746,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       advRemoveKey(),
       advMakeDefault(),
     );
-    if (showResult(raw, "Could not save this connection.")) {
+    if (showResult(raw, t("settings.models.connection.save_error"))) {
       advConnError.set(null);
       advKey.set("");
       advRemoveKey.set(false);
@@ -1662,22 +1759,22 @@ export function SettingsDialog(props: { model: AppModel }) {
     } else {
       const result = parseActionResult(raw);
       if (!result.ok) {
-        advConnError.set(result.error ?? "Could not save this connection.");
+        advConnError.set(localizeHostMessage(result.error, t("settings.models.connection.save_error")));
       }
     }
   };
 
   const tileHint = (preset: ConnPreset): string => {
     if (preset.id === "chatgpt") {
-      return "ChatGPT sign-in, no key";
+      return t("settings.models.connection.hint_oauth");
     }
     if (preset.id === "custom") {
-      return "Any compatible endpoint";
+      return t("settings.models.connection.hint_custom");
     }
     if (preset.id === "ollama" || preset.id === "lmstudio") {
-      return "Runs on this computer";
+      return t("settings.models.connection.hint_local");
     }
-    return preset.hint;
+    return t(preset.hintKey);
   };
 
   const beginAddConnection = (preset: ConnPreset) => {
@@ -1700,33 +1797,39 @@ export function SettingsDialog(props: { model: AppModel }) {
     const env = addKeyEnv().trim();
     const key = addKey().trim();
     if (!name) {
-      addError.set("Connection name is required.");
-      model.toast("Connection name is required.", undefined, "danger");
+      const message = t("settings.models.connection.name_required");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (!/^[A-Za-z0-9_-]+$/.test(name)) {
-      addError.set("Connection name may contain only letters, digits, '-' and '_'.");
-      model.toast("Connection name may contain only letters, digits, '-' and '_'.", undefined, "danger");
+      const message = t("settings.models.connection.name_chars");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (!base || !/^https?:\/\/\S+$/i.test(base)) {
-      addError.set("Base URL must be a valid http:// or https:// URL.");
-      model.toast("Base URL must be a valid http:// or https:// URL.", undefined, "danger");
+      const message = t("settings.models.connection.base_url_invalid");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (!modelId) {
-      addError.set("A model ID is required.");
-      model.toast("A model ID is required.", undefined, "danger");
+      const message = t("settings.models.connection.model_required");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (key && env && !/^[A-Z_][A-Z0-9_]{0,100}$/.test(env)) {
-      addError.set("Use an uppercase key variable, such as CUSTOM_API_KEY.");
-      model.toast("Use an uppercase key variable, such as CUSTOM_API_KEY.", undefined, "danger");
+      const message = t("settings.models.connection.key_env_format");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (!model.client.saveConnection) {
-      addError.set("Saving connections is not available in this host build.");
-      model.toast("Saving connections is not available in this host build.", undefined, "danger");
+      const message = t("settings.models.connection.save_unavailable");
+      addError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     const existing = snapshot().profiles.find((profile) => profile.name === name);
@@ -1744,7 +1847,13 @@ export function SettingsDialog(props: { model: AppModel }) {
       false,
       addDefault(),
     );
-    if (showResult(raw, "Could not save this connection.", "Connection added.")) {
+    if (
+      showResult(
+        raw,
+        t("settings.models.connection.save_error"),
+        t("settings.models.connection.added"),
+      )
+    ) {
       addError.set(null);
       addingPreset.set(null);
       addingPick.set(false);
@@ -1757,21 +1866,23 @@ export function SettingsDialog(props: { model: AppModel }) {
     } else {
       const result = parseActionResult(raw);
       if (!result.ok) {
-        addError.set(result.error ?? "Could not save this connection.");
+        addError.set(
+          localizeHostMessage(result.error, t("settings.models.connection.save_error")),
+        );
       }
     }
   };
 
   const restoreTrash = (item: TrashEntryRow) => {
     if (!model.client.restoreTrash) {
-      model.toast("Restoring conversations is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.trash.restore_unavailable"), undefined, "danger");
       return;
     }
     if (
       showResult(
         model.client.restoreTrash(item.id),
-        "Could not restore this conversation.",
-        "Conversation restored.",
+        t("settings.trash.restore_error"),
+        t("settings.trash.restored"),
       )
     ) {
       loadTrash();
@@ -1780,21 +1891,21 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const purgeTrash = (item: TrashEntryRow) => {
     model.confirm({
-      title: "Delete this conversation permanently?",
+      title: t("settings.trash.purge_confirm_title"),
       body: item.title || item.id,
       details: item.cwd || undefined,
-      confirmLabel: "Delete permanently",
+      confirmLabel: t("settings.trash.purge_confirm_label"),
       danger: true,
       onConfirm: () => {
         if (!model.client.purgeTrash) {
-          model.toast("Deleting from trash is not available in this host build.", undefined, "danger");
+          model.toast(t("settings.trash.purge_unavailable"), undefined, "danger");
           return;
         }
         if (
           showResult(
             model.client.purgeTrash(item.id),
-            "Could not delete this conversation.",
-            "Deleted permanently.",
+            t("settings.trash.purge_error"),
+            t("settings.trash.purged"),
           )
         ) {
           loadTrash();
@@ -1814,7 +1925,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         [server.name]: {
           status: "error",
           tools: [],
-          error: "Checking MCP servers is not available in this host build.",
+          error: t("settings.mcp.check_unavailable"),
           message: null,
         },
       });
@@ -1828,8 +1939,8 @@ export function SettingsDialog(props: { model: AppModel }) {
         [server.name]: {
           status: "error",
           tools: parsed?.tools ?? [],
-          error: parsed?.error ?? "Could not reach this MCP server.",
-          message: parsed?.message ?? null,
+          error: localizeHostMessage(parsed?.error, t("settings.mcp.check_error")),
+          message: parsed?.message ? localizeHostMessage(parsed.message) : null,
         },
       });
       return;
@@ -1840,7 +1951,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         status: "ok",
         tools: parsed.tools ?? [],
         error: null,
-        message: parsed.message ?? null,
+        message: parsed.message ? localizeHostMessage(parsed.message) : null,
       },
     });
   };
@@ -1850,17 +1961,25 @@ export function SettingsDialog(props: { model: AppModel }) {
     const target = mcpTarget().trim();
     const pairs = mcpPairs().trim();
     if (!name || !target) {
-      mcpFormError.set("A server name and target are required.");
-      model.toast("A server name and target are required.", undefined, "danger");
+      const message = t("settings.mcp.form_required");
+      mcpFormError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     if (!model.client.addMcpServer) {
-      mcpFormError.set("Adding MCP servers is not available in this host build.");
-      model.toast("Adding MCP servers is not available in this host build.", undefined, "danger");
+      const message = t("settings.mcp.add_unavailable");
+      mcpFormError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     const raw = model.client.addMcpServer(name, target, pairs, replace);
-    if (showResult(raw, "Could not add this MCP server.", `${name} added.`)) {
+    if (
+      showResult(
+        raw,
+        t("settings.mcp.add_error"),
+        t("settings.mcp.added", { name }),
+      )
+    ) {
       mcpName.set("");
       mcpTarget.set("");
       mcpPairs.set("");
@@ -1869,7 +1988,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     } else {
       const result = parseActionResult(raw);
       if (!result.ok) {
-        mcpFormError.set(result.error ?? "Could not add this MCP server.");
+        mcpFormError.set(localizeHostMessage(result.error, t("settings.mcp.add_error")));
       }
     }
   };
@@ -1878,16 +1997,17 @@ export function SettingsDialog(props: { model: AppModel }) {
     const name = mcpName().trim();
     const target = mcpTarget().trim();
     if (!name || !target) {
-      mcpFormError.set("A server name and target are required.");
-      model.toast("A server name and target are required.", undefined, "danger");
+      const message = t("settings.mcp.form_required");
+      mcpFormError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     const exists = mcpItems().some((server) => server.name === name);
     if (exists) {
       model.confirm({
-        title: `Replace server ${name}?`,
-        body: `There is a server named ${name} already. Replace it?`,
-        confirmLabel: "Replace",
+        title: t("settings.mcp.replace_confirm_title", { name }),
+        body: t("settings.mcp.replace_confirm_body", { name }),
+        confirmLabel: t("settings.common.replace"),
         danger: true,
         onConfirm: () => addMcpServer(true),
       });
@@ -1898,20 +2018,20 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const removeMcpServer = (server: McpServerRow) => {
     model.confirm({
-      title: `Remove ${server.name}?`,
-      body: `Remove MCP server ${server.name}? Its tools will no longer be offered.`,
-      confirmLabel: "Remove",
+      title: t("settings.mcp.remove_confirm_title", { name: server.name }),
+      body: t("settings.mcp.remove_confirm_body", { name: server.name }),
+      confirmLabel: t("settings.common.remove"),
       danger: true,
       onConfirm: () => {
         if (!model.client.removeMcpServer) {
-          model.toast("Removing MCP servers is not available in this host build.", undefined, "danger");
+          model.toast(t("settings.mcp.remove_unavailable"), undefined, "danger");
           return;
         }
         if (
           showResult(
             model.client.removeMcpServer(server.name),
-            "Could not remove this MCP server.",
-            `${server.name} removed.`,
+            t("settings.mcp.remove_error"),
+            t("settings.mcp.removed", { name: server.name }),
           )
         ) {
           const next = { ...mcpChecks() };
@@ -1943,34 +2063,36 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const validateSkillInput = (name: string, text: string): string | null => {
     if (!name) {
-      return "A skill name is required.";
+      return t("settings.skills.name_required");
     }
     if (!/^[A-Za-z0-9-]+$/.test(name)) {
-      return "Skill name may contain only letters, digits and dashes.";
+      return t("settings.skills.name_chars");
     }
     if (text.length > MAX_SKILL_BYTES) {
-      return "Skill files are limited to 1 MB.";
+      return t("settings.skills.file_too_large");
     }
     return null;
   };
 
   const saveSkillText = (name: string, text: string, replace: boolean, success: string) => {
     if (!model.client.saveSkill) {
-      skillError.set("Saving skills is not available in this host build.");
-      model.toast("Saving skills is not available in this host build.", undefined, "danger");
+      const message = t("settings.skills.save_unavailable");
+      skillError.set(message);
+      model.toast(message, undefined, "danger");
       return false;
     }
     const raw = model.client.saveSkill(name, text, replace);
     const result = parseActionResult(raw);
     if (!result.ok) {
-      skillError.set(result.error ?? "Could not save this skill.");
-      model.toast(result.error ?? "Could not save this skill.", undefined, "danger");
+      const message = localizeHostMessage(result.error, t("settings.skills.save_error"));
+      skillError.set(message);
+      model.toast(message, undefined, "danger");
       return false;
     }
     model.refresh();
     localTick.update((value) => value + 1);
     reloadSettings();
-    model.toast(success || result.message || "Skill saved.");
+    model.toast(success || localizeHostMessage(result.message, t("settings.skills.saved")));
     return true;
   };
 
@@ -1989,19 +2111,19 @@ export function SettingsDialog(props: { model: AppModel }) {
     );
     if (exists && (!editing || skillEditingName() !== name)) {
       model.confirm({
-        title: "Replace skill?",
-        body: "New conversations can discover these instructions.",
-        confirmLabel: "Replace",
+        title: t("settings.skills.replace_confirm_title"),
+        body: t("settings.skills.replace_confirm_body"),
+        confirmLabel: t("settings.common.replace"),
         danger: true,
         onConfirm: () => {
-          if (saveSkillText(name, text, true, "Skill saved.")) {
+          if (saveSkillText(name, text, true, t("settings.skills.saved"))) {
             closeSkillEditor();
           }
         },
       });
       return;
     }
-    if (saveSkillText(name, text, editing || exists, "Skill saved.")) {
+    if (saveSkillText(name, text, editing || exists, t("settings.skills.saved"))) {
       closeSkillEditor();
     }
   };
@@ -2010,31 +2132,33 @@ export function SettingsDialog(props: { model: AppModel }) {
     const path = skill?.path ?? skillEditingPath();
     const name = skill?.name ?? skillEditingName() ?? skillNameInput().trim();
     if (!path) {
-      skillError.set("Choose a saved skill to remove.");
+      skillError.set(t("settings.skills.choose_to_remove"));
       return;
     }
     model.confirm({
-      title: "Remove skill?",
+      title: t("settings.skills.remove_confirm_title"),
       body: name || path,
-      confirmLabel: "Remove",
+      confirmLabel: t("settings.common.remove"),
       danger: true,
       onConfirm: () => {
         if (!model.client.removeSkill) {
-          skillError.set("Removing skills is not available in this host build.");
-          model.toast("Removing skills is not available in this host build.", undefined, "danger");
+          const message = t("settings.skills.remove_unavailable");
+          skillError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
         const raw = model.client.removeSkill(path);
         const result = parseActionResult(raw);
         if (!result.ok) {
-          skillError.set(result.error ?? "Could not remove this skill.");
-          model.toast(result.error ?? "Could not remove this skill.", undefined, "danger");
+          const message = localizeHostMessage(result.error, t("settings.skills.remove_error"));
+          skillError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
         model.refresh();
         localTick.update((value) => value + 1);
         reloadSettings();
-        model.toast(result.message ?? "Skill removed.");
+        model.toast(localizeHostMessage(result.message, t("settings.skills.removed")));
         if (fromEditor) {
           closeSkillEditor();
         }
@@ -2044,8 +2168,9 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const importSkill = () => {
     if (!model.client.saveSkill) {
-      skillError.set("Saving skills is not available in this host build.");
-      model.toast("Saving skills is not available in this host build.", undefined, "danger");
+      const message = t("settings.skills.save_unavailable");
+      skillError.set(message);
+      model.toast(message, undefined, "danger");
       return;
     }
     skillImporting.set(true);
@@ -2062,19 +2187,22 @@ export function SettingsDialog(props: { model: AppModel }) {
           return;
         }
         if (first.status === "tooLarge" || first.size > MAX_SKILL_BYTES) {
-          skillError.set("Skill files are limited to 1 MB.");
-          model.toast("Skill files are limited to 1 MB.", undefined, "danger");
+          const message = t("settings.skills.file_too_large");
+          skillError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
         if (!first.file) {
-          skillError.set("Could not read that file.");
-          model.toast("Could not read that file.", undefined, "danger");
+          const message = t("settings.skills.file_read_error");
+          skillError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
         const text = await first.file.text();
         if (text.length > MAX_SKILL_BYTES) {
-          skillError.set("Skill files are limited to 1 MB.");
-          model.toast("Skill files are limited to 1 MB.", undefined, "danger");
+          const message = t("settings.skills.file_too_large");
+          skillError.set(message);
+          model.toast(message, undefined, "danger");
           return;
         }
         const name = inferSkillName(text, first.name, first.relativePath);
@@ -2092,25 +2220,30 @@ export function SettingsDialog(props: { model: AppModel }) {
           model.refresh();
           localTick.update((value) => value + 1);
           reloadSettings();
-          model.toast("Skill imported.");
+          model.toast(t("settings.skills.imported"));
           return;
         }
-        const message = result.error ?? "Could not import this skill.";
-        if (/exists|already/i.test(message)) {
+        const rawMessage = result.error ?? t("settings.skills.import_error");
+        if (/exists|already/i.test(rawMessage)) {
           model.confirm({
-            title: "Replace skill?",
-            body: "New conversations can discover these instructions.",
-            confirmLabel: "Replace",
+            title: t("settings.skills.replace_confirm_title"),
+            body: t("settings.skills.replace_confirm_body"),
+            confirmLabel: t("settings.common.replace"),
             danger: true,
-            onConfirm: () => saveSkillText(name, text, true, "Skill saved."),
+            onConfirm: () =>
+              saveSkillText(name, text, true, t("settings.skills.saved")),
           });
         } else {
+          const message = localizeHostMessage(rawMessage, t("settings.skills.import_error"));
           skillError.set(message);
           model.toast(message, undefined, "danger");
         }
       })
       .catch((error) => {
-        const message = error instanceof Error ? error.message : "Could not import this skill.";
+        const message =
+          error instanceof Error
+            ? localizeHostMessage(error.message, t("settings.skills.import_error"))
+            : t("settings.skills.import_error");
         skillError.set(message);
         model.toast(message, undefined, "danger");
       })
@@ -2122,9 +2255,19 @@ export function SettingsDialog(props: { model: AppModel }) {
   const exportDiagnostics = () => {
     const result = parseActionResult(model.client.exportDiagnostics());
     if (result.ok) {
-      model.toast(result.message ?? `Diagnostics exported${result.path ? ` to ${result.path}` : ""}.`);
+      model.toast(
+        result.message
+          ? localizeHostMessage(result.message)
+          : result.path
+            ? t("settings.about.diagnostics.exported_to", { path: result.path })
+            : t("settings.about.diagnostics.exported"),
+      );
     } else {
-      model.toast(result.error ?? "Could not export diagnostics.", undefined, "danger");
+      model.toast(
+        localizeHostMessage(result.error, t("settings.about.diagnostics.export_error")),
+        undefined,
+        "danger",
+      );
     }
   };
 
@@ -2141,13 +2284,13 @@ export function SettingsDialog(props: { model: AppModel }) {
         null,
         2,
       ),
-      "diagnostics copied",
+      t("settings.about.diagnostics.copied"),
     );
   };
 
   const openDataDir = () => {
     if (!model.client.openDataDir()) {
-      model.toast("Could not open the data directory.", undefined, "danger");
+      model.toast(t("settings.about.open_data_error"), undefined, "danger");
     }
   };
 
@@ -2156,20 +2299,20 @@ export function SettingsDialog(props: { model: AppModel }) {
       return;
     }
     void Promise.resolve(openUrl(`file://${path}`)).catch(() =>
-      model.toast("Could not open that location.", undefined, "danger"),
+      model.toast(t("settings.about.open_location_error"), undefined, "danger"),
     );
   };
 
   const recover = () => {
     model.confirm({
-      title: "Recover from backup?",
-      body: "Dot Code restores the configuration and last-good session contexts from its backup copies.",
-      confirmLabel: "Recover",
+      title: t("settings.about.backup.confirm_title"),
+      body: t("settings.about.backup.confirm_body"),
+      confirmLabel: t("settings.about.backup.confirm_label"),
       onConfirm: () => {
         showResult(
           model.client.recoverFromBackup(),
-          "Could not recover from backup.",
-          "Recovered from backup.",
+          t("settings.about.backup.error"),
+          t("settings.about.backup.recovered"),
         );
         reloadSettings();
       },
@@ -2178,19 +2321,19 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const resetConfig = () => {
     if (!model.client.resetConfig) {
-      model.toast("Resetting the configuration is not available in this host build.", undefined, "danger");
+      model.toast(t("settings.about.reset.unavailable"), undefined, "danger");
       return;
     }
     model.confirm({
-      title: "Reset configuration?",
-      body: "This resets Dot Code's configuration to defaults. Sessions and project files are kept.",
-      confirmLabel: "Reset configuration",
+      title: t("settings.about.reset.confirm_title"),
+      body: t("settings.about.reset.confirm_body"),
+      confirmLabel: t("settings.about.reset.confirm_label"),
       danger: true,
       onConfirm: () => {
         showResult(
           model.client.resetConfig(),
-          "Could not reset the configuration.",
-          "Configuration reset.",
+          t("settings.about.reset.error"),
+          t("settings.about.reset.done"),
         );
         reloadSettings();
       },
@@ -2202,10 +2345,10 @@ export function SettingsDialog(props: { model: AppModel }) {
       return [];
     }
     return [
-      { label: "System", tokens: details.breakdown.systemTokens },
-      { label: "Tool schemas", tokens: details.breakdown.toolSchemaTokens },
-      { label: "Tool results", tokens: details.breakdown.toolResultTokens },
-      { label: "Messages", tokens: details.breakdown.messageTokens },
+      { label: t("settings.context.row.system"), tokens: details.breakdown.systemTokens },
+      { label: t("settings.context.row.tool_schemas"), tokens: details.breakdown.toolSchemaTokens },
+      { label: t("settings.context.row.tool_results"), tokens: details.breakdown.toolResultTokens },
+      { label: t("settings.context.row.messages"), tokens: details.breakdown.messageTokens },
     ];
   };
 
@@ -2214,63 +2357,70 @@ export function SettingsDialog(props: { model: AppModel }) {
     const hasSession = Boolean(model.activeId());
     const scopeOptions = hasSession
       ? [
-          { value: "current", title: "This conversation and new ones" },
-          { value: "defaults", title: "New conversations" },
+          { value: "current", title: t("settings.general.scope.current_and_new") },
+          { value: "defaults", title: t("settings.general.scope.new_only") },
         ]
-      : [{ value: "defaults", title: "New conversations" }];
+      : [{ value: "defaults", title: t("settings.general.scope.new_only") }];
+    const editorOptions = EDITORS.map((entry) => ({
+      value: entry.value,
+      title: t(entry.titleKey),
+    }));
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title="Conversation">
+        <Section title={t("settings.general.section.conversation")}>
           <SettingRow
-            label="Progress updates"
-            detail="Brief updates before tools, at key findings and when work goes quiet. On by default."
+            label={t("settings.general.progress_updates.label")}
+            detail={t("settings.general.progress_updates.description")}
           >
             <Switch
               checked={model.progressUpdates()}
-              accessibilityLabel="Progress updates"
+              accessibilityLabel={t("settings.general.progress_updates.label")}
               onCheckedChange={(event) => changeProgressUpdates(event.checked)}
             />
           </SettingRow>
-          <SettingRow label="Apply progress updates to">
+          <SettingRow label={t("settings.general.progress_updates.scope_label")}>
             <NativeSelect
               options={scopeOptions}
               value={progressScope()}
-              accessibilityLabel="Apply progress updates to"
+              accessibilityLabel={t("settings.general.progress_updates.scope_label")}
               size="sm"
               onChange={(event) => changeScope("progress", event.value)}
             />
           </SettingRow>
           <SettingRow
-            label="Next question"
-            detail="A suggested next message after a reply. Tab or → accepts; nothing is sent automatically. Off by default."
+            label={t("settings.general.next_question.label")}
+            detail={t("settings.general.next_question.description")}
           >
             <Switch
               checked={model.nextQuestion()}
-              accessibilityLabel="Next question"
+              accessibilityLabel={t("settings.general.next_question.label")}
               onCheckedChange={(event) => changeNextQuestion(event.checked)}
             />
           </SettingRow>
-          <SettingRow label="Apply next-question suggestions to">
+          <SettingRow label={t("settings.general.next_question.scope_label")}>
             <NativeSelect
               options={scopeOptions}
               value={nextScope()}
-              accessibilityLabel="Apply next-question suggestions to"
+              accessibilityLabel={t("settings.general.next_question.scope_label")}
               size="sm"
               onChange={(event) => changeScope("next", event.value)}
             />
           </SettingRow>
-          <SettingRow label="Open files in" detail="The editor that Open in editor uses.">
+          <SettingRow
+            label={t("settings.general.open_files.label")}
+            detail={t("settings.general.open_files.description")}
+          >
             <NativeSelect
-              options={EDITORS}
+              options={editorOptions}
               value={editor()}
-              accessibilityLabel="Open files in"
+              accessibilityLabel={t("settings.general.open_files.label")}
               size="sm"
               onChange={(event) => selectEditor(event.value)}
             />
           </SettingRow>
           <SettingRow
-            label="Approval policy"
-            detail="Ask before Bash commands. Default: allow all."
+            label={t("settings.general.approval_policy.label")}
+            detail={t("settings.general.approval_policy.description")}
           >
             <ToggleGroup
               type="single"
@@ -2283,36 +2433,50 @@ export function SettingsDialog(props: { model: AppModel }) {
                 }
               }}
             >
-              <ToggleGroupItem value="allow_all" label="Allow all" />
-              <ToggleGroupItem value="dangerous" label="Dangerous only" />
-              <ToggleGroupItem value="ask" label="Ask" />
+              <ToggleGroupItem
+                value="allow_all"
+                label={t("settings.tools.approval_policy.option_allow_all")}
+              />
+              <ToggleGroupItem
+                value="dangerous"
+                label={t("settings.general.approval_policy.option_dangerous")}
+              />
+              <ToggleGroupItem
+                value="ask"
+                label={t("settings.general.approval_policy.option_ask")}
+              />
             </ToggleGroup>
           </SettingRow>
           <SettingRow
-            label="Max conversation cost"
-            detail="End a turn with a visible note before making another model request once this session costs more than the limit. Leave empty for no limit."
+            label={t("settings.general.max_cost.label")}
+            detail={t("settings.general.max_cost.description")}
           >
             <Input
               value={maxCost()}
-              placeholder="No limit"
-              accessibilityLabel="Max conversation cost in US dollars"
+              placeholder={t("settings.general.max_cost.placeholder")}
+              accessibilityLabel={t("settings.general.max_cost.accessibility")}
               autoCorrect={false}
               submitBehavior="submit"
               class="h-8 w-28 text-right"
               onChange={(event) => maxCost.set(event.value)}
               onSubmit={saveMaxCost}
             />
-            <Button label="Save" variant="outline" size="xs" onPress={saveMaxCost} />
+            <Button
+              label={t("settings.common.save")}
+              variant="outline"
+              size="xs"
+              onPress={saveMaxCost}
+            />
           </SettingRow>
         </Section>
-        <Section title="Notifications">
+        <Section title={t("settings.general.section.notifications")}>
           <SettingRow
-            label="When a reply is ready"
-            detail="A notification, while you are in another window or conversation."
+            label={t("settings.general.notifications.ready_label")}
+            detail={t("settings.general.notifications.ready_description")}
           >
             <Switch
               checked={model.notifyEnabled()}
-              accessibilityLabel="When a reply is ready"
+              accessibilityLabel={t("settings.general.notifications.ready_label")}
               onCheckedChange={(event) => changeNotify(event.checked)}
             />
           </SettingRow>
@@ -2320,18 +2484,18 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={notifyError() !== null}>
           <Text class="font-mono text-[11px] text-destructive">{notifyError() ?? ""}</Text>
         </If>
-        <Section title="Vision and images">
+        <Section title={t("settings.general.section.vision")}>
           <SettingRow
-            label="Image input"
-            detail="Attach images in the message box. Models that accept image input see them directly; text-only models receive a description instead."
+            label={t("settings.general.image_input.label")}
+            detail={t("settings.general.image_input.description")}
           />
         </Section>
-        <Section title="Commands and network">
+        <Section title={t("settings.general.section.commands_network")}>
           <View class="flex w-full min-w-0 flex-col border-b border-border px-3 py-2.5">
             <View
               role="button"
               focusable
-              accessibilityLabel="Commands and network"
+              accessibilityLabel={t("settings.general.section.commands_network")}
               accessibilityState={{ expanded: showLimits() }}
               onPress={() => showLimits.update((value) => !value)}
               onKeyDown={(event) => {
@@ -2342,82 +2506,101 @@ export function SettingsDialog(props: { model: AppModel }) {
               class="flex w-full cursor-pointer flex-row items-center gap-2"
             >
               <PixelIcon name={showLimits() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-              <Text class="font-mono text-xs font-bold text-foreground">Commands and network</Text>
+              <Text class="font-mono text-xs font-bold text-foreground">
+                {t("settings.general.section.commands_network")}
+              </Text>
             </View>
             <Text class="mt-1 font-mono text-[11px] leading-relaxed text-muted-foreground">
-              Timeouts, retries and what environment variables commands see. New conversations use these.
+              {t("settings.general.commands_network.description")}
             </Text>
           </View>
           <If when={showLimits()}>
-            <SettingRow label="Bash timeout" detail="Seconds a command may run before it is stopped.">
+            <SettingRow
+              label={t("settings.general.bash_timeout.label")}
+              detail={t("settings.general.bash_timeout.description")}
+            >
               <Input
                 value={advBash()}
-                placeholder="Auto"
-                accessibilityLabel="Bash timeout"
+                placeholder={t("settings.common.auto")}
+                accessibilityLabel={t("settings.general.bash_timeout.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advBash.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
             </SettingRow>
-            <SettingRow label="Request max retries" detail="Retries for a failed model request.">
+            <SettingRow
+              label={t("settings.general.request_max_retries.label")}
+              detail={t("settings.general.request_max_retries.description")}
+            >
               <Input
                 value={advReqRetries()}
-                accessibilityLabel="Request max retries"
+                accessibilityLabel={t("settings.general.request_max_retries.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advReqRetries.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Stream max retries" detail="Reconnects when a reply stream drops.">
+            <SettingRow
+              label={t("settings.general.stream_max_retries.label")}
+              detail={t("settings.general.stream_max_retries.description")}
+            >
               <Input
                 value={advStreamRetries()}
-                accessibilityLabel="Stream max retries"
+                accessibilityLabel={t("settings.general.stream_max_retries.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advStreamRetries.set(event.value)}
               />
             </SettingRow>
             <SettingRow
-              label="Stream idle timeout ms"
-              detail="Silence before reconnecting, in milliseconds."
+              label={t("settings.general.stream_idle_timeout_ms.label")}
+              detail={t("settings.general.stream_idle_timeout_ms.description")}
             >
               <Input
                 value={advIdle()}
-                accessibilityLabel="Stream idle timeout ms"
+                accessibilityLabel={t("settings.general.stream_idle_timeout_ms.label")}
                 autoCorrect={false}
                 class="h-8 w-32 text-right"
                 onChange={(event) => advIdle.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">ms</Text>
             </SettingRow>
-            <SettingRow label="Retry budget" detail="Total seconds to wait for the network before giving up.">
+            <SettingRow
+              label={t("settings.general.retry_budget.label")}
+              detail={t("settings.general.retry_budget.description")}
+            >
               <Input
                 value={advBudget()}
-                placeholder="Auto"
-                accessibilityLabel="Retry budget"
+                placeholder={t("settings.common.auto")}
+                accessibilityLabel={t("settings.general.retry_budget.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advBudget.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
             </SettingRow>
-            <SettingRow label="Wait for the network" detail="Keep retrying while the connection is down.">
+            <SettingRow
+              label={t("settings.general.wait_network.label")}
+              detail={t("settings.general.wait_network.description")}
+            >
               <Switch
                 checked={advUnbounded()}
-                accessibilityLabel="Unbounded connection retries"
+                accessibilityLabel={t("settings.general.wait_network.accessibility")}
                 onCheckedChange={(event) => advUnbounded.set(event.checked)}
               />
             </SettingRow>
             <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5 last:border-b-0">
-              <Text class="font-mono text-xs font-bold text-foreground">Shell environment policy</Text>
+              <Text class="font-mono text-xs font-bold text-foreground">
+                {t("settings.general.shell_policy.label")}
+              </Text>
               <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                Which variables commands see (JSON). Leave empty for the default.
+                {t("settings.general.shell_policy.description")}
               </Text>
               <Textarea
                 value={advShellPolicy()}
                 placeholder='{ "inherit": "all" }'
-                accessibilityLabel="Shell environment policy"
+                accessibilityLabel={t("settings.general.shell_policy.label")}
                 autoCorrect={false}
                 class="min-h-[120px] w-full"
                 onChange={(event) => advShellPolicy.set(event.value)}
@@ -2430,15 +2613,22 @@ export function SettingsDialog(props: { model: AppModel }) {
             </If>
             <View class="flex w-full flex-row items-center justify-between gap-2 px-3 py-2.5">
               <Text class="font-mono text-[11px] text-muted-foreground">
-                New conversations use these.
+                {t("settings.general.commands_network.used_by_new")}
               </Text>
-              <Button label="Save" variant="outline" size="xs" onPress={saveAdvancedSettings} />
+              <Button
+                label={t("settings.common.save")}
+                variant="outline"
+                size="xs"
+                onPress={saveAdvancedSettings}
+              />
             </View>
           </If>
         </Section>
         <If when={current !== null}>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            {`Configuration: ${current?.configPath ?? "unavailable"}`}
+            {t("settings.general.configuration.line", {
+              path: current?.configPath ?? t("settings.general.configuration.unavailable"),
+            })}
           </Text>
         </If>
       </View>
@@ -2451,9 +2641,15 @@ export function SettingsDialog(props: { model: AppModel }) {
     const resolvedScheme = () => (colorScheme() === "dark" ? "dark" : "light");
     const schemeText = () => {
       if (current.scheme === "system") {
-        return `${tr("System")} · ${resolvedScheme() === "dark" ? tr("Dark") : tr("Light")}`;
+        return `${t("settings.themes.auto.badge")} · ${
+          resolvedScheme() === "dark"
+            ? t("settings.appearance.scheme.dark")
+            : t("settings.appearance.scheme.light")
+        }`;
       }
-      return current.scheme === "dark" ? tr("Dark") : tr("Light");
+      return current.scheme === "dark"
+        ? t("settings.appearance.scheme.dark")
+        : t("settings.appearance.scheme.light");
     };
     const previewedTheme = (): ThemeId | null => {
       const id = themePreviewId();
@@ -2481,12 +2677,26 @@ export function SettingsDialog(props: { model: AppModel }) {
       themePreviewId.set(next);
       Theme.selectTheme(next === applied ? applied : next);
     };
+    const languageChange = (next: string) => {
+      if (next !== "system" && next !== "en" && next !== "zh-CN") {
+        return;
+      }
+      void Promise.resolve(chooseLanguagePreference(next)).catch((error) => {
+        model.toast(
+          error instanceof Error
+            ? localizeHostMessage(error.message, t("settings.appearance.language.error"))
+            : t("settings.appearance.language.error"),
+          undefined,
+          "danger",
+        );
+      });
+    };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title="Theme">
+        <Section title={t("settings.appearance.section.theme")}>
           <SettingRow
-            label="Color scheme"
-            detail={tr("Follow the system, or force light or dark.")}
+            label={t("settings.appearance.color_scheme.label")}
+            detail={t("settings.appearance.color_scheme.description")}
           >
             <ToggleGroup
               type="single"
@@ -2501,21 +2711,30 @@ export function SettingsDialog(props: { model: AppModel }) {
                 }
               }}
             >
-              <ToggleGroupItem value="system" label={tr("System")} icon="monitor" />
-              <ToggleGroupItem value="light" label={tr("Light")} icon="sun" />
-              <ToggleGroupItem value="dark" label={tr("Dark")} icon="moon" />
+              <ToggleGroupItem
+                value="system"
+                label={t("settings.themes.auto.badge")}
+                icon="monitor"
+              />
+              <ToggleGroupItem
+                value="light"
+                label={t("settings.appearance.scheme.light")}
+                icon="sun"
+              />
+              <ToggleGroupItem
+                value="dark"
+                label={t("settings.appearance.scheme.dark")}
+                icon="moon"
+              />
             </ToggleGroup>
           </SettingRow>
           <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border px-3 py-2.5">
             <View class="flex w-full min-w-0 flex-col gap-0.5">
               <Text class="font-mono text-xs font-bold text-foreground">
-                {tr("Theme")}
+                {t("settings.appearance.section.theme")}
               </Text>
               <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                {tr(
-                  "Built-in palettes. Hover or focus to preview, select to apply immediately.",
-                  "内置调色板。悬停或聚焦即可预览，选择后立即生效。",
-                )}
+                {t("settings.appearance.theme_section.description")}
               </Text>
             </View>
             <Text
@@ -2523,9 +2742,9 @@ export function SettingsDialog(props: { model: AppModel }) {
               class="font-mono text-[11px] text-muted-foreground"
             >
               {previewedTheme()
-                ? `${tr("Preview")}: ${themeName(previewedTheme()!)}`
-                : `${tr("Active theme")}: ${themeName(current.themeId)}`}
-              {` · ${tr("Color scheme")}: ${schemeText()}`}
+                ? `${t("settings.appearance.theme_status.preview")}: ${themeName(previewedTheme()!)}`
+                : `${t("settings.appearance.theme_status.active")}: ${themeName(current.themeId)}`}
+              {` · ${t("settings.appearance.color_scheme.label")}: ${schemeText()}`}
             </Text>
             <View
               testID="appearance-theme-swatches"
@@ -2535,12 +2754,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                 themes={themeOptions(resolvedScheme() === "dark")}
                 value={current.themeId}
                 labels={{
-                  current: `[✓] ${tr("Current")}`,
-                  auto: `[A] ${tr("Auto")}`,
-                  unavailable: `[i] ${tr("Unavailable")}`,
-                  group: tr("Theme"),
-                  currentSpoken: tr("current theme"),
-                  unavailableSpoken: tr("unavailable"),
+                  current: `[✓] ${t("settings.appearance.theme_status.current")}`,
+                  auto: `[A] ${t("settings.appearance.theme_status.auto")}`,
+                  unavailable: `[i] ${t("settings.appearance.theme_status.unavailable")}`,
+                  group: t("settings.appearance.section.theme"),
+                  currentSpoken: t("settings.appearance.theme_status.current_spoken"),
+                  unavailableSpoken: t("settings.appearance.theme_status.unavailable_spoken"),
                 }}
                 onPreview={(event) => {
                   previewTheme(event.id ? String(event.id) : null);
@@ -2559,10 +2778,10 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
           </View>
         </Section>
-        <Section title="Layout">
+        <Section title={t("settings.appearance.section.layout")}>
           <SettingRow
-            label="Density"
-            detail={tr("Room between lines of lists and messages.")}
+            label={t("settings.appearance.layout.density")}
+            detail={t("settings.appearance.layout.density_description")}
           >
             <ToggleGroup
               type="single"
@@ -2576,24 +2795,30 @@ export function SettingsDialog(props: { model: AppModel }) {
                 }
               }}
             >
-              <ToggleGroupItem value="comfortable" label={tr("Comfortable")} />
-              <ToggleGroupItem value="compact" label={tr("Compact")} />
+              <ToggleGroupItem
+                value="comfortable"
+                label={t("settings.appearance.density.comfortable")}
+              />
+              <ToggleGroupItem
+                value="compact"
+                label={t("settings.appearance.density.compact")}
+              />
             </ToggleGroup>
           </SettingRow>
         </Section>
-        <Section title="Text">
+        <Section title={t("settings.appearance.section.text")}>
           <SettingRow
-            label="Font"
-            detail={tr("Of conversations and the message box.")}
+            label={t("settings.appearance.text.font_label")}
+            detail={t("settings.appearance.text.font_description")}
           >
             <NativeSelect
               options={[
-                { value: "system", title: tr("System default") },
-                { value: "serif", title: tr("Serif") },
-                { value: "mono", title: tr("Mono") },
+                { value: "system", title: t("settings.appearance.text.font_system") },
+                { value: "serif", title: t("settings.appearance.text.font_serif") },
+                { value: "mono", title: t("settings.appearance.text.font_mono") },
               ]}
               value={current.font}
-              accessibilityLabel={tr("Font")}
+              accessibilityLabel={t("settings.appearance.text.font_label")}
               size="sm"
               onChange={(event) => {
                 const next = event.value;
@@ -2604,13 +2829,13 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
           <SettingRow
-            label="Font size"
-            detail={tr("Of conversations and the interface.")}
+            label={t("settings.appearance.text.font_size_label")}
+            detail={t("settings.appearance.text.font_size_description")}
           >
             <NativeSelect
               options={sizes.map((size) => ({ value: String(size), title: `${size} px` }))}
               value={String(current.size)}
-              accessibilityLabel={tr("Font size")}
+              accessibilityLabel={t("settings.appearance.text.font_size_label")}
               size="sm"
               onChange={(event) => {
                 const next = Number(event.value);
@@ -2621,30 +2846,25 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
         </Section>
-        <Section title="Language">
+        <Section title={t("settings.appearance.section.language")}>
           <SettingRow
-            label="Language"
-            detail={tr("Of Dot Code's own words; the model answers in yours.")}
+            label={t("settings.appearance.language.label")}
+            detail={t("settings.appearance.language.description")}
           >
             <NativeSelect
-              options={[
-                { value: "en", title: "English" },
-                { value: "zh", title: "简体中文" },
-              ]}
-              value={current.language}
-              accessibilityLabel={tr("Language")}
+              options={languageOptions().map((option) => ({
+                value: option.value,
+                title: option.label,
+              }))}
+              value={languagePreference()}
+              accessibilityLabel={t("settings.appearance.language.label")}
               size="sm"
-              onChange={(event) => {
-                const next = event.value;
-                if (next === "en" || next === "zh") {
-                  changeAppearance({ language: next });
-                }
-              }}
+              onChange={(event) => languageChange(event.value)}
             />
           </SettingRow>
         </Section>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {tr("Appearance is saved on this computer and applies to every window.")}
+          {t("settings.appearance.saved_note")}
         </Text>
       </View>
     );
@@ -2652,7 +2872,7 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const renderShortcuts = () => (
     <View class="flex w-full min-w-0 flex-col gap-4">
-      <Section title="Keyboard shortcuts">
+      <Section title={t("settings.shortcuts.keyboard_section")}>
         {SHORTCUT_ACTIONS.map((action) => {
           const combo = model.shortcut(action.id);
           const recording = recordingId() === action.id && model.shortcutRecording();
@@ -2663,11 +2883,13 @@ export function SettingsDialog(props: { model: AppModel }) {
               </Text>
               <If when={!recording}>
                 <Button
-                  label="Record"
+                  label={t("settings.shortcuts.record")}
                   variant="outline"
                   size="xs"
                   testID={`shortcut-record-${action.id}`}
-                  accessibilityLabel={`Record ${action.label}`}
+                  accessibilityLabel={t("settings.shortcuts.record_accessibility", {
+                    action: action.label,
+                  })}
                   onPress={() => startShortcutRecording(action.id)}
                 />
               </If>
@@ -2682,13 +2904,17 @@ export function SettingsDialog(props: { model: AppModel }) {
                   }}
                   focusable
                   captureKeys="all"
-                  accessibilityLabel={`Recording shortcut for ${action.label}`}
-                  accessibilityHint="Press the new keys. Escape cancels."
+                  accessibilityLabel={t("settings.shortcuts.recording_accessibility", {
+                    action: action.label,
+                  })}
+                  accessibilityHint={t("settings.shortcuts.recording_hint")}
                   onPress={() => recorderRef()?.focus()}
                   onKeyDown={(event) => handleShortcutKey(action.id, event)}
                   class="flex min-h-8 min-w-[110px] cursor-pointer flex-row items-center justify-center border border-primary bg-secondary px-2 py-1"
                 >
-                  <Text class="font-mono text-[11px] font-bold text-foreground">Press keys…</Text>
+                  <Text class="font-mono text-[11px] font-bold text-foreground">
+                    {t("settings.shortcuts.press_keys")}
+                  </Text>
                 </View>
               </If>
             </SettingRow>
@@ -2702,10 +2928,10 @@ export function SettingsDialog(props: { model: AppModel }) {
       </If>
       <View class="flex flex-row items-center justify-between gap-2">
         <Text class="font-mono text-[11px] text-muted-foreground">
-          Choose, then press the new keys. Esc keeps this one.
+          {t("settings.shortcuts.footer_hint")}
         </Text>
         <Button
-          label="Restore defaults"
+          label={t("settings.shortcuts.restore_defaults")}
           variant="outline"
           size="xs"
           onPress={resetShortcuts}
@@ -2726,202 +2952,248 @@ export function SettingsDialog(props: { model: AppModel }) {
         return (
           <View class="flex w-full min-w-0 flex-col gap-3">
             <Button
-              label="Back to Models"
+              label={t("settings.models.advanced.back")}
               variant="ghost"
               size="xs"
               icon="back"
               onPress={() => modelsAdvanced.set(null)}
             />
             <Text class="font-mono text-[11px] text-muted-foreground">
-              That connection is no longer saved.
+              {t("settings.models.advanced.gone")}
             </Text>
           </View>
         );
       }
+      const providerOptions = PROVIDERS.map((entry) => ({
+        value: entry.value,
+        title: t(entry.titleKey),
+      }));
       return (
         <View class="flex w-full min-w-0 flex-col gap-4">
           <View class="flex w-full flex-row items-center justify-between gap-2">
             <Button
-              label="Back to Models"
+              label={t("settings.models.advanced.back")}
               variant="ghost"
               size="xs"
               icon="back"
               onPress={() => modelsAdvanced.set(null)}
             />
-            <Text class="font-mono text-xs font-bold text-foreground">{`Edit ${profile.label}`}</Text>
+            <Text class="font-mono text-xs font-bold text-foreground">
+              {t("settings.models.advanced.edit_title", { name: profile.label })}
+            </Text>
           </View>
-          <Section title="Connection">
-            <SettingRow label="Protocol" detail="How Dot Code talks to the service.">
+          <Section title={t("settings.models.advanced.section_connection")}>
+            <SettingRow
+              label={t("settings.models.connection.label_protocol")}
+              detail={t("settings.models.field.protocol_description")}
+            >
               <NativeSelect
-                options={PROVIDERS}
+                options={providerOptions}
                 value={advProvider()}
-                accessibilityLabel="Protocol"
+                accessibilityLabel={t("settings.models.connection.label_protocol")}
                 size="sm"
                 onChange={(event) => advProvider.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Endpoint" detail="Empty: the service's own. OpenAI APIs usually include /v1.">
+            <SettingRow
+              label={t("settings.models.field.endpoint_label")}
+              detail={t("settings.models.field.endpoint_description")}
+            >
               <Input
                 value={advBase()}
                 placeholder="https://…"
-                accessibilityLabel="Endpoint"
+                accessibilityLabel={t("settings.models.field.endpoint_label")}
                 autoCorrect={false}
                 class="h-8 w-72"
                 onChange={(event) => advBase.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Key variable" detail="Environment first, then saved credentials.">
+            <SettingRow
+              label={t("settings.models.field.key_variable_label")}
+              detail={t("settings.models.field.key_variable_description")}
+            >
               <Input
                 value={advKeyEnv()}
                 placeholder="CUSTOM_API_KEY"
-                accessibilityLabel="API key variable"
+                accessibilityLabel={t("settings.models.connection.label_key_variable")}
                 autoCorrect={false}
                 class="h-8 w-56"
                 onChange={(event) => advKeyEnv.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Model" detail="Any model ID the service offers; empty uses its default.">
+            <SettingRow
+              label={t("settings.models.connection.label_model")}
+              detail={t("settings.models.field.model_description")}
+            >
               <Input
                 value={advModel()}
                 placeholder={profile.defaultModel ?? "model-id"}
-                accessibilityLabel="Model"
+                accessibilityLabel={t("settings.models.connection.label_model")}
                 autoCorrect={false}
                 class="h-8 w-72"
                 onChange={(event) => advModel.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Reasoning effort" detail="A level your model supports, such as low, medium or high.">
+            <SettingRow
+              label={t("settings.models.reasoning.label")}
+              detail={t("settings.models.field.reasoning_effort_description")}
+            >
               <Input
                 value={advReasoning()}
                 placeholder="high"
-                accessibilityLabel="Reasoning effort"
+                accessibilityLabel={t("settings.models.reasoning.label")}
                 autoCorrect={false}
                 class="h-8 w-40"
                 onChange={(event) => advReasoning.set(event.value)}
               />
             </SettingRow>
           </Section>
-          <Section title="Limits and retries">
-            <SettingRow label="Context window" detail="Tokens available for context.">
+          <Section title={t("settings.models.advanced.section_limits")}>
+            <SettingRow
+              label={t("settings.models.field.context_window_label")}
+              detail={t("settings.models.field.context_window_description")}
+            >
               <Input
                 value={advContext()}
                 placeholder="0"
-                accessibilityLabel="Context window"
+                accessibilityLabel={t("settings.models.field.context_window_label")}
                 autoCorrect={false}
                 class="h-8 w-32 text-right"
                 onChange={(event) => advContext.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">tokens</Text>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("settings.common.tokens")}
+              </Text>
             </SettingRow>
-            <SettingRow label="Max output tokens" detail="Maximum tokens per reply.">
+            <SettingRow
+              label={t("settings.models.field.max_output_tokens_label")}
+              detail={t("settings.models.field.max_output_tokens_description")}
+            >
               <Input
                 value={advMaxOut()}
                 placeholder="0"
-                accessibilityLabel="Max output tokens"
+                accessibilityLabel={t("settings.models.field.max_output_tokens_label")}
                 autoCorrect={false}
                 class="h-8 w-32 text-right"
                 onChange={(event) => advMaxOut.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">tokens</Text>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("settings.common.tokens")}
+              </Text>
             </SettingRow>
-            <SettingRow label="Request timeout" detail="Seconds to wait for a model response.">
+            <SettingRow
+              label={t("settings.models.field.request_timeout_label")}
+              detail={t("settings.models.field.request_timeout_description")}
+            >
               <Input
                 value={advReqTimeout()}
                 placeholder="0"
-                accessibilityLabel="Request timeout"
+                accessibilityLabel={t("settings.models.field.request_timeout_label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advReqTimeout.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
             </SettingRow>
-            <SettingRow label="Stream timeout" detail="Seconds to allow a completing reply stream.">
+            <SettingRow
+              label={t("settings.models.field.stream_timeout_label")}
+              detail={t("settings.models.field.stream_timeout_description")}
+            >
               <Input
                 value={advStreamTimeout()}
                 placeholder="0"
-                accessibilityLabel="Stream timeout"
+                accessibilityLabel={t("settings.models.field.stream_timeout_label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => advStreamTimeout.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
             </SettingRow>
-            <SettingRow label="Stream idle timeout" detail="Silence before reconnecting.">
+            <SettingRow
+              label={t("settings.models.field.stream_idle_timeout_label")}
+              detail={t("settings.models.field.stream_idle_timeout_description")}
+            >
               <Input
                 value={advStreamIdle()}
                 placeholder="0"
-                accessibilityLabel="Stream idle timeout"
+                accessibilityLabel={t("settings.models.field.stream_idle_timeout_label")}
                 autoCorrect={false}
                 class="h-8 w-32 text-right"
                 onChange={(event) => advStreamIdle.set(event.value)}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">ms</Text>
             </SettingRow>
-            <SettingRow label="Request max retries" detail="Retries for failed model requests.">
+            <SettingRow
+              label={t("settings.general.request_max_retries.label")}
+              detail={t("settings.models.field.request_max_retries_description")}
+            >
               <Input
                 value={connReqRetries()}
                 placeholder="0"
-                accessibilityLabel="Request max retries"
+                accessibilityLabel={t("settings.general.request_max_retries.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => connReqRetries.set(event.value)}
               />
             </SettingRow>
-            <SettingRow label="Stream max retries" detail="Reconnects for dropped streams.">
+            <SettingRow
+              label={t("settings.general.stream_max_retries.label")}
+              detail={t("settings.models.field.stream_max_retries_description")}
+            >
               <Input
                 value={connStreamRetries()}
                 placeholder="0"
-                accessibilityLabel="Stream max retries"
+                accessibilityLabel={t("settings.general.stream_max_retries.label")}
                 autoCorrect={false}
                 class="h-8 w-24 text-right"
                 onChange={(event) => connStreamRetries.set(event.value)}
               />
             </SettingRow>
           </Section>
-          <Section title="JSON">
+          <Section title={t("settings.models.advanced.section_json")}>
             <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5">
-              <Text class="font-mono text-xs font-bold text-foreground">Headers JSON</Text>
+              <Text class="font-mono text-xs font-bold text-foreground">
+                {t("settings.models.advanced.headers_title")}
+              </Text>
               <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                Extra HTTP headers sent with requests (JSON object of strings).
+                {t("settings.models.advanced.headers_description")}
               </Text>
               <Textarea
                 value={advHeaders()}
                 placeholder='{ "X-Header": "value" }'
-                accessibilityLabel="Headers JSON"
+                accessibilityLabel={t("settings.models.advanced.headers_title")}
                 autoCorrect={false}
                 class="min-h-[100px] w-full"
                 onChange={(event) => advHeaders.set(event.value)}
               />
             </View>
             <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5 last:border-b-0">
-              <Text class="font-mono text-xs font-bold text-foreground">Request extra JSON</Text>
+              <Text class="font-mono text-xs font-bold text-foreground">
+                {t("settings.models.advanced.request_extra_title")}
+              </Text>
               <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                Extra request parameters (JSON object), such as {"{"}"temperature": 0.7{"}"}.
+                {t("settings.models.advanced.request_extra_description")}
               </Text>
               <Textarea
                 value={advRequestExtra()}
                 placeholder='{ "temperature": 0.7 }'
-                accessibilityLabel="Request extra JSON"
+                accessibilityLabel={t("settings.models.advanced.request_extra_title")}
                 autoCorrect={false}
                 class="min-h-[100px] w-full"
                 onChange={(event) => advRequestExtra.set(event.value)}
               />
             </View>
           </Section>
-          <Section title="Credentials and default">
+          <Section title={t("settings.models.advanced.section_credentials")}>
             <SettingRow
-              label="API key"
-              detail={
-                profile.credentialReady
-                  ? `${profile.credentialKind || "credential"} · ${profile.credential || "ready"}`
-                  : profileStateText(profile)
-              }
+              label={t("settings.models.advanced.api_key_label")}
+              detail={credentialSummary(profile)}
             >
               <Input
                 value={advKey()}
                 masked
-                placeholder="Leave empty to keep the saved key"
-                accessibilityLabel="API key"
+                placeholder={t("settings.models.advanced.api_key_placeholder")}
+                accessibilityLabel={t("settings.models.advanced.api_key_label")}
                 autoCorrect={false}
                 class="h-8 w-56"
                 onChange={(event) => advKey.set(event.value)}
@@ -2930,21 +3202,24 @@ export function SettingsDialog(props: { model: AppModel }) {
             </SettingRow>
             <If when={profile.saved || profile.credentialReady}>
               <SettingRow
-                label="Remove saved key"
-                detail="Applied when saving. Environment variables stay unchanged."
+                label={t("settings.models.advanced.remove_key_label")}
+                detail={t("settings.models.advanced.remove_key_description")}
               >
                 <Switch
                   checked={advRemoveKey()}
-                  accessibilityLabel="Remove saved key"
+                  accessibilityLabel={t("settings.models.advanced.remove_key_label")}
                   onCheckedChange={(event) => advRemoveKey.set(event.checked)}
                 />
               </SettingRow>
             </If>
-            <SettingRow label="Use for new conversations" detail="Make this the default connection.">
+            <SettingRow
+              label={t("settings.models.connection.use_default_label")}
+              detail={t("settings.models.advanced.use_default_description")}
+            >
               <Switch
                 checked={advMakeDefault() || profile.default}
                 disabled={profile.default}
-                accessibilityLabel="Use for new connections"
+                accessibilityLabel={t("settings.models.advanced.use_default_accessibility")}
                 onCheckedChange={(event) => advMakeDefault.set(event.checked)}
               />
             </SettingRow>
@@ -2957,7 +3232,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
             <If when={profile.saved && !profile.default}>
               <Button
-                label="Delete connection"
+                label={t("settings.models.connection.delete_label")}
                 variant="destructive"
                 size="xs"
                 onPress={() => deleteConnection(profile)}
@@ -2965,13 +3240,13 @@ export function SettingsDialog(props: { model: AppModel }) {
             </If>
             <View class="flex flex-row items-center gap-2">
               <Button
-                label="Cancel"
+                label={t("settings.common.cancel")}
                 variant="ghost"
                 size="xs"
                 onPress={() => modelsAdvanced.set(null)}
               />
               <Button
-                label="Save"
+                label={t("settings.common.save")}
                 variant="default"
                 size="sm"
                 onPress={() => saveAdvancedConnection(profile)}
@@ -2986,37 +3261,49 @@ export function SettingsDialog(props: { model: AppModel }) {
     const heroModel =
       (defaultProfile?.model ?? "").trim() ||
       (info()?.defaultModel ?? "").trim() ||
-      "No default model";
+      t("settings.models.hero.no_default_model");
     const presets = connectionPresets(profiles);
     const activePreset = addingPreset() !== null
       ? presets.find((preset) => preset.id === addingPreset()) ?? null
       : null;
+    const providerOptions = PROVIDERS.map((entry) => ({
+      value: entry.value,
+      title: t(entry.titleKey),
+    }));
 
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-col gap-1.5 border border-border bg-background p-3">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            NEW CONVERSATIONS USE
+            {t("settings.models.hero.title")}
           </Text>
           <Text class="font-mono text-sm font-bold text-foreground">{heroModel}</Text>
           <Text class="font-mono text-[11px] text-muted-foreground">
             {defaultProfile
               ? `${defaultProfile.label} · ${profileStateText(defaultProfile)}`
               : info()?.defaultConnection
-                ? `Default connection: ${info()?.defaultConnection}`
-                : "No default connection yet."}
+                ? t("settings.models.hero.default_connection", {
+                    name: info()?.defaultConnection ?? "",
+                  })
+                : t("settings.models.hero.no_default")}
           </Text>
         </View>
         <If when={oauth.pending || oauth.error || oauth.message}>
           <NoticeBanner
             tone={oauth.error ? "danger" : "info"}
-            title={oauth.pending ? "Signing in with ChatGPT" : oauth.error ? "Sign-in problem" : "Sign in"}
-            body={oauth.error ?? oauth.message ?? ""}
+            title={
+              oauth.pending
+                ? t("settings.models.oauth.signing_in_chatgpt")
+                : oauth.error
+                  ? t("settings.models.oauth.problem")
+                  : t("settings.models.oauth.sign_in_title")
+            }
+            body={localizeHostMessage(oauth.error ?? oauth.message)}
             actions={
               oauth.url
                 ? [
-                    { id: "open", label: "Open in browser" },
-                    { id: "copy", label: "Copy address" },
+                    { id: "open", label: t("settings.models.oauth.open_browser") },
+                    { id: "copy", label: t("settings.models.oauth.copy_address") },
                   ]
                 : []
             }
@@ -3027,25 +3314,31 @@ export function SettingsDialog(props: { model: AppModel }) {
               }
               if (event.id === "open") {
                 void Promise.resolve(openUrl(url)).catch(() =>
-                  model.toast("Could not open the sign-in page.", undefined, "danger"),
+                  model.toast(t("settings.models.oauth.open_page_error"), undefined, "danger"),
                 );
               } else if (event.id === "copy") {
-                copy(url, "sign-in address copied");
+                copy(url, t("settings.models.oauth.address_copied"));
               }
             }}
           />
         </If>
 
         <If when={addingPick() || addingPreset() !== null}>
-          <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3">
+          <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3">
             <View class="flex w-full flex-row items-center justify-between gap-2">
               <Text class="font-mono text-xs font-bold text-foreground">
-                {addingPick() ? "Add a connection" : `Connect ${activePreset?.label ?? "a compatible service"}`}
+                {addingPick()
+                  ? t("settings.models.connection.add_title")
+                  : t("settings.models.connection.connect_title", {
+                      service: activePreset
+                        ? presetLabel(activePreset)
+                        : t("settings.models.connection.compatible_service"),
+                    })}
               </Text>
               <View class="flex flex-row items-center gap-1.5">
                 <If when={!addingPick()}>
                   <Button
-                    label="Other services"
+                    label={t("settings.models.connection.other_services")}
                     variant="ghost"
                     size="xs"
                     icon="back"
@@ -3057,7 +3350,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </If>
                 <If when={addingPick() && profiles.length > 0}>
                   <Button
-                    label="Cancel"
+                    label={t("settings.common.cancel")}
                     variant="ghost"
                     size="xs"
                     onPress={() => addingPick.set(false)}
@@ -3065,7 +3358,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </If>
                 <If when={!addingPick() && profiles.length > 0}>
                   <Button
-                    label="Cancel"
+                    label={t("settings.common.cancel")}
                     variant="ghost"
                     size="xs"
                     onPress={() => {
@@ -3078,7 +3371,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
             <If when={addingPick()}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Choose the service you have an account with.
+                {t("settings.models.connection.choose_service")}
               </Text>
               <View class="flex w-full flex-row flex-wrap gap-2">
                 {presets.map((preset) => (
@@ -3086,11 +3379,15 @@ export function SettingsDialog(props: { model: AppModel }) {
                     role="button"
                     focusable
                     testID={`connection-preset-${preset.id}`}
-                    accessibilityLabel={`${preset.label} connection`}
+                    accessibilityLabel={t("settings.models.connection.preset_accessibility", {
+                      name: presetLabel(preset),
+                    })}
                     onPress={() => beginAddConnection(preset)}
                     class="flex min-w-[190px] flex-1 cursor-pointer flex-col gap-1 border border-border bg-card p-2 hover:bg-secondary"
                   >
-                    <Text class="font-mono text-xs font-bold text-foreground">{preset.label}</Text>
+                    <Text class="font-mono text-xs font-bold text-foreground">
+                      {presetLabel(preset)}
+                    </Text>
                     <Text class="font-mono text-[11px] text-muted-foreground">{tileHint(preset)}</Text>
                   </View>
                 ))}
@@ -3098,61 +3395,79 @@ export function SettingsDialog(props: { model: AppModel }) {
             </If>
             <If when={!addingPick() && activePreset !== null}>
               <View class="flex w-full min-w-0 flex-col gap-1.5">
-                <FieldRow label="NAME" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.name")}
+                  labelWidth="w-32"
+                >
                   <Input
                     value={addName()}
-                    placeholder="e.g. Work gateway"
-                    accessibilityLabel="Name"
+                    placeholder={t("settings.models.connection.name_placeholder")}
+                    accessibilityLabel={t("settings.models.connection.label_name")}
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addName.set(event.value)}
                   />
                 </FieldRow>
-                <FieldRow label="PROTOCOL" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.protocol")}
+                  labelWidth="w-32"
+                >
                   <NativeSelect
-                    options={PROVIDERS}
+                    options={providerOptions}
                     value={addProvider()}
-                    accessibilityLabel="Protocol"
+                    accessibilityLabel={t("settings.models.connection.label_protocol")}
                     size="sm"
                     onChange={(event) => addProvider.set(event.value)}
                   />
                 </FieldRow>
-                <FieldRow label="ADDRESS" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.address")}
+                  labelWidth="w-32"
+                >
                   <Input
                     value={addBase()}
                     placeholder="https://…/v1"
-                    accessibilityLabel="Address"
+                    accessibilityLabel={t("settings.models.connection.label_address")}
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addBase.set(event.value)}
                   />
                 </FieldRow>
-                <FieldRow label="MODEL" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.model")}
+                  labelWidth="w-32"
+                >
                   <Input
                     value={addModel()}
                     placeholder="model-id"
-                    accessibilityLabel="Model"
+                    accessibilityLabel={t("settings.models.connection.label_model")}
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addModel.set(event.value)}
                   />
                 </FieldRow>
-                <FieldRow label="KEY VARIABLE" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.key_variable")}
+                  labelWidth="w-32"
+                >
                   <Input
                     value={addKeyEnv()}
                     placeholder="CUSTOM_API_KEY"
-                    accessibilityLabel="API key variable"
+                    accessibilityLabel={t("settings.models.connection.label_key_variable")}
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addKeyEnv.set(event.value)}
                   />
                 </FieldRow>
-                <FieldRow label="API KEY" labelWidth="w-32">
+                <FieldRow
+                  label={t("settings.models.connection.field.api_key")}
+                  labelWidth="w-32"
+                >
                   <Input
                     value={addKey()}
                     masked
-                    placeholder="Paste your API key"
-                    accessibilityLabel="API key"
+                    placeholder={t("settings.models.connection.api_key_placeholder")}
+                    accessibilityLabel={t("settings.models.connection.label_api_key")}
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addKey.set(event.value)}
@@ -3160,11 +3475,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </FieldRow>
                 <View class="flex w-full flex-row items-center justify-between gap-2">
                   <Text class="font-mono text-xs font-bold text-foreground">
-                    Use for new conversations
+                    {t("settings.models.connection.use_default_label")}
                   </Text>
                   <Switch
                     checked={addDefault()}
-                    accessibilityLabel="Use for new conversations"
+                    accessibilityLabel={t("settings.models.connection.use_default_label")}
                     onCheckedChange={(event) => addDefault.set(event.checked)}
                   />
                 </View>
@@ -3173,14 +3488,18 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </If>
                 <View class="flex flex-row items-center gap-2">
                   <Button
-                    label="Add connection"
+                    label={t("settings.models.connection.add_button")}
                     variant="default"
                     size="sm"
                     onPress={submitAddConnection}
                   />
                   <If when={activePreset?.oauth === true}>
                     <Button
-                      label={oauth.pending ? "Signing in…" : "Sign in with ChatGPT"}
+                      label={
+                        oauth.pending
+                          ? t("settings.models.oauth.signing_in_progress")
+                          : t("settings.models.oauth.sign_in")
+                      }
                       variant="outline"
                       size="sm"
                       loading={oauth.pending}
@@ -3203,9 +3522,9 @@ export function SettingsDialog(props: { model: AppModel }) {
 
         <If when={!addingPick() && addingPreset() === null}>
           <View class="flex w-full flex-row items-center justify-between gap-2">
-            <MenuHeading text="YOUR CONNECTIONS" />
+            <MenuHeading text={t("settings.models.connections.heading")} />
             <Button
-              label="Add connection"
+              label={t("settings.models.connection.add_button")}
               variant="outline"
               size="xs"
               icon="plus"
@@ -3231,11 +3550,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                 {
                   value: "",
                   title: profile.defaultModel
-                    ? `Service default (${profile.defaultModel})`
-                    : "Service default",
+                    ? t("settings.models.model.service_default_with", {
+                        model: profile.defaultModel,
+                      })
+                    : t("settings.models.model.service_default"),
                 },
                 ...knownModels.map((name) => ({ value: name, title: name })),
-                { value: "\u0000other", title: "Other model…" },
+                { value: "\u0000other", title: t("settings.models.model.other_option") },
               ];
               const pickerValue =
                 profile.model.length === 0
@@ -3263,7 +3584,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                     <View
                       role="button"
                       focusable
-                      accessibilityLabel={`${profile.label} connection`}
+                      accessibilityLabel={t("settings.models.connection.preset_accessibility", {
+                        name: profile.label,
+                      })}
                       onPress={() => {
                         const next = isOpen ? null : profile.name;
                         expandedProfile.set(next);
@@ -3290,17 +3613,17 @@ export function SettingsDialog(props: { model: AppModel }) {
                             {profile.label}
                           </Text>
                           <If when={profile.default}>
-                            <Badge label="Default" variant="accent" />
+                            <Badge label={t("settings.models.profile.default_badge")} variant="accent" />
                           </If>
                         </View>
                         <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                          {`${profile.model || profile.defaultModel || "no model"} · ${profileStateText(profile)}`}
+                          {`${profile.model || profile.defaultModel || t("settings.models.state.no_model")} · ${profileStateText(profile)}`}
                         </Text>
                       </View>
                     </View>
                     <If when={!profile.default}>
                       <Button
-                        label="Make default"
+                        label={t("settings.models.profile.make_default_action")}
                         variant="outline"
                         size="xs"
                         onPress={() => makeDefault(profile)}
@@ -3311,21 +3634,21 @@ export function SettingsDialog(props: { model: AppModel }) {
                     <View class="flex w-full min-w-0 flex-col gap-3 border-t border-border bg-card p-3">
                       <View class="flex w-full flex-col gap-1">
                         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                          CREDENTIAL
+                          {t("settings.models.profile.credential_heading")}
                         </Text>
                         <Text class="font-mono text-[11px] text-muted-foreground">
-                          {profile.credentialReady
-                            ? `${profile.credentialKind || "credential"} · ${profile.credential || "ready"}`
-                            : profileStateText(profile)}
+                          {credentialSummary(profile)}
                         </Text>
                         <If when={profile.credentialKind === "local"}>
                           <Text class="font-mono text-[11px] text-muted-foreground">
-                            Detected from the local Magpie gateway. Choose a model below; no API key is needed.
+                            {t("settings.models.profile.local_guidance")}
                           </Text>
                         </If>
                         <If when={(profile.oauthAccount ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-muted-foreground">
-                            {`Signed in as ${profile.oauthAccount ?? ""}`}
+                            {t("settings.models.profile.signed_in_as", {
+                              account: profile.oauthAccount ?? "",
+                            })}
                           </Text>
                         </If>
                       </View>
@@ -3333,7 +3656,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <If when={profile.name === "openai" || profile.oauth}>
                         <View class="flex w-full flex-row flex-wrap items-center gap-2">
                           <Button
-                            label={oauth.pending ? "Signing in…" : "Sign in with ChatGPT"}
+                            label={
+                              oauth.pending
+                                ? t("settings.models.oauth.signing_in_progress")
+                                : t("settings.models.oauth.sign_in")
+                            }
                             variant="outline"
                             size="sm"
                             loading={oauth.pending}
@@ -3341,10 +3668,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                           />
                           <If when={oauth.url}>
                             <Button
-                              label="Copy sign-in address"
+                              label={t("settings.models.oauth.copy_sign_in_address")}
                               variant="ghost"
                               size="xs"
-                              onPress={() => copy(oauth.url ?? "", "sign-in address copied")}
+                              onPress={() =>
+                                copy(oauth.url ?? "", t("settings.models.oauth.address_copied"))
+                              }
                             />
                           </If>
                         </View>
@@ -3353,28 +3682,36 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <If when={!profile.oauth && profile.credentialKind !== "local"}>
                         <View class="flex w-full flex-col gap-1">
                           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                            API KEY
+                            {t("settings.models.connection.field.api_key")}
                           </Text>
                           <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
                             <Input
                               value={apiKey()}
                               masked
-                              placeholder={`Paste key${profile.apiKeyEnv ? ` (or set ${profile.apiKeyEnv})` : ""}`}
-                              accessibilityLabel={`API key for ${profile.label}`}
+                              placeholder={
+                                profile.apiKeyEnv
+                                  ? t("settings.models.api_key.paste_placeholder_with_env", {
+                                      env: profile.apiKeyEnv,
+                                    })
+                                  : t("settings.models.api_key.paste_placeholder")
+                              }
+                              accessibilityLabel={t("settings.models.api_key.input_accessibility", {
+                                name: profile.label,
+                              })}
                               autoCorrect={false}
                               class="h-8 min-w-0 flex-1"
                               onChange={(event) => apiKey.set(event.value)}
                               onSubmit={() => saveKey(profile)}
                             />
                             <Button
-                              label="Save key"
+                              label={t("settings.models.api_key.save_key")}
                               variant="outline"
                               size="xs"
                               onPress={() => saveKey(profile)}
                             />
                             <If when={profile.credentialReady && profile.saved}>
                               <Button
-                                label="Remove key"
+                                label={t("settings.models.api_key.remove_key")}
                                 variant="ghost"
                                 size="xs"
                                 onPress={() => removeKey(profile)}
@@ -3382,7 +3719,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             </If>
                             <If when={profile.credentialReady || profile.saved}>
                               <Button
-                                label="Sign out"
+                                label={t("settings.models.oauth.sign_out")}
                                 variant="ghost"
                                 size="xs"
                                 onPress={() => signOut(profile)}
@@ -3394,7 +3731,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <If when={profile.oauth}>
                         <View class="flex w-full flex-row items-center gap-2">
                           <Button
-                            label="Sign out"
+                            label={t("settings.models.oauth.sign_out")}
                             variant="ghost"
                             size="xs"
                             disabled={!profile.credentialReady && !profile.oauthAccount}
@@ -3406,10 +3743,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <View class="flex w-full flex-col gap-1.5">
                         <View class="flex w-full flex-row items-center justify-between gap-2">
                           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                            MODEL
+                            {t("settings.models.connection.field.model")}
                           </Text>
                           <Button
-                            label={catalog.loading && catalogMatches ? "Checking…" : "Check connection"}
+                            label={
+                              catalog.loading && catalogMatches
+                                ? t("settings.models.model.checking")
+                                : t("settings.models.model.check_connection")
+                            }
                             variant="outline"
                             size="xs"
                             loading={catalog.loading && catalogMatches}
@@ -3417,12 +3758,17 @@ export function SettingsDialog(props: { model: AppModel }) {
                           />
                         </View>
                         <Text class="font-mono text-[11px] text-muted-foreground">
-                          {`Current: ${profile.model || profile.defaultModel || "no default model"}`}
+                          {t("settings.models.model.current_template", {
+                            model:
+                              profile.model ||
+                              profile.defaultModel ||
+                              t("settings.models.state.no_default_model"),
+                          })}
                         </Text>
                         <NativeSelect
                           options={pickerOptions}
                           value={pickerValue}
-                          accessibilityLabel="Model"
+                          accessibilityLabel={t("settings.models.connection.label_model")}
                           size="sm"
                           onChange={(event) => {
                             const next = event.value;
@@ -3441,15 +3787,19 @@ export function SettingsDialog(props: { model: AppModel }) {
                         />
                         <If when={catalogMatches && catalog.loading && catalog.models.length === 0}>
                           <View class="flex flex-row items-center gap-2">
-                            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading models" />
+                            <Spinner
+                              variant="matrix"
+                              size="sm"
+                              accessibilityLabel={t("settings.models.model.loading_models")}
+                            />
                             <Text class="font-mono text-[11px] text-muted-foreground">
-                              Checking connection…
+                              {t("settings.models.model.checking_connection")}
                             </Text>
                           </View>
                         </If>
                         <If when={catalogMatches && (catalog.error ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-destructive">
-                            {catalog.error ?? ""}
+                            {localizeHostMessage(catalog.error)}
                           </Text>
                         </If>
                         <If when={catalogMatches && catalog.models.length > 0}>
@@ -3466,14 +3816,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                                     </Text>
                                   </If>
                                   <Button
-                                    label="Set default"
+                                    label={t("settings.models.model.set_default_button")}
                                     variant="ghost"
                                     size="xs"
                                     onPress={() => setDefaultModel(profile, entry.id)}
                                   />
                                   <If when={snapshot().activeId && snapshot().connection === profile.name}>
                                     <Button
-                                      label="Use now"
+                                      label={t("settings.models.model.use_now")}
                                       variant="outline"
                                       size="xs"
                                       onPress={() => useModelNow(profile, entry.id)}
@@ -3493,22 +3843,24 @@ export function SettingsDialog(props: { model: AppModel }) {
                           <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
                             <Input
                               value={modelInput()}
-                              placeholder="Custom model ID"
-                              accessibilityLabel={`Model ID for ${profile.label}`}
+                              placeholder={t("settings.models.model.custom_placeholder")}
+                              accessibilityLabel={t("settings.models.model.input_accessibility", {
+                                name: profile.label,
+                              })}
                               autoCorrect={false}
                               class="h-8 min-w-0 flex-1"
                               onChange={(event) => modelInput.set(event.value)}
                               onSubmit={() => setDefaultModel(profile, modelInput())}
                             />
                             <Button
-                              label="Set default model"
+                              label={t("settings.models.model.set_default_model_button")}
                               variant="outline"
                               size="xs"
                               onPress={() => setDefaultModel(profile, modelInput())}
                             />
                             <If when={snapshot().activeId && snapshot().connection === profile.name}>
                               <Button
-                                label="Use now"
+                                label={t("settings.models.model.use_now")}
                                 variant="outline"
                                 size="xs"
                                 disabled={!modelInput().trim()}
@@ -3521,33 +3873,38 @@ export function SettingsDialog(props: { model: AppModel }) {
 
                       <View class="flex w-full flex-col gap-2 border-t border-border pt-3">
                         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                          MODEL LIST
+                          {t("settings.models.model_list.heading")}
                         </Text>
                         <Text class="font-mono text-[11px] text-muted-foreground">
                           {(profile.models ?? []).length > 0
-                            ? `Saved list: ${(profile.models ?? []).length} model${(profile.models ?? []).length === 1 ? "" : "s"} — pickers use it without asking the service.`
-                            : "No saved list — pickers ask the service."}
+                            ? t(
+                                (profile.models ?? []).length === 1
+                                  ? "settings.models.model_list.saved_one"
+                                  : "settings.models.model_list.saved_many",
+                                { count: (profile.models ?? []).length },
+                              )
+                            : t("settings.models.model_list.not_saved")}
                         </Text>
                         <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
                           <Input
                             value={listFilter()}
-                            placeholder="Filter models"
-                            accessibilityLabel="Filter models"
+                            placeholder={t("settings.models.model_list.filter_placeholder")}
+                            accessibilityLabel={t("settings.models.model_list.filter_placeholder")}
                             autoCorrect={false}
                             class="h-8 min-w-[120px] flex-1"
                             onChange={(event) => listFilter.set(event.value)}
                           />
                           <Input
                             value={listAdd()}
-                            placeholder="Add model ID"
-                            accessibilityLabel="Add model ID"
+                            placeholder={t("settings.models.model_list.add_placeholder")}
+                            accessibilityLabel={t("settings.models.model_list.add_placeholder")}
                             autoCorrect={false}
                             class="h-8 min-w-[120px] flex-1"
                             onChange={(event) => listAdd.set(event.value)}
                             onSubmit={() => addModelToList(profile)}
                           />
                           <Button
-                            label="Add"
+                            label={t("settings.models.model_list.add_button")}
                             variant="outline"
                             size="xs"
                             onPress={() => addModelToList(profile)}
@@ -3582,12 +3939,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                                   <View class="flex min-w-0 flex-1 flex-row items-center gap-1.5">
                                     <If when={isSaved}>
                                       <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                                        saved
+                                        {t("settings.models.model_list.badge_saved")}
                                       </Text>
                                     </If>
                                     <If when={listed && !isListed && !typed}>
                                       <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                                        not listed by the service
+                                        {t("settings.models.model_list.badge_not_listed")}
                                       </Text>
                                     </If>
                                   </View>
@@ -3603,14 +3960,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                         </If>
                         <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
                           <Button
-                            label="Save list"
+                            label={t("settings.models.model_list.save_button")}
                             variant="outline"
                             size="xs"
                             disabled={listReason !== null}
                             onPress={() => saveModelList(profile)}
                           />
                           <Button
-                            label="Use the service's list"
+                            label={t("settings.models.model_list.use_service_button")}
                             variant="ghost"
                             size="xs"
                             disabled={!(profile.models?.length)}
@@ -3621,14 +3978,17 @@ export function SettingsDialog(props: { model: AppModel }) {
 
                       <View class="flex w-full flex-col gap-1.5 border-t border-border pt-3">
                         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                          REASONING EFFORT
+                          {t("settings.models.reasoning.label").toUpperCase()}
                         </Text>
                         <Text class="font-mono text-[11px] text-muted-foreground">
-                          {`Available: ${
-                            availableEfforts.length > 0
-                              ? availableEfforts.map((level) => effortLabel(level)).join(" / ")
-                              : "none"
-                          }`}
+                          {t("settings.models.reasoning.available", {
+                            levels:
+                              availableEfforts.length > 0
+                                ? availableEfforts
+                                    .map((level) => effortLabel(level))
+                                    .join(" / ")
+                                : t("settings.models.reasoning.none"),
+                          })}
                         </Text>
                         <ToggleGroup
                           type="single"
@@ -3640,15 +4000,25 @@ export function SettingsDialog(props: { model: AppModel }) {
                             if (next === undefined) {
                               return;
                             }
-                            saveProfilePatch(profile, { reasoningEffort: next || null }, "Saved");
+                            saveProfilePatch(
+                              profile,
+                              { reasoningEffort: next || null },
+                              t("settings.common.saved"),
+                            );
                           }}
                         >
-                          <ToggleGroupItem value="" label="AUTO" />
+                          <ToggleGroupItem
+                            value=""
+                            label={t("settings.models.reasoning.options.auto")}
+                          />
                           {availableEfforts.map((level) => (
                             <ToggleGroupItem
                               value={level}
                               label={effortLabel(level)}
-                              accessibilityLabel={`Reasoning effort ${effortLabel(level)}`}
+                              accessibilityLabel={t(
+                                "settings.models.profile.reasoning_effort_accessibility",
+                                { effort: effortLabel(level) },
+                              )}
                             />
                           ))}
                           <If
@@ -3660,7 +4030,10 @@ export function SettingsDialog(props: { model: AppModel }) {
                             <ToggleGroupItem
                               value={profile.reasoningEffort ?? ""}
                               label={effortLabel(profile.reasoningEffort)}
-                              accessibilityLabel={`Reasoning effort ${effortLabel(profile.reasoningEffort)}`}
+                              accessibilityLabel={t(
+                                "settings.models.profile.reasoning_effort_accessibility",
+                                { effort: effortLabel(profile.reasoningEffort) },
+                              )}
                             />
                           </If>
                         </ToggleGroup>
@@ -3668,14 +4041,14 @@ export function SettingsDialog(props: { model: AppModel }) {
 
                       <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                         <Button
-                          label="Advanced settings"
+                          label={t("settings.models.advanced.open_button")}
                           variant="outline"
                           size="xs"
                           onPress={() => openAdvanced(profile)}
                         />
                         <If when={profile.saved && !profile.default}>
                           <Button
-                            label="Delete connection"
+                            label={t("settings.models.connection.delete_label")}
                             variant="ghost"
                             size="xs"
                             onPress={() => deleteConnection(profile)}
@@ -3690,7 +4063,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             <If when={profiles.length === 0}>
               <View class="flex w-full flex-col gap-1 p-3">
                 <Text class="font-mono text-xs text-muted-foreground">
-                  No model is set up yet. Pick a service below to start.
+                  {t("settings.models.empty_description")}
                 </Text>
               </View>
             </If>
@@ -3704,25 +4077,25 @@ export function SettingsDialog(props: { model: AppModel }) {
     const details = snapshot().contextDetails;
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title="Automatic compaction">
+        <Section title={t("settings.context.section.automatic_compaction")}>
           <SettingRow
-            label="Overflow fallback"
-            detail="When a conversation overflows the model's context window, Dot Code replaces history once with the original task, a summary and recent complete messages. If summarization fails, the original history is restored and the turn ends with an explicit context_full error."
+            label={t("settings.context.fallback.label")}
+            detail={t("settings.context.overflow_fallback.description")}
           >
-            <Badge label="Enabled" variant="accent" />
+            <Badge label={t("settings.context.badge.enabled")} variant="accent" />
           </SettingRow>
           <SettingRow
-            label="Manual compaction"
-            detail="Not exposed by this host. The context meter in the composer stays read-only."
+            label={t("settings.context.manual_compact.label")}
+            detail={t("settings.context.manual_compaction.description")}
           >
-            <Badge label="Unavailable" variant="outline" />
+            <Badge label={t("settings.common.unavailable")} variant="outline" />
           </SettingRow>
         </Section>
         <If when={details !== null}>
-          <Section title="Current conversation">
-            <SettingRow label="Estimated context">
+          <Section title={t("settings.context.section.current_conversation")}>
+            <SettingRow label={t("settings.context.estimated.label")}>
               <Text class="font-mono text-xs text-foreground">
-                {`${formatTokens(details?.estimatedTokens ?? snapshot().contextTokens)} tokens`}
+                {`${formatTokens(details?.estimatedTokens ?? snapshot().contextTokens)} ${t("settings.common.tokens")}`}
               </Text>
             </SettingRow>
             {contextRows(details).map((row) => (
@@ -3735,7 +4108,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </Section>
         </If>
         <Button
-          label="Open the model's context viewer"
+          label={t("settings.context.open_viewer")}
           variant="outline"
           size="sm"
           disabled={!snapshot().activeId}
@@ -3750,22 +4123,33 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const renderMcp = () => (
     <View class="flex w-full min-w-0 flex-col gap-4">
-      <Section title="Servers">
+      <Section title={t("settings.mcp.section.servers")}>
         <If when={mcpError() !== null}>
           <View class="flex w-full flex-col gap-1.5 px-3 py-2.5">
             <Text class="font-mono text-[11px] text-destructive">{mcpError() ?? ""}</Text>
-            <Button label="Try again" variant="outline" size="xs" onPress={loadMcp} />
+            <Button
+              label={t("settings.common.try_again")}
+              variant="outline"
+              size="xs"
+              onPress={loadMcp}
+            />
           </View>
         </If>
         <If when={mcpLoading()}>
           <View class="flex flex-row items-center gap-2 px-3 py-2.5">
-            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading MCP servers" />
-            <Text class="font-mono text-[11px] text-muted-foreground">Loading MCP servers…</Text>
+            <Spinner
+              variant="matrix"
+              size="sm"
+              accessibilityLabel={t("settings.mcp.loading_accessibility")}
+            />
+            <Text class="font-mono text-[11px] text-muted-foreground">
+              {t("settings.mcp.loading")}
+            </Text>
           </View>
         </If>
         <If when={!mcpLoading() && mcpError() === null && mcpItems().length === 0}>
           <View class="px-3 py-2.5">
-            <Text class="font-mono text-xs text-muted-foreground">No MCP servers yet.</Text>
+            <Text class="font-mono text-xs text-muted-foreground">{t("settings.mcp.empty")}</Text>
           </View>
         </If>
         {mcpItems().map((server) => {
@@ -3782,7 +4166,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   </Text>
                 </View>
                 <Button
-                  label="Check"
+                  label={t("settings.mcp.check_button")}
                   variant="outline"
                   size="xs"
                   testID={`mcp-check-${server.name}`}
@@ -3790,7 +4174,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   onPress={() => checkMcpServer(server)}
                 />
                 <Button
-                  label="Remove…"
+                  label={t("settings.common.remove_ellipsis")}
                   variant="destructive"
                   size="xs"
                   testID={`mcp-remove-${server.name}`}
@@ -3800,17 +4184,19 @@ export function SettingsDialog(props: { model: AppModel }) {
               <If when={check !== undefined}>
                 <View class="flex w-full min-w-0 flex-col gap-0.5 border-t border-border bg-card px-3 py-2">
                   <If when={check?.status === "asking"}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">Asking…</Text>
+                    <Text class="font-mono text-[11px] text-muted-foreground">
+                      {t("settings.mcp.asking")}
+                    </Text>
                   </If>
                   <If when={check?.status === "error"}>
                     <Text class="font-mono text-[11px] text-destructive">
-                      {check?.error ?? "Could not reach this MCP server."}
+                      {check?.error ?? t("settings.mcp.check_error")}
                     </Text>
                   </If>
                   <If when={check?.status === "ok"}>
                     <If when={(check?.tools ?? []).length === 0}>
                       <Text class="font-mono text-[11px] text-muted-foreground">
-                        It answers, and offers no tools.
+                        {t("settings.mcp.no_tools")}
                       </Text>
                     </If>
                     {(check?.tools ?? []).map((tool) => (
@@ -3825,34 +4211,43 @@ export function SettingsDialog(props: { model: AppModel }) {
           );
         })}
       </Section>
-      <Section title="Add a server">
+      <Section title={t("settings.mcp.section.add")}>
         <View class="flex w-full min-w-0 flex-col gap-2 p-3">
-          <FieldRow label="Name" detail="How the model refers to it">
+          <FieldRow
+            label={t("settings.mcp.field.name_label")}
+            detail={t("settings.mcp.field.name_description")}
+          >
             <Input
               value={mcpName()}
               placeholder="files"
-              accessibilityLabel="Name"
+              accessibilityLabel={t("settings.mcp.field.name_label")}
               autoCorrect={false}
               class="h-8 min-w-0 flex-1"
               onChange={(event) => mcpName.set(event.value)}
             />
           </FieldRow>
-          <FieldRow label="Command or address" detail="What starts it, or its http(s) address">
+          <FieldRow
+            label={t("settings.mcp.field.target_label")}
+            detail={t("settings.mcp.field.target_description")}
+          >
             <Input
               value={mcpTarget()}
               placeholder="npx -y some-mcp-server ~/notes"
-              accessibilityLabel="Command or address"
+              accessibilityLabel={t("settings.mcp.field.target_label")}
               autoCorrect={false}
               class="h-8 min-w-0 flex-1"
               onChange={(event) => mcpTarget.set(event.value)}
               onSubmit={submitMcpServer}
             />
           </FieldRow>
-          <FieldRow label="Environment" detail="NAME=VALUE pairs (headers, for an address)">
+          <FieldRow
+            label={t("settings.mcp.field.env_label")}
+            detail={t("settings.mcp.field.env_description")}
+          >
             <Input
               value={mcpPairs()}
               placeholder="TOKEN=${MY_TOKEN}"
-              accessibilityLabel="Environment"
+              accessibilityLabel={t("settings.mcp.field.env_label")}
               autoCorrect={false}
               class="h-8 min-w-0 flex-1"
               onChange={(event) => mcpPairs.set(event.value)}
@@ -3863,9 +4258,14 @@ export function SettingsDialog(props: { model: AppModel }) {
             <Text class="font-mono text-[11px] text-destructive">{mcpFormError() ?? ""}</Text>
           </If>
           <View class="flex w-full flex-row items-center gap-2">
-            <Button label="Add server" variant="default" size="sm" onPress={submitMcpServer} />
+            <Button
+              label={t("settings.mcp.add_button")}
+              variant="default"
+              size="sm"
+              onPress={submitMcpServer}
+            />
             <Text class="font-mono text-[11px] text-muted-foreground">
-              Saving updates the configuration immediately.
+              {t("settings.mcp.save_note")}
             </Text>
           </View>
         </View>
@@ -3880,17 +4280,17 @@ export function SettingsDialog(props: { model: AppModel }) {
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full flex-row items-center justify-between gap-2">
-          <MenuHeading text="YOUR SKILLS" />
+          <MenuHeading text={t("settings.skills.heading")} />
           <View class="flex flex-row items-center gap-1.5">
             <Button
-              label="Import skill"
+              label={t("settings.skills.import_button")}
               variant="outline"
               size="xs"
               loading={skillImporting()}
               onPress={importSkill}
             />
             <Button
-              label="New skill"
+              label={t("settings.skills.new_button")}
               variant="outline"
               size="xs"
               icon="plus"
@@ -3901,31 +4301,35 @@ export function SettingsDialog(props: { model: AppModel }) {
         <View class="flex w-full min-w-0 flex-col overflow-hidden border border-border bg-background">
           <If when={userSkills.length === 0}>
             <SettingRow
-              label="No user skills yet"
-              detail="Write one, or import a SKILL.md."
+              label={t("settings.skills.empty.title")}
+              detail={t("settings.skills.empty.description")}
             />
           </If>
           {userSkills.map((skill) => (
             <SettingRow label={skill.name} detail={skill.description || skill.path}>
               <Badge
-                label={skill.modelInvocation ? "Model-invocable" : "Not invoked"}
+                label={
+                  skill.modelInvocation
+                    ? t("settings.skills.badge.invocable")
+                    : t("settings.skills.badge.not_invoked")
+                }
                 variant={skill.modelInvocation ? "secondary" : "outline"}
               />
               <Button
-                label="Edit"
+                label={t("settings.common.edit")}
                 variant="outline"
                 size="xs"
                 testID={`skill-edit-${skill.name}`}
                 onPress={() => openSkillEditor(skill)}
               />
               <Button
-                label="Copy path"
+                label={t("settings.common.copy_path")}
                 variant="ghost"
                 size="xs"
-                onPress={() => copy(skill.path, "path copied")}
+                onPress={() => copy(skill.path, t("settings.common.path_copied"))}
               />
               <Button
-                label="Remove…"
+                label={t("settings.common.remove_ellipsis")}
                 variant="destructive"
                 size="xs"
                 testID={`skill-remove-${skill.name}`}
@@ -3942,13 +4346,19 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={skillEditorOpen()}>
           <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3">
             <Text class="font-mono text-xs font-bold text-foreground">
-              {skillEditingPath() ? "Edit skill" : "Write a skill"}
+              {skillEditingPath()
+                ? t("settings.skills.editor.edit_title")
+                : t("settings.skills.editor.write_title")}
             </Text>
-            <FieldRow label="Name" detail="Letters, digits and dashes" labelWidth="w-32">
+            <FieldRow
+              label={t("settings.skills.field.name_label")}
+              detail={t("settings.skills.field.name_description")}
+              labelWidth="w-32"
+            >
               <Input
                 value={skillNameInput()}
                 placeholder="release-notes"
-                accessibilityLabel="Skill name"
+                accessibilityLabel={t("settings.skills.field.name_accessibility")}
                 autoCorrect={false}
                 class="h-8 min-w-0 flex-1"
                 onChange={(event) => skillNameInput.set(event.value)}
@@ -3967,25 +4377,25 @@ export function SettingsDialog(props: { model: AppModel }) {
             </If>
             <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Review a skill before you save it: conversations follow it.
+                {t("settings.skills.editor.review_note")}
               </Text>
               <View class="flex flex-row items-center gap-1.5">
                 <If when={skillEditingPath() !== null}>
                   <Button
-                    label="Delete"
+                    label={t("settings.common.delete")}
                     variant="destructive"
                     size="xs"
                     onPress={() => removeSkill(null, true)}
                   />
                 </If>
                 <Button
-                  label="Cancel"
+                  label={t("settings.common.cancel")}
                   variant="ghost"
                   size="xs"
                   onPress={closeSkillEditor}
                 />
                 <Button
-                  label="Save skill"
+                  label={t("settings.skills.save_button")}
                   variant="default"
                   size="sm"
                   onPress={submitSkillEditor}
@@ -3995,33 +4405,37 @@ export function SettingsDialog(props: { model: AppModel }) {
           </View>
         </If>
         <If when={projectSkills.length > 0}>
-          <Section title="From this project">
+          <Section title={t("settings.skills.project_section")}>
             {projectSkills.map((skill) => (
               <SettingRow label={skill.name} detail={skill.description || skill.path}>
                 <Badge
-                  label={skill.modelInvocation ? "Model-invocable" : "Not invoked"}
+                  label={
+                    skill.modelInvocation
+                      ? t("settings.skills.badge.invocable")
+                      : t("settings.skills.badge.not_invoked")
+                  }
                   variant={skill.modelInvocation ? "secondary" : "outline"}
                 />
                 <Button
-                  label="Copy path"
+                  label={t("settings.common.copy_path")}
                   variant="outline"
                   size="xs"
-                  onPress={() => copy(skill.path, "path copied")}
+                  onPress={() => copy(skill.path, t("settings.common.path_copied"))}
                 />
               </SettingRow>
             ))}
           </Section>
         </If>
-        <Section title="Instructions for every conversation">
+        <Section title={t("settings.skills.agents_section")}>
           <SettingRow
             label="AGENTS.md"
-            detail={`${agentsPath}, given to the model at the start of every trusted conversation.`}
+            detail={t("settings.skills.agents_description", { path: agentsPath })}
           >
             <Button
-              label="Copy path"
+              label={t("settings.common.copy_path")}
               variant="outline"
               size="xs"
-              onPress={() => copy(agentsPath, "path copied")}
+              onPress={() => copy(agentsPath, t("settings.common.path_copied"))}
             />
           </SettingRow>
         </Section>
@@ -4071,14 +4485,14 @@ export function SettingsDialog(props: { model: AppModel }) {
     const turns = found.reduce((sum, item) => sum + item.userTurns, 0);
     const delta = previousCost > 0 ? currentCost / previousCost - 1 : null;
     const deltaLabel = {
-      week: "the 7 days before",
-      month: "the same days last month",
-      year: "the same days last year",
+      week: t("settings.usage.delta.week_before"),
+      month: t("settings.usage.delta.month_before"),
+      year: t("settings.usage.delta.year_before"),
     }[period];
     const periodCaption = {
-      week: "Spent in the last 7 days",
-      month: "Spent this month",
-      year: "Spent this year",
+      week: t("settings.usage.period.week_caption"),
+      month: t("settings.usage.period.month_caption"),
+      year: t("settings.usage.period.year_caption"),
     }[period];
     const buckets = buildUsageBuckets(found, period);
     const bucketMax = Math.max(0.01, ...buckets.map((bucket) => bucket.cost));
@@ -4091,7 +4505,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     }> = [];
     const modelIndex: Record<string, number> = {};
     for (const item of found) {
-      const key = item.model || "Unknown model";
+      const key = item.model || t("settings.usage.by_model.unknown_model");
       if (modelIndex[key] === undefined) {
         modelIndex[key] = modelRows.length;
         modelRows.push({ model: key, cost: 0, count: 0, turns: 0, unknown: false });
@@ -4122,29 +4536,42 @@ export function SettingsDialog(props: { model: AppModel }) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <If when={loading}>
           <View class="flex w-full flex-row items-center gap-2">
-            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading usage" />
-            <Text class="font-mono text-xs text-muted-foreground">Loading usage…</Text>
+            <Spinner
+              variant="matrix"
+              size="sm"
+              accessibilityLabel={t("settings.usage.loading_accessibility")}
+            />
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("settings.usage.loading")}
+            </Text>
           </View>
         </If>
         <If when={error !== null}>
           <View class="flex w-full flex-col gap-1.5 border border-destructive bg-background p-3">
             <Text class="font-mono text-[11px] text-destructive">{error ?? ""}</Text>
-            <Button label="Try again" variant="outline" size="xs" onPress={loadUsage} />
+            <Button
+              label={t("settings.common.try_again")}
+              variant="outline"
+              size="xs"
+              onPress={loadUsage}
+            />
           </View>
         </If>
         <If when={loaded && !loading && error === null && items.length === 0}>
           <EmptyState
             icon="chart"
-            title="No usage yet"
-            description="Conversations appear here once they have been used."
+            title={t("settings.usage.empty.title")}
+            description={t("settings.usage.empty.description")}
           />
         </If>
         <If when={!loading && error === null && (items.length > 0 || effectiveLimitUsd !== null || limit.available)}>
-          <Section title="Plan and limits">
+          <Section title={t("settings.usage.section.plan")}>
             <View class="flex w-full min-w-0 flex-col gap-2 p-3">
               <View class="flex w-full flex-row items-center justify-between gap-2">
-                <Text class="font-mono text-xs font-bold text-foreground">Cost limit</Text>
-                <Button label="Check again" variant="outline" size="xs" onPress={() => {
+                <Text class="font-mono text-xs font-bold text-foreground">
+                  {t("settings.usage.cost_limit.label")}
+                </Text>
+                <Button label={t("settings.usage.cost_limit.check_again")} variant="outline" size="xs" onPress={() => {
                   model.refresh();
                   loadUsage();
                   reloadSettings();
@@ -4154,10 +4581,18 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <View class="flex w-full flex-col gap-1">
                   <View class="flex w-full flex-row items-center justify-between gap-2">
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      {`${limitCost === null ? usageMoney(0) : usageMoney(limitCost)} of ${usageMoney(effectiveLimitUsd ?? 0)} · ${Math.round(usagePercent)}% used`}
+                      {t("settings.usage.cost_limit.used_of", {
+                        spent: limitCost === null ? usageMoney(0) : usageMoney(limitCost),
+                        limit: usageMoney(effectiveLimitUsd ?? 0),
+                        percent: Math.round(usagePercent),
+                      })}
                     </Text>
                     <Badge
-                      label={limit.available ? limit.state.toUpperCase() : "UNKNOWN"}
+                      label={
+                        limit.available
+                          ? limit.state.toUpperCase()
+                          : t("settings.usage.cost_limit.unknown")
+                      }
                       variant={
                         limit.state === "exhausted"
                           ? "destructive"
@@ -4178,19 +4613,22 @@ export function SettingsDialog(props: { model: AppModel }) {
               </If>
               <If when={effectiveLimitUsd === null}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {limit.reason ?? "No cost limit set. Set one under General."}
+                  {localizeHostMessage(limit.reason, t("settings.usage.cost_limit.no_limit"))}
                 </Text>
               </If>
               <If when={(limit.message ?? limit.remainingLabel ?? "").length > 0}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {[limit.message, limit.remainingLabel].filter(Boolean).join(" · ")}
+                  {[limit.message, limit.remainingLabel]
+                    .map((value) => (value ? localizeHostMessage(value) : ""))
+                    .filter(Boolean)
+                    .join(" · ")}
                 </Text>
               </If>
             </View>
           </Section>
         </If>
         <If when={!loading && error === null && items.length > 0}>
-          <Section title="Spending">
+          <Section title={t("settings.usage.section.spending")}>
             <View class="flex w-full min-w-0 flex-col gap-3 p-3">
               <View
                 class={`flex w-full min-w-0 ${
@@ -4204,24 +4642,26 @@ export function SettingsDialog(props: { model: AppModel }) {
                     platform.idiom === "terminal" ? "" : "flex-1"
                   }`}
                 >
-                  {serviceNames.length > 0 ? "Service" : periodCaption}
+                  {serviceNames.length > 0
+                    ? t("settings.usage.spending.service")
+                    : periodCaption}
                 </Text>
                 <If when={serviceNames.length > 0}>
                   <View class={platform.idiom === "terminal" ? "w-full" : ""}>
                     <NativeSelect
                       options={[
-                        { value: "", title: "All services" },
+                        { value: "", title: t("settings.usage.spending.all_services") },
                         ...serviceNames.map((name) => ({ value: name, title: name })),
                       ]}
                       value={service}
-                      accessibilityLabel="Service"
+                      accessibilityLabel={t("settings.usage.spending.service")}
                       size="sm"
                       onChange={(event) => usageService.set(event.value)}
                     />
                   </View>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
-                  <View role="group" accessibilityLabel="Period">
+                  <View role="group" accessibilityLabel={t("settings.usage.spending.period_accessibility")}>
                     <ToggleGroup
                       type="single"
                       variant="segmented"
@@ -4235,9 +4675,18 @@ export function SettingsDialog(props: { model: AppModel }) {
                         }
                       }}
                     >
-                      <ToggleGroupItem value="week" label="7 days" />
-                      <ToggleGroupItem value="month" label="This month" />
-                      <ToggleGroupItem value="year" label="This year" />
+                      <ToggleGroupItem
+                        value="week"
+                        label={t("settings.usage.period.week_label")}
+                      />
+                      <ToggleGroupItem
+                        value="month"
+                        label={t("settings.usage.period.month_label")}
+                      />
+                      <ToggleGroupItem
+                        value="year"
+                        label={t("settings.usage.period.year_label")}
+                      />
                     </ToggleGroup>
                   </View>
                 </If>
@@ -4245,7 +4694,12 @@ export function SettingsDialog(props: { model: AppModel }) {
               <If when={platform.idiom === "terminal"}>
                 <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                   {(["week", "month", "year"] as const).map((value) => {
-                    const label = value === "week" ? "7 days" : value === "month" ? "This month" : "This year";
+                    const label =
+                      value === "week"
+                        ? t("settings.usage.period.week_label")
+                        : value === "month"
+                          ? t("settings.usage.period.month_label")
+                          : t("settings.usage.period.year_label");
                     const selected = period === value;
                     return (
                       <Button
@@ -4273,7 +4727,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
                 <If when={delta !== null}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {`${(delta ?? 0) >= 0 ? "↑" : "↓"} ${Math.abs(Math.round((delta ?? 0) * 100))}% on ${deltaLabel}`}
+                    {t("settings.usage.delta.line", {
+                      arrow: (delta ?? 0) >= 0 ? "↑" : "↓",
+                      percent: Math.abs(Math.round((delta ?? 0) * 100)),
+                      label: deltaLabel,
+                    })}
                   </Text>
                 </If>
               </View>
@@ -4281,7 +4739,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <View class="flex w-full min-w-0 flex-col gap-1">
                   <View
                     role="image"
-                    accessibilityLabel="Estimated cost over time"
+                    accessibilityLabel={t("settings.usage.chart.accessibility")}
                     class="flex h-28 w-full flex-row items-end gap-1 border-b border-border px-1"
                   >
                     {buckets.map((bucket, index) => {
@@ -4322,23 +4780,32 @@ export function SettingsDialog(props: { model: AppModel }) {
                   </View>
                   <If when={hasHover && hoveredBucket !== null}>
                     <Text class="font-mono text-[11px] text-foreground">
-                      {`${hoveredBucket?.aria ?? ""} · ${usageMoney(hoveredBucket?.cost ?? 0)} · ${usageMoney(hoveredBucket?.total ?? 0)} to date`}
+                      {t("settings.usage.chart.hover", {
+                        date: hoveredBucket?.aria ?? "",
+                        cost: usageMoney(hoveredBucket?.cost ?? 0),
+                        total: usageMoney(hoveredBucket?.total ?? 0),
+                      })}
                     </Text>
                   </If>
                 </View>
               </If>
               <If when={currentCost <= 0}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  Nothing spent in this period.
+                  {t("settings.usage.spending.nothing_spent")}
                 </Text>
               </If>
               <View class="flex w-full flex-row flex-wrap gap-2">
                 {[
-                  ["Conversations", found.length.toLocaleString()],
-                  ["Turns", turns.toLocaleString()],
-                  [platform.idiom === "terminal" ? "Per chat" : "Per conversation", found.length > 0 ? usageMoney(currentCost / found.length) : "—"],
-                  ["Input tokens", formatTokens(inputTokens)],
-                  ["Output tokens", formatTokens(outputTokens)],
+                  [t("settings.usage.stats.conversations"), found.length.toLocaleString()],
+                  [t("settings.usage.stats.turns"), turns.toLocaleString()],
+                  [
+                    platform.idiom === "terminal"
+                      ? t("settings.usage.stats.per_chat")
+                      : t("settings.usage.stats.per_conversation"),
+                    found.length > 0 ? usageMoney(currentCost / found.length) : "—",
+                  ],
+                  [t("settings.usage.stats.input_tokens"), formatTokens(inputTokens)],
+                  [t("settings.usage.stats.output_tokens"), formatTokens(outputTokens)],
                 ].map(([label, value]) => (
                   <View class="flex min-w-[100px] flex-1 flex-col gap-0.5 border border-border bg-card px-2 py-1.5">
                     <Text class="font-mono text-[11px] text-muted-foreground">{label}</Text>
@@ -4349,7 +4816,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
           </Section>
           <If when={modelRows.length > 0}>
-            <Section title="By model">
+            <Section title={t("settings.usage.section.by_model")}>
               <View class="flex w-full min-w-0 flex-col">
                 {modelRows.map((row) => {
                   const share =
@@ -4365,10 +4832,19 @@ export function SettingsDialog(props: { model: AppModel }) {
                           {row.model}
                         </Text>
                         <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                          {`${row.count} conversation${row.count === 1 ? "" : "s"} · ${Math.round(share)}%`}
+                          {t(
+                            row.count === 1
+                              ? "settings.usage.by_model.count_one"
+                              : "settings.usage.by_model.count_many",
+                            { count: row.count, share: Math.round(share) },
+                          )}
                         </Text>
                         <Text class="shrink-0 font-mono text-xs text-foreground">
-                          {row.cost > 0 ? usageMoney(row.cost) : row.unknown ? "No price" : usageMoney(0)}
+                          {row.cost > 0
+                            ? usageMoney(row.cost)
+                            : row.unknown
+                              ? t("settings.usage.by_model.no_price")
+                              : usageMoney(0)}
                         </Text>
                       </View>
                       <View class="flex h-1.5 w-full overflow-hidden bg-secondary">
@@ -4385,23 +4861,23 @@ export function SettingsDialog(props: { model: AppModel }) {
           </If>
           <If when={someUnknown}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              Some models have no known price, so the totals leave them out.
+              {t("settings.usage.by_model.unknown_note")}
             </Text>
           </If>
         </If>
         <If when={snapshot().usage.available}>
-          <Section title="This conversation">
-            <SettingRow label="Model">
+          <Section title={t("settings.usage.section.this_conversation")}>
+            <SettingRow label={t("settings.usage.this_conversation.model")}>
               <Text class="font-mono text-xs text-foreground">
-                {snapshot().usage.model ?? "unknown"}
+                {snapshot().usage.model ?? t("settings.usage.this_conversation.unknown_model")}
               </Text>
             </SettingRow>
-            <SettingRow label="Turns">
+            <SettingRow label={t("settings.usage.stats.turns")}>
               <Text class="font-mono text-xs text-foreground">
                 {String(snapshot().usage.userTurns)}
               </Text>
             </SettingRow>
-            <SettingRow label="Cost">
+            <SettingRow label={t("settings.usage.this_conversation.cost")}>
               <Text class="font-mono text-xs text-foreground">
                 {snapshot().usage.costUsd === null
                   ? "$--"
@@ -4411,7 +4887,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </Section>
         </If>
         <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-          A conversation counts in the period it was last used in, whole; this is not an invoice. Costs are estimated from token usage. Not every service reports its quota, and none is made up here.
+          {t("settings.usage.footer")}
         </Text>
       </View>
     );
@@ -4425,13 +4901,13 @@ export function SettingsDialog(props: { model: AppModel }) {
     const owner = worktrees.repositoryRoot || worktrees.mainPath || current.projectRoot || current.cwd;
     const removeWorktree = (worktree: WorktreeInfoRow) => {
       model.confirm({
-        title: "Remove worktree?",
-        body: `Remove ${worktree.path}? Only a clean worktree without active conversations can be removed; the branch and history are kept.`,
-        confirmLabel: "Remove",
+        title: t("settings.workspaces.remove_worktree.title"),
+        body: t("settings.workspaces.remove_worktree.body", { path: worktree.path }),
+        confirmLabel: t("settings.common.remove"),
         danger: true,
         onConfirm: () => {
           if (!model.client.removeWorktree) {
-            model.toast("Removing worktrees is not available in this host build.", undefined, "danger");
+            model.toast(t("settings.workspaces.remove_worktree.unavailable"), undefined, "danger");
             return;
           }
           const cwd =
@@ -4441,20 +4917,22 @@ export function SettingsDialog(props: { model: AppModel }) {
             snapshot().cwd;
           showResult(
             model.client.removeWorktree(cwd, worktree.path),
-            "Could not remove this worktree.",
-            `Removed worktree ${worktree.branch ?? worktree.path}.`,
+            t("settings.workspaces.remove_worktree.error"),
+            t("settings.workspaces.remove_worktree.removed", {
+              name: worktree.branch ?? worktree.path,
+            }),
           );
         },
       });
     };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <MenuHeading text="FOLDERS" />
+        <MenuHeading text={t("settings.workspaces.folders_heading")} />
         <If when={projects.length === 0}>
           <EmptyState
             icon="folder"
-            title="No project folders yet"
-            description="Add a project folder from the sidebar or the start page."
+            title={t("settings.workspaces.empty.title")}
+            description={t("settings.workspaces.empty.description")}
           />
         </If>
         <If when={projects.length > 0}>
@@ -4468,15 +4946,23 @@ export function SettingsDialog(props: { model: AppModel }) {
                       {project.name || project.cwd}
                     </Text>
                     <If when={!project.exists}>
-                      <Badge label="Missing" variant="destructive" />
+                      <Badge
+                        label={t("settings.workspaces.badge.missing")}
+                        variant="destructive"
+                      />
                     </If>
                   </View>
                   <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                    {`${project.cwd}${project.branch ? ` · ${project.branch}` : ""} · ${project.sessions} session${project.sessions === 1 ? "" : "s"}`}
+                    {`${project.cwd}${project.branch ? ` · ${project.branch}` : ""} · ${t(
+                      project.sessions === 1
+                        ? "settings.workspaces.session_count_one"
+                        : "settings.workspaces.session_count_many",
+                      { count: project.sessions },
+                    )}`}
                   </Text>
                 </View>
                 <Button
-                  label="Open"
+                  label={t("settings.common.open")}
                   variant="outline"
                   size="xs"
                   icon="folder"
@@ -4492,18 +4978,21 @@ export function SettingsDialog(props: { model: AppModel }) {
         </If>
         <View class="flex w-full flex-col gap-1.5">
           <View class="flex w-full flex-row items-baseline justify-between gap-2">
-            <MenuHeading text="WORKTREES" />
+            <MenuHeading text={t("settings.workspaces.worktrees_heading")} />
             <If when={owner.length > 0}>
               <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                {`Owner: ${owner}`}
+                {t("settings.workspaces.owner", { owner })}
               </Text>
             </If>
           </View>
           <If when={list.length === 0}>
             <EmptyState
               icon="git-merge"
-              title="No worktrees"
-              description={worktrees.reason ?? "No additional worktrees exist for this repository."}
+              title={t("settings.workspaces.worktrees_empty.title")}
+              description={localizeHostMessage(
+                worktrees.reason,
+                t("settings.workspaces.worktrees_empty.description"),
+              )}
             />
           </If>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
@@ -4511,22 +5000,22 @@ export function SettingsDialog(props: { model: AppModel }) {
               <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0">
                 <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5">
                   <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
-                    {worktree.branch ?? "Detached HEAD"}
+                    {worktree.branch ?? t("settings.workspaces.worktree.detached_head")}
                   </Text>
                   <If when={worktree.isCurrent}>
-                    <Badge label="Current" variant="accent" />
+                    <Badge label={t("settings.workspaces.worktree.current")} variant="accent" />
                   </If>
                   <If when={worktree.isMain}>
-                    <Badge label="Main" variant="outline" />
+                    <Badge label={t("settings.workspaces.worktree.main")} variant="outline" />
                   </If>
                   <If when={worktree.locked}>
-                    <Badge label="Locked" variant="secondary" />
+                    <Badge label={t("settings.workspaces.worktree.locked")} variant="secondary" />
                   </If>
                   <If when={worktree.dirty === true}>
-                    <Badge label="Dirty" variant="destructive" />
+                    <Badge label={t("settings.workspaces.worktree.dirty")} variant="destructive" />
                   </If>
                   <If when={worktree.dirty === false}>
-                    <Badge label="Clean" variant="outline" />
+                    <Badge label={t("settings.workspaces.worktree.clean")} variant="outline" />
                   </If>
                 </View>
                 <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
@@ -4534,23 +5023,45 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </Text>
                 <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
                   {[
-                    owner ? `Repository: ${owner}` : "",
-                    worktree.head ? `Head: ${worktree.head.slice(0, 8)}` : "No commits",
+                    owner ? t("settings.workspaces.worktree.repository", { owner }) : "",
+                    worktree.head
+                      ? t("settings.workspaces.worktree.head", { head: worktree.head.slice(0, 8) })
+                      : t("settings.workspaces.worktree.no_commits"),
                     worktree.dirty === true
-                      ? "Uncommitted changes"
+                      ? t("settings.workspaces.worktree.uncommitted")
                       : worktree.dirty === false
-                        ? "Clean"
-                        : worktree.dirtyReason ?? "Unknown status",
-                    `${worktree.runningSessions} active conversation${worktree.runningSessions === 1 ? "" : "s"}`,
-                    worktree.locked ? `Locked${worktree.lockReason ? `: ${worktree.lockReason}` : ""}` : "",
-                    worktree.prunable ? `Prunable${worktree.prunableReason ? `: ${worktree.prunableReason}` : ""}` : "",
+                        ? t("settings.workspaces.worktree.clean")
+                        : localizeHostMessage(
+                            worktree.dirtyReason,
+                            t("settings.workspaces.worktree.unknown_status"),
+                          ),
+                    t(
+                      worktree.runningSessions === 1
+                        ? "settings.workspaces.worktree.active_conversations_one"
+                        : "settings.workspaces.worktree.active_conversations_many",
+                      { count: worktree.runningSessions },
+                    ),
+                    worktree.locked
+                      ? worktree.lockReason
+                        ? t("settings.workspaces.worktree.locked_with_reason", {
+                            reason: localizeHostMessage(worktree.lockReason),
+                          })
+                        : t("settings.workspaces.worktree.locked")
+                      : "",
+                    worktree.prunable
+                      ? worktree.prunableReason
+                        ? t("settings.workspaces.worktree.prunable_with_reason", {
+                            reason: localizeHostMessage(worktree.prunableReason),
+                          })
+                        : t("settings.workspaces.worktree.prunable_only")
+                      : "",
                   ]
                     .filter((value) => value.length > 0)
                     .join(" · ")}
                 </Text>
                 <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
                   <Button
-                    label="Open"
+                    label={t("settings.common.open")}
                     variant="outline"
                     size="xs"
                     onPress={() => {
@@ -4559,7 +5070,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     }}
                   />
                   <Button
-                    label="Remove…"
+                    label={t("settings.common.remove_ellipsis")}
                     variant="destructive"
                     size="xs"
                     disabled={!worktree.canRemove || current.busy}
@@ -4568,7 +5079,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
                 <If when={!worktree.canRemove && (worktree.removeReason ?? "").length > 0}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {worktree.removeReason ?? ""}
+                    {localizeHostMessage(worktree.removeReason)}
                   </Text>
                 </If>
               </View>
@@ -4576,7 +5087,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </View>
         </View>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          Project folders are yours. Cleaning up a workspace here never deletes project files.
+          {t("settings.workspaces.footer")}
         </Text>
       </View>
     );
@@ -4587,20 +5098,31 @@ export function SettingsDialog(props: { model: AppModel }) {
       <If when={trashError() !== null}>
         <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
           <Text class="font-mono text-[11px] text-destructive">{trashError() ?? ""}</Text>
-          <Button label="Try again" variant="outline" size="xs" onPress={loadTrash} />
+          <Button
+            label={t("settings.common.try_again")}
+            variant="outline"
+            size="xs"
+            onPress={loadTrash}
+          />
         </View>
       </If>
       <If when={trashLoading()}>
         <View class="flex flex-row items-center gap-2">
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading trash" />
-          <Text class="font-mono text-xs text-muted-foreground">Loading trash…</Text>
+          <Spinner
+            variant="matrix"
+            size="sm"
+            accessibilityLabel={t("settings.trash.loading_accessibility")}
+          />
+          <Text class="font-mono text-xs text-muted-foreground">
+            {t("settings.trash.loading")}
+          </Text>
         </View>
       </If>
       <If when={!trashLoading() && trashItems().length === 0 && trashError() === null}>
         <EmptyState
           icon="trash"
-          title="Trash is empty"
-          description="Deleted conversations appear here until you delete them for good."
+          title={t("settings.trash.empty.title")}
+          description={t("settings.trash.empty.description")}
         />
       </If>
       <View class="flex w-full min-w-0 flex-col border border-border bg-background">
@@ -4612,12 +5134,19 @@ export function SettingsDialog(props: { model: AppModel }) {
                 {item.title || item.id}
               </Text>
               <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                {[item.cwd || "No project", item.deletedAt].filter(Boolean).join(" · ")}
+                {[item.cwd || t("settings.trash.no_project"), item.deletedAt]
+                  .filter(Boolean)
+                  .join(" · ")}
               </Text>
             </View>
-            <Button label="Restore" variant="outline" size="xs" onPress={() => restoreTrash(item)} />
             <Button
-              label="Delete…"
+              label={t("settings.trash.restore_button")}
+              variant="outline"
+              size="xs"
+              onPress={() => restoreTrash(item)}
+            />
+            <Button
+              label={t("settings.trash.delete_button")}
               variant="destructive"
               size="xs"
               onPress={() => purgeTrash(item)}
@@ -4626,7 +5155,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         ))}
       </View>
       <Text class="font-mono text-[11px] text-muted-foreground">
-        Deleting from Trash is permanent. Files the conversation changed in a project are left untouched.
+        {t("settings.trash.footer")}
       </Text>
     </View>
   );
@@ -4642,21 +5171,24 @@ export function SettingsDialog(props: { model: AppModel }) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-row items-center gap-3 border border-border bg-background p-3">
           <Text class="font-[family-name:Doto,monospace] text-2xl font-bold text-foreground">
-            DOT CODE
+            {t("settings.about.logo")}
           </Text>
           <View class="flex min-w-0 flex-1 flex-col">
             <Text class="font-mono text-xs font-bold text-foreground">
               {`Dot Code ${app.version ?? "1.0.0"}`}
             </Text>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              One loop, one bash tool, and a transcript the model edits itself.
+              {t("settings.about.tagline")}
             </Text>
           </View>
         </View>
-        <Section title="Where things are">
-          <SettingRow label="Data directory" detail={paths?.dataDir ?? paths?.home ?? "Unavailable"}>
+        <Section title={t("settings.about.section.locations")}>
+          <SettingRow
+            label={t("settings.about.data_dir.label")}
+            detail={paths?.dataDir ?? paths?.home ?? t("settings.common.unavailable")}
+          >
             <Button
-              label="Open"
+              label={t("settings.common.open")}
               variant="outline"
               size="xs"
               icon="folder"
@@ -4664,73 +5196,94 @@ export function SettingsDialog(props: { model: AppModel }) {
               onPress={openDataDir}
             />
             <Button
-              label="Copy path"
+              label={t("settings.common.copy_path")}
               variant="outline"
               size="xs"
               disabled={!(paths?.dataDir || paths?.home)}
-              onPress={() => copy(paths?.dataDir ?? paths?.home ?? "", "path copied")}
+              onPress={() =>
+                copy(paths?.dataDir ?? paths?.home ?? "", t("settings.common.path_copied"))
+              }
             />
           </SettingRow>
-          <SettingRow label="Configuration" detail={paths?.configPath ?? "Unavailable"}>
+          <SettingRow
+            label={t("settings.about.configuration.label")}
+            detail={paths?.configPath ?? t("settings.common.unavailable")}
+          >
             <Button
-              label="Open"
+              label={t("settings.common.open")}
               variant="outline"
               size="xs"
               disabled={!paths?.configPath}
               onPress={() => openPath(paths?.configPath ?? "")}
             />
             <Button
-              label="Copy path"
+              label={t("settings.common.copy_path")}
               variant="outline"
               size="xs"
               disabled={!paths?.configPath}
-              onPress={() => copy(paths?.configPath ?? "", "path copied")}
+              onPress={() => copy(paths?.configPath ?? "", t("settings.common.path_copied"))}
             />
           </SettingRow>
-          <SettingRow label="Conversations" detail={paths?.sessionsPath ?? "Unavailable"}>
+          <SettingRow
+            label={t("settings.about.conversations.label")}
+            detail={paths?.sessionsPath ?? t("settings.common.unavailable")}
+          >
             <Button
-              label="Open"
+              label={t("settings.common.open")}
               variant="outline"
               size="xs"
               disabled={!paths?.sessionsPath}
               onPress={() => openPath(paths?.sessionsPath ?? "")}
             />
             <Button
-              label="Copy path"
+              label={t("settings.common.copy_path")}
               variant="outline"
               size="xs"
               disabled={!paths?.sessionsPath}
-              onPress={() => copy(paths?.sessionsPath ?? "", "path copied")}
+              onPress={() => copy(paths?.sessionsPath ?? "", t("settings.common.path_copied"))}
             />
           </SettingRow>
-          <SettingRow label="Trash" detail={paths?.trashPath ?? "Unavailable"}>
+          <SettingRow
+            label={t("settings.pages.trash")}
+            detail={paths?.trashPath ?? t("settings.common.unavailable")}
+          >
             <Button
-              label="Open"
+              label={t("settings.common.open")}
               variant="outline"
               size="xs"
               disabled={!paths?.trashPath}
               onPress={() => openPath(paths?.trashPath ?? "")}
             />
             <Button
-              label="Copy path"
+              label={t("settings.common.copy_path")}
               variant="outline"
               size="xs"
               disabled={!paths?.trashPath}
-              onPress={() => copy(paths?.trashPath ?? "", "path copied")}
+              onPress={() => copy(paths?.trashPath ?? "", t("settings.common.path_copied"))}
             />
           </SettingRow>
         </Section>
-        <Section title="Health">
+        <Section title={t("settings.about.section.health")}>
           <SettingRow
-            label="Recovery"
+            label={t("settings.about.recovery.label")}
             detail={
               recovery.needsRecovery
-                ? recovery.detail || recovery.title || "Recovery is needed."
-                : recovery.reason ?? "Healthy"
+                ? localizeHostMessage(
+                    recovery.detail || recovery.title,
+                    t("settings.about.recovery.needed"),
+                  )
+                : localizeHostMessage(
+                    recovery.reason,
+                    t("settings.about.recovery.healthy"),
+                  )
             }
           >
             <Badge
-              label={recovery.needsRecovery ? "Needs recovery" : "Healthy"}
+              label={
+                recovery.needsRecovery
+                  ? t("settings.about.recovery.badge_needed")
+                  : t("settings.about.recovery.healthy")
+              }
               variant={recovery.needsRecovery ? "destructive" : "accent"}
             />
           </SettingRow>
@@ -4738,26 +5291,43 @@ export function SettingsDialog(props: { model: AppModel }) {
             <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
               {recovery.summary.map((item) => (
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {`${item.label}: ${item.value}`}
+                  {`${localizeHostMessage(item.label)}: ${localizeHostMessage(item.value)}`}
                 </Text>
               ))}
               {recovery.issues.map((issue) => (
                 <Text class="font-mono text-[11px] text-destructive">
-                  {`${issue.summary}${issue.path ? ` (${issue.path})` : ""}`}
+                  {`${localizeHostMessage(issue.summary)}${issue.path ? ` (${issue.path})` : ""}`}
                 </Text>
               ))}
             </View>
           </If>
           <SettingRow
-            label="Inbox"
+            label={t("settings.about.inbox.label")}
             detail={
               inbox.available
-                ? `${inbox.unreadCount} unread · ${inbox.messages.length} message${inbox.messages.length === 1 ? "" : "s"}`
-                : inbox.reason ?? "Inbox status is unavailable."
+                ? t(
+                    inbox.messages.length === 1
+                      ? "settings.about.inbox.status_one"
+                      : "settings.about.inbox.status_many",
+                    {
+                      unread: inbox.unreadCount,
+                      messages: inbox.messages.length,
+                    },
+                  )
+                : localizeHostMessage(
+                    inbox.reason,
+                    t("settings.about.inbox.unavailable"),
+                  )
             }
           >
             <Badge
-              label={inbox.available ? (inbox.unreadCount > 0 ? "Unread" : "Clear") : "Unavailable"}
+              label={
+                inbox.available
+                  ? inbox.unreadCount > 0
+                    ? t("settings.about.inbox.badge_unread")
+                    : t("settings.about.inbox.badge_clear")
+                  : t("settings.common.unavailable")
+              }
               variant={inbox.available && inbox.unreadCount > 0 ? "accent" : "outline"}
             />
           </SettingRow>
@@ -4765,19 +5335,29 @@ export function SettingsDialog(props: { model: AppModel }) {
             <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
               {inbox.messages.slice(0, 5).map((message) => (
                 <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                  {`${message.sender}: ${message.body}`}
+                  {`${message.sender}: ${localizeHostMessage(message.body)}`}
                 </Text>
               ))}
             </View>
           </If>
           <SettingRow
-            label="Diagnostics"
-            detail="Copy or export a redacted diagnostic report for a bug report, without your files or keys."
+            label={t("settings.about.diagnostics.label")}
+            detail={t("settings.about.diagnostics.description")}
           >
-            <Button label="Copy diagnostics" variant="outline" size="xs" onPress={copyDiagnostics} />
-            <Button label="Export diagnostics" variant="outline" size="xs" onPress={exportDiagnostics} />
             <Button
-              label="Open data directory"
+              label={t("settings.about.diagnostics.copy_button")}
+              variant="outline"
+              size="xs"
+              onPress={copyDiagnostics}
+            />
+            <Button
+              label={t("settings.about.diagnostics.export_button")}
+              variant="outline"
+              size="xs"
+              onPress={exportDiagnostics}
+            />
+            <Button
+              label={t("settings.about.data_dir.open_button")}
               variant="outline"
               size="xs"
               icon="folder"
@@ -4785,11 +5365,11 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
           <SettingRow
-            label="Recovery from backup"
-            detail="Restore configuration and last-good session contexts from backup copies."
+            label={t("settings.about.backup.label")}
+            detail={t("settings.about.backup.description")}
           >
             <Button
-              label="Recover from backup…"
+              label={t("settings.about.backup.button")}
               variant="outline"
               size="xs"
               disabled={
@@ -4802,11 +5382,11 @@ export function SettingsDialog(props: { model: AppModel }) {
           </SettingRow>
           <If when={resetAvailable}>
             <SettingRow
-              label="Reset configuration"
-              detail="Restore default settings. Sessions and project files are kept."
+              label={t("settings.about.reset.label")}
+              detail={t("settings.about.reset.description")}
             >
               <Button
-                label="Reset configuration…"
+                label={t("settings.about.reset.button")}
                 variant="destructive"
                 size="xs"
                 onPress={resetConfig}
@@ -4815,7 +5395,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </If>
         </Section>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          The headless CLI shares the same conversations and configuration under the data directory.
+          {t("settings.about.footer")}
         </Text>
       </View>
     );
@@ -4853,8 +5433,8 @@ export function SettingsDialog(props: { model: AppModel }) {
       open={open()}
       animation="fade"
       role="dialog"
-      accessibilityLabel="Settings"
-      accessibilityDescription="Application settings pages"
+      accessibilityLabel={t("settings.window.title")}
+      accessibilityDescription={t("settings.window.pages_accessibility")}
       closeOnEscape={!model.shortcutRecording()}
       class={`pointer-events-none fixed inset-0 z-50 flex flex-col ${
         platform.idiom === "terminal"
@@ -4880,19 +5460,21 @@ export function SettingsDialog(props: { model: AppModel }) {
           class="flex w-[180px] shrink-0 flex-col gap-0.5 border-r border-border bg-card p-2"
         >
           <Text class="px-2 pb-1 pt-1 font-mono text-[11px] font-bold tracking-widest text-muted-foreground">
-            {tr("SETTINGS", "设置")}
+            {t("settings.nav.title")}
           </Text>
           <Scroll class="min-h-0 flex-1">
             <View class="flex w-full min-w-0 flex-col gap-0.5 pb-2">
               {PAGES.map((entry) => (
                 <View class="flex w-full flex-col">
-                  <If when={(entry.group ?? "").length > 0}>
-                    <MenuHeading text={entry.group ?? ""} />
+                  <If when={entry.groupKey !== undefined}>
+                    <MenuHeading text={t(entry.groupKey ?? "settings.pages.dot_code")} />
                   </If>
                   <View
                     role="button"
                     focusable
-                    accessibilityLabel={`${tr(entry.label)} settings`}
+                    accessibilityLabel={t("settings.nav.page_accessibility", {
+                      page: t(entry.labelKey),
+                    })}
                     accessibilityState={{ selected: page() === entry.id }}
                     onPress={() => setPage(entry.id)}
                     onKeyDown={(event) => {
@@ -4908,7 +5490,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         : "border-l-transparent text-muted-foreground hover:bg-secondary hover:text-foreground"
                     }`}
                   >
-                    <Text class="font-mono text-xs">{tr(entry.label)}</Text>
+                    <Text class="font-mono text-xs">{t(entry.labelKey)}</Text>
                   </View>
                 </View>
               ))}
@@ -4920,16 +5502,16 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full shrink-0 flex-row items-start gap-2 border-b border-border px-4 py-3">
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
               <Text testID="settings-page-title" class="font-mono text-sm font-bold text-foreground">
-                {tr(HEADS[page()][0])}
+                {t(HEADS[page()][0])}
               </Text>
               <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-                {tr(HEADS[page()][1])}
+                {t(HEADS[page()][1])}
               </Text>
             </View>
             <IconButton
               icon="close"
-              label={tr("Close settings")}
-              terminalGlyph={`[${tr("Close")}]`}
+              label={t("settings.window.close_accessibility")}
+              terminalGlyph={`[${t("settings.window.close")}]`}
               tooltipPlacement="bottom"
               tooltipAlign="end"
               onPress={close}

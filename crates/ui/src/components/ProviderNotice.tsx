@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import {
   Badge,
@@ -37,8 +38,8 @@ export function ProviderNotice(props: ProviderNoticeProps) {
   const switchBackReason = () =>
     notice().switchBackReason ??
     (props.onSwitchBack === undefined
-      ? "宿主未提供切回模型回调，已保留当前模型。"
-      : "当前无法切回主模型。");
+      ? t("components.provider_notice.switch_back_no_callback")
+      : t("components.provider_notice.switch_back_unavailable"));
 
   return (
     <View testID="provider-notice" class="flex w-full min-w-0 flex-col gap-2">
@@ -47,34 +48,48 @@ export function ProviderNotice(props: ProviderNoticeProps) {
           tone={notice().state === "failed" ? "danger" : "warning"}
           title={
             notice().state === "failed"
-              ? "切回主模型失败"
-              : "主模型不可用"
+              ? t("components.provider_notice.failed_title")
+              : t("components.provider_notice.fallback_title")
           }
           body={
             notice().state === "failed"
-              ? `仍使用 ${notice().fallbackModel}。${notice().error ?? notice().reason ?? "未再次自动切换。"}`
-              : `本轮已切到 ${notice().fallbackModel} 继续。${
-                  notice().reason ?? ""
-                }`
+              ? t("components.provider_notice.failed_body", {
+                  model: notice().fallbackModel,
+                  reason:
+                    notice().error ??
+                    notice().reason ??
+                    t("components.provider_notice.failed_body_fallback"),
+                })
+              : t("components.provider_notice.fallback_body", {
+                  model: notice().fallbackModel,
+                  reason: notice().reason ?? "",
+                })
           }
-          accessibilityLabel="模型回退提示"
+          accessibilityLabel={t(
+            "components.provider_notice.fallback_accessible",
+          )}
         />
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <If when={props.onContinueWithFallback !== undefined}>
             <Button
-              label="本轮继续用这个"
+              label={t("components.provider_notice.continue_fallback")}
               variant="default"
               size="xs"
-              accessibilityLabel="本轮继续使用回退模型"
+              accessibilityLabel={t(
+                "components.provider_notice.continue_fallback_accessible",
+              )}
               onPress={props.onContinueWithFallback}
             />
           </If>
           <Button
-            label="切回"
+            label={t("components.provider_notice.switch_back")}
             variant="outline"
             size="xs"
             disabled={!canSwitchBack()}
-            accessibilityLabel={`切回 ${notice().primaryModel}`}
+            accessibilityLabel={t(
+              "components.provider_notice.switch_back_accessible",
+              { model: notice().primaryModel },
+            )}
             accessibilityHint={canSwitchBack() ? undefined : switchBackReason()}
             onPress={props.onSwitchBack}
           />
@@ -85,14 +100,17 @@ export function ProviderNotice(props: ProviderNoticeProps) {
           </If>
           <View class="flex-1" />
           <Text class="font-mono text-[11px] text-muted-foreground">
-            仅影响本轮，不改默认模型；持久切换请在会话模型 chip 中操作
+            {t("components.provider_notice.scope_hint")}
           </Text>
         </View>
         <If when={(notice().error ?? "").length > 0 && notice().state === "fallback"}>
           <NoticeBanner
             tone="danger"
-            title="切回失败"
-            body={`${notice().error} · 已保留 ${notice().fallbackModel}，不会悄悄再次切换。`}
+            title={t("components.provider_notice.failed_banner_title")}
+            body={t("components.provider_notice.failed_banner_body", {
+              error: notice().error ?? "",
+              model: notice().fallbackModel,
+            })}
           />
         </If>
       </If>
@@ -101,9 +119,13 @@ export function ProviderNotice(props: ProviderNoticeProps) {
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border px-1 py-1.5">
           <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`已处理 · 切到 ${notice().fallbackModel}${
-              notice().persisted === true ? " · 已写入会话模型" : " · 仅本轮"
-            }`}
+            {notice().persisted === true
+              ? t("components.provider_notice.settled_message_persisted", {
+                  model: notice().fallbackModel,
+                })
+              : t("components.provider_notice.settled_message_turn", {
+                  model: notice().fallbackModel,
+                })}
           </Text>
           <If when={(notice().handledAt ?? "").length > 0}>
             <Text class="font-mono text-[11px] text-muted-foreground">
@@ -111,7 +133,10 @@ export function ProviderNotice(props: ProviderNoticeProps) {
             </Text>
           </If>
           <If when={notice().persisted === true}>
-            <Badge label="会话模型" variant="outline" />
+            <Badge
+              label={t("components.provider_notice.session_model_badge")}
+              variant="outline"
+            />
           </If>
         </View>
       </If>
@@ -120,14 +145,19 @@ export function ProviderNotice(props: ProviderNoticeProps) {
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-primary">[~]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`主模型 ${notice().primaryModel} 已恢复`}
+            {t("components.provider_notice.primary_restored", {
+              model: notice().primaryModel,
+            })}
           </Text>
           <Button
-            label="切回主模型"
+            label={t("components.provider_notice.switch_primary")}
             variant="outline"
             size="xs"
             disabled={!canSwitchBack()}
-            accessibilityLabel={`切回主模型 ${notice().primaryModel}`}
+            accessibilityLabel={t(
+              "components.provider_notice.switch_primary_accessible",
+              { model: notice().primaryModel },
+            )}
             accessibilityHint={canSwitchBack() ? undefined : switchBackReason()}
             onPress={props.onSwitchBack}
           />

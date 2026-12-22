@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -43,17 +44,21 @@ export interface BranchSelectorProps {
 function branchMeta(branch: BranchInfo): string | null {
   const parts: string[] = [];
   if (branch.current === true) {
-    parts.push("当前");
+    parts.push(t("components.branch_selector.current"));
   }
   if (branch.ahead !== null && branch.ahead !== undefined && branch.ahead > 0) {
-    parts.push(`ahead ${branch.ahead}`);
+    parts.push(
+      t("components.branch_selector.meta_ahead", { count: branch.ahead }),
+    );
   }
   if (
     branch.behind !== null &&
     branch.behind !== undefined &&
     branch.behind > 0
   ) {
-    parts.push(`behind ${branch.behind}`);
+    parts.push(
+      t("components.branch_selector.meta_behind", { count: branch.behind }),
+    );
   }
   if ((branch.updatedLabel ?? "").length > 0) {
     parts.push(branch.updatedLabel ?? "");
@@ -106,25 +111,27 @@ export function BranchSelector(props: BranchSelectorProps) {
       const reason =
         branchListReason() ??
         (conflict
-          ? "冲突中，先解决再切换"
+          ? t("components.branch_selector.reason_conflict")
           : dirtyBlocked
-            ? "需先提交或暂存"
+            ? t("components.branch_selector.reason_dirty")
             : switching()
-              ? "正在切换分支..."
+              ? t("components.branch_selector.reason_switching")
               : noCallback
-                ? "宿主未提供分支切换回调"
+                ? t("components.branch_selector.reason_no_callback")
                 : null);
       return {
         id: entry.name,
         label: entry.name,
-        description: isCurrent ? "当前分支" : branchMeta(entry) ?? undefined,
+        description: isCurrent
+          ? t("components.branch_selector.description_current")
+          : branchMeta(entry) ?? undefined,
         meta: branchMeta(entry) ?? undefined,
         badge: isCurrent
-          ? "当前"
+          ? t("components.branch_selector.current")
           : conflict
-            ? "[!] 冲突"
+            ? t("components.branch_selector.badge_conflict")
             : dirtyBlocked
-              ? "[!] 需先提交"
+              ? t("components.branch_selector.badge_dirty")
               : undefined,
         disabled: blocked,
         disabledReason: reason ?? undefined,
@@ -147,7 +154,10 @@ export function BranchSelector(props: BranchSelectorProps) {
         <Popover placement="bottom" align="start">
           <PopoverTrigger
             label={null}
-            accessibilityLabel={`当前分支 ${branch()}。打开分支选择器。`}
+            accessibilityLabel={t(
+              "components.branch_selector.trigger_accessible",
+              { branch: branch() ?? "" },
+            )}
             class="min-w-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <View
@@ -193,11 +203,14 @@ export function BranchSelector(props: BranchSelectorProps) {
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   {branchListReason() === null
-                    ? ":: 切换分支"
-                    : ":: 分支（切换不可用）"}
+                    ? t("components.branch_selector.header")
+                    : t("components.branch_selector.header_unavailable")}
                 </Text>
                 <If when={dirty()}>
-                  <Badge label="[!] 工作区未提交" variant="outline" />
+                  <Badge
+                    label={t("components.branch_selector.dirty_badge")}
+                    variant="outline"
+                  />
                 </If>
               </View>
               <ListPicker
@@ -207,15 +220,19 @@ export function BranchSelector(props: BranchSelectorProps) {
                 disabled={switching() || branchListReason() !== null}
                 filterable
                 favoritesEnabled={false}
-                placeholder="搜索分支..."
-                emptyLabel="没有可用分支"
-                noResultsLabel="没有匹配“{query}”的分支"
-                accessibilityLabel="分支列表"
+                placeholder={t("components.branch_selector.search_placeholder")}
+                emptyLabel={t("components.branch_selector.empty_label")}
+                noResultsLabel={t("components.branch_selector.no_results", {
+                  query: "{query}",
+                })}
+                accessibilityLabel={t(
+                  "components.branch_selector.list_accessible",
+                )}
                 onSelect={(event) => switchTo(event.id)}
               />
               <If when={dirty()}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  脏工作区不能悄悄切换；其余分支需先提交或暂存。
+                  {t("components.branch_selector.dirty_hint")}
                 </Text>
               </If>
               <If when={branchListReason() !== null}>
@@ -225,7 +242,10 @@ export function BranchSelector(props: BranchSelectorProps) {
               </If>
               <If when={showNewBranch()}>
                 <Button
-                  label={props.newBranchLabel ?? "＋ 新建分支…"}
+                  label={
+                    props.newBranchLabel ??
+                    t("components.branch_selector.new_branch_default")
+                  }
                   variant="ghost"
                   size="xs"
                   icon="plus"
@@ -234,11 +254,13 @@ export function BranchSelector(props: BranchSelectorProps) {
                     newBranchReason() !== null ||
                     switching()
                   }
-                  accessibilityLabel="新建分支"
+                  accessibilityLabel={t(
+                    "components.branch_selector.new_branch_accessible",
+                  )}
                   accessibilityHint={
                     newBranchReason() ??
                     (!canCreateBranch()
-                      ? "宿主未提供分支创建能力。"
+                      ? t("components.branch_selector.new_branch_no_capability")
                       : undefined)
                   }
                   onPress={props.onCreateBranch}
@@ -246,13 +268,16 @@ export function BranchSelector(props: BranchSelectorProps) {
                 <If when={newBranchReason() !== null || !canCreateBranch()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
                     {newBranchReason() ??
-                      "新建分支不可用：宿主未提供分支创建能力。"}
+                      t("components.branch_selector.new_branch_unavailable")}
                   </Text>
                 </If>
               </If>
               <If when={showNewWorktree()}>
                 <Button
-                  label={props.newWorktreeLabel ?? "[WT] 新建工作树 隔离文件"}
+                  label={
+                    props.newWorktreeLabel ??
+                    t("components.branch_selector.new_worktree_default")
+                  }
                   variant="ghost"
                   size="xs"
                   icon="git-branch"
@@ -261,11 +286,13 @@ export function BranchSelector(props: BranchSelectorProps) {
                     newWorktreeReason() !== null ||
                     switching()
                   }
-                  accessibilityLabel="新建工作树"
+                  accessibilityLabel={t(
+                    "components.branch_selector.new_worktree_accessible",
+                  )}
                   accessibilityHint={
                     newWorktreeReason() ??
                     (!canCreateWorktree()
-                      ? "宿主未提供工作树能力。"
+                      ? t("components.branch_selector.new_worktree_no_capability")
                       : undefined)
                   }
                   onPress={props.onCreateWorktree}
@@ -277,7 +304,7 @@ export function BranchSelector(props: BranchSelectorProps) {
                 >
                   <Text class="font-mono text-[11px] text-muted-foreground">
                     {newWorktreeReason() ??
-                      "新建工作树不可用：宿主未提供工作树能力。"}
+                      t("components.branch_selector.new_worktree_unavailable")}
                   </Text>
                 </If>
               </If>
@@ -287,7 +314,10 @@ export function BranchSelector(props: BranchSelectorProps) {
       </If>
       <If when={error() !== null}>
         <Text class="mt-1 font-mono text-[11px] font-bold text-destructive">
-          {`[!] 切换失败：${error()} · 仍留在 ${branch() ?? "原分支"}`}
+          {t("components.branch_selector.switch_failed", {
+            error: error() ?? "",
+            branch: branch() ?? t("components.branch_selector.original_branch"),
+          })}
         </Text>
       </If>
       <If when={disabledReason() !== null}>

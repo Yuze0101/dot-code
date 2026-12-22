@@ -1,357 +1,79 @@
-import { signal } from "nsh";
+import { Storage, signal } from "nsh";
+import { availableLocales, setLocale, t } from "nsh/i18n";
 
-export type UiLanguage = "en" | "zh";
+export type LanguagePreference = "system" | "en" | "zh-CN";
 
-export const uiLanguage = signal<UiLanguage>("en");
-export const uiDensity = signal<"comfortable" | "compact">("comfortable");
-
-const ZH: Record<string, string> = {
-  "DOT CODE": "DOT CODE",
-  "New conversation": "新建对话",
-  "New chat": "新对话",
-  "Search": "搜索",
-  "Activity": "活动",
-  "Projects": "项目",
-  "Conversations": "对话",
-  "No conversations yet": "暂无对话",
-  "New conversation without a project": "新建无项目对话",
-  "Pinned": "已固定",
-  "No sessions yet": "暂无对话",
-  "No project matches": "没有匹配的项目",
-  "Add a project": "添加项目",
-  "Settings": "设置",
-  "No model": "未选择模型",
-  "OpenAI": "OpenAI",
-  "Files": "文件",
-  "Changes": "变更",
-  "Git": "Git",
-  "Preview": "预览",
-  "Files panel": "文件面板",
-  "Changes panel": "变更面板",
-  "Git panel": "Git 面板",
-  "Preview panel": "预览面板",
-  "Activity panel": "活动面板",
-  "The model's context": "模型上下文",
-  "Close the side panel": "关闭侧栏",
-  "Close settings": "关闭设置",
-  "Refresh panel": "刷新面板",
-  "Send": "发送",
-  "Steer": "引导",
-  "Stop": "停止",
-  "Stopping…": "正在停止…",
-  "Ask anything, or describe a task": "提问，或描述一项任务",
-  "Run a shell command in this folder": "在此文件夹中运行 Shell 命令",
-  "Enter sends · ⌘Enter queues · Shift+Enter newline": "Enter 发送 · ⌘Enter 排队 · Shift+Enter 换行",
-  "Enter sends · Ctrl+Enter queues · Shift+Enter newline": "Enter 发送 · Ctrl+Enter 排队 · Shift+Enter 换行",
-  "Loading": "加载中",
-  "Loading…": "加载中…",
-  "Try again": "重试",
-  "Retry": "重试",
-  "Cancel": "取消",
-  "Confirm": "确认",
-  "Save": "保存",
-  "Close": "关闭",
-  "Copy": "复制",
-  "Copy message": "复制消息",
-  "Copy reply": "复制回复",
-  "No messages yet. Write a task below to start the conversation.": "还没有消息。在下方输入任务开始对话。",
-  "Trust project and continue": "信任项目并继续",
-  "Go back to before this message?": "回到发送这条消息之前？",
-  "Go back to before this message": "回到发送这条消息之前",
-  "Revert file changes": "还原文件变更",
-  "Revert": "还原",
-  "Revert anyway": "仍然还原",
-  "Rewinding…": "正在回退…",
-  "Branch in new chat": "在新对话中创建分支",
-  "Load earlier messages": "加载更早的消息",
-  "Back to latest": "回到最新",
-  "Conversation timeline": "对话时间线",
-  "Show diff": "显示差异",
-  "Hide diff": "隐藏差异",
-  "Show full output": "显示完整输出",
-  "Hide output": "隐藏输出",
-  "Load more output": "加载更多输出",
-  "Load more diff": "加载更多差异",
-  "Open patch": "打开补丁",
-  "Open output": "打开输出",
-  "Worked": "已完成",
-  "Working": "处理中",
-  "Responding": "正在回复",
-  "STOPPED": "已停止",
-  "Waiting to be sent": "等待发送",
-  "Take back": "撤回",
-  "Show full message": "展开完整消息",
-  "Hide full message": "收起完整消息",
-  "Attach images or files": "添加图片或文件",
-  "Choose images…": "选择图片…",
-  "Paste image from clipboard": "从剪贴板粘贴图片",
-  "Attach file by path…": "按路径添加文件",
-  "Attach file": "添加文件",
-  "Attach": "添加",
-  "Remove": "移除",
-  "Add to draft": "添加到草稿",
-  "Comment / feedback": "评论 / 反馈",
-  "Undo these": "撤销这些变更",
-  "Side by side": "并排显示",
-  "Unified": "统一显示",
-  "Wrap long lines": "自动折行",
-  "Unwrap long lines": "取消折行",
-  "No changes yet": "暂无变更",
-  "No conversation yet": "还没有对话",
-  "Start a conversation": "开始对话",
-  "Copy path": "复制路径",
-  "Open in browser": "在浏览器中打开",
-  "Open in editor": "在编辑器中打开",
-  "Show in file manager": "在文件管理器中显示",
-  "Preview in sidebar": "在侧栏中预览",
-  "Preview unavailable": "无法预览",
-  "Rendered": "渲染",
-  "Source": "源码",
-  "Loading file…": "正在加载文件…",
-  "Read only": "只读",
-  "Panel": "面板",
-  "Phone": "手机",
-  "Open in your browser": "在浏览器中打开",
-  "Open a terminal": "打开终端",
-  "Open": "打开",
-  "Load again": "重新加载",
-  "Development server URL": "开发服务器地址",
-  "Go anywhere": "前往任意位置",
-  "Search sessions, projects and actions…": "搜索对话、项目与操作…",
-  "No matches": "没有匹配项",
-  "Keys and commands": "快捷键与命令",
-  "KEYBOARD": "键盘",
-  "COMMANDS": "命令",
-  "FILES": "文件",
-  "THIS FOLDER": "此文件夹",
-  "MENTIONS AND SHELL": "提及与 Shell",
-  "Image preview": "图片预览",
-  "Zoom in": "放大",
-  "Zoom out": "缩小",
-  "Actual size": "原始尺寸",
-  "Fit to window": "适应窗口",
-  "Copy image": "复制图片",
-  "Download image": "下载图片",
-  "Close image preview": "关闭图片预览",
-  "Previous image": "上一张图片",
-  "Next image": "下一张图片",
-  "No file changes. Only the conversation and its context will be restored.": "没有文件变更，仅恢复对话与上下文。",
-  "File preview unavailable. Your selection has not changed.": "无法预览文件，当前选择未改变。",
-  "Terminal": "终端",
-  "New terminal": "新建终端",
-  "Hide the terminal": "隐藏终端",
-  "Show the terminal": "显示终端",
-  "Clear": "清空",
-  "Interrupt": "中断",
-  "Welcome": "欢迎",
-  "Welcome to Dot Code": "欢迎使用 Dot Code",
-  "Pick the service you have an account with to start.": "选择你已有账号的服务以开始使用。",
-  "Detected locally · choose a model": "本地已检测 · 选择模型",
-  "API key or ChatGPT sign-in": "API Key 或 ChatGPT 登录",
-  "Gemini models": "Gemini 模型",
-  "Claude models": "Claude 模型",
-  "More services": "更多服务",
-  "DeepSeek, OpenRouter, Mistral…": "DeepSeek、OpenRouter、Mistral…",
-  "Threat model": "威胁模型",
-  "Threat parser": "威胁解析",
-  "MCP tools are not supported by this host": "此宿主不支持 MCP 工具",
-  "General": "通用",
-  "Appearance": "外观",
-  "Shortcuts": "快捷键",
-  "Models": "模型",
-  "Context": "上下文",
-  "MCP servers": "MCP 服务器",
-  "Skills": "技能",
-  "Conversation": "对话",
-  "Progress updates": "进度更新",
-  "Next question": "下一个问题",
-  "Open files in": "打开文件使用",
-  "Notifications": "通知",
-  "Vision and images": "视觉与图片",
-  "Commands and network": "命令与网络",
-  "Theme": "主题",
-  "Color scheme": "配色方案",
-  "Density": "密度",
-  "Comfortable": "舒适",
-  "Compact": "紧凑",
-  "Palette": "调色板",
-  "Text": "文本",
-  "Font": "字体",
-  "Font size": "字号",
-  "Language": "语言",
-  "English": "English",
-  "简体中文": "简体中文",
-  "Keyboard shortcuts": "键盘快捷键",
-  "Record": "录制",
-  "Restore defaults": "恢复默认",
-  "Your connections": "你的连接",
-  "YOUR CONNECTIONS": "你的连接",
-  "Add connection": "添加连接",
-  "Advanced settings": "高级设置",
-  "Make default": "设为默认",
-  "Save key": "保存密钥",
-  "Remove key": "移除密钥",
-  "Sign out": "退出登录",
-  "Delete connection": "删除连接",
-  "Back to Models": "返回模型",
-  "Your skills": "你的技能",
-  "YOUR SKILLS": "你的技能",
-  "Import skill": "导入技能",
-  "New skill": "新建技能",
-  "Edit skill": "编辑技能",
-  "Write a skill": "编写技能",
-  "Save skill": "保存技能",
-  "Skill name": "技能名称",
-  "No user skills yet": "暂无用户技能",
-  "From this project": "来自此项目",
-  "Servers": "服务器",
-  "Add a server": "添加服务器",
-  "No MCP servers yet.": "暂无 MCP 服务器。",
-  "Check": "检查",
-  "Add server": "添加服务器",
-  "Spent in the last 7 days": "过去 7 天花费",
-  "7 days": "7 天",
-  "This month": "本月",
-  "This year": "本年",
-  "Check again": "再次检查",
-  "No usage yet": "暂无用量",
-  "Plan and limits": "计划与限额",
-  "Spending": "花费",
-  "By model": "按模型",
-  "This conversation": "当前对话",
-  "FOLDERS": "文件夹",
-  "WORKTREES": "工作树",
-  "Trash is empty": "回收站为空",
-  "Restore": "恢复",
-  "Delete…": "删除…",
-  "Delete permanently": "永久删除",
-  "Where things are": "数据位置",
-  "Health": "健康",
-  "Diagnostics": "诊断",
-  "Copy diagnostics": "复制诊断信息",
-  "Export diagnostics": "导出诊断信息",
-  "Data directory": "数据目录",
-  "Configuration": "配置",
-  "Version": "版本",
-  "Update": "更新",
-  "No projects yet": "暂无项目",
-  "New conversation here": "在此新建对话",
-  "Copy its path": "复制路径",
-  "Search sessions": "搜索对话",
-  "Sessions": "对话列表",
-  "Show the sidebar": "显示侧栏",
-  "Hide the sidebar": "隐藏侧栏",
-  "Session menu": "对话菜单",
-  "Session actions": "会话操作",
-  "Project actions": "项目操作",
-  "File actions": "文件操作",
-  "Untitled session": "未命名会话",
-  "Show the side panel": "显示侧栏面板",
-  "Hide the side panel": "隐藏侧栏面板",
-  "Workspace menu": "工作区菜单",
-  "Undo those changes": "撤销这些变更",
-  "Go back to an earlier message": "回退到更早的消息",
-  "Look inside the model's context": "查看模型上下文",
-  "Copy the last reply": "复制上一条回复",
-  "Copy working directory": "复制工作目录",
-  "Find in this conversation": "在此对话中查找",
-  "Previous match": "上一个匹配",
-  "Next match": "下一个匹配",
-  "Close find": "关闭查找",
-  "Choose a project": "选择项目",
-  "Project not trusted": "项目尚未信任",
-  "Trust project": "信任项目",
-  "Add project": "添加项目",
-  "Add project by path…": "按路径添加项目…",
-  "Choose a folder…": "选择文件夹…",
-  "New branch…": "新建分支…",
-  "New worktree…": "新建工作树…",
-  "Open the Git panel": "打开 Git 面板",
-  "Manage connections": "管理连接",
-  "Search models": "搜索模型",
-  "This connection does not list its models. Type a model's name to use it.": "此连接未列出模型。输入模型名称即可使用。",
-  "No model is set up yet.": "尚未设置模型。",
-  "This conversation and new ones": "当前对话及新对话",
-  "New conversations": "新对话",
-  "Apply progress updates to": "应用进度更新到",
-  "Apply next-question suggestions to": "应用下一问题建议到",
-  "Appearance is saved on this computer and applies to every window.": "外观设置保存在本机，并应用到所有窗口。",
-  "Theme, text and language. Saved on this computer and applied everywhere.": "主题、文本与语言。保存在本机，并应用到所有窗口。",
-  "Choose, then press the new keys. Esc keeps this one.": "点击后按下新的组合键，按 Esc 保持原快捷键。",
-  "Press keys…": "请按键…",
-  "Connection": "连接",
-  "Limits and retries": "限制与重试",
-  "Credentials and default": "凭据与默认",
-  "NEW CONVERSATIONS USE": "新对话使用",
-  "Session": "会话",
-  "Workspace": "工作区",
-  "Hide": "隐藏",
-  "Branch": "分支",
-  "A conversation's changed files show here. Starting one does not call a model.": "对话的文件变更会显示在这里。开始对话不会调用模型。",
-  "No file has changed since your last message. What the model edits shows up here, to review before you keep it.": "上次消息后还没有文件变更。模型编辑的文件会显示在这里，供你确认保留。",
-  "A conversation's files, Git and preview show here. Starting one does not call a model.": "对话的文件、Git 与预览会显示在这里。开始对话不会调用模型。",
-  "A conversation's web preview shows here. Starting one does not call a model.": "对话的网页预览会显示在这里。开始对话不会调用模型。",
-  "Open a conversation to look inside the transcript the model reads and edits.": "打开一个对话以查看模型读取和编辑的上下文记录。",
-  "Clear the screen": "清空屏幕",
-  "Untitled": "未命名",
-  "No project": "无项目",
-  "System": "跟随系统",
-  "Light": "浅色",
-  "Dark": "深色",
-  "Layout": "布局",
-  "System default": "系统默认",
-  "Serif": "衬线",
-  "Mono": "等宽",
-  "Follow the system, or force light or dark.": "跟随系统，或强制使用浅色/深色。",
-  "Built-in palettes. Hover or focus to preview, select to apply immediately.": "内置调色板。悬停或聚焦即可预览，选择后立即生效。",
-  "Room between lines of lists and messages.": "列表和消息之间的行间距。",
-  "Of conversations and the message box.": "用于对话与输入框。",
-  "Of conversations and the interface.": "用于对话与整个界面。",
-  "Of Dot Code's own words; the model answers in yours.": "用于 Dot Code 自身界面文案；模型仍按你的语言回答。",
-  "Active theme": "当前主题",
-  "Current": "当前",
-  "Auto": "自动",
-  "Unavailable": "不可用",
-  "current theme": "当前主题",
-  "unavailable": "不可用",
-  "ASCII light": "ASCII 浅色",
-  "ASCII dark": "ASCII 深色",
-  "Amber light": "琥珀浅色",
-  "Amber dark": "琥珀深色",
-  "Monochrome light": "单色浅色",
-  "Monochrome dark": "单色深色",
-  "ASCII Terminal": "ASCII 终端",
-  "Amber Phosphor": "琥珀荧光",
-  "Monochrome": "单色",
-  "Paper and carbon surfaces, one signal orange.": "纸张与碳黑底色，单一信号橙。",
-  "Warm amber signal on a dark terminal.": "深色终端上的温暖琥珀信号。",
-  "Black and white, never relying on color.": "纯黑白配色，不依赖颜色区分。",
-  "Default": "默认",
-};
-
-export function setUiLanguage(language: UiLanguage): void {
-  uiLanguage.set(language);
+export interface LanguageOption {
+  value: LanguagePreference;
+  label: string;
 }
+
+const LANGUAGE_STORAGE_KEY = "dot-code.language";
+
+const LANGUAGE_CHOICES = [
+  { value: "en", locale: "en", label: "English" },
+  { value: "zh-CN", locale: "zh", label: "简体中文" },
+] as const;
+
+const selectedLanguage = signal<LanguagePreference>("system");
+
+let revision = 0;
+
+function isLanguagePreference(value: string | null): value is LanguagePreference {
+  return value === "system" || value === "en" || value === "zh-CN";
+}
+
+function applyLanguage(preference: LanguagePreference) {
+  selectedLanguage.set(preference);
+  setLocale(preference === "system" ? null : preference);
+}
+
+export function languagePreference(): LanguagePreference {
+  return selectedLanguage();
+}
+
+export function languageOptions(): LanguageOption[] {
+  const available = new Set(availableLocales());
+  return [
+    { value: "system", label: t("settings.language.system") },
+    ...LANGUAGE_CHOICES.filter(
+      (choice) => available.has(choice.locale) || available.has(choice.value),
+    ).map(({ value, label }) => ({ value, label })),
+  ];
+}
+
+export async function restoreLanguagePreference() {
+  const started = revision;
+  let saved: string | null;
+  try {
+    saved = await Storage.getItem(LANGUAGE_STORAGE_KEY);
+  } catch {
+    return;
+  }
+  if (started !== revision) {
+    return;
+  }
+  applyLanguage(isLanguagePreference(saved) ? saved : "system");
+}
+
+export async function chooseLanguagePreference(next: LanguagePreference) {
+  const current = ++revision;
+  const previous = selectedLanguage();
+  applyLanguage(next);
+  try {
+    await Storage.setItem(LANGUAGE_STORAGE_KEY, next);
+  } catch (error) {
+    if (current === revision) {
+      applyLanguage(previous);
+    }
+    throw error;
+  }
+}
+
+export const uiDensity = signal<"comfortable" | "compact">("comfortable");
 
 export function setUiDensity(density: "comfortable" | "compact"): void {
   uiDensity.set(density);
-}
-
-export function tr(en: string, zh?: string): string {
-  if (uiLanguage() !== "zh") {
-    return en;
-  }
-  if (zh !== undefined && zh.length > 0) {
-    return zh;
-  }
-  return ZH[en] ?? en;
-}
-
-export function tt(en: string): string {
-  if (uiLanguage() !== "zh") {
-    return en;
-  }
-  return ZH[en] ?? en;
 }
 
 export function compactUi(): boolean {

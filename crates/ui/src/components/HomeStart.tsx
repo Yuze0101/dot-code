@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -97,8 +98,8 @@ export function HomeStart(props: HomeStartProps) {
             <Badge
               label={
                 project()!.trusted
-                  ? "[OK] 信任已授予"
-                  : "[~] 尚未授予信任"
+                  ? t("home.trust.badge_granted")
+                  : t("home.trust.badge_pending")
               }
               variant={project()!.trusted ? "accent" : "outline"}
             />
@@ -106,8 +107,11 @@ export function HomeStart(props: HomeStartProps) {
         </View>
         <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
           {project()
-            ? `在 ${project()!.name} / ${project()!.branch || "no branch"} 开新对话`
-            : "选择一个文件夹开始新对话。"}
+            ? t("home.subtitle.project", {
+                project: project()!.name,
+                branch: project()!.branch || t("home.branch.missing"),
+              })
+            : t("home.subtitle.none")}
         </Text>
       </View>
 
@@ -115,15 +119,15 @@ export function HomeStart(props: HomeStartProps) {
         <Empty class="w-full gap-3 border-0 bg-transparent p-4">
           <EmptyHeader class="gap-2">
             <EmptyMedia variant="icon" icon="folder" />
-            <EmptyTitle title="没有打开的项目" />
-            <EmptyDescription description="打开一个文件夹后才能新建对话；当前输入不可用。" />
+            <EmptyTitle title={t("home.empty.title")} />
+            <EmptyDescription description={t("home.empty.description")} />
           </EmptyHeader>
           <Button
             testID="home-open-folder"
-            label="打开文件夹"
+            label={t("home.open_folder")}
             icon="folder"
             size="sm"
-            accessibilityLabel="打开文件夹"
+            accessibilityLabel={t("home.open_folder")}
             onPress={props.onOpenFolder}
           />
         </Empty>
@@ -134,10 +138,13 @@ export function HomeStart(props: HomeStartProps) {
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Button
               testID="home-new-chat"
-              label={`在 ${project()!.name} / ${project()!.branch || "main"} 开新对话`}
+              label={t("home.new_chat.project", {
+                project: project()!.name,
+                branch: project()!.branch || "main",
+              })}
               icon="plus"
               size="sm"
-              accessibilityLabel="在当前项目开新对话"
+              accessibilityLabel={t("home.new_chat.accessibility")}
               onPress={props.onNewChat}
             />
             <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
@@ -147,14 +154,14 @@ export function HomeStart(props: HomeStartProps) {
               </Text>
               <PixelIcon name="git-branch" size="sm" tone="muted" />
               <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                {project()!.branch || "无 Git 分支"}
+                {project()!.branch || t("home.branch.none")}
               </Text>
             </View>
           </View>
           <Text class="font-mono text-[11px] text-muted-foreground">
             {project()!.trusted
-              ? "[OK] 信任已授予 · 读取 AGENTS.md 与 skills · Bash 仍使用你的完整权限"
-              : "[~] 尚未授予信任 · 可打开项目，但对话前需要授予信任"}
+              ? t("home.trust.detail_granted")
+              : t("home.trust.detail_pending")}
           </Text>
         </View>
 
@@ -162,10 +169,10 @@ export function HomeStart(props: HomeStartProps) {
           <View class="flex w-full min-w-0 flex-col gap-1">
             <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline justify-between gap-2">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                :: 示例指令
+                {t("home.samples.title")}
               </Text>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                ↑↓ 选择 · Enter 填入输入框（不自动发送）
+                {t("home.samples.hint")}
               </Text>
             </View>
             <View class="flex w-full min-w-0 flex-col">
@@ -174,7 +181,9 @@ export function HomeStart(props: HomeStartProps) {
                   testID={`home-sample-${sample.id}`}
                   role="button"
                   focusable
-                  accessibilityLabel={`填入示例指令：${sample.label}`}
+                  accessibilityLabel={t("home.samples.fill", {
+                    label: sample.label,
+                  })}
                   accessibilityState={{
                     selected:
                       activeSample() === sample.id ||
@@ -205,7 +214,7 @@ export function HomeStart(props: HomeStartProps) {
                     {sample.label}
                   </Text>
                   <If when={activeSample() === sample.id}>
-                    <Badge label="已填入" variant="accent" />
+                    <Badge label={t("home.samples.selected")} variant="accent" />
                   </If>
                   <If when={(sample.hint ?? "").length > 0}>
                     <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
@@ -221,14 +230,16 @@ export function HomeStart(props: HomeStartProps) {
         <If when={projects().length > 0}>
           <View class="flex w-full min-w-0 flex-col gap-1">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: 最近项目
+              {t("home.recent.title")}
             </Text>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               {projects().map((entry) => (
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel={`切换到项目 ${entry.name}`}
+                  accessibilityLabel={t("home.recent.switch", {
+                    project: entry.name,
+                  })}
                   accessibilityState={{ selected: entry.cwd === project()!.cwd }}
                   captureKeys="all"
                   onPress={() => props.onSelectProject?.(entry)}

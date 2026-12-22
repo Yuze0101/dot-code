@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Slider } from "nsh-glyph";
 import { effortLabel } from "../reasoning";
 import { read, type Readable } from "./shared";
@@ -36,6 +37,10 @@ export function EffortSlider(props: EffortSliderProps) {
     }
     return efforts()[index - 1] ?? null;
   };
+  const isAuto = () => {
+    const current = value();
+    return !current || current.trim().toLowerCase() === "auto";
+  };
   const choose = (index: number, ended: boolean) => {
     if (disabled()) {
       return;
@@ -53,11 +58,15 @@ export function EffortSlider(props: EffortSliderProps) {
   return (
     <View testID={props.testID} class="flex w-full min-w-0 flex-col gap-1.5">
       <View class="flex w-full min-w-0 flex-row items-center justify-between gap-2">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">REASONING</Text>
+        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          {t("components.effort_slider.title")}
+        </Text>
         <If when={efforts().length > 0}>
           <Text
             class="shrink-0 font-mono text-[11px] font-bold text-foreground"
-            accessibilityLabel={`Current reasoning effort ${effortLabel(value())}`}
+            accessibilityLabel={t("components.effort_slider.current_accessibility", {
+              effort: effortLabel(value()),
+            })}
           >
             {`[ ${effortLabel(value())} ]`}
           </Text>
@@ -73,7 +82,9 @@ export function EffortSlider(props: EffortSliderProps) {
           valueLabel={effortLabel(effortAt(shownIndex()))}
           showValue={true}
           disabled={disabled()}
-          accessibilityLabel={`Reasoning effort ${effortLabel(value())}`}
+          accessibilityLabel={t("components.effort_slider.accessibility", {
+            effort: effortLabel(value()),
+          })}
           testID={`${props.testID ?? "effort-slider"}-input`}
           onChange={(event) => {
             const raw = event.value;
@@ -96,15 +107,17 @@ export function EffortSlider(props: EffortSliderProps) {
         />
         <Text class="font-mono text-[10px] text-muted-foreground">
           {disabled()
-            ? "Stop the current turn to change reasoning effort."
-            : effortLabel(value()) === "AUTO"
-              ? "AUTO omits an explicit effort and uses the model default."
-              : `Sent as ${effortLabel(value()).toLowerCase()} for this model.`}
+            ? t("components.effort_slider.disabled_hint")
+            : isAuto()
+              ? t("components.effort_slider.auto_hint")
+              : t("components.effort_slider.sent_hint", {
+                  effort: effortLabel(value()).toLowerCase(),
+                })}
         </Text>
       </If>
       <If when={efforts().length === 0}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {props.emptyLabel ?? "This model does not expose reasoning levels."}
+          {props.emptyLabel ?? t("components.effort_slider.empty")}
         </Text>
       </If>
     </View>

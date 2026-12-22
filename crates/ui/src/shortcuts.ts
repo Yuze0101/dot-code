@@ -1,4 +1,5 @@
 import { platform } from "nsh";
+import { t } from "nsh/i18n";
 
 export const SHORTCUTS_KEY = "dotcode.keybindings";
 export const SESSION_PREFS_KEY = "dotcode.session_prefs";
@@ -11,16 +12,106 @@ export interface ShortcutAction {
 }
 
 export const SHORTCUT_ACTIONS: ShortcutAction[] = [
-  { id: "new", label: "New conversation", detail: "Start a new conversation in the current folder", defaultCombo: "mod+n" },
-  { id: "switcher", label: "Go anywhere", detail: "Search sessions, projects and actions", defaultCombo: "mod+k" },
-  { id: "settings", label: "Settings", detail: "Open Settings", defaultCombo: "mod+," },
-  { id: "sidebar", label: "Show or hide the sidebar", detail: "Toggle the left sidebar", defaultCombo: "mod+b" },
-  { id: "terminal", label: "Terminal", detail: "Show or hide the terminal", defaultCombo: "mod+j" },
-  { id: "panel", label: "Side panel", detail: "Show or hide the side panel", defaultCombo: "mod+alt+b" },
-  { id: "files", label: "Files", detail: "Open the Files side panel", defaultCombo: "alt+1" },
-  { id: "git", label: "Git", detail: "Open the Git side panel", defaultCombo: "alt+2" },
-  { id: "tasks", label: "Activity", detail: "Open Activity", defaultCombo: "alt+4" },
-  { id: "health", label: "About", detail: "Open Settings on About", defaultCombo: "alt+5" },
+  {
+    id: "new",
+    get label() {
+      return t("shortcuts.action.new.label");
+    },
+    get detail() {
+      return t("shortcuts.action.new.detail");
+    },
+    defaultCombo: "mod+n",
+  },
+  {
+    id: "switcher",
+    get label() {
+      return t("shortcuts.action.switcher.label");
+    },
+    get detail() {
+      return t("shortcuts.action.switcher.detail");
+    },
+    defaultCombo: "mod+k",
+  },
+  {
+    id: "settings",
+    get label() {
+      return t("shortcuts.action.settings.label");
+    },
+    get detail() {
+      return t("shortcuts.action.settings.detail");
+    },
+    defaultCombo: "mod+,",
+  },
+  {
+    id: "sidebar",
+    get label() {
+      return t("shortcuts.action.sidebar.label");
+    },
+    get detail() {
+      return t("shortcuts.action.sidebar.detail");
+    },
+    defaultCombo: "mod+b",
+  },
+  {
+    id: "terminal",
+    get label() {
+      return t("shortcuts.action.terminal.label");
+    },
+    get detail() {
+      return t("shortcuts.action.terminal.detail");
+    },
+    defaultCombo: "mod+j",
+  },
+  {
+    id: "panel",
+    get label() {
+      return t("shortcuts.action.panel.label");
+    },
+    get detail() {
+      return t("shortcuts.action.panel.detail");
+    },
+    defaultCombo: "mod+alt+b",
+  },
+  {
+    id: "files",
+    get label() {
+      return t("shortcuts.action.files.label");
+    },
+    get detail() {
+      return t("shortcuts.action.files.detail");
+    },
+    defaultCombo: "alt+1",
+  },
+  {
+    id: "git",
+    get label() {
+      return t("shortcuts.action.git.label");
+    },
+    get detail() {
+      return t("shortcuts.action.git.detail");
+    },
+    defaultCombo: "alt+2",
+  },
+  {
+    id: "tasks",
+    get label() {
+      return t("shortcuts.action.tasks.label");
+    },
+    get detail() {
+      return t("shortcuts.action.tasks.detail");
+    },
+    defaultCombo: "alt+4",
+  },
+  {
+    id: "health",
+    get label() {
+      return t("shortcuts.action.health.label");
+    },
+    get detail() {
+      return t("shortcuts.action.health.detail");
+    },
+    defaultCombo: "alt+5",
+  },
 ];
 
 export const DEFAULT_SHORTCUTS: Record<string, string> = Object.fromEntries(

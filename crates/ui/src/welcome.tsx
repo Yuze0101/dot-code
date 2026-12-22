@@ -1,4 +1,5 @@
 import { platform, Scroll, signal, Text, View } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   Button,
   Input,
@@ -10,31 +11,37 @@ import {
 import type { AppModel } from "./app-model";
 import { Divider, IconButton, MenuPanel, MenuRow, NoticeBanner } from "./ui-kit";
 import type { ProjectRow } from "./workspace-types";
-import { tr } from "./i18n";
 
-const SETUP_TILES = [
+interface SetupTile {
+  id: string;
+  nameKey: TranslationKey;
+  detailKey: TranslationKey;
+  icon: string;
+}
+
+const SETUP_TILES: readonly SetupTile[] = [
   {
     id: "openai",
-    name: "OpenAI",
-    detail: "API key or ChatGPT sign-in",
+    nameKey: "welcome.setup_tile.openai_name",
+    detailKey: "welcome.setup_tile.openai_detail",
     icon: "globe",
   },
   {
     id: "anthropic",
-    name: "Anthropic",
-    detail: "Claude models",
+    nameKey: "welcome.setup_tile.anthropic_name",
+    detailKey: "welcome.setup_tile.anthropic_detail",
     icon: "sparkles",
   },
   {
     id: "gemini",
-    name: "Google Gemini",
-    detail: "Gemini models",
+    nameKey: "welcome.setup_tile.gemini_name",
+    detailKey: "welcome.setup_tile.gemini_detail",
     icon: "globe",
   },
   {
     id: "more",
-    name: "More services",
-    detail: "DeepSeek, OpenRouter, Mistral…",
+    nameKey: "welcome.setup_tile.more_name",
+    detailKey: "welcome.setup_tile.more_detail",
     icon: "plus",
   },
 ] as const;
@@ -68,7 +75,12 @@ export function Welcome(props: { model: AppModel }) {
   };
   const projectLabel = () => {
     const project = currentProject();
-    return project.name || (project.cwd ? project.cwd.split("/").filter(Boolean).pop() ?? project.cwd : "Choose a project");
+    return (
+      project.name ||
+      (project.cwd
+        ? project.cwd.split("/").filter(Boolean).pop() ?? project.cwd
+        : t("welcome.choose_project"))
+    );
   };
   const filteredProjects = () => {
     const query = projectQuery().trim().toLowerCase();
@@ -88,21 +100,18 @@ export function Welcome(props: { model: AppModel }) {
     return project.root || project.cwd;
   };
 
-  const tiles = () => {
+  const tiles = (): SetupTile[] => {
     const detected = snapshot().profiles.some(
       (profile) => profile.name === "magpie" && profile.credentialKind === "local",
     );
+    const magpie: SetupTile = {
+      id: "magpie",
+      nameKey: "welcome.setup_tile.magpie_name",
+      detailKey: "welcome.setup_tile.magpie_detail",
+      icon: "sparkles",
+    };
     return [
-      ...(detected
-        ? [
-            {
-              id: "magpie",
-              name: "Magpie",
-              detail: "Detected locally · choose a model",
-              icon: "sparkles",
-            },
-          ]
-        : []),
+      ...(detected ? [magpie] : []),
       ...SETUP_TILES,
     ];
   };
@@ -140,10 +149,10 @@ export function Welcome(props: { model: AppModel }) {
           </View>
           <View class="flex w-full flex-col items-center gap-1.5 text-center">
             <Text class="font-mono text-lg font-bold text-foreground">
-              {tr("Welcome to Dot Code")}
+              {t("welcome.title")}
             </Text>
             <Text class="font-mono text-[13px] text-muted-foreground">
-              {tr("Pick the service you have an account with to start.")}
+              {t("welcome.subtitle")}
             </Text>
           </View>
           <View
@@ -157,7 +166,7 @@ export function Welcome(props: { model: AppModel }) {
               <View
                 role="button"
                 focusable
-                accessibilityLabel={`${tr(tile.name)} · ${tr(tile.detail)}`}
+                accessibilityLabel={`${t(tile.nameKey)} · ${t(tile.detailKey)}`}
                 onPress={() => openSetup(tile.id)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -178,20 +187,20 @@ export function Welcome(props: { model: AppModel }) {
                 <If when={platform.idiom === "terminal"}>
                   <View class="flex min-w-0 flex-1 flex-row items-baseline gap-2">
                     <Text class="shrink-0 font-mono text-xs font-bold text-foreground">
-                      {tr(tile.name)}
+                      {t(tile.nameKey)}
                     </Text>
                     <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                      {tr(tile.detail)}
+                      {t(tile.detailKey)}
                     </Text>
                   </View>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
                   <View class="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Text class="font-mono text-sm font-bold text-foreground">
-                      {tr(tile.name)}
+                      {t(tile.nameKey)}
                     </Text>
                     <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                      {tr(tile.detail)}
+                      {t(tile.detailKey)}
                     </Text>
                   </View>
                 </If>
@@ -200,10 +209,7 @@ export function Welcome(props: { model: AppModel }) {
             ))}
           </View>
           <Text class="max-w-[560px] text-center font-mono text-[11px] leading-relaxed text-muted-foreground">
-            {tr(
-              "Dot Code talks to the service directly, with your own account or key. Settings open on Models; you can come back here after connecting.",
-              "Dot Code 直接连接服务，使用你自己的账号或 API Key。设置会打开到“模型”页，连接后可以再回来。",
-            )}
+            {t("welcome.setup_note")}
           </Text>
         </View>
       </If>
@@ -217,10 +223,7 @@ export function Welcome(props: { model: AppModel }) {
             <Text class="font-mono text-base font-bold text-primary">&gt;_</Text>
           </View>
           <Text class="max-w-[560px] text-center font-mono text-[13px] leading-relaxed text-muted-foreground">
-            {tr(
-              "One loop, one bash tool, and a transcript the model edits itself.",
-              "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
-            )}
+            {t("welcome.ready_tagline")}
           </Text>
           <Popover
             placement="bottom"
@@ -235,13 +238,15 @@ export function Welcome(props: { model: AppModel }) {
           >
             <PopoverTrigger
               label={null}
-              accessibilityLabel={tr("Choose a project")}
+              accessibilityLabel={t("welcome.choose_project")}
               class="cursor-pointer border border-border bg-card px-2.5 py-1.5 hover:border-primary"
             >
               <View class="flex flex-row items-center gap-1.5">
                 <PixelIcon name="folder" size="sm" tone="muted" />
                 <Text class="font-mono text-xs text-muted-foreground">
-                  {currentProject().cwd ? "Work in" : "Project"}
+                  {currentProject().cwd
+                    ? t("welcome.work_in")
+                    : t("welcome.project")}
                 </Text>
                 <Text class="max-w-[260px] truncate font-mono text-xs font-bold text-foreground">
                   {projectLabel()}
@@ -255,8 +260,8 @@ export function Welcome(props: { model: AppModel }) {
                   <View class="p-1.5">
                     <Input
                       value={projectQuery()}
-                      placeholder="Search projects"
-                      accessibilityLabel="Search projects"
+                      placeholder={t("welcome.search_projects_placeholder")}
+                      accessibilityLabel={t("welcome.search_projects_accessibility")}
                       autoCorrect={false}
                       autoFocus
                       class="h-8 w-full"
@@ -297,14 +302,14 @@ export function Welcome(props: { model: AppModel }) {
                   })}
                   <If when={filteredProjects().length === 0}>
                     <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-                      No project matches
+                      {t("welcome.no_project_matches")}
                     </Text>
                   </If>
                   </View>
                 </Scroll>
                 <Divider />
                 <MenuRow
-                  label={tr("No project")}
+                  label={t("welcome.no_project")}
                   icon="plus-box"
                   onPress={() => {
                     pickerOpen.set(false);
@@ -313,16 +318,16 @@ export function Welcome(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label="Add project by path…"
+                  label={t("welcome.add_project_by_path")}
                   icon="plus-box"
                   onPress={() => {
                     pickerOpen.set(false);
                     projectQuery.set("");
                     model.prompt({
-                      title: "Add project",
-                      body: "Absolute path to the project folder.",
-                      placeholder: "/path/to/project",
-                      confirmLabel: "Add project",
+                      title: t("welcome.add_project_title"),
+                      body: t("welcome.add_project_body"),
+                      placeholder: t("welcome.add_project_path_placeholder"),
+                      confirmLabel: t("welcome.add_project_confirm"),
                       onConfirm: (value) => {
                         void model.addProject(value);
                       },
@@ -331,7 +336,7 @@ export function Welcome(props: { model: AppModel }) {
                 />
                 <If when={platform.idiom !== "terminal"}>
                   <MenuRow
-                    label="Choose a folder…"
+                    label={t("welcome.choose_folder")}
                     icon="folder"
                     onPress={() => {
                       pickerOpen.set(false);
@@ -347,12 +352,12 @@ export function Welcome(props: { model: AppModel }) {
             <View class="flex w-[560px] max-w-full flex-col gap-2">
               <NoticeBanner
                 tone="warning"
-                title="Project not trusted"
-                body="You can open this folder, but its AGENTS.md and skills stay off until you trust it. Bash still runs with your full permissions."
+                title={t("welcome.project_not_trusted_title")}
+                body={t("welcome.project_not_trusted_body")}
               />
               <View class="flex flex-row items-center justify-end gap-2">
                 <Button
-                  label={tr("Trust project and continue")}
+                  label={t("welcome.trust_and_continue")}
                   size="sm"
                   onPress={trustCurrent}
                 />

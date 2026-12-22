@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
 import {
   Button,
@@ -45,11 +46,11 @@ function kindTone(kind: TurnDoneKind): ToastTone {
 function kindTitle(kind: TurnDoneKind): string {
   switch (kind) {
     case "completed":
-      return "[OK] 会话完成";
+      return t("components.turn_done_toast.kind_completed");
     case "failed":
-      return "[!] 会话失败";
+      return t("components.turn_done_toast.kind_failed");
     case "needs_you":
-      return "[~] 需要你";
+      return t("components.turn_done_toast.kind_needs_you");
   }
 }
 
@@ -102,8 +103,8 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
                   <Button
                     label={
                       notice.kind === "needs_you" && props.onGoApprove !== undefined
-                        ? "去审批"
-                        : "打开"
+                        ? t("components.turn_done_toast.action_go_approve")
+                        : t("components.turn_done_toast.action_open")
                     }
                     variant={
                       notice.kind === "needs_you" ? "default" : "outline"
@@ -111,16 +112,24 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
                     size="xs"
                     accessibilityLabel={
                       notice.kind === "needs_you"
-                        ? `去处理 ${notice.sessionName} 的审批`
-                        : `打开会话 ${notice.sessionName}`
+                        ? t(
+                            "components.turn_done_toast.go_approve_accessible",
+                            { session: notice.sessionName },
+                          )
+                        : t("components.turn_done_toast.open_accessible", {
+                            session: notice.sessionName,
+                          })
                     }
                     onPress={() => openNotice(notice)}
                   />
                   <Button
-                    label="标为已读"
+                    label={t("components.turn_done_toast.mark_read")}
                     variant="ghost"
                     size="xs"
-                    accessibilityLabel={`将 ${notice.sessionName} 标记为已读`}
+                    accessibilityLabel={t(
+                      "components.turn_done_toast.mark_read_accessible",
+                      { session: notice.sessionName },
+                    )}
                     onPress={() => props.onMarkRead?.(notice)}
                   />
                 </View>
@@ -134,7 +143,7 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
       </If>
       <If when={foreground()}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          前台不弹通知；离开会话后，同一会话仅保留最新一条。
+          {t("components.turn_done_toast.foreground_hint")}
         </Text>
       </If>
     </View>

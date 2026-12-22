@@ -1,11 +1,12 @@
 import { effect, signal, Text, View } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   Badge,
   Button,
   Input,
   NativeSelect,
-  type SelectItem,
 } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export type PermissionRuleAction = "shell" | "read" | "write";
@@ -46,26 +47,46 @@ export interface PermissionRuleRowProps {
   canMoveDown?: boolean;
 }
 
-const ACTION_OPTIONS: SelectItem[] = [
-  { value: "shell", title: "shell" },
-  { value: "read", title: "read" },
-  { value: "write", title: "write" },
+function actionLabel(action: PermissionRuleAction): string {
+  switch (action) {
+    case "shell":
+      return t("components.permission_rule_row.action.shell");
+    case "read":
+      return t("components.permission_rule_row.action.read");
+    case "write":
+      return t("components.permission_rule_row.action.write");
+  }
+}
+
+const ACTION_OPTIONS: { value: PermissionRuleAction; labelKey: TranslationKey }[] = [
+  { value: "shell", labelKey: "components.permission_rule_row.action.shell" },
+  { value: "read", labelKey: "components.permission_rule_row.action.read" },
+  { value: "write", labelKey: "components.permission_rule_row.action.write" },
 ];
 
-const EFFECT_OPTIONS: SelectItem[] = [
-  { value: "allow", title: "allow · [OK] 允许" },
-  { value: "ask", title: "ask · [?] 询问" },
-  { value: "deny", title: "deny · [!] 拒绝" },
+const EFFECT_OPTIONS: { value: PermissionRuleEffect; labelKey: TranslationKey }[] = [
+  {
+    value: "allow",
+    labelKey: "components.permission_rule_row.effect_option.allow",
+  },
+  {
+    value: "ask",
+    labelKey: "components.permission_rule_row.effect_option.ask",
+  },
+  {
+    value: "deny",
+    labelKey: "components.permission_rule_row.effect_option.deny",
+  },
 ];
 
 function effectLabel(effect: PermissionRuleEffect): string {
   switch (effect) {
     case "allow":
-      return "[OK] 允许";
+      return t("components.permission_rule_row.effect.allow");
     case "ask":
-      return "[?] 询问";
+      return t("components.permission_rule_row.effect.ask");
     case "deny":
-      return "[!] 拒绝";
+      return t("components.permission_rule_row.effect.deny");
   }
 }
 
@@ -105,7 +126,9 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
   const saveDraft = () => {
     const pattern = draftPattern().trim();
     if (pattern.length === 0) {
-      localInvalid.set("规则文本不能为空");
+      localInvalid.set(
+        t("components.permission_rule_row.validation.pattern_required"),
+      );
       return;
     }
     const error = props.onSave?.({
@@ -152,7 +175,10 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
     <View
       testID={`permission-rule-${rule().id}`}
       role="group"
-      accessibilityLabel={`权限规则 ${index() + 1}：${rule().pattern}`}
+      accessibilityLabel={t("components.permission_rule_row.accessibility.rule", {
+        index: index() + 1,
+        pattern: rule().pattern,
+      })}
       class={`relative flex w-full min-w-0 flex-col border-b border-border last:border-b-0 data-dragging:bg-secondary data-dragging:opacity-60 data-drag-over:bg-secondary ${
         rule().disabled ? "opacity-40" : ""
       }`}
@@ -213,9 +239,14 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             </Text>
             <View class="w-28 shrink-0">
               <NativeSelect
-                options={ACTION_OPTIONS}
+                options={ACTION_OPTIONS.map((option) => ({
+                  value: option.value,
+                  title: t(option.labelKey),
+                }))}
                 value={draftAction()}
-                accessibilityLabel="规则动作"
+                accessibilityLabel={t(
+                  "components.permission_rule_row.accessibility.rule_action",
+                )}
                 onChange={(event) =>
                   draftAction.set(event.value as PermissionRuleAction)
                 }
@@ -223,8 +254,10 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             </View>
             <Input
               value={draftPattern()}
-              placeholder="规则文本，例如 rm -rf build/ *"
-              accessibilityLabel="规则文本"
+              placeholder={t("components.permission_rule_row.placeholder.pattern")}
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.rule_text",
+              )}
               autoCorrect={false}
               invalid={localInvalid() !== null || (rule().invalidReason ?? "").length > 0}
               class="min-w-0 flex-1"
@@ -236,33 +269,46 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
             <View class="w-32 shrink-0">
               <NativeSelect
-                options={EFFECT_OPTIONS}
+                options={EFFECT_OPTIONS.map((option) => ({
+                  value: option.value,
+                  title: t(option.labelKey),
+                }))}
                 value={draftEffect()}
-                accessibilityLabel="规则结果"
+                accessibilityLabel={t(
+                  "components.permission_rule_row.accessibility.rule_effect",
+                )}
                 onChange={(event) =>
                   draftEffect.set(event.value as PermissionRuleEffect)
                 }
               />
             </View>
             <Button
-              label="保存"
+              label={t("components.permission_rule_row.action.save")}
               size="xs"
               variant="outline"
               disabled={rule().saving === true}
-              accessibilityLabel="保存规则"
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.save_rule",
+              )}
               onPress={saveDraft}
             />
             <Button
-              label="取消"
+              label={t("components.permission_rule_row.action.cancel")}
               size="xs"
               variant="ghost"
-              accessibilityLabel="取消编辑规则"
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.cancel_edit",
+              )}
               onPress={props.onCancel}
             />
           </View>
           <If when={localInvalid() !== null || (rule().invalidReason ?? "").length > 0}>
             <Text class="font-mono text-[11px] font-bold text-destructive">
-              {`[!] ${localInvalid() ?? rule().invalidReason}`}
+              {t("components.permission_rule_row.invalid_reason", {
+                reason: localizeHostMessage(
+                  localInvalid() ?? rule().invalidReason ?? "",
+                ),
+              })}
             </Text>
           </If>
         </View>
@@ -284,7 +330,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             {String(index() + 1).padStart(2, "0")}
           </Text>
           <Text class="w-14 shrink-0 font-mono text-[11px] text-muted-foreground">
-            {rule().action}
+            {actionLabel(rule().action)}
           </Text>
           <Text
             class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
@@ -296,10 +342,15 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             {rule().pattern}
           </Text>
           <If when={rule().disabled === true}>
-            <Badge label="已停用" variant="outline" />
+            <Badge
+              label={t("components.permission_rule_row.badge.disabled")}
+              variant="outline"
+            />
           </If>
           <If when={rule().saving === true}>
-            <Text class="font-mono text-[11px] text-muted-foreground">[~] 保存中...</Text>
+            <Text class="font-mono text-[11px] text-muted-foreground">
+              {t("components.permission_rule_row.status.saving")}
+            </Text>
           </If>
           <Badge
             label={effectLabel(rule().effect)}
@@ -307,68 +358,98 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           />
           <If when={props.onMove !== undefined}>
             <Button
-              label="上移"
+              label={t("components.permission_rule_row.action.move_up")}
               size="xs"
               variant="ghost"
               icon="chevron-up"
               disabled={props.canMoveUp === false || rule().saving === true}
-              accessibilityLabel={`上移规则 ${rule().pattern}`}
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.move_up",
+                { pattern: rule().pattern },
+              )}
               onPress={() => props.onMove?.(-1)}
             />
             <Button
-              label="下移"
+              label={t("components.permission_rule_row.action.move_down")}
               size="xs"
               variant="ghost"
               icon="chevron-down"
               disabled={props.canMoveDown === false || rule().saving === true}
-              accessibilityLabel={`下移规则 ${rule().pattern}`}
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.move_down",
+                { pattern: rule().pattern },
+              )}
               onPress={() => props.onMove?.(1)}
             />
           </If>
           <If when={props.onEdit !== undefined}>
             <Button
-              label="编辑"
+              label={t("components.permission_rule_row.action.edit")}
               size="xs"
               variant="ghost"
               icon="pencil"
               disabled={rule().saving === true}
-              accessibilityLabel={`编辑规则 ${rule().pattern}`}
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.edit",
+                { pattern: rule().pattern },
+              )}
               onPress={props.onEdit}
             />
           </If>
           <If when={props.onToggleDisabled !== undefined}>
             <Button
-              label={rule().disabled ? "启用" : "停用"}
+              label={
+                rule().disabled
+                  ? t("components.permission_rule_row.action.enable")
+                  : t("components.permission_rule_row.action.disable")
+              }
               size="xs"
               variant="ghost"
               icon={rule().disabled ? "eye" : "eye-off"}
               accessibilityLabel={
                 rule().disabled
-                  ? `启用规则 ${rule().pattern}`
-                  : `停用规则 ${rule().pattern}`
+                  ? t("components.permission_rule_row.accessibility.enable", {
+                      pattern: rule().pattern,
+                    })
+                  : t("components.permission_rule_row.accessibility.disable", {
+                      pattern: rule().pattern,
+                    })
               }
               onPress={() => props.onToggleDisabled?.(!rule().disabled)}
             />
           </If>
           <If when={props.onRemove !== undefined}>
             <Button
-              label="删除"
+              label={t("components.permission_rule_row.action.remove")}
               size="xs"
               variant="ghost"
               icon="trash"
               disabled={rule().saving === true}
-              accessibilityLabel={`删除规则 ${rule().pattern}`}
+              accessibilityLabel={t(
+                "components.permission_rule_row.accessibility.remove",
+                { pattern: rule().pattern },
+              )}
               onPress={props.onRemove}
             />
           </If>
           <If when={hasDetail()}>
             <Button
-              label={detailOpen() ? "收起说明" : "说明"}
+              label={
+                detailOpen()
+                  ? t("components.permission_rule_row.action.hide_details")
+                  : t("components.permission_rule_row.action.details")
+              }
               size="xs"
               variant="ghost"
               icon={detailOpen() ? "chevron-up" : "chevron-down"}
               accessibilityLabel={
-                detailOpen() ? "收起规则说明" : "展开规则说明"
+                detailOpen()
+                  ? t(
+                      "components.permission_rule_row.accessibility.hide_details",
+                    )
+                  : t(
+                      "components.permission_rule_row.accessibility.show_details",
+                    )
               }
               onPress={() => detailOpen.set(!detailOpen())}
             />
@@ -385,7 +466,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
         <View class="flex w-full min-w-0 flex-row items-center gap-1.5 border-l-2 border-l-primary bg-card px-2 py-1 pl-3">
           <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">[!]</Text>
           <Text class="min-w-0 flex-1 font-mono text-[11px] text-primary">
-            {rule().conflictReason}
+            {localizeHostMessage(rule().conflictReason)}
           </Text>
         </View>
       </If>
@@ -425,11 +506,16 @@ function conflictsFor(rules: PermissionRule[]): Record<string, string> {
         continue;
       }
       if (next.effect === "deny" && rule.effect !== "deny") {
-        conflicts[rule.id] = "会被下面的 deny 覆盖";
+        conflicts[rule.id] = t(
+          "components.permission_rule_row.conflict.deny_overrides",
+        );
         break;
       }
       if (next.effect !== rule.effect) {
-        conflicts[rule.id] = `会被下面的 ${next.effect} 覆盖`;
+        conflicts[rule.id] = t(
+          "components.permission_rule_row.conflict.effect_overrides",
+          { effect: next.effect },
+        );
         break;
       }
     }
@@ -506,16 +592,7 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
     return null;
   };
   const conflicts = () => conflictsFor(rules());
-  const policyLabel = () => {
-    switch (defaultPolicy()) {
-      case "allow":
-        return "[OK] 允许";
-      case "ask":
-        return "[?] 询问";
-      case "deny":
-        return "[!] 拒绝";
-    }
-  };
+  const policyLabel = () => effectLabel(defaultPolicy());
 
   return (
     <View
@@ -524,22 +601,26 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-2">
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          :: 权限规则
+          {t("components.permission_rule_row.list.header")}
         </Text>
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-          从上到下匹配 · 最后命中生效 · 拖拽或 Alt+↑↓ 调整顺序
+          {t("components.permission_rule_row.list.hint")}
         </Text>
         <If when={saving()}>
-          <Text class="font-mono text-[11px] text-muted-foreground">[~] 保存中...</Text>
+          <Text class="font-mono text-[11px] text-muted-foreground">
+            {t("components.permission_rule_row.status.saving")}
+          </Text>
         </If>
         <If when={props.onAdd !== undefined}>
           <Button
-            label="添加规则"
+            label={t("components.permission_rule_row.list.add")}
             size="xs"
             variant="outline"
             icon="plus"
             disabled={saving()}
-            accessibilityLabel="添加权限规则"
+            accessibilityLabel={t(
+              "components.permission_rule_row.list.add_accessibility",
+            )}
             onPress={props.onAdd}
           />
         </If>
@@ -547,17 +628,21 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
 
       <If when={error() !== null}>
         <Text class="border-b border-border bg-card px-2 py-1.5 font-mono text-[11px] font-bold text-destructive">
-          {`[ERR] ${error()}`}
+          {t("components.permission_rule_row.list.error_prefix", {
+            error: localizeHostMessage(error() ?? ""),
+          })}
         </Text>
       </If>
 
       <If when={rules().length === 0}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-2 py-3">
           <Text class="font-mono text-[13px] text-muted-foreground">
-            {`暂无规则 · 默认策略：${policyLabel()}`}
+            {t("components.permission_rule_row.list.empty", {
+              policy: policyLabel(),
+            })}
           </Text>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            :: 没有匹配规则时使用默认策略
+            {t("components.permission_rule_row.list.empty_hint")}
           </Text>
         </View>
       </If>

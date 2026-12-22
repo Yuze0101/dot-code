@@ -1,3 +1,5 @@
+import { t } from "nsh/i18n";
+
 export type FileType =
   | "folder"
   | "rust"
@@ -211,7 +213,7 @@ export function fileLanguage(path: string, directory = false): string | null {
 
 export function languageLabel(language: string | null): string {
   if (!language) {
-    return "Plain text";
+    return t("components.code_preview.plain_text");
   }
   const normalized = language.toLowerCase();
   const labels: Record<string, string> = {

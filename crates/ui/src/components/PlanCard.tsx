@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Button, Checklist, type ChecklistItem } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -59,17 +60,17 @@ export interface PlanCardProps {
 function statusLabel(status: PlanCardStatus): string {
   switch (status) {
     case "draft":
-      return "DRAFT";
+      return t("components.plan_card.status.draft");
     case "awaiting_confirmation":
-      return "AWAITING CONFIRMATION";
+      return t("components.plan_card.status.awaiting_confirmation");
     case "confirmed":
-      return "CONFIRMED";
+      return t("components.plan_card.status.confirmed");
     case "executing":
-      return "EXECUTING";
+      return t("components.plan_card.status.executing");
     case "completed":
-      return "COMPLETED";
+      return t("components.plan_card.status.completed");
     case "cancelled":
-      return "CANCELLED";
+      return t("components.plan_card.status.cancelled");
   }
 }
 
@@ -96,14 +97,26 @@ export function PlanCard(props: PlanCardProps) {
   const involving = () => {
     const files = plan().files;
     if (files.length === 0) {
-      return "no file estimates";
+      return t("components.plan_card.involving.none");
     }
     const added = files.reduce((sum, file) => sum + file.added, 0);
     const removed = files.reduce((sum, file) => sum + file.removed, 0);
     const binary = files.some((file) => file.binary);
-    return `${files.length} file${files.length === 1 ? "" : "s"} · ${
-      binary ? "binary" : `+${added} −${removed}`
-    }`;
+    const one = files.length === 1;
+    if (binary) {
+      return one
+        ? t("components.plan_card.involving.binary_one")
+        : t("components.plan_card.involving.binary_many", {
+            count: files.length,
+          });
+    }
+    return one
+      ? t("components.plan_card.involving.diff_one", { added, removed })
+      : t("components.plan_card.involving.diff_many", {
+          count: files.length,
+          added,
+          removed,
+        });
   };
 
   const checklistItems = () => {
@@ -111,9 +124,9 @@ export function PlanCard(props: PlanCardProps) {
     return plan().tasks.items.map((task, index) => {
       const marks: string[] = [];
       if (revision.addedItemIds.includes(task.id)) {
-        marks.push("[new]");
+        marks.push(t("components.plan_card.revision.new"));
       } else if (revision.changedItemIds.includes(task.id)) {
-        marks.push("[rev]");
+        marks.push(t("components.plan_card.revision.changed"));
       }
       if (task.blockedReason) {
         marks.push(task.blockedReason);
@@ -133,14 +146,24 @@ export function PlanCard(props: PlanCardProps) {
     <View testID="plan-card" class="flex w-full min-w-0 flex-col bg-card">
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary px-3 py-2">
         <Button
-          label={collapsed() ? "SHOW" : "HIDE"}
+          label={
+            collapsed()
+              ? t("components.plan_card.action.show")
+              : t("components.plan_card.action.hide")
+          }
           variant="ghost"
           size="xs"
           icon={collapsed() ? "chevron-right" : "chevron-down"}
-          accessibilityLabel={collapsed() ? "Expand plan" : "Collapse plan"}
+          accessibilityLabel={
+            collapsed()
+              ? t("components.plan_card.action.expand_accessibility")
+              : t("components.plan_card.action.collapse_accessibility")
+          }
           onPress={() => setCollapsed(!collapsed())}
         />
-        <Text class="font-mono text-[11px] font-bold text-primary">:: PLAN</Text>
+        <Text class="font-mono text-[11px] font-bold text-primary">
+          {t("components.plan_card.header.title")}
+        </Text>
         <Badge
           label={statusLabel(plan().status)}
           variant={
@@ -150,7 +173,12 @@ export function PlanCard(props: PlanCardProps) {
           }
           dot={plan().status === "executing"}
         />
-        <Badge label={`REV ${plan().revision.number}`} variant="outline" />
+        <Badge
+          label={t("components.plan_card.header.revision", {
+            number: plan().revision.number,
+          })}
+          variant="outline"
+        />
         <View class="flex-1" />
         <Text class="font-mono text-[11px] text-muted-foreground">
           {involving()}
@@ -160,7 +188,15 @@ export function PlanCard(props: PlanCardProps) {
       <If when={collapsed()}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 bg-background px-3 py-2">
           <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
-            {`PLAN · ${plan().tasks.items.length} steps · ${plan().goal}`}
+            {plan().tasks.items.length === 1
+              ? t("components.plan_card.collapsed.one", {
+                  count: 1,
+                  goal: plan().goal,
+                })
+              : t("components.plan_card.collapsed.many", {
+                  count: plan().tasks.items.length,
+                  goal: plan().goal,
+                })}
           </Text>
           <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
             {statusLabel(plan().status)}
@@ -180,13 +216,16 @@ export function PlanCard(props: PlanCardProps) {
           </If>
           <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              STEPS
+              {t("components.plan_card.steps.title")}
             </Text>
             <Checklist
               title={plan().tasks.title}
               items={checklistItems()}
               maxVisible={5}
-              accessibilityLabel={`${plan().goal} steps`}
+              accessibilityLabel={t(
+                "components.plan_card.steps.accessibility",
+                { goal: plan().goal },
+              )}
               onCheckedChange={(event) => {
                 const task = plan().tasks.items.find(
                   (item) => item.id === event.id,
@@ -206,20 +245,24 @@ export function PlanCard(props: PlanCardProps) {
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-2 border-t border-border pt-2">
               <If when={props.onRevise !== undefined}>
                 <Button
-                  label="REVISE"
+                  label={t("components.plan_card.action.revise")}
                   variant="outline"
                   size="xs"
                   icon="pencil"
-                  accessibilityLabel="Revise plan"
+                  accessibilityLabel={t(
+                    "components.plan_card.action.revise_accessibility",
+                  )}
                   onPress={props.onRevise}
                 />
               </If>
               <If when={props.onConfirm !== undefined}>
                 <Button
-                  label="CONFIRM PLAN"
+                  label={t("components.plan_card.action.confirm")}
                   size="xs"
                   icon="check"
-                  accessibilityLabel="Confirm plan"
+                  accessibilityLabel={t(
+                    "components.plan_card.action.confirm_accessibility",
+                  )}
                   onPress={props.onConfirm}
                 />
               </If>

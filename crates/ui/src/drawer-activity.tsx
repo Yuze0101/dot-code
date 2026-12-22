@@ -1,4 +1,5 @@
 import { effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Button, ShimmerLabel } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import {
@@ -29,7 +30,7 @@ function clockText(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   const pad = (value: number) => String(value).padStart(2, "0");
   if (total < 60) {
-    return `${total}s`;
+    return t("drawer.activity.clock.seconds", { seconds: total });
   }
   if (total < 3600) {
     return `${Math.floor(total / 60)}:${pad(total % 60)}`;
@@ -40,31 +41,31 @@ function clockText(seconds: number): string {
 function agoText(updated: number, now: number): string {
   const minutes = Math.round(Math.max(now - updated, 0) / 60);
   if (minutes < 1) {
-    return "just now";
+    return t("drawer.activity.ago.just_now");
   }
   if (minutes < 60) {
-    return `${minutes} min ago`;
+    return t("drawer.activity.ago.minutes", { minutes });
   }
   if (minutes < 1440) {
-    return `${Math.round(minutes / 60)} h ago`;
+    return t("drawer.activity.ago.hours", { hours: Math.round(minutes / 60) });
   }
-  return `${Math.round(minutes / 1440)} d ago`;
+  return t("drawer.activity.ago.days", { days: Math.round(minutes / 1440) });
 }
 
 function statusText(session: SessionRow): string {
   if (session.status === "replied" || session.status === "done") {
-    return "Done";
+    return t("drawer.activity.status.done");
   }
   if (session.status === "error" || session.status === "failed") {
-    return "Failed";
+    return t("drawer.activity.status.failed");
   }
   if (session.status === "interrupted") {
-    return "Interrupted";
+    return t("drawer.activity.status.interrupted");
   }
   if (session.status === "cancelled") {
-    return "Cancelled";
+    return t("drawer.activity.status.cancelled");
   }
-  return session.status ? session.status.replace(/_/g, " ") : "Idle";
+  return session.status ? session.status.replace(/_/g, " ") : t("drawer.activity.status.idle");
 }
 
 export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
@@ -164,16 +165,16 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
 
   const progressText = (session: SessionRow) => {
     if (session.id !== snapshot().activeId) {
-      return "Working in another window";
+      return t("drawer.activity.progress.other_window");
     }
     const events = snapshot().events;
     for (let index = events.length - 1; index >= 0; index -= 1) {
       const event = events[index];
       if (event.kind === "tool" && event.running) {
-        return event.description || event.command || "Responding";
+        return event.description || event.command || t("drawer.activity.progress.responding");
       }
     }
-    return "Responding";
+    return t("drawer.activity.progress.responding");
   };
 
   const openSession = (session: SessionRow) => {
@@ -193,10 +194,10 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
     }
     model.toast(
       sessions.length === 1
-        ? "Marked as reviewed"
-        : `${sessions.length} marked as reviewed`,
+        ? t("drawer.activity.toast.reviewed_one")
+        : t("drawer.activity.toast.reviewed_many", { count: sessions.length }),
       {
-        label: "Undo",
+        label: t("drawer.activity.toast.undo"),
         run: () => {
           for (const [id, at] of before) {
             unmarkSeen(id, at);
@@ -207,10 +208,10 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
   };
 
   const tabs = (): { id: ActivityFilter; label: string; count: number }[] => [
-    { id: "running", label: "Running", count: runningSessions().length },
-    { id: "failed", label: "Failed", count: failedSessions().length },
-    { id: "unread", label: "Needs review", count: unreadSessions().length },
-    { id: "all", label: "All", count: allSessions().length },
+    { id: "running", label: t("drawer.activity.filter.running"), count: runningSessions().length },
+    { id: "failed", label: t("drawer.activity.filter.failed"), count: failedSessions().length },
+    { id: "unread", label: t("drawer.activity.filter.needs_review"), count: unreadSessions().length },
+    { id: "all", label: t("drawer.activity.filter.all"), count: allSessions().length },
   ];
 
   return (
@@ -218,14 +219,14 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
       <View class="flex w-full min-w-0 flex-col gap-1">
         <View
           role="tablist"
-          accessibilityLabel="Activity filters"
+          accessibilityLabel={t("drawer.activity.filter.accessibility")}
           class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1"
         >
           {tabs().map((tab, index, list) => (
             <View
               role="tab"
               focusable
-              accessibilityLabel={`${tab.label} conversations`}
+              accessibilityLabel={t("drawer.activity.tab_accessibility", { label: tab.label })}
               accessibilityState={{ selected: filter() === tab.id }}
               onPress={() => filter.set(tab.id)}
               onKeyDown={(event) => {
@@ -253,7 +254,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
         <If when={["failed", "unread"].includes(filter()) && visible().length > 0}>
           <View class="flex w-full justify-end">
             <Button
-              label="Mark all reviewed"
+              label={t("drawer.activity.action.mark_all_reviewed")}
               variant="ghost"
               size="xs"
               onPress={() => review(visible())}
@@ -267,19 +268,19 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
           icon="inbox"
           title={
             filter() === "running"
-              ? "Nothing running"
+              ? t("drawer.activity.empty.running_title")
               : filter() === "failed"
-                ? "Nothing failed"
+                ? t("drawer.activity.empty.failed_title")
                 : filter() === "unread"
-                  ? "All caught up"
-                  : "No conversations"
+                  ? t("drawer.activity.empty.caught_up_title")
+                  : t("drawer.activity.empty.none_title")
           }
           description={
             filter() === "running"
-              ? "Conversations that are working appear here, with what they are doing."
+              ? t("drawer.activity.empty.running_description")
               : filter() === "all"
                 ? null
-                : "Reviewed ones leave this list; All still has them."
+                : t("drawer.activity.empty.reviewed_description")
           }
         />
       </If>
@@ -303,7 +304,9 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
               <View
                 role="button"
                 focusable
-                accessibilityLabel={`Open ${session.title || "untitled conversation"}`}
+                accessibilityLabel={t("drawer.activity.open_accessibility", {
+                  title: session.title || t("drawer.activity.untitled"),
+                })}
                 onPress={() => openSession(session)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -326,10 +329,10 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   </View>
                   <View class="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
-                      {session.title || "(no title)"}
+                      {session.title || t("drawer.activity.no_title")}
                     </Text>
                     <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                      {[project || "No project", session.branch, session.model]
+                      {[project || t("drawer.activity.no_project"), session.branch, session.model]
                         .filter(Boolean)
                         .join(" · ")}
                     </Text>
@@ -374,7 +377,9 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   <If when={running}>
                     <Button
                       label={
-                        session.id === snapshot().activeId ? "Stop" : "Running elsewhere"
+                        session.id === snapshot().activeId
+                          ? t("drawer.activity.action.stop")
+                          : t("drawer.activity.action.running_elsewhere")
                       }
                       variant="outline"
                       size="xs"
@@ -386,7 +391,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   </If>
                   <If when={!running && unread}>
                     <Button
-                      label="Mark reviewed"
+                      label={t("drawer.activity.action.mark_reviewed")}
                       variant="outline"
                       size="xs"
                       icon="check"

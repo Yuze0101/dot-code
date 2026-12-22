@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -75,11 +76,14 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
     const favorites = new Set(favoriteIds());
     const favoriteItems = all.filter((item) => favorites.has(item.id));
     const otherItems = all.filter((item) => !favorites.has(item.id));
-    const otherGroup = favoriteItems.length > 0 ? "ALL MODELS" : "MODELS";
+    const otherGroup =
+      favoriteItems.length > 0
+        ? t("components.model_effort_picker.group.all_models")
+        : t("components.model_effort_picker.group.models");
     return [
       ...favoriteItems.map((item) => ({
         ...item,
-        group: "FAVORITES",
+        group: t("components.model_effort_picker.group.favorites"),
         favorite: true,
       })),
       ...otherItems.map((item) => ({
@@ -109,7 +113,12 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
       <Popover placement="bottom" align="start">
         <PopoverTrigger
           label={null}
-          accessibilityLabel={`Model ${model() || "none"}. Open model and effort picker.`}
+          accessibilityLabel={t(
+            "components.model_effort_picker.trigger.accessibility",
+            {
+              model: model() || t("components.model_effort_picker.trigger.none"),
+            },
+          )}
           class="min-w-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <View
@@ -125,7 +134,9 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               {offline() ? "○" : "●"}
             </Text>
             <Text class="min-w-0 max-w-[220px] truncate font-mono text-[11px] font-bold text-foreground">
-              {switching() ? "SWITCHING..." : model() || "NO MODEL"}
+              {switching()
+                ? t("components.model_effort_picker.trigger.switching")
+                : model() || t("components.model_effort_picker.trigger.no_model")}
             </Text>
             <If when={chosenEffort() !== null}>
               <Badge label={effortLabel(chosenEffort())} variant="outline" />
@@ -137,17 +148,21 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
           <View testID="model-effort-popover" class="flex w-full min-w-0 flex-col gap-2">
             <View class="flex w-full min-w-0 flex-row items-center justify-between gap-2">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                :: MODEL
+                {t("components.model_effort_picker.popover.title")}
               </Text>
               <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                {defaultModel() ? `DEFAULT ${defaultModel()}` : "NO DEFAULT"}
+                {defaultModel()
+                  ? t("components.model_effort_picker.popover.default", {
+                      model: defaultModel()!,
+                    })
+                  : t("components.model_effort_picker.popover.no_default")}
               </Text>
             </View>
             <If when={offline()}>
               <NoticeBanner
                 tone="warning"
-                title="OFFLINE"
-                body="Model changes are disabled until the connection returns."
+                title={t("components.model_effort_picker.offline.title")}
+                body={t("components.model_effort_picker.offline.body")}
               />
             </If>
             <ListPicker
@@ -155,12 +170,12 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               value={model()}
               loading={loading()}
               disabled={offline() || switching()}
-              placeholder="Search models..."
-              emptyLabel="NO MODELS REPORTED"
-              noResultsLabel={`NO MODELS MATCH “{query}”`}
+              placeholder={t("components.model_effort_picker.list.placeholder")}
+              emptyLabel={t("components.model_effort_picker.list.empty")}
+              noResultsLabel={t("components.model_effort_picker.list.no_results")}
               favoritesEnabled
               favorites={favoriteIds()}
-              accessibilityLabel="Models"
+              accessibilityLabel={t("components.model_effort_picker.list.accessibility")}
               onSelect={(event) => selectModel(event.id)}
               onFavoriteChange={(event) => {
                 if (offline() || switching()) {
@@ -178,7 +193,7 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
             <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  REASONING EFFORT
+                  {t("components.model_effort_picker.effort.title")}
                 </Text>
               </View>
               <If when={efforts().length > 0 && props.onEffortChange !== undefined}>
@@ -192,18 +207,20 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               </If>
               <If when={efforts().length === 0}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  Effort options are not reported for this model.
+                  {t("components.model_effort_picker.effort.none")}
                 </Text>
               </If>
               <If when={efforts().length > 0 && props.onEffortChange === undefined}>
                 <Text class="font-mono text-[11px] text-foreground">
-                  {`Current effort: ${effortLabel(chosenEffort())} · fixed by connection`}
+                  {t("components.model_effort_picker.effort.current", {
+                    effort: effortLabel(chosenEffort()),
+                  })}
                 </Text>
               </If>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <If when={props.onSetDefault !== undefined}>
                   <Button
-                    label="SET DEFAULT"
+                    label={t("components.model_effort_picker.action.set_default")}
                     variant="outline"
                     size="xs"
                     icon="star"
@@ -213,14 +230,16 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
                       !model() ||
                       model() === defaultModel()
                     }
-                    accessibilityLabel="Set current model as default"
+                    accessibilityLabel={t(
+                      "components.model_effort_picker.action.set_default_accessibility",
+                    )}
                     onPress={() => props.onSetDefault?.(model())}
                   />
                 </If>
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                   {model() === defaultModel()
-                    ? "Current model is the default for new sessions."
-                    : "Selecting here changes this session only unless set as default."}
+                    ? t("components.model_effort_picker.default.note_is_default")
+                    : t("components.model_effort_picker.default.note_session_only")}
                 </Text>
               </View>
             </View>

@@ -15,6 +15,7 @@ import {
   View,
   windowSize,
 } from "nsh";
+import { t } from "nsh/i18n";
 import { ResizablePanel, ResizablePanelGroup, showToast, Theme } from "nsh-glyph";
 import type {
   AppModel,
@@ -38,7 +39,8 @@ import { GlobalDialogs, GlobalHelp, ImageLightbox } from "./dialogs";
 import { SideDrawer } from "./drawer";
 import { exportSessionFile, FindBar, MainHeader } from "./header";
 import { QuickSwitcher } from "./palette";
-import { setUiDensity, setUiLanguage } from "./i18n";
+import { localizeHostMessage } from "./host-messages";
+import { setUiDensity } from "./i18n";
 import { SettingsDialog } from "./settings";
 import { SidebarView } from "./sidebar";
 import {
@@ -100,7 +102,6 @@ const DEFAULT_APPEARANCE: AppearancePrefs = {
   font: "system",
   size: 14,
   density: "comfortable",
-  language: "en",
 };
 
 interface SessionPrefs {
@@ -154,7 +155,6 @@ function parseAppearance(raw: string): AppearancePrefs | null {
         ? parsed.size
         : 14,
     density: parsed.density === "compact" ? "compact" : "comfortable",
-    language: parsed.language === "zh" ? "zh" : "en",
   };
 }
 
@@ -230,7 +230,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     setColorScheme(next.scheme);
     const scale = Math.max(0.75, Math.min(1.5, next.size / 14));
     setFontScale(scale);
-    setUiLanguage(next.language);
     setUiDensity(next.density);
     appearance.set(next);
     return next;
@@ -372,8 +371,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     notice.set(text);
   };
 
-  const tr = (en: string, zh: string) => (appearance().language === "zh" ? zh : en);
-
   const shortcut = (id: string) => effectiveShortcuts(shortcuts())[id] ?? "";
 
   const setShortcut = (id: string, combo: string | null) => {
@@ -428,7 +425,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       nextQuestionDefaults.set(enabled);
       Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, enabled ? "true" : "false")).catch(() => {});
     }
-    toast(enabled ? "Next-question suggestions saved" : "Next-question suggestions turned off");
+    toast(
+      enabled
+        ? t("workspace.next_question.saved")
+        : t("workspace.next_question.off"),
+    );
   };
 
   const progressUpdates = () => {
@@ -445,7 +446,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const parsed = parseActionResult(props.client.setProgressUpdates(enabled));
     if (!parsed.ok) {
-      toast(parsed.error ?? "Could not save progress updates.", undefined, "danger");
+      toast(
+        parsed.error ?? t("workspace.progress_updates.save_failed"),
+        undefined,
+        "danger",
+      );
       return false;
     }
     refreshSettings();
@@ -464,9 +469,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         [sid]: { ...sessionPrefs()[sid], progressUpdates: enabled },
       };
       persistSessionPrefs(next);
-      toast("Progress updates saved for this conversation and new ones");
+      toast(t("workspace.progress_updates.saved_scoped"));
     } else {
-      toast("Progress updates saved");
+      toast(t("workspace.progress_updates.saved"));
     }
   };
 
@@ -484,8 +489,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (permission !== "granted") {
         toast(
           permission === "unavailable"
-            ? "This build cannot show notifications."
-            : "Notifications are blocked by the system.",
+            ? t("workspace.notifications.unavailable_build")
+            : t("workspace.notifications.blocked"),
           undefined,
           "danger",
         );
@@ -495,7 +500,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       Promise.resolve(Storage.setItem(NOTIFY_KEY, "true")).catch(() => {});
       return true;
     } catch (error) {
-      toast(error instanceof Error ? error.message : "Notifications are unavailable.", undefined, "danger");
+      toast(
+        error instanceof Error
+          ? error.message
+          : t("workspace.notifications.unavailable"),
+        undefined,
+        "danger",
+      );
       return false;
     }
   };
@@ -602,7 +613,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       Promise.resolve(
         Notifications.show({
           id: `dot-code:${next.activeId ?? "session"}`,
-          title: failed ? "Conversation needs attention" : "Reply ready",
+          title: failed
+            ? t("workspace.notifications.title.attention")
+            : t("workspace.notifications.title.ready"),
           body: next.title || "Dot Code",
           silent: false,
         }),
@@ -846,13 +859,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       notice.set(null);
       refresh();
     } else {
-      notice.set("Could not open this session.");
+      notice.set(t("workspace.notice.open_session_failed"));
     }
   };
 
   const newChat = (cwd?: string) => {
     if (state().busy) {
-      notice.set("Stop the current turn before starting a new conversation.");
+      notice.set(t("workspace.notice.stop_before_new_chat"));
       return;
     }
     const target = (
@@ -865,8 +878,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     } else {
       notice.set(
         target
-          ? `Could not start a new conversation in ${target}.`
-          : "Could not start a new conversation.",
+          ? t("workspace.notice.new_chat_failed_in", { cwd: target })
+          : t("workspace.notice.new_chat_failed"),
       );
     }
   };
@@ -877,7 +890,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const addProject = async (path?: string) => {
     if (state().busy) {
-      notice.set("Stop the current turn before adding a project.");
+      notice.set(t("workspace.notice.stop_before_add_project"));
       return;
     }
     let target = (path ?? "").trim();
@@ -887,7 +900,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         const raw = await Promise.resolve(props.client.chooseFolder(initial));
         const result = parseActionResult(raw);
         if (!result.ok) {
-          notice.set(result.error ?? "Could not open the folder picker.");
+          notice.set(
+            result.error ?? t("workspace.notice.open_folder_picker_failed"),
+          );
           return;
         }
         if (result.cancelled || !result.cwd) {
@@ -895,13 +910,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }
         target = result.cwd;
       } catch (error) {
-        notice.set(error instanceof Error ? error.message : String(error));
+        notice.set(
+          localizeHostMessage(
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
         return;
       }
     }
     const result = parseActionResult(props.client.addProject(target));
     if (!result.ok) {
-      notice.set(result.error ?? `Could not add ${target}.`);
+      notice.set(
+        result.error ?? t("workspace.notice.add_project_failed", { target }),
+      );
       return;
     }
     const cwd = result.cwd ?? target;
@@ -919,12 +940,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const result = parseActionResult(props.client.forgetProject(cwd));
     if (!result.ok) {
-      notice.set(result.error ?? `Could not remove ${cwd}.`);
+      notice.set(
+        result.error ??
+          t("workspace.coordinator.error.remove_project_failed", { cwd }),
+      );
       return;
     }
     notice.set(null);
     refresh();
-    toast("Removed from the sidebar; its sessions are kept.");
+    toast(t("workspace.toast.project_removed"));
   };
 
   const trustProject = (path: string) => {
@@ -932,12 +956,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (state().busy) {
-      notice.set("Stop the current turn before changing project trust.");
+      notice.set(t("workspace.notice.stop_before_trust"));
       return;
     }
     const result = parseActionResult(props.client.trustProject(path));
     if (!result.ok) {
-      notice.set(result.error ?? `Could not trust ${path}.`);
+      notice.set(
+        result.error ??
+          t("workspace.coordinator.error.trust_project_failed", { cwd: path }),
+      );
       return;
     }
     notice.set(null);
@@ -953,7 +980,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       refresh();
       return true;
     }
-    notice.set("Could not rename this session.");
+    notice.set(t("workspace.coordinator.error.rename_session_failed"));
     return false;
   };
 
@@ -961,17 +988,21 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const session = state().sessions.find((item) => item.id === id);
     const title = session?.title || state().title;
     confirm({
-      title: "Delete this session?",
-      body: `"${title}" will be moved to the trash folder. Files it changed stay as they are.`,
-      confirmLabel: "Delete",
+      title: t("workspace.confirm.delete_session.title"),
+      body: t("workspace.confirm.delete_session.body", { title }),
+      confirmLabel: t("workspace.confirm.delete_session.confirm"),
       danger: true,
       onConfirm: () => {
         if (props.client.deleteSession(id)) {
           pruneSessionCaches(id);
           refresh();
-          toast("Moved to trash");
+          toast(t("workspace.toast.moved_to_trash"));
         } else {
-          toast("Could not delete this session.", undefined, "danger");
+          toast(
+            t("workspace.coordinator.error.delete_session_failed"),
+            undefined,
+            "danger",
+          );
         }
       },
     });
@@ -983,29 +1014,41 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       : props.client.restoreSession(id);
     if (ok) {
       refresh();
-      toast(archived ? "Archived: hidden from the list" : "Back in the list");
+      toast(
+        archived
+          ? t("workspace.toast.archived")
+          : t("workspace.toast.restored"),
+      );
     } else {
-      toast(archived ? "Could not archive this session." : "Could not restore this session.", undefined, "danger");
+      toast(
+        archived
+          ? t("workspace.toast.archive_failed")
+          : t("workspace.toast.restore_failed"),
+        undefined,
+        "danger",
+      );
     }
   };
 
   const pinSession = (id: string, pinned: boolean) => {
     if (!props.client.setSessionPinned) {
-      toast("Pinning is not available in this host build.", undefined, "danger");
+      toast(t("workspace.toast.pin_unavailable"), undefined, "danger");
       return;
     }
     if (props.client.setSessionPinned(id, pinned)) {
       refresh();
-      toast(pinned ? "Pinned to the top of the list" : "Unpinned");
+      toast(pinned ? t("workspace.toast.pinned") : t("workspace.toast.unpinned"));
     } else {
-      toast("Could not update pin state.", undefined, "danger");
+      toast(t("workspace.toast.pin_failed"), undefined, "danger");
     }
   };
 
   const inspectImageAttachment = (path: string): AttachmentDraft | null => {
     const result = parseActionResult(props.client.inspectImage(path));
     if (!result.ok || !result.image) {
-      notice.set(result.error ?? "Could not attach this image.");
+      notice.set(
+        result.error ?? t("workspace.coordinator.error.attach_image_failed"),
+      );
       return null;
     }
     const image = result.image;
@@ -1029,7 +1072,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (attachments().filter((item) => item.kind === "image").length >= 8) {
-      notice.set("Eight images at most.");
+      notice.set(t("workspace.coordinator.error.too_many_images"));
       return;
     }
     const attachment = inspectImageAttachment(target);
@@ -1037,7 +1080,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (attachments().some((item) => item.path === attachment.path)) {
-      notice.set("This image is already attached.");
+      notice.set(t("workspace.coordinator.error.image_already_attached"));
       return;
     }
     attachments.update((items) => [...items, attachment]);
@@ -1052,7 +1095,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         const raw = await Promise.resolve(props.client.chooseImages(initial));
         const result = parseActionResult(raw);
         if (!result.ok) {
-          notice.set(result.error ?? "Could not open the image picker.");
+          notice.set(
+            result.error ?? t("workspace.coordinator.error.image_picker_failed"),
+          );
           return;
         }
         if (result.cancelled || !result.paths) {
@@ -1060,7 +1105,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }
         targets = result.paths;
       } catch (error) {
-        notice.set(error instanceof Error ? error.message : String(error));
+        notice.set(
+          localizeHostMessage(
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
         return;
       }
     }
@@ -1094,7 +1143,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           continue;
         }
         if (attachments().some((item) => item.path === info.path)) {
-          notice.set(`${info.name} is already attached.`);
+          notice.set(
+            t("workspace.notice.file_already_attached", { name: info.name }),
+          );
           continue;
         }
         addAttachment({
@@ -1113,15 +1164,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const image = inspectImageAttachment(target);
       if (image) {
         if (attachments().some((item) => item.path === image.path)) {
-          notice.set("This image is already attached.");
+          notice.set(t("workspace.coordinator.error.image_already_attached"));
         } else {
           attachments.update((items) => [...items, image]);
           notice.set(null);
         }
       } else if (inspected?.error) {
-        notice.set(inspected.error);
+        notice.set(localizeHostMessage(inspected.error));
       } else {
-        notice.set("Could not attach this file.");
+        notice.set(t("workspace.notice.attach_file_failed"));
       }
     }
   };
@@ -1166,7 +1217,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const sendMode = (mode: "steer" | "queue"): boolean => {
     if (waiting()) {
-      notice.set("Answer the pending request before sending.");
+      notice.set(t("workspace.notice.answer_pending"));
       return false;
     }
     if (!state().running) {
@@ -1180,7 +1231,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const send = (): boolean => {
     if (waiting()) {
-      notice.set("Answer the pending request before sending.");
+      notice.set(t("workspace.notice.answer_pending"));
       return false;
     }
     if (state().running) {
@@ -1198,7 +1249,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       clearComposer();
       return true;
     }
-    notice.set("Could not send this message. Check that a model is selected.");
+    notice.set(t("workspace.notice.send_failed"));
     return false;
   };
 
@@ -1226,11 +1277,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const runShell = (command: string, share: boolean): boolean => {
     const trimmed = command.trim();
     if (!trimmed) {
-      notice.set("Write a command after ! to run it in your shell (!! keeps its output from the model).");
+      notice.set(t("workspace.notice.shell_usage"));
       return false;
     }
     if (!props.client.runShell) {
-      notice.set("Shell commands are not available in this host build.");
+      notice.set(t("workspace.notice.shell_unavailable"));
       return false;
     }
     if (state().running || state().shellRunning) {
@@ -1243,7 +1294,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         share,
       };
       queued.update((items) => [...items, entry]);
-      toast(share ? "Shell command queued for after this turn" : "Shell command queued");
+      toast(
+        share
+          ? t("workspace.toast.shell_queued_after_turn")
+          : t("workspace.toast.shell_queued"),
+      );
       return true;
     }
     let sid = state().activeId;
@@ -1251,7 +1306,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const raw = props.client.createSession?.(state().cwd || state().currentProject.cwd || "");
       const parsed = raw ? parseJson<{ ok?: boolean; id?: string; error?: string }>(raw, {}) : {};
       if (!parsed.ok || !parsed.id) {
-        notice.set(parsed.error ?? "Open a conversation before running a shell command.");
+        notice.set(
+          localizeHostMessage(
+            parsed.error,
+            t("workspace.notice.open_conversation_for_shell"),
+          ),
+        );
         return false;
       }
       sid = parsed.id;
@@ -1263,7 +1323,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       notice.set(null);
       return true;
     }
-    notice.set("Could not run this shell command.");
+    notice.set(t("workspace.notice.shell_failed"));
     return false;
   };
 
@@ -1288,7 +1348,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
       focusComposer();
     } else {
-      toast("Queued message removed from this session.");
+      toast(t("workspace.toast.queued_removed_other_session"));
     }
   };
 
@@ -1297,20 +1357,26 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       .reverse()
       .find((event) => event.kind === "assistant" && event.text.trim().length > 0);
     if (!reply) {
-      toast("There is no reply to copy yet.");
+      toast(t("workspace.toast.no_reply_to_copy"));
       return;
     }
     Promise.resolve(Clipboard.writeText(reply.text))
       .then((result) => {
-        toast(result === "failed" ? "Could not copy to the clipboard." : "reply copied", undefined, result === "failed" ? "danger" : "default");
+        toast(
+          result === "failed"
+            ? t("workspace.toast.copy_failed")
+            : t("workspace.toast.reply_copied"),
+          undefined,
+          result === "failed" ? "danger" : "default",
+        );
       })
-      .catch(() => toast("Could not copy to the clipboard.", undefined, "danger"));
+      .catch(() => toast(t("workspace.toast.copy_failed"), undefined, "danger"));
   };
 
   const exportActive = (format: "md" | "html" = "html") => {
     const id = state().activeId;
     if (!id) {
-      toast("Open a conversation to export.", undefined, "danger");
+      toast(t("workspace.toast.open_conversation_to_export"), undefined, "danger");
       return;
     }
     void exportSessionFile(model, format, id);
@@ -1327,14 +1393,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (props.client.retry()) {
         notice.set(null);
       } else {
-        notice.set("Could not retry the cancelled turn.");
+        notice.set(t("workspace.notice.retry_failed"));
       }
     }
   };
 
   const openRewind = (request: RewindRequest) => {
     if (state().running) {
-      notice.set("Stop the current turn before rewinding.");
+      notice.set(t("workspace.notice.stop_before_rewind"));
       return;
     }
     rewindState.set({
@@ -1351,7 +1417,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         request.sessionId,
         request.checkpointId,
       ),
-      { ok: false, error: "Invalid rewind preview response." },
+      { ok: false, error: t("workspace.error.invalid_rewind_preview") },
     );
     rewindState.update((current) => {
       if (!current || current.request.checkpointId !== request.checkpointId) {
@@ -1361,7 +1427,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         ...current,
         loading: false,
         preview: parsed.ok ? parsed.preview ?? null : null,
-        error: parsed.ok ? null : parsed.error ?? "Could not preview this rewind.",
+        error: parsed.ok
+          ? null
+          : localizeHostMessage(
+              parsed.error,
+              t("workspace.error.preview_rewind_failed"),
+            ),
       };
     });
   };
@@ -1370,25 +1441,25 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const current = state();
     const sid = current.activeId;
     if (!sid) {
-      notice.set("Open a conversation before rewinding.");
+      notice.set(t("workspace.notice.open_conversation_for_rewind"));
       return;
     }
     if (state().running) {
-      notice.set("Stop the current turn before rewinding.");
+      notice.set(t("workspace.notice.stop_before_rewind"));
       return;
     }
     if (event.turn === null || event.turn === undefined) {
-      notice.set("This message has no matching checkpoint.");
+      notice.set(t("workspace.notice.no_matching_checkpoint"));
       return;
     }
     const checkpoint =
       current.checkpoints.find((item) => item.turn === event.turn) ?? null;
     if (!checkpoint) {
-      notice.set("No checkpoint exists for this message.");
+      notice.set(t("workspace.notice.no_checkpoint_for_message"));
       return;
     }
     if (checkpoint.reverted) {
-      notice.set("This turn was already rewound.");
+      notice.set(t("workspace.notice.already_rewound"));
       return;
     }
     openRewind({
@@ -1404,7 +1475,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const current = state();
     const sid = current.activeId;
     if (!sid) {
-      notice.set("Open a conversation before rewinding.");
+      notice.set(t("workspace.notice.open_conversation_for_rewind"));
       return;
     }
     const checkpoint =
@@ -1412,7 +1483,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       [...current.checkpoints].reverse().find((item) => !item.reverted) ??
       null;
     if (!checkpoint) {
-      notice.set("No checkpoint exists for this conversation.");
+      notice.set(t("workspace.notice.no_checkpoint_for_conversation"));
       return;
     }
     const userEvent = [...current.events]
@@ -1423,7 +1494,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       checkpointId: checkpoint.id,
       turn: checkpoint.turn,
       messageText: userEvent?.text ?? "",
-      title: checkpoint.title || "Rewind",
+      title: checkpoint.title || t("workspace.rewind.default_title"),
     });
   };
 
@@ -1461,11 +1532,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           )
         : JSON.stringify({
             ok: false,
-            error: "Conversation-only rewind is not available in this host build.",
+            error: t("workspace.error.conversation_rewind_unavailable"),
           });
     const parsed = parseJson<{ ok: boolean; error?: string; code?: string }>(raw, {
       ok: false,
-      error: "Invalid rewind response.",
+      error: t("workspace.error.invalid_rewind_response"),
     });
     if (parsed.ok) {
       rewindState.set(null);
@@ -1478,11 +1549,20 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const conflicts = current.preview?.overwriteCount ?? 0;
       if (revertFiles && conflicts > 0) {
         toast(
-          `Rewound; your changes to ${conflicts} file${conflicts === 1 ? "" : "s"} were replaced`,
-          { label: "Put them back", run: () => putBackRewind() },
+          conflicts === 1
+            ? t("workspace.toast.rewound_replaced_one", { count: conflicts })
+            : t("workspace.toast.rewound_replaced_many", { count: conflicts }),
+          {
+            label: t("workspace.toast.rewound_replaced_action"),
+            run: () => putBackRewind(),
+          },
         );
       } else {
-        toast(revertFiles ? "Rewound. The message is back in the composer." : "Rewound conversation; files kept.");
+        toast(
+          revertFiles
+            ? t("workspace.toast.rewound_message_back")
+            : t("workspace.toast.rewound_files_kept"),
+        );
       }
       focusComposer();
       return;
@@ -1490,11 +1570,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     rewindState.set({
       ...current,
       confirming: false,
-      error:
-        parsed.error ??
-        (parsed.code === "conflict"
-          ? "Some files conflict with your changes. Confirm overwrite to continue."
-          : "Rewind failed."),
+      error: localizeHostMessage(
+        parsed.error,
+        parsed.code === "conflict"
+          ? t("workspace.error.rewind_conflict")
+          : t("workspace.error.rewind_failed"),
+      ),
       overwriteConfirmed: parsed.code === "conflict" ? true : overwriteConfirmed,
     });
   };
@@ -1502,7 +1583,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const putBackRewind = () => {
     const sid = state().activeId;
     if (!sid || !props.client.putBackRewind) {
-      toast("Put back is not available in this host build.", undefined, "danger");
+      toast(t("workspace.toast.put_back_unavailable"), undefined, "danger");
       return;
     }
     const parsed = parseJson<{ ok?: boolean; restored?: string[]; message?: string; error?: string }>(
@@ -1512,9 +1593,20 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (parsed.ok) {
       refresh();
       const count = parsed.restored?.length ?? 0;
-      toast(`Put ${count} file${count === 1 ? "" : "s"} back`);
+      toast(
+        count === 1
+          ? t("workspace.toast.put_back_one", { count })
+          : t("workspace.toast.put_back_many", { count }),
+      );
     } else {
-      toast(parsed.error ?? "Could not put the files back.", undefined, "danger");
+      toast(
+        localizeHostMessage(
+          parsed.error,
+          t("workspace.toast.put_back_failed"),
+        ),
+        undefined,
+        "danger",
+      );
     }
   };
 
@@ -1524,23 +1616,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (state().running) {
-      toast("This waits until the model is done.", undefined, "danger");
+      toast(t("workspace.toast.revert_wait_model"), undefined, "danger");
       return;
     }
     const target = paths.slice();
     confirm({
       title:
         target.length === 1
-          ? `Revert ${target[0]}?`
-          : `Revert ${target.length} files?`,
-      body:
-        "The selected files go back to how they were. The other files keep their changes; the model is told with your next message.",
+          ? t("workspace.confirm.revert_one_title", { file: target[0] })
+          : t("workspace.confirm.revert_many_title", { count: target.length }),
+      body: t("workspace.confirm.revert_body"),
       details: target.join("\n"),
-      confirmLabel: "Revert",
+      confirmLabel: t("workspace.confirm.revert_confirm"),
       danger: true,
       onConfirm: () => {
         if (!props.client.revertFiles) {
-          toast("File revert is not available in this host build.", undefined, "danger");
+          toast(t("workspace.toast.revert_unavailable"), undefined, "danger");
           return;
         }
         const parsed = parseJson<{ ok?: boolean; reverted?: string[]; error?: string }>(
@@ -1550,9 +1641,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         if (parsed.ok) {
           refresh();
           const count = parsed.reverted?.length ?? target.length;
-          toast(count > 0 ? `Reverted ${count} file${count === 1 ? "" : "s"}` : "Nothing to revert");
+          toast(
+            count > 0
+              ? count === 1
+                ? t("workspace.toast.reverted_one", { count })
+                : t("workspace.toast.reverted_many", { count })
+              : t("workspace.toast.nothing_to_revert"),
+          );
         } else {
-          toast(parsed.error ?? "Could not revert these files.", undefined, "danger");
+          toast(
+            localizeHostMessage(
+              parsed.error,
+              t("workspace.toast.revert_failed"),
+            ),
+            undefined,
+            "danger",
+          );
         }
       },
     });
@@ -1561,7 +1665,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const undoAllChanges = () => {
     const current = state();
     if (current.running) {
-      toast("This waits until the model is done.", undefined, "danger");
+      toast(t("workspace.toast.revert_wait_model"), undefined, "danger");
       return;
     }
     const checkpoint =
@@ -1570,7 +1674,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       null;
     const paths = checkpoint?.files.map((file) => file.path) ?? [];
     if (paths.length === 0) {
-      toast("No file has changed since your last message.");
+      toast(t("workspace.toast.no_changed_files"));
       return;
     }
     revertFiles(paths);
@@ -1582,11 +1686,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (state().running) {
-      toast("This waits until the model is done.");
+      toast(t("workspace.toast.revert_wait_model"));
       return;
     }
     if (!props.client.branchSession) {
-      toast("Branching is not available in this host build.", undefined, "danger");
+      toast(t("workspace.toast.branch_unavailable"), undefined, "danger");
       return;
     }
     const parsed = parseJson<{ ok?: boolean; id?: string; message?: string; error?: string }>(
@@ -1597,9 +1701,16 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (props.client.select(parsed.id)) {
         refresh();
       }
-      toast("Branched into a new chat");
+      toast(t("workspace.toast.branched"));
     } else {
-      toast(parsed.error ?? "Could not branch this conversation.", undefined, "danger");
+      toast(
+        localizeHostMessage(
+          parsed.error,
+          t("workspace.toast.branch_failed"),
+        ),
+        undefined,
+        "danger",
+      );
     }
   };
 
@@ -1667,7 +1778,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     prompt,
     setNotice,
     setAppearance,
-    tr,
     shortcut,
     setShortcut,
     resetShortcuts,
@@ -1886,7 +1996,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         orientation="horizontal"
         withHandle
         step={16}
-        handleAccessibilityLabel={tr("Resize sidebar", "调整侧栏宽度")}
+        handleAccessibilityLabel={t("workspace.resize.sidebar")}
         class="min-h-0 min-w-0 w-full flex-1"
       >
         <ResizablePanel
@@ -1908,7 +2018,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               orientation="horizontal"
               withHandle
               step={16}
-              handleAccessibilityLabel={tr("Resize side panel", "调整右侧面板宽度")}
+              handleAccessibilityLabel={t("workspace.resize.side_panel")}
               class="min-h-0 min-w-0 w-full flex-1"
             >
               <ResizablePanel minSize={280}>

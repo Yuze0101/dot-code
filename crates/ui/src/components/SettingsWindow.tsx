@@ -1,5 +1,6 @@
 import { cleanup, signal, Scroll, Text, View } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   AsciiMeter,
   Badge,
@@ -32,6 +33,7 @@ import {
   type ToolPermissionRow,
 } from "./ToolPermissionsTable";
 import { formatTokens, read, type Readable } from "./shared";
+import { localizeCredential, localizeHostMessage } from "../host-messages";
 
 export type SettingsPage =
   | "general"
@@ -202,106 +204,127 @@ export interface SettingsWindowProps {
   onCopy?: (text: string) => SettingsApplyResult | Promise<SettingsApplyResult>;
 }
 
-const PAGES: { id: SettingsPage; label: string; icon: string }[] = [
-  { id: "general", label: "通用", icon: "settings-cog" },
-  { id: "appearance", label: "外观", icon: "sun" },
-  { id: "models", label: "模型", icon: "box" },
-  { id: "context", label: "上下文", icon: "sliders-horizontal" },
-  { id: "shortcuts", label: "快捷键", icon: "keyboard" },
-  { id: "tools", label: "工具", icon: "settings-2" },
-  { id: "data", label: "数据", icon: "database" },
-  { id: "about", label: "关于", icon: "info-box" },
+const PAGES: { id: SettingsPage; labelKey: TranslationKey; icon: string }[] = [
+  { id: "general", labelKey: "settings.pages.general", icon: "settings-cog" },
+  { id: "appearance", labelKey: "settings.pages.appearance", icon: "sun" },
+  { id: "models", labelKey: "settings.pages.models", icon: "box" },
+  { id: "context", labelKey: "settings.pages.context", icon: "sliders-horizontal" },
+  { id: "shortcuts", labelKey: "settings.pages.shortcuts", icon: "keyboard" },
+  { id: "tools", labelKey: "settings.pages.tools", icon: "settings-2" },
+  { id: "data", labelKey: "settings.pages.data", icon: "database" },
+  { id: "about", labelKey: "settings.pages.about", icon: "info-box" },
 ];
 
-const PAGE_COPY: Record<SettingsPage, { title: string; purpose: string }> = {
+const PAGE_COPY: Record<
+  SettingsPage,
+  { titleKey: TranslationKey; purposeKey: TranslationKey }
+> = {
   general: {
-    title: "通用",
-    purpose: "启动、项目与会话的默认行为。",
+    titleKey: "settings.pages.general",
+    purposeKey: "settings.purposes.general",
   },
   appearance: {
-    title: "外观",
-    purpose: "选择主题、明暗模式与界面表现；切换立即生效。",
+    titleKey: "settings.pages.appearance",
+    purposeKey: "settings.purposes.appearance",
   },
   models: {
-    title: "模型",
-    purpose: "选择当前会话模型、默认模型与连接凭据。",
+    titleKey: "settings.pages.models",
+    purposeKey: "settings.purposes.models",
   },
   context: {
-    title: "上下文",
-    purpose: "查看上下文占用、缓存与当前宿主支持的压缩能力。",
+    titleKey: "settings.pages.context",
+    purposeKey: "settings.purposes.context",
   },
   shortcuts: {
-    title: "快捷键",
-    purpose: "查看当前真实键盘绑定；在顶部输入即可实时筛选。",
+    titleKey: "settings.pages.shortcuts",
+    purposeKey: "settings.purposes.shortcuts",
   },
   tools: {
-    title: "工具",
-    purpose: "Bash 审批策略、MCP 与技能的接入状态。",
+    titleKey: "settings.pages.tools",
+    purposeKey: "settings.purposes.tools",
   },
   data: {
-    title: "数据",
-    purpose: "会话存储、归档视图与本地数据边界。",
+    titleKey: "settings.pages.data",
+    purposeKey: "settings.purposes.data",
   },
   about: {
-    title: "关于",
-    purpose: "应用版本、界面库与运行时信息。",
+    titleKey: "settings.pages.about",
+    purposeKey: "settings.purposes.about",
   },
 };
 
-const THEME_OPTIONS: ThemeOption[] = [
+type ThemeOptionCopy = {
+  id: string;
+  nameKey: TranslationKey;
+  descriptionKey: TranslationKey;
+  palette: ThemeOption["palette"];
+  badgeKey?: TranslationKey;
+};
+
+const THEME_OPTIONS: ThemeOptionCopy[] = [
   {
     id: "auto",
-    name: "跟随系统",
-    description: "使用明暗模式设置并跟随系统外观。",
+    nameKey: "settings.themes.auto.name",
+    descriptionKey: "settings.themes.auto.description",
     palette: "auto",
-    badge: "系统",
+    badgeKey: "settings.themes.auto.badge",
   },
   {
     id: "ascii-light",
-    name: "ASCII 浅色",
-    description: "纸张底色与信号橙，默认浅色外观。",
+    nameKey: "settings.themes.ascii_light.name",
+    descriptionKey: "settings.themes.ascii_light.description",
     palette: "asciiLight",
-    badge: "默认",
+    badgeKey: "settings.themes.ascii_light.badge",
   },
   {
     id: "ascii-dark",
-    name: "ASCII 深色",
-    description: "碳黑底色与信号橙，适合低光环境。",
+    nameKey: "settings.themes.ascii_dark.name",
+    descriptionKey: "settings.themes.ascii_dark.description",
     palette: "asciiDark",
   },
   {
     id: "monochrome-light",
-    name: "Mono 浅色",
-    description: "仅黑、白与灰度，不依赖颜色传达状态。",
+    nameKey: "settings.themes.monochrome_light.name",
+    descriptionKey: "settings.themes.monochrome_light.description",
     palette: "monochromeLight",
   },
   {
     id: "monochrome-dark",
-    name: "Mono 深色",
-    description: "黑底灰阶，终端与打印友好。",
+    nameKey: "settings.themes.monochrome_dark.name",
+    descriptionKey: "settings.themes.monochrome_dark.description",
     palette: "monochromeDark",
   },
   {
     id: "amber-light",
-    name: "Amber 浅色",
-    description: "琥珀单色信号的浅色终端主题。",
+    nameKey: "settings.themes.amber_light.name",
+    descriptionKey: "settings.themes.amber_light.description",
     palette: "amberLight",
   },
   {
     id: "amber-dark",
-    name: "Amber 深色",
-    description: "琥珀单色信号的深色终端主题。",
+    nameKey: "settings.themes.amber_dark.name",
+    descriptionKey: "settings.themes.amber_dark.description",
     palette: "amberDark",
   },
 ];
 
-const THEME_GROUPS: ThemeOption[][] = [
+const THEME_GROUPS: ThemeOptionCopy[][] = [
   THEME_OPTIONS.filter(
     (theme) => theme.id === "auto" || theme.id.startsWith("ascii-"),
   ),
   THEME_OPTIONS.filter((theme) => theme.id.startsWith("monochrome-")),
   THEME_OPTIONS.filter((theme) => theme.id.startsWith("amber-")),
 ];
+
+function localizeThemes(themes: ThemeOptionCopy[]): ThemeOption[] {
+  return themes.map((theme) => ({
+    id: theme.id,
+    name: t(theme.nameKey),
+    description: t(theme.descriptionKey),
+    palette: theme.palette,
+    badge: theme.badgeKey === undefined ? undefined : t(theme.badgeKey),
+  }));
+}
 
 const DEFAULT_ABOUT: SettingsAbout = {
   name: "Dot Code",
@@ -318,7 +341,7 @@ function errorFromResult(result: SettingsApplyResult): string | null {
   }
   if (result && typeof result === "object") {
     if (result.ok === false) {
-      return result.error ?? "保存失败";
+      return result.error ?? t("settings.errors.save_failed");
     }
     return (result.error ?? "").length > 0 ? result.error ?? null : null;
   }
@@ -540,10 +563,10 @@ export function SettingsWindow(props: SettingsWindowProps) {
           testID="settings-page-title"
           class="font-mono text-[20px] font-bold leading-tight text-foreground"
         >
-          {copy.title}
+          {t(copy.titleKey)}
         </Text>
         <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
-          {copy.purpose}
+          {t(copy.purposeKey)}
         </Text>
       </View>
     );
@@ -553,78 +576,81 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const current = snapshot();
     const groups: SettingsGroup[] = [
       {
-        title: "项目与会话",
+        title: t("settings.general.groups.projects"),
         rows: [
           row({
             id: "general.project",
-            label: "当前项目",
-            description: current.projectPath ?? "尚未选择项目。",
+            label: t("settings.general.project.label"),
+            description:
+              current.projectPath ?? t("settings.general.project.empty_description"),
             keywords: ["project", "workspace", "folder"],
             control: {
               kind: "value",
               value: current.projectName
                 ? `${current.projectName}${current.branch ? ` · ${current.branch}` : ""}`
-                : "未选择项目",
+                : t("settings.general.project.empty_value"),
             },
           }),
           row({
             id: "general.session",
-            label: "当前会话",
-            description: current.sessionTitle ?? "没有活动会话。",
+            label: t("settings.general.session.label"),
+            description:
+              current.sessionTitle ?? t("settings.general.session.empty_description"),
             keywords: ["session", "chat"],
             control: {
               kind: "value",
-              value: current.activeSession ? "活动会话" : "无会话",
+              value: current.activeSession
+                ? t("settings.general.session.active_value")
+                : t("settings.general.session.inactive_value"),
             },
           }),
           row({
             id: "general.new_chat",
-            label: "新建对话",
-            description: "使用当前项目创建一个新会话。",
+            label: t("settings.general.new_chat.label"),
+            description: t("settings.general.new_chat.description"),
             keywords: ["new", "chat", "conversation"],
-            control: { kind: "button", label: "新建对话" },
+            control: {
+              kind: "button",
+              label: t("settings.general.new_chat.label"),
+            },
             disabled: props.onNewChat === undefined || !current.projectPath,
             disabledReason:
               !current.projectPath
-                ? "尚未选择项目，无法新建对话。"
+                ? t("settings.general.new_chat.no_project_reason")
                 : props.onNewChat === undefined
-                  ? "宿主未提供新建对话回调。"
+                  ? t("settings.general.new_chat.unavailable_reason")
                   : null,
           }),
           row({
             id: "general.open_project",
-            label: "切换项目",
-            description: "打开或切换到另一个项目目录。",
+            label: t("settings.general.open_project.label"),
+            description: t("settings.general.open_project.description"),
             keywords: ["open", "project", "folder"],
-            control: { kind: "link", label: "打开项目" },
+            control: {
+              kind: "link",
+              label: t("settings.general.open_project.action"),
+            },
             disabled: props.onOpenProject === undefined,
             disabledReason:
               props.onOpenProject === undefined
-                ? "宿主未提供打开项目回调。"
+                ? t("settings.general.open_project.unavailable_reason")
                 : null,
           }),
         ],
       },
       {
-        title: "启动与语言",
+        title: t("settings.general.groups.language"),
         rows: [
           row({
             id: "general.restore_workspace",
-            label: "启动时恢复上次工作区",
-            description: "记住上次打开的项目与面板布局。",
+            label: t("settings.general.restore_workspace.label"),
+            description: t("settings.general.restore_workspace.description"),
             keywords: ["restore", "startup", "workspace"],
             control: { kind: "switch", checked: false },
             disabled: true,
-            disabledReason: "宿主尚未持久化工作区布局。",
-          }),
-          row({
-            id: "general.locale",
-            label: "界面语言",
-            description: "界面与模型回复使用的语言。",
-            keywords: ["language", "locale", "中文"],
-            control: { kind: "value", value: "简体中文" },
-            disabled: true,
-            disabledReason: "宿主未提供本地化设置。",
+            disabledReason: t(
+              "settings.general.restore_workspace.unavailable_reason",
+            ),
           }),
         ],
       },
@@ -645,32 +671,38 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const current = snapshot();
     const groups: SettingsGroup[] = [
       {
-        title: "界面细节",
+        title: t("settings.appearance.details.title"),
         rows: [
           row({
             id: "appearance.density",
-            label: "界面密度",
-            description: "紧凑或舒适的行高。",
+            label: t("settings.appearance.density.label"),
+            description: t("settings.appearance.density.description"),
             keywords: ["density", "compact", "rows"],
             control: {
               kind: "segmented",
               value: "comfortable",
               options: [
-                { value: "compact", label: "紧凑" },
-                { value: "comfortable", label: "舒适" },
+                {
+                  value: "compact",
+                  label: t("settings.appearance.density.compact"),
+                },
+                {
+                  value: "comfortable",
+                  label: t("settings.appearance.density.comfortable"),
+                },
               ],
             },
             disabled: true,
-            disabledReason: "宿主未提供密度设置，保持默认行高。",
+            disabledReason: t("settings.appearance.density.unavailable_reason"),
           }),
           row({
             id: "appearance.motion",
-            label: "减少动效",
-            description: "停用点阵与脉动循环，保留静态状态。",
+            label: t("settings.appearance.motion.label"),
+            description: t("settings.appearance.motion.description"),
             keywords: ["motion", "animation", "reduce"],
             control: { kind: "switch", checked: false },
             disabled: true,
-            disabledReason: "宿主未提供动效开关；遵循系统与 nsh-glyph 设置。",
+            disabledReason: t("settings.appearance.motion.unavailable_reason"),
           }),
         ],
       },
@@ -679,7 +711,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-col gap-2">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            :: 主题
+            {t("settings.appearance.theme.section")}
           </Text>
           <View
             testID="settings-theme-swatches"
@@ -687,15 +719,15 @@ export function SettingsWindow(props: SettingsWindowProps) {
           >
             {THEME_GROUPS.map((themes) => (
               <ThemeSwatches
-                themes={themes}
+                themes={localizeThemes(themes)}
                 value={current.themeId}
                 labels={{
-                  current: "[✓] 当前",
-                  auto: "[A] 自动",
-                  unavailable: "[i] 不可用",
-                  group: "主题",
-                  currentSpoken: "当前主题",
-                  unavailableSpoken: "不可用",
+                  current: t("settings.appearance.theme_swatch.current"),
+                  auto: t("settings.appearance.theme_swatch.auto"),
+                  unavailable: t("settings.appearance.theme_swatch.unavailable"),
+                  group: t("settings.appearance.theme_swatch.group"),
+                  currentSpoken: t("settings.appearance.theme_swatch.current_spoken"),
+                  unavailableSpoken: t("settings.appearance.theme_swatch.unavailable_spoken"),
                 }}
                 onPreview={(event) => previewThemeId.set(event.id)}
                 onSelect={(event) => {
@@ -709,22 +741,29 @@ export function SettingsWindow(props: SettingsWindowProps) {
             ))}
           </View>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            {`当前主题 ${current.themeId} · 预览 ${previewThemeId() ?? "无"} · 选择后立即生效`}
+            {t("settings.appearance.theme.status", {
+              theme: current.themeId,
+              preview:
+                previewThemeId() ?? t("settings.appearance.theme.preview_none"),
+            })}
           </Text>
           <If when={props.onThemeSelect === undefined}>
             <Text class="font-mono text-[11px] text-destructive">
-              [ERR] 主题选择不可用：宿主未提供主题回调。
+              {t("settings.appearance.theme.unavailable")}
             </Text>
           </If>
           <If when={rowErrors()["appearance.theme"] !== undefined}>
             <Text class="font-mono text-[11px] font-bold text-destructive">
-              {`[ERR] ${rowErrors()["appearance.theme"] ?? ""} · 已保留 ${current.themeId}`}
+              {t("settings.appearance.theme.error_kept", {
+                error: rowErrors()["appearance.theme"] ?? "",
+                theme: current.themeId,
+              })}
             </Text>
           </If>
         </View>
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            :: 明暗模式
+            {t("settings.appearance.scheme.section")}
           </Text>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <ToggleGroup
@@ -742,18 +781,32 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 }
               }}
             >
-              <ToggleGroupItem value="light" label="浅色" icon="sun" />
-              <ToggleGroupItem value="dark" label="深色" icon="moon" />
-              <ToggleGroupItem value="system" label="跟随系统" icon="monitor" />
+              <ToggleGroupItem
+                value="light"
+                label={t("settings.appearance.scheme.light")}
+                icon="sun"
+              />
+              <ToggleGroupItem
+                value="dark"
+                label={t("settings.appearance.scheme.dark")}
+                icon="moon"
+              />
+              <ToggleGroupItem
+                value="system"
+                label={t("settings.appearance.scheme.system")}
+                icon="monitor"
+              />
             </ToggleGroup>
             <If when={props.onColorSchemeChange === undefined}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                明暗模式不可用：宿主未提供配色回调。
+                {t("settings.appearance.scheme.unavailable")}
               </Text>
             </If>
             <If when={rowErrors()["appearance.scheme"] !== undefined}>
               <Text class="font-mono text-[11px] font-bold text-destructive">
-                {`[ERR] ${rowErrors()["appearance.scheme"] ?? ""} · 已回滚`}
+                {t("settings.common.error_rolled_back", {
+                  error: rowErrors()["appearance.scheme"] ?? "",
+                })}
               </Text>
             </If>
           </View>
@@ -779,8 +832,8 @@ export function SettingsWindow(props: SettingsWindowProps) {
         <View class="flex w-full min-w-0 flex-col gap-3">
           <NoticeBanner
             tone="warning"
-            title="未连接供应商"
-            body="还没有可用的模型连接。请先添加连接与凭据；未连接时模型与推理强度保持不可用。"
+            title={t("settings.models.not_connected.title")}
+            body={t("settings.models.not_connected.body")}
           />
           <SettingsList
             title={null}
@@ -788,29 +841,38 @@ export function SettingsWindow(props: SettingsWindowProps) {
             rows={[
               row({
                 id: "models.current",
-                label: "当前会话模型",
-                description: "未连接供应商。",
+                label: t("settings.models.current.label"),
+                description: t(
+                  "settings.models.current.disconnected_description",
+                ),
                 control: { kind: "value", value: "—" },
                 disabled: true,
-                disabledReason: "未连接供应商，无法选择模型。",
+                disabledReason: t(
+                  "settings.models.current.disabled_reason",
+                ),
               }),
               row({
                 id: "models.reasoning",
-                label: "推理强度",
-                description: "由模型与连接报告。",
+                label: t("settings.models.reasoning.label"),
+                description: t(
+                  "settings.models.reasoning.description_disconnected",
+                ),
                 control: { kind: "value", value: "—" },
                 disabled: true,
-                disabledReason: "未连接供应商。",
+                disabledReason: t("settings.models.reasoning.disabled_reason"),
               }),
               row({
                 id: "models.open_connections",
-                label: "模型与连接",
-                description: "添加或编辑连接凭据。",
-                control: { kind: "button", label: "打开" },
+                label: t("settings.models.open_connections.label"),
+                description: t("settings.models.open_connections.description"),
+                control: {
+                  kind: "button",
+                  label: t("settings.models.open_connections.action"),
+                },
                 disabled: props.onOpenConnections === undefined,
                 disabledReason:
                   props.onOpenConnections === undefined
-                    ? "宿主未提供模型与连接入口。"
+                    ? t("settings.models.open_connections.unavailable_reason")
                     : null,
               }),
             ]}
@@ -826,48 +888,66 @@ export function SettingsWindow(props: SettingsWindowProps) {
       return row({
         id: `models.profile.${entry.name}`,
         label: entry.label || entry.name,
-        description: `${entry.provider ?? "unknown"} · ${
-          entry.apiBase ?? "本地"
-        } · ${entry.credential ?? "未声明凭据"}`,
+        description: t("settings.models.profile.description", {
+          provider:
+            entry.provider ?? t("settings.models.profile.unknown_provider"),
+          api_base: entry.apiBase ?? t("settings.models.profile.local"),
+          credential:
+            entry.credential !== null && entry.credential !== undefined
+              ? localizeCredential(entry.credential)
+              : t("settings.models.profile.no_credential"),
+        }),
         keywords: ["connection", "provider", entry.name],
         control: isDefault
-          ? { kind: "value", value: "默认连接" }
-          : { kind: "button", label: "设为默认" },
+          ? {
+              kind: "value",
+              value: t("settings.models.profile.default_connection"),
+            }
+          : {
+              kind: "button",
+              label: t("settings.models.profile.set_default"),
+            },
         disabled: isDefault || props.onDefaultConnection === undefined,
         disabledReason: isDefault
-          ? "已是默认连接。"
+          ? t("settings.models.profile.already_default")
           : props.onDefaultConnection === undefined
-            ? "宿主未提供设置默认连接的回调。"
+            ? t("settings.models.profile.unavailable_reason")
             : null,
       });
     });
     const groups: SettingsGroup[] = [
       {
-        title: "当前会话",
+        title: t("settings.models.groups.session"),
         rows: [
           row({
             id: "models.current",
-            label: "当前会话模型",
-            description: `连接 ${connection || "未选择"}`,
+            label: t("settings.models.current.label"),
+            description: t("settings.models.current.connection_description", {
+              connection:
+                connection || t("settings.models.current.no_connection"),
+            }),
             keywords: ["model", "session"],
             control: {
               kind: "value",
-              value: `${current.model || "无模型"}${
-                current.reasoningEffort
-                  ? ` · ${current.reasoningEffort}`
-                  : ""
-              }`,
+              value: current.reasoningEffort
+                ? t("settings.models.current.value_with_effort", {
+                    model:
+                      current.model || t("settings.models.current.no_model"),
+                    effort: current.reasoningEffort,
+                  })
+                : current.model || t("settings.models.current.no_model"),
             },
           }),
           row({
             id: "models.reasoning",
-            label: "推理强度",
-            description: `可用档位：${
-              (current.models.models.find((entry) => entry.id === current.model)
-                ?.reasoning_efforts ?? [])
-                .map((level) => effortLabel(level))
-                .join(" / ") || "未报告"
-            }`,
+            label: t("settings.models.reasoning.label"),
+            description: t("settings.models.reasoning.available_levels", {
+              levels:
+                (current.models.models.find((entry) => entry.id === current.model)
+                  ?.reasoning_efforts ?? [])
+                  .map((level) => effortLabel(level))
+                  .join(" / ") || t("settings.models.reasoning.none"),
+            }),
             keywords: ["effort", "reasoning"],
             control: {
               kind: "value",
@@ -876,17 +956,22 @@ export function SettingsWindow(props: SettingsWindowProps) {
             disabled: true,
             disabledReason:
               props.onApply === undefined
-                ? "当前宿主未暴露修改推理强度的接口。"
-                : "修改推理强度请在会话模型 chip 中通过 ModelEffortPicker 操作。",
+                ? t("settings.models.reasoning.unavailable_apply")
+                : t("settings.models.reasoning.use_picker"),
           }),
           row({
             id: "models.default_model",
-            label: "默认模型",
-            description: `${
-              (current.defaultConnection ?? connection) || "未设置"
-            } · 新会话使用`,
+            label: t("settings.models.default_model.label"),
+            description: t("settings.models.default_model.description", {
+              connection:
+                (current.defaultConnection ?? connection) ||
+                t("settings.models.default_model.no_connection"),
+            }),
             keywords: ["default", "model"],
-            control: { kind: "button", label: "设为默认" },
+            control: {
+              kind: "button",
+              label: t("settings.models.profile.set_default"),
+            },
             disabled:
               props.onDefaultModel === undefined ||
               !current.activeSession ||
@@ -894,25 +979,30 @@ export function SettingsWindow(props: SettingsWindowProps) {
               current.model === current.defaultModel,
             disabledReason:
               !current.activeSession
-                ? "没有活动会话，无法设置默认模型。"
+                ? t("settings.models.default_model.no_active_session")
                 : current.model === current.defaultModel
-                  ? "当前模型已是默认模型。"
+                  ? t("settings.models.default_model.already_default")
                   : props.onDefaultModel === undefined
-                    ? "宿主未提供设置默认模型的回调。"
+                    ? t("settings.models.default_model.unavailable_reason")
                     : null,
           }),
         ],
       },
       {
-        title: "连接",
+        title: t("settings.models.groups.connections"),
         rows: profileRows.concat(
           props.onOpenConnections !== undefined
             ? [
                 row({
                   id: "models.open_connections",
-                  label: "管理连接与 OAuth",
-                  description: "打开完整模型与连接对话框。",
-                  control: { kind: "button", label: "打开" },
+                  label: t("settings.models.open_connections.manage_label"),
+                  description: t(
+                    "settings.models.open_connections.manage_description",
+                  ),
+                  control: {
+                    kind: "button",
+                    label: t("settings.models.open_connections.action"),
+                  },
                 }),
               ]
             : [],
@@ -940,34 +1030,46 @@ export function SettingsWindow(props: SettingsWindowProps) {
         />
         <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            :: 连接
+            {t("settings.models.connections.section")}
           </Text>
           <ListPicker
             items={current.profiles.map((entry) => ({
               id: entry.name,
               label: entry.label || entry.name,
-              description: entry.apiBase ?? "本地",
-              badge: entry.default === true ? "默认" : undefined,
-              meta: entry.credentialReady === true ? "[OK] 凭据就绪" : undefined,
+              description:
+                entry.apiBase ?? t("settings.models.profile.local"),
+              badge:
+                entry.default === true
+                  ? t("settings.models.profile.default_badge")
+                  : undefined,
+              meta:
+                entry.credentialReady === true
+                  ? t("settings.models.profile.credential_ready")
+                  : undefined,
             }))}
             value={connection || null}
             loading={current.models.loading}
             disabled={props.onSelectConnection === undefined}
             filterable
             favoritesEnabled={false}
-            placeholder="搜索连接..."
-            accessibilityLabel="连接列表"
+            placeholder={t("settings.models.connections.search_placeholder")}
+            accessibilityLabel={t(
+              "settings.models.connections.list_accessibility",
+            )}
             onSelect={(event) => props.onSelectConnection?.(event.id)}
           />
           <If when={props.onSelectConnection === undefined}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              切换连接不可用：宿主未提供连接选择回调；下方模型列表仍按当前连接显示。
+              {t("settings.models.connections.unavailable")}
             </Text>
           </If>
         </View>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            {`:: 模型 · ${connection || "未选择连接"}`}
+            {t("settings.models.list.section", {
+              connection:
+                connection || t("settings.models.list.no_connection"),
+            })}
           </Text>
           <ListPicker
             items={selectedItems}
@@ -980,10 +1082,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
             }
             filterable
             favoritesEnabled={false}
-            placeholder="搜索模型..."
-            emptyLabel="该连接未报告模型"
-            noResultsLabel="没有匹配“{query}”的模型"
-            accessibilityLabel="当前连接模型"
+            placeholder={t("settings.models.list.search_placeholder")}
+            emptyLabel={t("settings.models.list.empty")}
+            noResultsLabel={t("settings.models.list.no_results", {
+              query: "{query}",
+            })}
+            accessibilityLabel={t("settings.models.list.accessibility")}
             onSelect={(event) => {
               if (props.onModelSelect) {
                 runApply("models.model", () =>
@@ -995,41 +1099,49 @@ export function SettingsWindow(props: SettingsWindowProps) {
           <If when={current.models.error !== null}>
             <NoticeBanner
               tone="danger"
-              title="模型列表加载失败"
-              body={current.models.error ?? ""}
+              title={t("settings.models.list.error_title")}
+              body={localizeHostMessage(current.models.error)}
             />
           </If>
           <If when={!current.activeSession}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              没有活动会话：新建或选择会话后才能切换当前模型。
+              {t("settings.models.list.no_active_session")}
             </Text>
           </If>
           <If when={props.onModelSelect === undefined}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              模型切换不可用：宿主未提供模型选择回调。
+              {t("settings.models.list.unavailable")}
             </Text>
           </If>
           <If when={current.models.models.length === 0 && !current.models.loading}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              该连接没有报告可用模型；请检查凭据或连接配置。
+              {t("settings.models.list.empty_hint")}
             </Text>
           </If>
         </View>
         <If when={profile !== null}>
           <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              {`:: 凭据 · ${profile?.label || profile?.name || ""}`}
+              {t("settings.models.credentials.section", {
+                profile: profile?.label || profile?.name || "",
+              })}
             </Text>
             <If when={profile?.oauth === true}>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <If when={(current.oauthAccount ?? profile?.oauthAccount ?? "").length > 0}>
                   <Badge
-                    label={`[OK] ${current.oauthAccount ?? profile?.oauthAccount ?? ""}`}
+                    label={t("settings.models.credentials.oauth_badge", {
+                      account: current.oauthAccount ?? profile?.oauthAccount ?? "",
+                    })}
                     variant="accent"
                   />
                 </If>
                 <Button
-                  label={current.oauthPending ? "登录中..." : "登录 ChatGPT"}
+                  label={
+                    current.oauthPending
+                      ? t("settings.models.oauth.signing_in")
+                      : t("settings.models.oauth.sign_in")
+                  }
                   variant="outline"
                   size="xs"
                   icon="link"
@@ -1037,7 +1149,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                     current.oauthPending === true ||
                     props.onOAuthSignIn === undefined
                   }
-                  accessibilityLabel="登录 ChatGPT"
+                  accessibilityLabel={t("settings.models.oauth.sign_in")}
                   onPress={() => {
                     if (props.onOAuthSignIn) {
                       runApply("models.oauth", () => props.onOAuthSignIn!());
@@ -1045,14 +1157,16 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   }}
                 />
                 <Button
-                  label="退出登录"
+                  label={t("settings.models.oauth.sign_out")}
                   variant="ghost"
                   size="xs"
                   disabled={
                     props.onSignOut === undefined ||
                     (profile?.oauthAccount ?? current.oauthAccount ?? "").length === 0
                   }
-                  accessibilityLabel="退出 ChatGPT 登录"
+                  accessibilityLabel={t(
+                    "settings.models.oauth.sign_out_accessibility",
+                  )}
                   onPress={() => {
                     if (props.onSignOut) {
                       runApply("models.signout", () =>
@@ -1063,7 +1177,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 />
                 <If when={props.onOAuthSignIn === undefined}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    登录不可用：宿主未提供 OAuth 回调。
+                    {t("settings.models.oauth.unavailable")}
                   </Text>
                 </If>
               </View>
@@ -1073,8 +1187,8 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 <Input
                   value={apiKey()}
                   masked
-                  placeholder="输入 API Key"
-                  accessibilityLabel="API Key"
+                  placeholder={t("settings.models.api_key.placeholder")}
+                  accessibilityLabel={t("settings.models.api_key.accessibility")}
                   autoCorrect={false}
                   disabled={props.onSaveApiKey === undefined}
                   class="min-w-[220px] flex-1"
@@ -1094,7 +1208,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   }}
                 />
                 <Button
-                  label="保存 API Key"
+                  label={t("settings.models.api_key.save")}
                   variant="outline"
                   size="sm"
                   disabled={
@@ -1103,7 +1217,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                     rowSaving()["models.api_key"] === true
                   }
                   loading={rowSaving()["models.api_key"] === true}
-                  accessibilityLabel="保存 API Key"
+                  accessibilityLabel={t("settings.models.api_key.save")}
                   onPress={() => {
                     const key = apiKey().trim();
                     if (key.length > 0 && props.onSaveApiKey && profile) {
@@ -1116,23 +1230,30 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   }}
                 />
                 <If when={profile?.credentialReady === true}>
-                  <Badge label="[OK] 凭据已就绪" variant="accent" />
+                  <Badge
+                    label={t("settings.models.api_key.credential_ready")}
+                    variant="accent"
+                  />
                 </If>
               </View>
               <If when={props.onSaveApiKey === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  保存凭据不可用：宿主未提供保存 API Key 回调。
+                  {t("settings.models.api_key.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["models.api_key"] !== undefined}>
                 <Text class="font-mono text-[11px] font-bold text-destructive">
-                  {`[ERR] ${rowErrors()["models.api_key"] ?? ""}`}
+                  {t("settings.common.error", {
+                    error: rowErrors()["models.api_key"] ?? "",
+                  })}
                 </Text>
               </If>
             </If>
             <If when={rowErrors()["models.oauth"] !== undefined}>
               <Text class="font-mono text-[11px] font-bold text-destructive">
-                {`[ERR] ${rowErrors()["models.oauth"] ?? ""}`}
+                {t("settings.common.error", {
+                  error: rowErrors()["models.oauth"] ?? "",
+                })}
               </Text>
             </If>
           </View>
@@ -1154,21 +1275,22 @@ export function SettingsWindow(props: SettingsWindowProps) {
         : formatTokens(used);
     const groups: SettingsGroup[] = [
       {
-        title: "用量",
+        title: t("settings.context.groups.usage"),
         rows: [
           row({
             id: "context.used",
-            label: "上下文",
-            description: `估计 ${formatTokens(
-              details?.estimatedTokens ?? used,
-            )} tokens · 缓存读取 ${formatTokens(details?.cacheReadTokens)}`,
+            label: t("settings.context.used.label"),
+            description: t("settings.context.used.description", {
+              estimated: formatTokens(details?.estimatedTokens ?? used),
+              cache_read: formatTokens(details?.cacheReadTokens),
+            }),
             keywords: ["context", "tokens", "window"],
             control: { kind: "value", value: contextText },
           }),
           row({
             id: "context.cache",
-            label: "缓存命中",
-            description: "来自最近一次模型调用。",
+            label: t("settings.context.cache.label"),
+            description: t("settings.context.cache.description"),
             keywords: ["cache", "cached"],
             control: {
               kind: "value",
@@ -1181,8 +1303,8 @@ export function SettingsWindow(props: SettingsWindowProps) {
           }),
           row({
             id: "context.cost",
-            label: "会话费用",
-            description: "按当前模型价格估算。",
+            label: t("settings.context.cost.label"),
+            description: t("settings.context.cost.description"),
             keywords: ["cost", "price", "usd"],
             control: {
               kind: "value",
@@ -1194,8 +1316,8 @@ export function SettingsWindow(props: SettingsWindowProps) {
           }),
           row({
             id: "context.threshold",
-            label: "压缩阈值",
-            description: "上下文达到此值时由宿主触发压缩。",
+            label: t("settings.context.threshold.label"),
+            description: t("settings.context.threshold.description"),
             keywords: ["threshold", "compact"],
             control: {
               kind: "value",
@@ -1205,34 +1327,43 @@ export function SettingsWindow(props: SettingsWindowProps) {
         ],
       },
       {
-        title: "压缩与回退",
+        title: t("settings.context.groups.compaction"),
         rows: [
           row({
             id: "context.manual_compact",
-            label: "手动压缩",
-            description: "立即把较早的上下文整理成摘要。",
+            label: t("settings.context.manual_compact.label"),
+            description: t("settings.context.manual_compact.description"),
             keywords: ["compact", "manual"],
-            control: { kind: "button", label: "立即压缩" },
+            control: {
+              kind: "button",
+              label: t("settings.context.manual_compact.action"),
+            },
             disabled: !manualAvailable || props.onManualCompact === undefined,
             disabledReason: !manualAvailable
-              ? "manual_compaction_available=false · 当前宿主不提供手动压缩；溢出时仍会自动回退。"
-              : "宿主未提供手动压缩回调。",
+              ? t("settings.context.manual_compact.unavailable_host")
+              : t("settings.context.manual_compact.unavailable_callback"),
           }),
           row({
             id: "context.clear_output",
-            label: "清除旧工具输出",
-            description: "删除早期工具输出以腾出上下文空间。",
+            label: t("settings.context.clear_output.label"),
+            description: t("settings.context.clear_output.description"),
             keywords: ["tools", "output", "clear"],
-            control: { kind: "button", label: "清除" },
+            control: {
+              kind: "button",
+              label: t("settings.context.clear_output.action"),
+            },
             disabled: true,
-            disabledReason: "当前宿主未暴露清理旧工具输出的接口。",
+            disabledReason: t("settings.context.clear_output.unavailable"),
           }),
           row({
             id: "context.fallback",
-            label: "溢出回退",
-            description: "超过窗口时由宿主压缩或拒绝下一次调用。",
+            label: t("settings.context.fallback.label"),
+            description: t("settings.context.fallback.description"),
             keywords: ["overflow", "fallback"],
-            control: { kind: "value", value: "由宿主管理" },
+            control: {
+              kind: "value",
+              value: t("settings.context.fallback.value"),
+            },
           }),
         ],
       },
@@ -1242,7 +1373,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
         <View class="flex w-full min-w-0 flex-col gap-1 bg-card px-3 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline justify-between gap-2">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: 当前上下文
+              {t("settings.context.header")}
             </Text>
             <Text class="font-mono text-[13px] font-bold tabular-nums text-foreground">
               {contextText}
@@ -1252,7 +1383,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
             value={percent}
             width={28}
             style="blocks"
-            accessibilityLabel={`上下文占用 ${Math.round(percent)}%`}
+            accessibilityLabel={t("settings.context.meter_accessibility", {
+              percent: Math.round(percent),
+            })}
           />
         </View>
         <SettingsList
@@ -1283,7 +1416,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
     });
     const groups: { name: string; items: SettingsShortcut[] }[] = [];
     for (const entry of filtered) {
-      const name = entry.group ?? "全局";
+      const name = entry.group ?? t("settings.shortcuts.default_group");
       let group = groups.find((item) => item.name === name);
       if (!group) {
         group = { name, items: [] };
@@ -1297,36 +1430,41 @@ export function SettingsWindow(props: SettingsWindowProps) {
           <Input
             testID="settings-shortcuts-search"
             value={search()}
-            placeholder="筛选快捷键、说明或按键..."
-            accessibilityLabel="筛选快捷键"
+            placeholder={t("settings.shortcuts.search.placeholder")}
+            accessibilityLabel={t("settings.shortcuts.search.accessibility")}
             autoCorrect={false}
             class="min-w-[220px] flex-1"
             onChange={(event) => search.set(event.value)}
           />
           <Button
-            label="清除"
+            label={t("settings.shortcuts.clear")}
             variant="ghost"
             size="xs"
             disabled={search().length === 0}
-            accessibilityLabel="清除快捷键筛选"
+            accessibilityLabel={t("settings.shortcuts.clear_accessibility")}
             onPress={() => search.set("")}
           />
           <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
-            {`显示 ${filtered.length} / ${all.length}`}
+            {t("settings.shortcuts.count", {
+              shown: filtered.length,
+              total: all.length,
+            })}
           </Text>
         </View>
         <If when={all.length === 0}>
           <NoticeBanner
             tone="info"
-            title="没有快捷键清单"
-            body="宿主未提供快捷键清单；不显示未绑定的假快捷键。"
+            title={t("settings.shortcuts.empty.title")}
+            body={t("settings.shortcuts.empty.body")}
           />
         </If>
         <If when={all.length > 0 && filtered.length === 0}>
           <NoticeBanner
             tone="info"
-            title="没有匹配的快捷键"
-            body={`没有匹配“${search().trim()}”的快捷键。`}
+            title={t("settings.shortcuts.no_results.title")}
+            body={t("settings.shortcuts.no_results.body", {
+              query: search().trim(),
+            })}
           />
         </If>
         <View class="flex w-full min-w-0 flex-col gap-3">
@@ -1368,67 +1506,87 @@ export function SettingsWindow(props: SettingsWindowProps) {
       read(props.toolPermissionsReason ?? null);
     const groups: SettingsGroup[] = [
       {
-        title: "审批",
+        title: t("settings.tools.groups.approval"),
         rows: [
           row({
             id: "tools.approval_policy",
-            label: "Bash 审批策略",
-            description:
-              "allow_all 默认不询问；dangerous 仅高危命令询问；ask 每条命令都询问。",
+            label: t("settings.tools.approval_policy.label"),
+            description: t("settings.tools.approval_policy.description"),
             keywords: ["approval", "bash", "policy", "permission"],
             control: {
               kind: "segmented",
               value: current.approvalPolicy,
               options: [
-                { value: "allow_all", label: "Allow all" },
-                { value: "dangerous", label: "Dangerous" },
-                { value: "ask", label: "Ask all" },
+                {
+                  value: "allow_all",
+                  label: t("settings.tools.approval_policy.option_allow_all"),
+                },
+                {
+                  value: "dangerous",
+                  label: t("settings.tools.approval_policy.option_dangerous"),
+                },
+                {
+                  value: "ask",
+                  label: t("settings.tools.approval_policy.option_ask_all"),
+                },
               ],
             },
             disabled: props.onApprovalPolicyChange === undefined,
             disabledReason:
               props.onApprovalPolicyChange === undefined
-                ? "宿主未提供审批策略回调。"
+                ? t("settings.tools.approval_policy.unavailable")
                 : null,
           }),
           row({
             id: "tools.auto_approve",
-            label: "按类别自动批准",
-            description: "读取文件、编辑写入、只读命令、任意命令、访问网络。",
+            label: t("settings.tools.auto_approve.label"),
+            description: t("settings.tools.auto_approve.description"),
             keywords: ["auto", "approve", "network"],
-            control: { kind: "button", label: "配置" },
+            control: {
+              kind: "button",
+              label: t("settings.tools.auto_approve.action"),
+            },
             disabled: true,
-            disabledReason:
-              "宿主当前只提供全局审批策略，未暴露按类别的自动批准。",
+            disabledReason: t("settings.tools.auto_approve.unavailable"),
           }),
         ],
       },
       {
-        title: "接入",
+        title: t("settings.tools.groups.integration"),
         rows: [
           row({
             id: "tools.integrations",
-            label: "MCP 与技能",
+            label: t("settings.tools.integrations.label"),
             description:
               integrations.length === 0
-                ? "未发现技能；MCP 不可用：宿主未提供 MCP 命令。"
-                : `已发现 ${integrations.length} 个只读技能；MCP 不可用。`,
+                ? t("settings.tools.integrations.empty_description")
+                : t("settings.tools.integrations.count_description", {
+                    count: integrations.length,
+                  }),
             keywords: ["mcp", "skill", "integration"],
-            control: { kind: "value", value: `${integrations.length} 个技能` },
+            control: {
+              kind: "value",
+              value: t("settings.tools.integrations.count_value", {
+                count: integrations.length,
+              }),
+            },
             disabled: integrations.length === 0,
             disabledReason:
               integrations.length === 0
-                ? "未发现技能；MCP 接入不可用：宿主未提供 MCP 命令。"
+                ? t("settings.tools.integrations.empty_unavailable")
                 : null,
           }),
           row({
             id: "tools.terminal",
-            label: "内置终端",
-            description: "独立 PTY 与标签；输出永不自动写入模型上下文。",
+            label: t("settings.tools.terminal.label"),
+            description: t("settings.tools.terminal.description"),
             keywords: ["terminal", "pty", "shell"],
-            control: { kind: "button", label: "打开" },
+            control: {
+              kind: "button",
+              label: t("settings.tools.terminal.action"),
+            },
             disabled: true,
-            disabledReason: "当前宿主未提供 PTY 终端会话。",
+            disabledReason: t("settings.tools.terminal.unavailable"),
           }),
         ],
       },
@@ -1438,11 +1596,13 @@ export function SettingsWindow(props: SettingsWindowProps) {
         <If when={props.toolPermissions !== undefined}>
           <View class="flex w-full min-w-0 flex-col gap-1">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: 工具权限
+              {t("settings.tools.permissions.section")}
             </Text>
             <If when={toolPermissionsReason() !== null}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                {`不可用 · ${toolPermissionsReason() ?? ""}`}
+                {t("settings.tools.permissions.unavailable", {
+                  reason: toolPermissionsReason() ?? "",
+                })}
               </Text>
             </If>
             <ToolPermissionsTable
@@ -1461,19 +1621,19 @@ export function SettingsWindow(props: SettingsWindowProps) {
         />
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
           <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-            :: MCP 与技能
+            {t("settings.tools.integrations.section")}
           </Text>
           <Text
             testID="integration-readonly-reason"
             class="font-mono text-[11px] text-muted-foreground"
           >
-            MCP 不可用：宿主未提供 MCP 命令。技能列表只读；添加、开关与认证不可用。
+            {t("settings.tools.integrations.readonly_reason")}
           </Text>
           <IntegrationList
             items={integrations}
             canEdit={props.onIntegrationToggle !== undefined}
             canAdd={props.onIntegrationAdd !== undefined}
-            addReason="MCP 不可用：宿主未提供 MCP 命令；技能列表只读，不能添加或认证。"
+            addReason={t("settings.tools.integrations.add_unavailable")}
             onToggle={props.onIntegrationToggle}
             onConnect={props.onIntegrationConnect}
             onRetry={props.onIntegrationRetry}
@@ -1488,40 +1648,49 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const current = snapshot();
     const storageRows = [
       {
-        label: "项目目录",
-        value: current.projectPath ?? "未选择",
+        label: t("settings.data.storage.project_dir"),
+        value: current.projectPath ?? t("settings.data.storage.not_selected"),
       },
       {
-        label: "工作目录",
+        label: t("settings.data.storage.work_dir"),
         value: current.projectPath ?? "—",
       },
       {
-        label: "会话总数",
+        label: t("settings.data.storage.total_sessions"),
         value: String(current.totalSessions ?? 0),
       },
     ];
     if ((current.contextFilePath ?? "").length > 0) {
       storageRows.push({
-        label: "上下文文件",
+        label: t("settings.data.storage.context_file"),
         value: current.contextFilePath ?? "",
       });
     }
     const groups: SettingsGroup[] = [
       {
-        title: "会话",
+        title: t("settings.data.groups.session"),
         rows: [
           row({
             id: current.archived === true ? "data.restore" : "data.archive",
             label:
-              current.archived === true ? "恢复当前会话" : "归档当前会话",
+              current.archived === true
+                ? t("settings.data.session.restore_label")
+                : t("settings.data.session.archive_label"),
             description:
               current.archived === true
-                ? `归档于 ${current.archivedAt ?? "未知时间"}；恢复后回到会话列表。`
-                : "归档只影响会话列表，不修改项目文件。",
+                ? t("settings.data.session.archived_description", {
+                    time:
+                      current.archivedAt ??
+                      t("settings.data.session.unknown_time"),
+                  })
+                : t("settings.data.session.archive_description"),
             keywords: ["archive", "restore", "session"],
             control: {
               kind: "button",
-              label: current.archived === true ? "恢复" : "归档",
+              label:
+                current.archived === true
+                  ? t("settings.data.session.restore_action")
+                  : t("settings.data.session.archive_action"),
             },
             disabled:
               current.activeSession !== true ||
@@ -1530,63 +1699,76 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 : props.onArchiveSession === undefined),
             disabledReason:
               current.activeSession !== true
-                ? "没有活动会话。"
+                ? t("settings.data.session.no_active_session")
                 : current.archived === true
                   ? props.onRestoreSession === undefined
-                    ? "宿主未提供恢复会话回调。"
+                    ? t("settings.data.session.restore_unavailable")
                     : null
                   : props.onArchiveSession === undefined
-                    ? "宿主未提供归档会话回调。"
+                    ? t("settings.data.session.archive_unavailable")
                     : null,
           }),
           row({
             id: "data.clear",
-            label: "清除本地数据",
-            description: "删除本机会话存储与缓存（不会修改项目文件）。",
+            label: t("settings.data.clear.label"),
+            description: t("settings.data.clear.description"),
             keywords: ["clear", "delete", "storage"],
-            control: { kind: "button", label: "清除" },
+            control: {
+              kind: "button",
+              label: t("settings.data.clear.action"),
+            },
             disabled: true,
-            disabledReason: "宿主未提供清除本地数据接口。",
+            disabledReason: t("settings.data.clear.unavailable"),
           }),
           row({
             id: "data.export",
-            label: "导出会话",
-            description: "导出当前会话与事件记录。",
+            label: t("settings.data.export.label"),
+            description: t("settings.data.export.description"),
             keywords: ["export", "backup"],
-            control: { kind: "button", label: "导出" },
+            control: {
+              kind: "button",
+              label: t("settings.data.export.action"),
+            },
             disabled: true,
-            disabledReason: "宿主未提供会话导出接口。",
+            disabledReason: t("settings.data.export.unavailable"),
           }),
         ],
       },
     ];
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <KeyValueList groups={[{ title: "存储", rows: storageRows }]} dense />
+        <KeyValueList
+          groups={[
+            { title: t("settings.data.storage.title"), rows: storageRows },
+          ]}
+          dense
+        />
         <View class="flex w-full min-w-0 flex-col border-t border-border">
           <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-3 border-b border-border py-2">
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
               <Text class="font-mono text-[13px] text-foreground">
-                显示全部会话
+                {t("settings.data.all_sessions.label")}
               </Text>
               <Text class="font-mono text-[13px] leading-snug text-muted-foreground">
-                关闭时只显示当前项目的会话。
+                {t("settings.data.all_sessions.description")}
               </Text>
               <If when={props.onAllSessionsChange === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  不可用：宿主未提供全部会话开关回调。
+                  {t("settings.data.all_sessions.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["data.all_sessions"] !== undefined}>
                 <Text class="font-mono text-[11px] font-bold text-destructive">
-                  {`[ERR] ${rowErrors()["data.all_sessions"] ?? ""} · 已回滚`}
+                  {t("settings.common.error_rolled_back", {
+                    error: rowErrors()["data.all_sessions"] ?? "",
+                  })}
                 </Text>
               </If>
             </View>
             <Switch
               checked={current.allSessions}
               label={null}
-              accessibilityLabel="显示全部会话"
+              accessibilityLabel={t("settings.data.all_sessions.label")}
               disabled={props.onAllSessionsChange === undefined}
               onCheckedChange={(event) => {
                 if (props.onAllSessionsChange) {
@@ -1600,26 +1782,28 @@ export function SettingsWindow(props: SettingsWindowProps) {
           <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-3 border-b border-border py-2">
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
               <Text class="font-mono text-[13px] text-foreground">
-                归档视图
+                {t("settings.data.archived_view.label")}
               </Text>
               <Text class="font-mono text-[13px] leading-snug text-muted-foreground">
-                只查看已归档会话。
+                {t("settings.data.archived_view.description")}
               </Text>
               <If when={props.onArchivedViewChange === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  不可用：宿主未提供归档视图开关回调。
+                  {t("settings.data.archived_view.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["data.archived_view"] !== undefined}>
                 <Text class="font-mono text-[11px] font-bold text-destructive">
-                  {`[ERR] ${rowErrors()["data.archived_view"] ?? ""} · 已回滚`}
+                  {t("settings.common.error_rolled_back", {
+                    error: rowErrors()["data.archived_view"] ?? "",
+                  })}
                 </Text>
               </If>
             </View>
             <Switch
               checked={current.archivedView}
               label={null}
-              accessibilityLabel="归档视图"
+              accessibilityLabel={t("settings.data.archived_view.label")}
               disabled={props.onArchivedViewChange === undefined}
               onCheckedChange={(event) => {
                 if (props.onArchivedViewChange) {
@@ -1640,7 +1824,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onChange={handlePageChange}
         />
         <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-          :: 会话存储与项目文件分离；归档或删除会话不会改动项目文件。
+          {t("settings.data.footer")}
         </Text>
       </View>
     );
@@ -1651,38 +1835,60 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const rows: SettingsRow[] = [
       row({
         id: "about.copy",
-        label: "复制版本信息",
+        label: t("settings.about.copy.label"),
         description: versionText(),
         keywords: ["copy", "version"],
-        control: { kind: "button", label: copied() ? "已复制" : "复制" },
+        control: {
+          kind: "button",
+          label: copied()
+            ? t("settings.about.copy.copied")
+            : t("settings.about.copy.action"),
+        },
         disabled: props.onCopy === undefined,
         disabledReason:
           props.onCopy === undefined
-            ? "宿主未提供剪贴板能力。"
+            ? t("settings.about.copy.unavailable")
             : null,
       }),
       row({
         id: "about.update",
-        label: "检查更新",
-        description: "检查是否有新的 Dot Code 版本。",
+        label: t("settings.about.update.label"),
+        description: t("settings.about.update.description"),
         keywords: ["update", "version"],
-        control: { kind: "button", label: "检查" },
+        control: {
+          kind: "button",
+          label: t("settings.about.update.action"),
+        },
         disabled: true,
-        disabledReason: "宿主未提供更新检查接口。",
+        disabledReason: t("settings.about.update.unavailable"),
       }),
     ];
     const infoRows = [
-      { label: "应用", value: current.name },
-      { label: "版本", value: `${current.version} (${current.build})` },
-      { label: "界面库", value: `nsh-glyph ${current.glyphVersion}` },
-      { label: "运行时", value: current.runtime },
+      { label: t("settings.about.info.app"), value: current.name },
+      {
+        label: t("settings.about.info.version"),
+        value: `${current.version} (${current.build})`,
+      },
+      {
+        label: t("settings.about.info.ui_library"),
+        value: `nsh-glyph ${current.glyphVersion}`,
+      },
+      { label: t("settings.about.info.runtime"), value: current.runtime },
     ];
     if ((current.license ?? "").length > 0) {
-      infoRows.push({ label: "许可", value: current.license ?? "" });
+      infoRows.push({
+        label: t("settings.about.info.license"),
+        value: current.license ?? "",
+      });
     }
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <KeyValueList groups={[{ title: "版本", rows: infoRows }]} dense />
+        <KeyValueList
+          groups={[
+            { title: t("settings.about.info.title"), rows: infoRows },
+          ]}
+          dense
+        />
         <SettingsList
           title={null}
           purpose={null}
@@ -1692,7 +1898,10 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onChange={handlePageChange}
         />
         <If when={copied()}>
-          <Badge label="[OK] 已复制版本信息" variant="accent" />
+          <Badge
+            label={t("settings.about.copied_badge")}
+            variant="accent"
+          />
         </If>
       </View>
     );
@@ -1740,8 +1949,8 @@ export function SettingsWindow(props: SettingsWindowProps) {
       open={open()}
       animation="fade"
       role="dialog"
-      accessibilityLabel="设置"
-      accessibilityDescription="左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。"
+      accessibilityLabel={t("settings.window.title")}
+      accessibilityDescription={t("settings.window.description")}
       class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => handleOpenChange(event.open)}
@@ -1753,27 +1962,27 @@ export function SettingsWindow(props: SettingsWindowProps) {
         <View class="flex shrink-0 flex-col gap-1">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight text-foreground">
-              设置
+              {t("settings.window.title")}
             </Text>
-            <Badge label="即时生效 · 无保存按钮" variant="outline" />
+            <Badge label={t("settings.window.badge")} variant="outline" />
             <View class="flex-1" />
             <View class="flex flex-row items-center gap-1.5">
               <Kbd label="Ctrl+," />
               <Text class="font-mono text-[11px] text-muted-foreground">
-                或命令面板「设置」
+                {t("settings.window.command_palette_hint")}
               </Text>
             </View>
             <Button
-              label="关闭"
+              label={t("settings.window.close")}
               variant="ghost"
               size="xs"
               icon="close"
-              accessibilityLabel="关闭设置"
+              accessibilityLabel={t("settings.window.close_accessibility")}
               onPress={() => handleOpenChange(false)}
             />
           </View>
           <Text class="text-sm leading-relaxed text-muted-foreground">
-            左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。
+            {t("settings.window.description")}
           </Text>
         </View>
 
@@ -1794,7 +2003,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   testID={`settings-page-${entry.id}`}
                   role="button"
                   focusable
-                  accessibilityLabel={`设置页面：${entry.label}`}
+                  accessibilityLabel={t("settings.pages.accessibility", {
+                    page: t(entry.labelKey),
+                  })}
                   accessibilityState={{ selected }}
                   captureKeys="all"
                   onPress={() => selectPage(entry.id)}
@@ -1824,14 +2035,14 @@ export function SettingsWindow(props: SettingsWindowProps) {
                         : "text-foreground"
                     }`}
                   >
-                    {entry.label}
+                    {t(entry.labelKey)}
                   </Text>
                 </View>
               );
             })}
             <View class="hidden md:flex md:flex-1" />
             <Text class="hidden font-mono text-[11px] text-muted-foreground md:block">
-              :: ESC 返回原栏目
+              {t("settings.nav.escape_hint")}
             </Text>
           </View>
 
@@ -1847,14 +2058,16 @@ export function SettingsWindow(props: SettingsWindowProps) {
 
         <View class="flex shrink-0 flex-row flex-wrap items-center justify-end gap-2 pt-2">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            Tab / ↑↓ 移动 · Space/Enter 切换 · Esc 关闭并回到原栏目
+            {t("settings.window.footer_hint")}
           </Text>
           <View class="flex-1" />
           <Button
-            label="关闭"
+            label={t("settings.window.close")}
             variant="outline"
             size="sm"
-            accessibilityLabel="关闭设置窗口"
+            accessibilityLabel={t(
+              "settings.window.close_window_accessibility",
+            )}
             onPress={() => handleOpenChange(false)}
           />
         </View>

@@ -1,4 +1,5 @@
 import { Clipboard, cleanup, effect, keymap, platform, signal } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import { Dialog as ModalDialog } from "nsh/base";
 import { pickSavePath } from "nsh/desktop";
 import { writeFile } from "fs/promises";
@@ -30,18 +31,19 @@ import type { AppModel, ImageLightboxItem } from "./app-model";
 import { BUILTIN_COMMANDS, BUILTIN_MESSAGE_COMMANDS } from "./commands";
 import { SHORTCUT_ACTIONS, prettyShortcut } from "./shortcuts";
 import { parseJson } from "./workspace-state";
-import { tr } from "./i18n";
+import { localizeHostMessage } from "./host-messages";
 import type { UserCommandRow } from "./workspace-types";
 
-const FILE_STATUS_LABEL: Record<string, string> = {
-  restore: "Restore",
-  delete: "Delete",
-  preserve: "Keep",
-  overwrite: "Overwrite",
+const FILE_STATUS_LABEL: Record<string, TranslationKey> = {
+  restore: "dialogs.rewind.file_status.restore",
+  delete: "dialogs.rewind.file_status.delete",
+  preserve: "dialogs.rewind.file_status.preserve",
+  overwrite: "dialogs.rewind.file_status.overwrite",
 };
 
 function confirmLabel(status: string): string {
-  return FILE_STATUS_LABEL[status] ?? status;
+  const key = FILE_STATUS_LABEL[status];
+  return key ? t(key) : status;
 }
 
 export function GlobalDialogs(props: { model: AppModel }) {
@@ -84,24 +86,24 @@ export function GlobalDialogs(props: { model: AppModel }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle text={confirm()?.title ?? ""} />
-            <AlertDialogDescription text={confirm()?.body ?? ""} />
+            <AlertDialogTitle text={localizeHostMessage(confirm()?.title)} />
+            <AlertDialogDescription text={localizeHostMessage(confirm()?.body)} />
           </AlertDialogHeader>
           <If when={(confirm()?.details ?? "").length > 0}>
-            <DialogBody size="sm" gutter={false} accessibilityLabel="Details">
+            <DialogBody size="sm" gutter={false} accessibilityLabel={t("dialogs.global.details_accessibility")}>
               <Text class="font-mono text-xs leading-relaxed text-foreground">
-                {confirm()?.details ?? ""}
+                {localizeHostMessage(confirm()?.details)}
               </Text>
             </DialogBody>
           </If>
           <AlertDialogFooter>
             <AlertDialogCancel
-              label={tr("Cancel")}
+              label={t("dialogs.global.cancel")}
               onPress={() => model.confirmRequest.set(null)}
             />
             <AlertDialogAction
               testID="confirm-dialog-action"
-              label={confirm()?.confirmLabel ?? tr("Confirm")}
+              label={localizeHostMessage(confirm()?.confirmLabel, t("dialogs.global.confirm"))}
               variant={confirm()?.danger ? "destructive" : "default"}
               onPress={() => {
                 const request = confirm();
@@ -123,19 +125,19 @@ export function GlobalDialogs(props: { model: AppModel }) {
       >
         <DialogContent showCloseButton={false} class="max-w-[460px]">
           <DialogHeader>
-            <DialogTitle text={prompt()?.title ?? ""} />
+            <DialogTitle text={localizeHostMessage(prompt()?.title)} />
             <If when={(prompt()?.body ?? "").length > 0}>
-              <DialogDescription text={prompt()?.body ?? ""} />
+              <DialogDescription text={localizeHostMessage(prompt()?.body)} />
             </If>
           </DialogHeader>
-          <DialogBody size="sm" gutter={false} accessibilityLabel={prompt()?.title ?? "Input"}>
+          <DialogBody size="sm" gutter={false} accessibilityLabel={localizeHostMessage(prompt()?.title, t("dialogs.global.input"))}>
             <If
               when={prompt()?.multiline === true}
               else={
                 <Input
                   value={promptValue()}
-                  placeholder={prompt()?.placeholder ?? ""}
-                  accessibilityLabel={prompt()?.title ?? "Input"}
+                  placeholder={localizeHostMessage(prompt()?.placeholder)}
+                  accessibilityLabel={localizeHostMessage(prompt()?.title, t("dialogs.global.input"))}
                   autoFocus
                   autoCorrect={false}
                   submitBehavior="submit"
@@ -147,8 +149,8 @@ export function GlobalDialogs(props: { model: AppModel }) {
             >
               <Textarea
                 value={promptValue()}
-                placeholder={prompt()?.placeholder ?? ""}
-                accessibilityLabel={prompt()?.title ?? "Input"}
+                placeholder={localizeHostMessage(prompt()?.placeholder)}
+                accessibilityLabel={localizeHostMessage(prompt()?.title, t("dialogs.global.input"))}
                 autoFocus
                 autoCorrect={false}
                 submitBehavior="submit"
@@ -160,13 +162,13 @@ export function GlobalDialogs(props: { model: AppModel }) {
           </DialogBody>
           <DialogFooter>
             <Button
-              label={tr("Cancel")}
+              label={t("dialogs.global.cancel")}
               variant="ghost"
               size="sm"
               onPress={() => model.promptRequest.set(null)}
             />
             <Button
-              label={prompt()?.confirmLabel ?? tr("Save")}
+              label={localizeHostMessage(prompt()?.confirmLabel, t("dialogs.global.save"))}
               size="sm"
               disabled={promptValue().trim().length === 0}
               onPress={submitPrompt}
@@ -185,35 +187,35 @@ export function GlobalDialogs(props: { model: AppModel }) {
       >
         <DialogContent showCloseButton={false} class="max-w-[580px]">
           <DialogHeader>
-            <DialogTitle text={tr("Go back to before this message?")} />
+            <DialogTitle text={t("dialogs.rewind.title")} />
             <DialogDescription
               text={
                 rewind()
-                  ? `Revert file changes to put them back as they were before “${rewind()!.request.title}”, or leave them as they are now. The message returns to the input so you can edit and send it again.`
+                  ? t("dialogs.rewind.description", { title: rewind()!.request.title })
                   : ""
               }
             />
           </DialogHeader>
-          <DialogBody size="md" gutter accessibilityLabel="Rewind preview">
+          <DialogBody size="md" gutter accessibilityLabel={t("dialogs.rewind.preview_accessibility")}>
             <If when={rewind()?.loading ?? false}>
               <View class="flex flex-row items-center gap-2 py-2">
-                <Spinner variant="matrix" size="sm" accessibilityLabel="Loading rewind preview" />
+                <Spinner variant="matrix" size="sm" accessibilityLabel={t("dialogs.rewind.loading_accessibility")} />
                 <Text class="font-mono text-xs text-muted-foreground">
-                  Checking files and context…
+                  {t("dialogs.rewind.checking")}
                 </Text>
               </View>
             </If>
             <If when={(rewind()?.error ?? "").length > 0}>
               <View class="flex w-full flex-col gap-2 border border-destructive bg-background p-2">
                 <Text class="font-mono text-xs font-bold text-destructive">
-                  File preview unavailable. Your selection has not changed.
+                  {t("dialogs.rewind.preview_unavailable")}
                 </Text>
                 <Text class="font-mono text-xs text-destructive">
-                  {rewind()?.error ?? ""}
+                  {localizeHostMessage(rewind()?.error)}
                 </Text>
                 <View class="flex flex-row flex-wrap gap-2">
                   <Button
-                    label="Try again"
+                    label={t("dialogs.rewind.try_again")}
                     variant="outline"
                     size="xs"
                     onPress={() => model.refreshRewindPreview()}
@@ -225,12 +227,12 @@ export function GlobalDialogs(props: { model: AppModel }) {
               <View class="flex w-full flex-col gap-2">
                 <If when={rewind()!.preview!.files.length > 0}>
                   <Text class="font-mono text-xs text-muted-foreground">
-                    {`Files affected since “${rewind()!.request.title}”`}
+                    {t("dialogs.rewind.files_affected", { title: rewind()!.request.title })}
                   </Text>
                   <View class="flex w-full flex-row items-center gap-1.5 border border-border bg-card p-2">
                     <Checkbox
                       checked={rewind()?.revertFiles ?? true}
-                      label={tr("Revert file changes")}
+                      label={t("dialogs.rewind.revert_files")}
                       disabled={
                         (rewind()?.loading ?? false) || (rewind()?.confirming ?? false)
                       }
@@ -251,14 +253,15 @@ export function GlobalDialogs(props: { model: AppModel }) {
                 >
                   <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
                     <Text class="font-mono text-xs font-bold text-destructive">
-                      {`${rewind()!.preview!.overwriteCount} file${
-                        rewind()!.preview!.overwriteCount === 1 ? "" : "s"
-                      } also changed after the agent edited ${
-                        rewind()!.preview!.overwriteCount === 1 ? "it" : "them"
-                      }.`}
+                      {t(
+                        rewind()!.preview!.overwriteCount === 1
+                          ? "dialogs.rewind.overwrite_warning_one"
+                          : "dialogs.rewind.overwrite_warning_many",
+                        { count: rewind()!.preview!.overwriteCount },
+                      )}
                     </Text>
                     <Text class="font-mono text-xs text-muted-foreground">
-                      Reverting them replaces those files with the state from before this message.
+                      {t("dialogs.rewind.overwrite_explanation")}
                     </Text>
                   </View>
                 </If>
@@ -282,7 +285,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
                           </Text>
                           <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                             {file.binary
-                              ? "binary"
+                              ? t("dialogs.rewind.binary")
                               : `+${file.added} -${file.removed}`}
                           </Text>
                         </View>
@@ -292,17 +295,17 @@ export function GlobalDialogs(props: { model: AppModel }) {
                 </If>
                 <If when={rewind()!.preview!.files.length === 0}>
                   <Text class="font-mono text-xs text-muted-foreground">
-                    No file changes. Only the conversation and its context will be restored.
+                    {t("dialogs.rewind.no_file_changes")}
                   </Text>
                 </If>
                 <If when={!rewind()!.preview!.contextAvailable}>
                   <Text class="font-mono text-xs text-destructive">
-                    This turn has no context snapshot; conversation rewind is unavailable.
+                    {t("dialogs.rewind.no_context_snapshot")}
                   </Text>
                 </If>
                 <If when={!rewind()!.preview!.canRewind && (rewind()!.preview!.reason ?? "").length > 0}>
                   <Text class="font-mono text-xs text-destructive">
-                    {rewind()!.preview!.reason}
+                    {localizeHostMessage(rewind()!.preview!.reason)}
                   </Text>
                 </If>
               </View>
@@ -310,7 +313,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           </DialogBody>
           <DialogFooter>
             <Button
-              label={tr("Cancel")}
+              label={t("dialogs.rewind.cancel")}
               variant="ghost"
               size="sm"
               disabled={rewind()?.confirming ?? false}
@@ -319,11 +322,11 @@ export function GlobalDialogs(props: { model: AppModel }) {
             <Button
               label={
                 rewind()?.confirming
-                  ? tr("Rewinding…")
+                  ? t("dialogs.rewind.rewinding")
                   : (rewind()?.revertFiles ?? true) &&
                       (rewind()?.preview?.overwriteCount ?? 0) > 0
-                    ? tr("Revert anyway")
-                    : tr("Confirm")
+                    ? t("dialogs.rewind.revert_anyway")
+                    : t("dialogs.rewind.confirm")
               }
               variant={
                 (rewind()?.revertFiles ?? true) &&
@@ -391,7 +394,7 @@ export function GlobalHelp(props: { model: AppModel }) {
     for (const skill of model.state().skills) {
       add({
         name: skill.name,
-        description: skill.description || "Use this skill",
+        description: skill.description || t("dialogs.help.skill_default_description"),
         body: skill.content ?? "",
         kind: "skill",
       });
@@ -400,14 +403,14 @@ export function GlobalHelp(props: { model: AppModel }) {
   });
 
   const fixedKeys: { keys: string; label: string }[] = [
-    { keys: "Enter", label: "Send a message or steer" },
-    { keys: prettyShortcut("mod+enter"), label: "Send a message for after this turn" },
-    { keys: "Shift+Enter", label: "New line" },
-    { keys: "↑ / ↓", label: "Jump between timeline turns" },
-    { keys: "Esc", label: "Stop a turn or shell" },
-    { keys: "F2", label: "Rename conversation" },
-    { keys: prettyShortcut("mod+f"), label: "Find" },
-    { keys: prettyShortcut("mod+/"), label: "Keys and commands" },
+    { keys: "Enter", label: t("dialogs.help.fixed.send_or_steer") },
+    { keys: prettyShortcut("mod+enter"), label: t("dialogs.help.fixed.send_after_turn") },
+    { keys: "Shift+Enter", label: t("dialogs.help.fixed.new_line") },
+    { keys: "↑ / ↓", label: t("dialogs.help.fixed.jump_turns") },
+    { keys: "Esc", label: t("dialogs.help.fixed.stop_turn") },
+    { keys: "F2", label: t("dialogs.help.fixed.rename_conversation") },
+    { keys: prettyShortcut("mod+f"), label: t("dialogs.help.fixed.find") },
+    { keys: prettyShortcut("mod+/"), label: t("dialogs.help.fixed.keys_and_commands") },
   ];
 
   return (
@@ -415,7 +418,7 @@ export function GlobalHelp(props: { model: AppModel }) {
       open={model.helpOpen()}
       animation="fade"
       role="dialog"
-      accessibilityLabel="Keys and commands"
+      accessibilityLabel={t("dialogs.help.title")}
       class={`pointer-events-none fixed inset-0 z-50 flex items-center justify-center ${
         platform.idiom === "terminal" ? "p-0" : "p-4"
       }`}
@@ -437,14 +440,14 @@ export function GlobalHelp(props: { model: AppModel }) {
       >
         <View class="flex shrink-0 flex-row items-center gap-2 border-b border-border px-3 py-2">
           <Text class="min-w-0 flex-1 font-mono text-sm font-bold text-foreground">
-            {tr("Keys and commands")}
+            {t("dialogs.help.title")}
           </Text>
-          <Button label={tr("Close")} variant="ghost" size="xs" onPress={() => model.closeHelp()} />
+          <Button label={t("dialogs.help.close")} variant="ghost" size="xs" onPress={() => model.closeHelp()} />
         </View>
         <Scroll class="min-h-0 flex-1">
           <View class="flex w-full min-w-0 flex-col gap-4 p-3">
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">KEYBOARD</Text>
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">{t("dialogs.help.section.keyboard")}</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {fixedKeys.map((row) => (
                   <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
@@ -469,7 +472,7 @@ export function GlobalHelp(props: { model: AppModel }) {
               </View>
             </View>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">COMMANDS</Text>
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">{t("dialogs.help.section.commands")}</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {BUILTIN_COMMANDS.map((command) => (
                   <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
@@ -486,7 +489,7 @@ export function GlobalHelp(props: { model: AppModel }) {
             <If when={commands().length > 0}>
               <View class="flex w-full flex-col gap-1">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  THIS FOLDER
+                  {t("dialogs.help.section.this_folder")}
                 </Text>
                 <View class="flex w-full flex-col border border-border bg-background">
                   {commands().map((command) => (
@@ -504,25 +507,25 @@ export function GlobalHelp(props: { model: AppModel }) {
             </If>
             <View class="flex w-full flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                MENTIONS AND SHELL
+                {t("dialogs.help.section.mentions_and_shell")}
               </Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5">
                   <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">@path</Text>
                   <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
-                    Include a file
+                    {t("dialogs.help.mentions.include_file")}
                   </Text>
                 </View>
                 <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5">
                   <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">!command</Text>
                   <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
-                    Run in this folder and share the output
+                    {t("dialogs.help.mentions.run_and_share")}
                   </Text>
                 </View>
                 <View class="flex w-full flex-row items-center gap-3 px-2 py-1.5">
                   <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">!!command</Text>
                   <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
-                    Run in this folder, without sharing
+                    {t("dialogs.help.mentions.run_without_sharing")}
                   </Text>
                 </View>
               </View>
@@ -596,8 +599,8 @@ export function ImageLightbox(props: { model: AppModel }) {
       return;
     }
     Promise.resolve(Clipboard.writeImage(item.src))
-      .then(() => model.toast("Image copied."))
-      .catch(() => model.toast("Could not copy the image.", undefined, "danger"));
+      .then(() => model.toast(t("dialogs.lightbox.copied")))
+      .catch(() => model.toast(t("dialogs.lightbox.copy_failed"), undefined, "danger"));
   };
 
   const save = async () => {
@@ -621,9 +624,9 @@ export function ImageLightbox(props: { model: AppModel }) {
       }
       const destination = await pickSavePath({
         fileName: item.title || `image.${extension}`,
-        title: "Save image",
-        buttonLabel: "Save",
-        filters: [{ name: "Image", extensions: [extension] }],
+        title: t("dialogs.lightbox.save_title"),
+        buttonLabel: t("dialogs.lightbox.save_button"),
+        filters: [{ name: t("dialogs.lightbox.image_filter"), extensions: [extension] }],
       });
       if (!destination) {
         saving.set(false);
@@ -632,9 +635,9 @@ export function ImageLightbox(props: { model: AppModel }) {
       const response = await fetch(item.src);
       const buffer = await response.arrayBuffer();
       await writeFile(destination, new Uint8Array(buffer));
-      model.toast(`Saved to ${destination}`);
+      model.toast(t("dialogs.lightbox.saved", { destination }));
     } catch {
-      model.toast("Could not save the image on this platform.", undefined, "danger");
+      model.toast(t("dialogs.lightbox.save_failed"), undefined, "danger");
     } finally {
       saving.set(false);
     }
@@ -645,7 +648,7 @@ export function ImageLightbox(props: { model: AppModel }) {
       open={lightbox() !== null}
       animation="fade"
       role="dialog"
-      accessibilityLabel="Image preview"
+      accessibilityLabel={t("dialogs.lightbox.title")}
       class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => {
@@ -661,14 +664,14 @@ export function ImageLightbox(props: { model: AppModel }) {
       >
         <View class="flex shrink-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
           <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
-            {current()?.title ?? "Image preview"}
+            {current()?.title ?? t("dialogs.lightbox.title")}
           </Text>
           <If when={items().length > 1}>
             <Text class="font-mono text-[11px] text-muted-foreground">
               {`${index() + 1} / ${items().length}`}
             </Text>
             <Button
-              label="Previous image"
+              label={t("dialogs.lightbox.previous_image")}
               variant="ghost"
               size="xs"
               onPress={() => {
@@ -683,7 +686,7 @@ export function ImageLightbox(props: { model: AppModel }) {
               }}
             />
             <Button
-              label="Next image"
+              label={t("dialogs.lightbox.next_image")}
               variant="ghost"
               size="xs"
               onPress={() => {
@@ -700,39 +703,39 @@ export function ImageLightbox(props: { model: AppModel }) {
           </If>
           <If when={platform.idiom !== "terminal"}>
             <Button
-              label="Zoom out"
+              label={t("dialogs.lightbox.zoom_out")}
               variant="ghost"
               size="xs"
               disabled={!fit() && zoom() <= 0.25}
               onPress={() => model.updateLightbox({ fit: false, zoom: Math.max(0.25, zoom() - 0.25) })}
             />
             <Text class="w-10 text-center font-mono text-[11px] text-muted-foreground">
-              {fit() ? "Fit" : `${Math.round(zoom() * 100)}%`}
+              {fit() ? t("dialogs.lightbox.fit") : `${Math.round(zoom() * 100)}%`}
             </Text>
             <Button
-              label="Zoom in"
+              label={t("dialogs.lightbox.zoom_in")}
               variant="ghost"
               size="xs"
               disabled={!fit() && zoom() >= 8}
               onPress={() => model.updateLightbox({ fit: false, zoom: Math.min(8, zoom() + 0.25) })}
             />
             <Button
-              label="Actual size"
+              label={t("dialogs.lightbox.actual_size")}
               variant="ghost"
               size="xs"
               onPress={() => model.updateLightbox({ fit: false, zoom: 1 })}
             />
             <Button
-              label="Fit to window"
+              label={t("dialogs.lightbox.fit_to_window")}
               variant="ghost"
               size="xs"
               onPress={() => model.updateLightbox({ fit: true, zoom: 1 })}
             />
           </If>
           <If when={platform.idiom !== "terminal"}>
-            <Button label="Copy image" variant="ghost" size="xs" onPress={copy} />
+            <Button label={t("dialogs.lightbox.copy_image")} variant="ghost" size="xs" onPress={copy} />
             <Button
-              label="Download image"
+              label={t("dialogs.lightbox.download_image")}
               variant="ghost"
               size="xs"
               loading={saving()}
@@ -740,7 +743,7 @@ export function ImageLightbox(props: { model: AppModel }) {
             />
           </If>
           <Button
-            label="Close image preview"
+            label={t("dialogs.lightbox.close_image")}
             variant="ghost"
             size="xs"
             onPress={() => model.closeLightbox()}
@@ -752,14 +755,14 @@ export function ImageLightbox(props: { model: AppModel }) {
               <View class="flex h-full w-full min-h-0 flex-col items-center justify-center gap-3 p-4">
                 <View class="w-full max-w-[420px] border border-border bg-background px-3 py-2">
                   <Text class="font-mono text-xs font-bold text-foreground">
-                    {current()?.title ?? "Image preview"}
+                    {current()?.title ?? t("dialogs.lightbox.title")}
                   </Text>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {current()?.path ?? "Conversation attachment"}
+                    {current()?.path ?? t("dialogs.lightbox.conversation_attachment")}
                   </Text>
                 </View>
                 <Text class="max-w-[420px] text-center font-mono text-xs leading-relaxed text-muted-foreground">
-                  Image previews, copying, and downloads are unavailable in the terminal. The file remains attached to the conversation.
+                  {t("dialogs.lightbox.terminal_unavailable")}
                 </Text>
               </View>
             </If>
@@ -768,7 +771,7 @@ export function ImageLightbox(props: { model: AppModel }) {
                 <Scroll class="h-full w-full" contentClass="min-h-full min-w-full items-center justify-center p-3">
                   <Image
                     src={current()?.src ?? ""}
-                    accessibilityLabel={current()?.title ?? "Image preview"}
+                    accessibilityLabel={current()?.title ?? t("dialogs.lightbox.title")}
                     onLoad={(event) => imageSize.set(event.size)}
                     style={
                       fit()

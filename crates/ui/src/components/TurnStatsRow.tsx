@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   ElapsedTimer,
@@ -64,34 +65,58 @@ function usageGroups(stats: TurnStatsView): KeyValueGroup[] {
   const groups: KeyValueGroup[] = [];
   const usage = [];
   if (stats.inputTokens !== null && stats.inputTokens !== undefined) {
-    usage.push({ label: "输入", value: formatTokens(stats.inputTokens) });
+    usage.push({
+      label: t("components.turn_stats_row.usage.input"),
+      value: formatTokens(stats.inputTokens),
+    });
   }
   if (stats.outputTokens !== null && stats.outputTokens !== undefined) {
-    usage.push({ label: "输出", value: formatTokens(stats.outputTokens) });
+    usage.push({
+      label: t("components.turn_stats_row.usage.output"),
+      value: formatTokens(stats.outputTokens),
+    });
   }
   if (stats.cacheHitPercent !== null && stats.cacheHitPercent !== undefined) {
-    usage.push({ label: "缓存", value: `${Math.round(stats.cacheHitPercent)}`, unit: "%" });
+    usage.push({
+      label: t("components.turn_stats_row.usage.cache"),
+      value: `${Math.round(stats.cacheHitPercent)}`,
+      unit: "%",
+    });
   }
   if (stats.costUsd !== null && stats.costUsd !== undefined) {
-    usage.push({ label: "费用", value: `$${stats.costUsd.toFixed(2)}` });
+    usage.push({
+      label: t("components.turn_stats_row.usage.cost"),
+      value: `$${stats.costUsd.toFixed(2)}`,
+    });
   }
   if (usage.length > 0) {
-    groups.push({ title: "用量", rows: usage });
+    groups.push({ title: t("components.turn_stats_row.group.usage"), rows: usage });
   }
   const tests = [];
   if (stats.testsPassed !== null && stats.testsPassed !== undefined) {
-    tests.push({ label: "测试通过", value: String(stats.testsPassed) });
+    tests.push({
+      label: t("components.turn_stats_row.tests.passed"),
+      value: String(stats.testsPassed),
+    });
   }
   if (stats.testsFailed !== null && stats.testsFailed !== undefined) {
-    tests.push({ label: "测试失败", value: String(stats.testsFailed) });
+    tests.push({
+      label: t("components.turn_stats_row.tests.failed"),
+      value: String(stats.testsFailed),
+    });
   }
   if (tests.length > 0) {
-    groups.push({ title: "测试", rows: tests });
+    groups.push({ title: t("components.turn_stats_row.group.tests"), rows: tests });
   }
   if (stats.toolCalls !== null && stats.toolCalls !== undefined) {
     groups.push({
-      title: "工具",
-      rows: [{ label: "工具调用", value: String(stats.toolCalls) }],
+      title: t("components.turn_stats_row.group.tools"),
+      rows: [
+        {
+          label: t("components.turn_stats_row.tool_calls"),
+          value: String(stats.toolCalls),
+        },
+      ],
     });
   }
   return groups;
@@ -109,13 +134,13 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
   const prefix = () => {
     switch (stats().state) {
       case "running":
-        return "Running for";
+        return t("components.turn_stats_row.prefix.running");
       case "cancelled":
-        return "Cancelled after";
+        return t("components.turn_stats_row.prefix.cancelled");
       case "failed":
-        return "Failed after";
+        return t("components.turn_stats_row.prefix.failed");
       case "done":
-        return "Worked for";
+        return t("components.turn_stats_row.prefix.done");
     }
   };
   const elapsed = () => {
@@ -135,7 +160,9 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
               role="button"
               focusable={hasDetail(stats())}
               accessibilityLabel={
-                expanded() ? "收起本轮统计" : "展开本轮统计"
+                expanded()
+                  ? t("components.turn_stats_row.collapse_accessibility")
+                  : t("components.turn_stats_row.expand_accessibility")
               }
               accessibilityState={{ expanded: expanded() }}
               captureKeys="all"
@@ -177,16 +204,23 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
               </If>
               <If when={showSteps()}>
                 <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
-                  {`· ${stats().steps} steps`}
+                  {t("components.turn_stats_row.steps_count", {
+                    count: stats().steps ?? 0,
+                  })}
                 </Text>
               </If>
               <If when={failedSteps() > 0}>
                 <Text class="font-mono text-[11px] font-bold text-destructive">
-                  {`[!] ${failedSteps()} failed`}
+                  {t("components.turn_stats_row.failed_steps", {
+                    count: failedSteps(),
+                  })}
                 </Text>
               </If>
               <If when={stats().state === "cancelled"}>
-                <Badge label="已取消" variant="outline" />
+                <Badge
+                  label={t("components.turn_stats_row.cancelled_badge")}
+                  variant="outline"
+                />
               </If>
             </View>
           </View>

@@ -1,4 +1,6 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import {
   Badge,
   Checkbox,
@@ -45,11 +47,11 @@ function effectSymbol(effect: PermissionEffect): string {
 function effectLabel(effect: PermissionEffect): string {
   switch (effect) {
     case "allow":
-      return "allow";
+      return t("components.tool_permissions_table.effect_allow");
     case "ask":
-      return "ask";
+      return t("components.tool_permissions_table.effect_ask");
     case "deny":
-      return "deny";
+      return t("components.tool_permissions_table.effect_deny");
   }
 }
 
@@ -57,13 +59,16 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
   const rows = () => read(props.rows);
   const disabledReason = (row: ToolPermissionRow) => {
     if (row.locked === true) {
-      return row.lockedReason ?? "由企业策略锁定";
+      return localizeHostMessage(
+        row.lockedReason,
+        t("components.tool_permissions_table.locked_by_policy"),
+      );
     }
     if (row.saving === true) {
-      return "保存中…";
+      return t("components.tool_permissions_table.saving");
     }
     if (props.onChange === undefined) {
-      return "宿主未提供权限回调";
+      return t("components.tool_permissions_table.no_permission_callback");
     }
     return null;
   };
@@ -73,10 +78,10 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
       <If when={rows().length === 0}>
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-b border-border px-1 py-2">
           <Text class="font-mono text-[11px] text-foreground">
-            没有可配置的工具
+            {t("components.tool_permissions_table.empty_title")}
           </Text>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            宿主未提供工具权限清单；不会显示假表。
+            {t("components.tool_permissions_table.empty_description")}
           </Text>
         </View>
       </If>
@@ -84,28 +89,42 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
       <If when={rows().length > 0}>
         <View class="flex w-full min-w-0 flex-col gap-1">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            行=工具域，列=权限；更改即时生效
+            {t("components.tool_permissions_table.table_hint")}
           </Text>
           <View class="w-full min-w-0">
             <Table
-              accessibilityLabel="工具权限矩阵"
+              accessibilityLabel={t(
+                "components.tool_permissions_table.table_accessible",
+              )}
               class="w-full min-w-0"
               style={{ borderWidth: 0, backgroundColor: "transparent" }}
             >
               <TableHeader style={{ backgroundColor: "transparent" }}>
                 <TableRow>
-                  <TableHead text="工具域" style={{ borderRightWidth: 0 }} />
-                  <TableHead text="允许" style={{ borderRightWidth: 0 }}>
+                  <TableHead
+                    text={t("components.tool_permissions_table.head_tool")}
+                    style={{ borderRightWidth: 0 }}
+                  />
+                  <TableHead
+                    text={t("components.tool_permissions_table.head_allow")}
+                    style={{ borderRightWidth: 0 }}
+                  >
                     <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [OK]
                     </Text>
                   </TableHead>
-                  <TableHead text="询问" style={{ borderRightWidth: 0 }}>
+                  <TableHead
+                    text={t("components.tool_permissions_table.head_ask")}
+                    style={{ borderRightWidth: 0 }}
+                  >
                     <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [?]
                     </Text>
                   </TableHead>
-                  <TableHead text="拒绝" style={{ borderRightWidth: 0 }}>
+                  <TableHead
+                    text={t("components.tool_permissions_table.head_deny")}
+                    style={{ borderRightWidth: 0 }}
+                  >
                     <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [!]
                     </Text>
@@ -125,27 +144,42 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                             {row.label}
                           </Text>
                           <If when={row.dangerous === true}>
-                            <Badge label="[!] 危险" variant="outline" />
+                            <Badge
+                              label={t(
+                                "components.tool_permissions_table.dangerous_badge",
+                              )}
+                              variant="outline"
+                            />
                           </If>
                         </View>
                         <If when={row.dangerous === true && row.effect === "allow"}>
                           <Text class="font-mono text-[11px] text-destructive">
-                            [!] 已允许危险域操作，策略由宿主执行
+                            {t(
+                              "components.tool_permissions_table.dangerous_allowed_warning",
+                            )}
                           </Text>
                         </If>
                         <If when={row.saving === true}>
                           <Text class="font-mono text-[11px] text-primary">
-                            [~] 保存中…
+                            {t(
+                              "components.tool_permissions_table.saving_indicator",
+                            )}
                           </Text>
                         </If>
                         <If when={(row.error ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-destructive">
-                            {`[ERR] ${row.error ?? ""} · 已回滚到原值`}
+                            {t(
+                              "components.tool_permissions_table.error_rolled_back",
+                              { error: localizeHostMessage(row.error) },
+                            )}
                           </Text>
                         </If>
                         <If when={disabledReason(row) !== null}>
                           <Text class="font-mono text-[11px] text-muted-foreground">
-                            {`不可用 · ${disabledReason(row)}`}
+                            {t(
+                              "components.tool_permissions_table.unavailable_with_reason",
+                              { reason: disabledReason(row) ?? "" },
+                            )}
                           </Text>
                         </If>
                       </View>
@@ -160,7 +194,10 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                             label={effectLabel(effect)}
                             checked={row.effect === effect}
                             disabled={disabledReason(row) !== null}
-                            accessibilityLabel={`${row.label}：${effectLabel(effect)}`}
+                            accessibilityLabel={t(
+                              "components.tool_permissions_table.checkbox_accessible",
+                              { label: row.label, effect: effectLabel(effect) },
+                            )}
                             accessibilityHint={
                               disabledReason(row) ?? undefined
                             }

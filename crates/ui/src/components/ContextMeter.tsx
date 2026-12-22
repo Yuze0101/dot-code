@@ -1,4 +1,5 @@
 import { computed, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AsciiMeter,
   Button,
@@ -50,9 +51,14 @@ export function ContextMeter(props: ContextMeterProps) {
   });
   const label = () => {
     if (window() === null) {
-      return used() > 0 ? `CTX ${formatTokens(used())}` : "CTX —";
+      return used() > 0
+        ? t("components.context_meter.label.used", { used: formatTokens(used()) })
+        : t("components.context_meter.label.empty");
     }
-    return `CTX ${formatTokens(used())} / ${formatTokens(window())}`;
+    return t("components.context_meter.label.window", {
+      used: formatTokens(used()),
+      total: formatTokens(window()),
+    });
   };
   const tone = () => {
     if (window() !== null && used() > window()!) {
@@ -81,20 +87,25 @@ export function ContextMeter(props: ContextMeterProps) {
   };
   const compactAvailable = () => details()?.manualCompactionAvailable === true;
   const compactReason = () =>
-    props.manualCompactionReason ??
-    "Manual compaction is unavailable in this host build; overflow fallback remains available.";
+    props.manualCompactionReason ?? t("components.context_meter.compact.unavailable");
 
   return (
     <View testID="context-meter" class="relative flex min-w-0 max-w-full flex-row items-center">
       <Popover placement="bottom" align="end">
         <PopoverTrigger
           label={null}
-          accessibilityLabel={`Context usage: ${label()}. Open context breakdown.`}
+          accessibilityLabel={t("components.context_meter.trigger.accessibility", {
+            label: label(),
+          })}
           class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border border-border bg-background px-2 py-1 hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <View class={`min-w-0 truncate font-mono text-[11px] font-bold ${tone()}`}>
             <If when={compacting()}>
-              <ShimmerLabel label="CTX" state="running" animated={false} />
+              <ShimmerLabel
+                label={t("components.context_meter.label.compacting")}
+                state="running"
+                animated={false}
+              />
             </If>
             <If when={!compacting()}>
               <Text class={`font-mono text-[11px] font-bold ${tone()}`}>{label()}</Text>
@@ -106,7 +117,7 @@ export function ContextMeter(props: ContextMeterProps) {
           <View testID="context-popover" class="flex w-full min-w-0 flex-col gap-2">
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                :: CONTEXT
+                {t("components.context_meter.popover.title")}
               </Text>
               <Text class="font-mono text-[11px] font-bold text-foreground">{label()}</Text>
             </View>
@@ -114,46 +125,48 @@ export function ContextMeter(props: ContextMeterProps) {
               value={percent()}
               width={24}
               style="blocks"
-              accessibilityLabel={`Context ${Math.round(percent())} percent full`}
+              accessibilityLabel={t("components.context_meter.meter.accessibility", {
+                percent: Math.round(percent()),
+              })}
             />
             <View class="flex w-full min-w-0 flex-col gap-1">
               <StatusLine
-                label="SYSTEM"
+                label={t("components.context_meter.stat.system")}
                 value={formatTokens(details()?.breakdown.systemTokens)}
                 tone="active"
               />
               <StatusLine
-                label="TOOL SCHEMA"
+                label={t("components.context_meter.stat.tool_schema")}
                 value={formatTokens(details()?.breakdown.toolSchemaTokens)}
                 tone="active"
               />
               <StatusLine
-                label="TOOL RESULTS"
+                label={t("components.context_meter.stat.tool_results")}
                 value={formatTokens(details()?.breakdown.toolResultTokens)}
                 tone="active"
               />
               <StatusLine
-                label="MESSAGES"
+                label={t("components.context_meter.stat.messages")}
                 value={formatTokens(details()?.breakdown.messageTokens)}
                 tone="active"
               />
               <StatusLine
-                label="ESTIMATE"
+                label={t("components.context_meter.stat.estimate")}
                 value={formatTokens(details()?.estimatedTokens ?? used())}
                 tone="muted"
               />
               <StatusLine
-                label="CACHE HIT"
+                label={t("components.context_meter.stat.cache_hit")}
                 value={cacheHit()}
                 tone={cacheHit() === "—" ? "muted" : "success"}
               />
               <StatusLine
-                label="FREE"
+                label={t("components.context_meter.stat.free")}
                 value={formatTokens(free())}
                 tone={free() !== null && free()! < 1000 ? "warning" : "active"}
               />
               <StatusLine
-                label="THRESHOLD"
+                label={t("components.context_meter.stat.threshold")}
                 value={formatTokens(details()?.compactionThresholdTokens)}
                 tone="muted"
               />
@@ -161,35 +174,39 @@ export function ContextMeter(props: ContextMeterProps) {
             <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Button
-                  label="COMPACT NOW"
+                  label={t("components.context_meter.action.compact")}
                   variant="outline"
                   size="xs"
                   disabled={!compactAvailable() || !props.onCompact}
-                  accessibilityLabel="Compact context now"
+                  accessibilityLabel={t(
+                    "components.context_meter.action.compact_accessibility",
+                  )}
                   onPress={() => props.onCompact?.()}
                 />
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                   {compactAvailable()
-                    ? "Replace older context with a maintained summary."
+                    ? t("components.context_meter.compact.available")
                     : compactReason()}
                 </Text>
               </View>
               <Button
-                label="CLEAR OLD TOOL OUTPUT"
+                label={t("components.context_meter.action.clear_output")}
                 variant="ghost"
                 size="xs"
                 disabled
-                accessibilityLabel="Clear old tool output"
+                accessibilityLabel={t(
+                  "components.context_meter.action.clear_output_accessibility",
+                )}
               />
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Unavailable: old output cleanup is not exposed by this host.
+                {t("components.context_meter.clear.unavailable")}
               </Text>
             </View>
             <If when={window() !== null && used() > window()!}>
               <NoticeBanner
                 tone="danger"
-                title="CONTEXT OVERFLOW"
-                body="Start a new conversation or let the host compact before the next model call."
+                title={t("components.context_meter.overflow.title")}
+                body={t("components.context_meter.overflow.body")}
               />
             </If>
           </View>

@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { signal, Text, View } from "nsh";
 import {
   Badge,
@@ -143,33 +144,37 @@ export function IntegrationList(props: IntegrationListProps) {
       <If when={items().length === 0}>
         <View class="flex w-full min-w-0 flex-col gap-1 px-2 py-3">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            尚未接入 MCP 或技能。
+            {t("components.integration_list.empty")}
           </Text>
           <View class="flex flex-row flex-wrap items-center gap-2">
             <Button
-              label={canAdd() ? "添加 MCP / 技能" : "添加 MCP / 技能"}
+              label={t("components.integration_list.add")}
               variant="outline"
               size="xs"
               icon="plus"
               disabled={!canAdd() || props.onAdd === undefined}
-              accessibilityLabel="添加 MCP 或技能"
+              accessibilityLabel={t(
+                "components.integration_list.add_accessible",
+              )}
               accessibilityHint={
                 !canAdd()
-                  ? props.addReason ?? "当前宿主未提供添加 MCP 或技能的能力"
+                  ? props.addReason ??
+                    t("components.integration_list.add_no_capability_hint")
                   : props.onAdd === undefined
-                    ? "宿主未提供添加入口"
+                    ? t("components.integration_list.add_no_entry_hint")
                     : undefined
               }
               onPress={props.onAdd}
             />
             <If when={!canAdd()}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                {props.addReason ?? "添加不可用：宿主未提供 MCP 或技能能力。"}
+                {props.addReason ??
+                  t("components.integration_list.add_unavailable_capability")}
               </Text>
             </If>
             <If when={canAdd() && props.onAdd === undefined}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                添加不可用：宿主未提供添加入口。
+                {t("components.integration_list.add_unavailable_entry")}
               </Text>
             </If>
           </View>
@@ -200,54 +205,82 @@ export function IntegrationList(props: IntegrationListProps) {
                   {item.name}
                 </Text>
                 <If when={item.kind === "skill"}>
-                  <Badge label="skill" variant="outline" />
+                  <Badge
+                    label={t("components.integration_list.skill_badge")}
+                    variant="outline"
+                  />
                 </If>
                 <If when={item.toolCount !== null && item.toolCount !== undefined}>
                   <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                    {`· ${item.toolCount} 个工具`}
+                    {item.toolCount === 1
+                      ? t("components.integration_list.tool_count_one")
+                      : t("components.integration_list.tool_count_many", {
+                          count: item.toolCount ?? 0,
+                        })}
                   </Text>
                 </If>
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                   {status === "pending_auth"
-                    ? item.authLabel ?? "待登录"
+                    ? item.authLabel ??
+                      t("components.integration_list.status_pending_auth")
                     : status === "error"
-                      ? "连接失败"
+                      ? t("components.integration_list.status_error")
                       : status === "enabled"
                         ? item.kind === "skill"
-                          ? item.source ?? "已启用"
-                          : "已认证"
-                        : item.source ?? "已停用"}
+                          ? item.source ??
+                            t("components.integration_list.status_enabled_skill")
+                          : t("components.integration_list.status_authenticated")
+                        : item.source ??
+                          t("components.integration_list.status_disabled")}
                 </Text>
                 <If when={isSaving}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    [~] 保存中...
+                    {t("components.integration_list.saving")}
                   </Text>
                 </If>
                 <If when={tools.length > 0}>
                   <Button
-                    label={isOpen ? "收起工具" : "工具"}
+                    label={
+                      isOpen
+                        ? t("components.integration_list.tools_collapse")
+                        : t("components.integration_list.tools_button")
+                    }
                     variant="ghost"
                     size="xs"
                     icon={isOpen ? "chevron-up" : "chevron-down"}
                     accessibilityLabel={
                       isOpen
-                        ? `收起 ${item.name} 的工具清单`
-                        : `展开 ${item.name} 的工具清单`
+                        ? t(
+                            "components.integration_list.tools_collapse_accessible",
+                            { name: item.name },
+                          )
+                        : t(
+                            "components.integration_list.tools_expand_accessible",
+                            { name: item.name },
+                          )
                     }
                     onPress={() => toggleExpanded(item.id)}
                   />
                 </If>
                 <If when={status === "pending_auth"}>
                   <Button
-                    label={item.authLabel ?? "去认证"}
+                    label={
+                      item.authLabel ??
+                      t("components.integration_list.action_auth")
+                    }
                     variant="outline"
                     size="xs"
                     icon="link"
                     disabled={props.onConnect === undefined}
-                    accessibilityLabel={`认证 ${item.name}`}
+                    accessibilityLabel={t(
+                      "components.integration_list.auth_accessible",
+                      { name: item.name },
+                    )}
                     accessibilityHint={
                       props.onConnect === undefined
-                        ? "认证不可用：宿主未提供认证回调"
+                        ? t(
+                            "components.integration_list.auth_unavailable_hint",
+                          )
                         : undefined
                     }
                     onPress={() => props.onConnect?.(item.id)}
@@ -255,15 +288,20 @@ export function IntegrationList(props: IntegrationListProps) {
                 </If>
                 <If when={status === "error"}>
                   <Button
-                    label="重试"
+                    label={t("components.integration_list.action_retry")}
                     variant="outline"
                     size="xs"
                     icon="refresh"
                     disabled={props.onRetry === undefined || isSaving}
-                    accessibilityLabel={`重试连接 ${item.name}`}
+                    accessibilityLabel={t(
+                      "components.integration_list.retry_accessible",
+                      { name: item.name },
+                    )}
                     accessibilityHint={
                       props.onRetry === undefined
-                        ? "重试不可用：宿主未提供重试回调"
+                        ? t(
+                            "components.integration_list.retry_unavailable_hint",
+                          )
                         : undefined
                     }
                     onPress={() => props.onRetry?.(item.id)}
@@ -273,7 +311,10 @@ export function IntegrationList(props: IntegrationListProps) {
                   <Switch
                     checked={item.enabled}
                     label={null}
-                    accessibilityLabel={`切换 ${item.name} 启用状态`}
+                    accessibilityLabel={t(
+                      "components.integration_list.toggle_accessible",
+                      { name: item.name },
+                    )}
                     disabled={
                       !canEdit() || isSaving || props.onToggle === undefined
                     }
@@ -295,12 +336,12 @@ export function IntegrationList(props: IntegrationListProps) {
               </If>
               <If when={status === "pending_auth" && props.onConnect === undefined}>
                 <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
-                  去认证不可用：宿主未提供认证回调。
+                  {t("components.integration_list.auth_unavailable_text")}
                 </Text>
               </If>
               <If when={status === "error" && props.onRetry === undefined}>
                 <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
-                  重试不可用：宿主未提供重试回调。
+                  {t("components.integration_list.retry_unavailable_text")}
                 </Text>
               </If>
               <If
@@ -311,8 +352,8 @@ export function IntegrationList(props: IntegrationListProps) {
               >
                 <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
                   {!canEdit()
-                    ? "开关已置灰：当前为只读。"
-                    : "开关不可用：宿主未提供切换回调。"}
+                    ? t("components.integration_list.toggle_readonly")
+                    : t("components.integration_list.toggle_unavailable")}
                 </Text>
               </If>
               <If when={isOpen && tools.length > 0}>
@@ -321,7 +362,10 @@ export function IntegrationList(props: IntegrationListProps) {
                     <View
                       role={props.onToolPress !== undefined ? "button" : "group"}
                       focusable={props.onToolPress !== undefined}
-                      accessibilityLabel={`工具 ${tool}`}
+                      accessibilityLabel={t(
+                        "components.integration_list.tool_accessible",
+                        { tool },
+                      )}
                       captureKeys="all"
                       onPress={() => props.onToolPress?.(item.id, tool)}
                       onKeyDown={(event) => {

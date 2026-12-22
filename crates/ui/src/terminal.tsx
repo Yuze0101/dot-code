@@ -1,7 +1,8 @@
 import { effect, PanResponder, platform, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { Button, CodeText, Input, Terminal, type TerminalRef } from "nsh-glyph";
 import type { AppModel } from "./app-model";
-import { tr } from "./i18n";
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "./host-messages";
 import { IconButton, WithTooltip } from "./ui-kit";
 import type { TerminalInfoRow, TerminalReadRow } from "./workspace-types";
 import { parseJson } from "./workspace-state";
@@ -66,7 +67,8 @@ export function TerminalDock(props: { model: AppModel }) {
   const model = props.model;
   const terminals = signal<TerminalInfoRow[]>([]);
   const activeId = signal<string | null>(null);
-  const status = signal("Terminal");
+  const status = signal("");
+  const displayStatus = () => status() || t("terminal.status.terminal");
   const creating = signal(false);
   const height = signal(DEFAULT_TERM_HEIGHT);
   const pendingClose = signal<string | null>(null);
@@ -163,7 +165,17 @@ export function TerminalDock(props: { model: AppModel }) {
     } else {
       const code = item.exit?.code;
       const sig = item.exit?.signal;
-      status.set(`Exited (${code ?? (sig !== null && sig !== undefined ? `signal ${sig}` : "?")}) · ${shortCwd(item.cwd)}`);
+      status.set(
+        sig !== null && sig !== undefined && code === null
+          ? t("terminal.status.exited_signal", {
+              signal: String(sig),
+              cwd: shortCwd(item.cwd),
+            })
+          : t("terminal.status.exited", {
+              code: String(code ?? "?"),
+              cwd: shortCwd(item.cwd),
+            }),
+      );
     }
   };
 
@@ -172,7 +184,7 @@ export function TerminalDock(props: { model: AppModel }) {
       return;
     }
     if (!model.client.terminalStart) {
-      status.set("Integrated terminals are not available in this host build.");
+      status.set(t("terminal.status.unavailable"));
       return;
     }
     creating.set(true);
@@ -180,7 +192,9 @@ export function TerminalDock(props: { model: AppModel }) {
     creating.set(false);
     const parsed = parseJson<TerminalStartResult | null>(raw, null);
     if (!parsed || !parsed.ok || !parsed.terminal) {
-      status.set(parsed?.error ?? "Could not start a terminal.");
+      status.set(
+        localizeHostMessage(parsed?.error, t("terminal.status.start_failed")),
+      );
       return;
     }
     const terminal = parsed.terminal;
@@ -208,7 +222,7 @@ export function TerminalDock(props: { model: AppModel }) {
     let sid = model.activeId();
     if (!sid) {
       if (!model.client.createSession) {
-        status.set("Could not start a conversation for this command.");
+        status.set(t("terminal.status.conversation_failed"));
         return;
       }
       const current = snapshot();
@@ -218,7 +232,12 @@ export function TerminalDock(props: { model: AppModel }) {
         null,
       );
       if (!created || !created.ok || !created.id) {
-        status.set(created?.error ?? "Could not start a conversation for this command.");
+        status.set(
+          localizeHostMessage(
+            created?.error,
+            t("terminal.status.conversation_failed"),
+          ),
+        );
         return;
       }
       sid = created.id;
@@ -243,13 +262,13 @@ export function TerminalDock(props: { model: AppModel }) {
     if (!sid) {
       terminals.set([]);
       activeId.set(null);
-      status.set("A terminal belongs to a conversation. Send a first message, or create one.");
+      status.set(t("terminal.status.needs_conversation"));
       return;
     }
     if (!model.client.terminalList) {
       terminals.set([]);
       activeId.set(null);
-      status.set("Integrated terminals are not available in this host build.");
+      status.set(t("terminal.status.unavailable"));
       return;
     }
     const parsed = parseJson<TerminalListResult | null>(
@@ -259,7 +278,9 @@ export function TerminalDock(props: { model: AppModel }) {
     if (!parsed || !parsed.ok) {
       terminals.set([]);
       activeId.set(null);
-      status.set(parsed?.error ?? "Could not list terminals.");
+      status.set(
+        localizeHostMessage(parsed?.error, t("terminal.status.list_failed")),
+      );
       return;
     }
     const items = parsed.items ?? [];
@@ -289,7 +310,10 @@ export function TerminalDock(props: { model: AppModel }) {
       status.set(
         active.running
           ? shortCwd(active.cwd)
-          : `Exited (${active.exit?.code ?? "?"}) · ${shortCwd(active.cwd)}`,
+          : t("terminal.status.exited", {
+              code: String(active.exit?.code ?? "?"),
+              cwd: shortCwd(active.cwd),
+            }),
       );
     }
   });
@@ -302,7 +326,7 @@ export function TerminalDock(props: { model: AppModel }) {
       return;
     }
     if (!model.client.terminalRead) {
-      status.set("Integrated terminals are not available in this host build.");
+      status.set(t("terminal.status.unavailable"));
       return;
     }
     let cancelled = false;
@@ -314,7 +338,9 @@ export function TerminalDock(props: { model: AppModel }) {
       const raw = model.client.terminalRead?.(sid, id, pollCursor) ?? "";
       const parsed = parseJson<TerminalReadResult | null>(raw, null);
       if (!parsed || !parsed.ok || !parsed.item) {
-        status.set(parsed?.error ?? "Terminal read failed.");
+        status.set(
+          localizeHostMessage(parsed?.error, t("terminal.status.read_failed")),
+        );
         timer = setTimeout(poll, 600);
         return;
       }
@@ -348,7 +374,10 @@ export function TerminalDock(props: { model: AppModel }) {
       status.set(
         item.running
           ? shortCwd(item.cwd)
-          : `Exited (${item.exit?.code ?? "?"}) · ${shortCwd(item.cwd)}`,
+          : t("terminal.status.exited", {
+              code: String(item.exit?.code ?? "?"),
+              cwd: shortCwd(item.cwd),
+            }),
       );
     }
     setTimeout(() => termRef?.focus(), 40);
@@ -409,7 +438,9 @@ export function TerminalDock(props: { model: AppModel }) {
     const raw = model.client.terminalWrite(sid, id, data);
     const parsed = parseJson<TerminalWriteResult | null>(raw, null);
     if (parsed && !parsed.ok) {
-      status.set(parsed.error ?? "Terminal input failed.");
+      status.set(
+        localizeHostMessage(parsed.error, t("terminal.status.input_failed")),
+      );
     }
   };
 
@@ -460,7 +491,9 @@ export function TerminalDock(props: { model: AppModel }) {
           testID="terminal-grip"
           {...panResponder.panHandlers}
           accessibilityLabel={
-            platform.idiom === "terminal" ? undefined : `Resize terminal, ${height()} px`
+            platform.idiom === "terminal"
+              ? undefined
+              : t("terminal.resize_label", { height: height() })
           }
           style={platform.idiom === "terminal" ? undefined : { cursor: "row-resize" }}
           class={`flex w-full shrink-0 items-center justify-center border-b border-border bg-card ${
@@ -472,7 +505,7 @@ export function TerminalDock(props: { model: AppModel }) {
               <View
                 role="button"
                 focusable
-                accessibilityLabel="Shrink terminal"
+                accessibilityLabel={t("terminal.shrink")}
                 onPress={() => stepHeight(-40)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -486,7 +519,7 @@ export function TerminalDock(props: { model: AppModel }) {
               <View
                 role="button"
                 focusable
-                accessibilityLabel="Grow terminal"
+                accessibilityLabel={t("terminal.grow")}
                 onPress={() => stepHeight(40)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
@@ -507,14 +540,16 @@ export function TerminalDock(props: { model: AppModel }) {
           <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
             <View
               role="tablist"
-              accessibilityLabel={tr("Terminal tabs")}
+              accessibilityLabel={t("terminal.tabs")}
               class="flex min-w-0 flex-row flex-wrap items-center gap-0.5"
             >
               {terminals().map((item, index, list) => (
                 <View
                   role="tab"
                   focusable
-                  accessibilityLabel={item.name || `Terminal ${index + 1}`}
+                  accessibilityLabel={
+                    item.name || t("terminal.tab", { index: index + 1 })
+                  }
                   accessibilityState={{ selected: item.id === activeId() }}
                   onPress={() => selectTerminal(item.id)}
                   onKeyDown={(event) => {
@@ -535,7 +570,7 @@ export function TerminalDock(props: { model: AppModel }) {
                       item.id === activeId() ? "font-bold text-foreground" : "text-muted-foreground"
                     }`}
                   >
-                    {item.name || `Terminal ${index + 1}`}
+                    {item.name || t("terminal.tab", { index: index + 1 })}
                   </Text>
                   <If when={item.running}>
                     <Text class="font-mono text-[11px] text-primary">●</Text>
@@ -546,7 +581,7 @@ export function TerminalDock(props: { model: AppModel }) {
             <IconButton
               icon="plus"
               terminalGlyph="+"
-              label="New terminal"
+              label={t("terminal.new")}
               disabled={sessionId() === null || creating()}
               onPress={() => {
                 const current = sessionId();
@@ -556,11 +591,11 @@ export function TerminalDock(props: { model: AppModel }) {
               }}
             />
           </View>
-          <WithTooltip label="Send Ctrl-C">
+          <WithTooltip label={t("terminal.send_ctrl_c")}>
             <View
               role="button"
               focusable
-              accessibilityLabel="Send Ctrl-C"
+              accessibilityLabel={t("terminal.send_ctrl_c")}
               onPress={sendInterrupt}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
@@ -572,11 +607,11 @@ export function TerminalDock(props: { model: AppModel }) {
               <Text class="font-mono text-[11px] text-muted-foreground">^C</Text>
             </View>
           </WithTooltip>
-          <WithTooltip label={tr("Clear the screen")}>
+          <WithTooltip label={t("terminal.clear_screen")}>
             <View
               role="button"
               focusable
-              accessibilityLabel={tr("Clear the screen")}
+              accessibilityLabel={t("terminal.clear_screen")}
               onPress={clearScreen}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
@@ -585,13 +620,15 @@ export function TerminalDock(props: { model: AppModel }) {
               }}
               class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
-              <Text class="font-mono text-[11px] text-muted-foreground">{tr("Clear")}</Text>
+              <Text class="font-mono text-[11px] text-muted-foreground">{t("terminal.clear")}</Text>
             </View>
           </WithTooltip>
           <IconButton
             icon="close"
             terminalGlyph="×"
-            label={`Close ${activeTerminal()?.name || "Terminal"}`}
+            label={t("terminal.close_named", {
+              name: activeTerminal()?.name || t("terminal.name"),
+            })}
             tooltipPlacement="top"
             tooltipAlign="end"
             disabled={activeTerminal() === null}
@@ -604,8 +641,8 @@ export function TerminalDock(props: { model: AppModel }) {
           />
           <IconButton
             icon="chevron-down"
-            terminalGlyph={`[${tr("Hide")}]`}
-            label={tr("Hide the terminal", "隐藏终端")}
+            terminalGlyph={`[${t("terminal.hide")}]`}
+            label={t("terminal.hide_terminal")}
             tooltipPlacement="top"
             tooltipAlign="end"
             onPress={() => model.terminalOpen.set(false)}
@@ -619,15 +656,16 @@ export function TerminalDock(props: { model: AppModel }) {
           >
             <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">[!]</Text>
             <Text class="min-w-[140px] flex-1 truncate font-mono text-[11px] text-foreground">
-              {`${tr("Close this running terminal? Its process will stop.", "关闭正在运行的终端？进程将停止。")} (${
-                pendingTerminal()?.name || "Terminal"
-              })`}
+              {t("terminal.close_confirm", {
+                question: t("terminal.close_running"),
+                name: pendingTerminal()?.name || t("terminal.name"),
+              })}
             </Text>
             <Button
-              label={tr("Close terminal", "关闭终端")}
+              label={t("terminal.close_terminal")}
               variant="destructive"
               size="xs"
-              accessibilityLabel={tr("Close running terminal", "关闭正在运行的终端")}
+              accessibilityLabel={t("terminal.close_running_terminal")}
               onPress={() => {
                 const id = pendingClose();
                 pendingClose.set(null);
@@ -637,7 +675,7 @@ export function TerminalDock(props: { model: AppModel }) {
               }}
             />
             <Button
-              label={tr("Cancel")}
+              label={t("terminal.cancel")}
               variant="ghost"
               size="xs"
               onPress={() => pendingClose.set(null)}
@@ -650,16 +688,16 @@ export function TerminalDock(props: { model: AppModel }) {
             <View testID="terminal-tui" class="flex min-h-0 flex-1 flex-col gap-1 p-2">
               <Scroll class="min-h-0 flex-1" contentClass="w-full min-w-0">
                 <CodeText
-                  text={tuiOutput().length > 0 ? tuiOutput() : status()}
+                  text={tuiOutput().length > 0 ? tuiOutput() : displayStatus()}
                   selectable
                   wrap
-                  accessibilityLabel="Terminal output"
+                  accessibilityLabel={t("terminal.output_accessibility")}
                 />
               </Scroll>
               <Input
                 value={tuiCommand()}
-                placeholder="Type a command and press Enter"
-                accessibilityLabel="Terminal command"
+                placeholder={t("terminal.placeholder")}
+                accessibilityLabel={t("terminal.command_accessibility")}
                 autoFocus
                 autoCorrect={false}
                 submitBehavior="submit"
@@ -687,7 +725,7 @@ export function TerminalDock(props: { model: AppModel }) {
                 fontSize={12.5}
                 lineHeight={17}
                 cursorBlink
-                accessibilityLabel="Terminal"
+                accessibilityLabel={t("terminal.accessibility")}
                 onData={(event) => sendData(event.data)}
                 onResize={(event) => resize(event.cols, event.rows)}
               />
@@ -696,23 +734,23 @@ export function TerminalDock(props: { model: AppModel }) {
         </If>
         <If when={sessionId() !== null && activeTerminal() === null}>
           <View class="flex min-h-0 flex-1 items-center justify-center p-4">
-            <Text class="font-mono text-xs text-muted-foreground">{status()}</Text>
+            <Text class="font-mono text-xs text-muted-foreground">{displayStatus()}</Text>
           </View>
         </If>
         <If when={sessionId() === null}>
           <View class="flex min-h-0 flex-1 items-center justify-center p-4">
-            <Text class="font-mono text-xs text-muted-foreground">{status()}</Text>
+            <Text class="font-mono text-xs text-muted-foreground">{displayStatus()}</Text>
           </View>
         </If>
 
         <View class="flex w-full shrink-0 flex-row items-center gap-2 border-t border-border bg-card px-2 py-1">
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            {status()}
+            {displayStatus()}
           </Text>
           <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
             {platform.idiom === "terminal"
-              ? "Output stays local."
-              : "Output stays local and is never sent to the model automatically."}
+              ? t("terminal.status.local_output_tui")
+              : t("terminal.status.local_output")}
           </Text>
         </View>
       </View>

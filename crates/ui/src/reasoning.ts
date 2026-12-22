@@ -1,3 +1,5 @@
+import { t, type TranslationKey } from "nsh/i18n";
+
 export const REASONING_EFFORT_ORDER = [
   "none",
   "minimal",
@@ -9,25 +11,26 @@ export const REASONING_EFFORT_ORDER = [
   "ultra",
 ] as const;
 
-const EFFORT_LABELS: Record<string, string> = {
-  default: "AUTO",
-  auto: "AUTO",
-  none: "NONE",
-  minimal: "MINIMAL",
-  low: "LIGHT",
-  medium: "MEDIUM",
-  high: "HIGH",
-  xhigh: "EXTRA HIGH",
-  max: "MAX",
-  ultra: "ULTRA",
+const EFFORT_LABEL_KEYS: Record<string, TranslationKey> = {
+  default: "reasoning.effort.auto",
+  auto: "reasoning.effort.auto",
+  none: "reasoning.effort.none",
+  minimal: "reasoning.effort.minimal",
+  low: "reasoning.effort.low",
+  medium: "reasoning.effort.medium",
+  high: "reasoning.effort.high",
+  xhigh: "reasoning.effort.xhigh",
+  max: "reasoning.effort.max",
+  ultra: "reasoning.effort.ultra",
 };
 
 export function effortLabel(value: string | null | undefined): string {
   if (!value) {
-    return "AUTO";
+    return t("reasoning.effort.auto");
   }
   const normalized = value.trim().toLowerCase();
-  return EFFORT_LABELS[normalized] ?? normalized.toUpperCase();
+  const key = EFFORT_LABEL_KEYS[normalized];
+  return key ? t(key) : normalized.toUpperCase();
 }
 
 export function clampEffort(

@@ -1,4 +1,6 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { localizeCredential, localizeHostMessage } from "../host-messages";
 import { Badge, Button, Card, Spinner } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -37,31 +39,52 @@ export interface ProviderCardProps {
 function protocolLabel(protocol: string | undefined): string {
   switch (protocol) {
     case "oauth":
-      return "[OAUTH]";
+      return t("components.provider_card.protocol.oauth");
     case "api_key":
-      return "[API KEY]";
+      return t("components.provider_card.protocol.api_key");
     case "local":
-      return "[LOCAL]";
+      return t("components.provider_card.protocol.local");
     default:
-      return "[NOT SET]";
+      return t("components.provider_card.protocol.not_set");
   }
 }
 
 function stateLabel(state: ProviderState): string {
   switch (state) {
     case "unconfigured":
-      return "Not configured";
+      return t("components.provider_card.state.unconfigured");
     case "signedOut":
-      return "Signed out";
+      return t("components.provider_card.state.signed_out");
     case "signingIn":
-      return "Signing in...";
+      return t("components.provider_card.state.signing_in");
     case "signedIn":
-      return "Connected";
+      return t("components.provider_card.state.signed_in");
     case "error":
-      return "Connection error";
+      return t("components.provider_card.state.error");
     case "testing":
-      return "Testing connection...";
+      return t("components.provider_card.state.testing");
   }
+}
+
+function providerSummary(provider: ProviderView): string {
+  const count = provider.modelCount ?? 0;
+  const state = stateLabel(provider.state);
+  if (provider.apiBase) {
+    return count === 1
+      ? t("components.provider_card.summary.with_base_one", {
+          state,
+          api_base: provider.apiBase,
+          count,
+        })
+      : t("components.provider_card.summary.with_base_many", {
+          state,
+          api_base: provider.apiBase,
+          count,
+        });
+  }
+  return count === 1
+    ? t("components.provider_card.summary.no_base_one", { state, count })
+    : t("components.provider_card.summary.no_base_many", { state, count });
 }
 
 export function ProviderCard(props: ProviderCardProps) {
@@ -71,14 +94,14 @@ export function ProviderCard(props: ProviderCardProps) {
   return (
     <Card
       testID="provider-card"
-      eyebrow=":: PROVIDERS"
-      title="Connections"
+      eyebrow={t("components.provider_card.eyebrow")}
+      title={t("components.provider_card.title")}
       class="w-full min-w-0"
     >
       <View class="flex w-full min-w-0 flex-col gap-2">
         <If when={providers().length === 0}>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            NO PROVIDERS CONFIGURED
+            {t("components.provider_card.empty")}
           </Text>
         </If>
         {providers().map((provider) => (
@@ -128,24 +151,22 @@ export function ProviderCard(props: ProviderCardProps) {
                 variant="outline"
               />
               <If when={provider.default === true}>
-                <Badge label="★ DEFAULT" variant="accent" />
+                <Badge label={t("components.provider_card.default_badge")} variant="accent" />
               </If>
             </View>
             <Text class="truncate font-mono text-[11px] text-muted-foreground">
-              {`${stateLabel(provider.state)}${
-                provider.apiBase ? ` · ${provider.apiBase}` : ""
-              } · ${provider.modelCount ?? 0} model${
-                (provider.modelCount ?? 0) === 1 ? "" : "s"
-              }`}
+              {providerSummary(provider)}
             </Text>
             <If when={(provider.credential ?? "").length > 0}>
               <Text class="truncate font-mono text-[11px] text-muted-foreground">
-                {`AUTH ${provider.credential ?? ""}`}
+                {t("components.provider_card.auth", {
+                  credential: localizeCredential(provider.credential ?? ""),
+                })}
               </Text>
             </If>
             <If when={(provider.error ?? provider.reason ?? "").length > 0}>
               <Text class="font-mono text-[11px] text-destructive">
-                {provider.error ?? provider.reason ?? ""}
+                {localizeHostMessage(provider.error ?? provider.reason ?? "")}
               </Text>
             </If>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-2">
@@ -157,12 +178,15 @@ export function ProviderCard(props: ProviderCardProps) {
                 }
               >
                 <Button
-                  label="CONNECT"
+                  label={t("components.provider_card.action.connect")}
                   variant="outline"
                   size="xs"
                   icon="link"
                   disabled={provider.state === "signingIn"}
-                  accessibilityLabel={`Connect ${provider.label}`}
+                  accessibilityLabel={t(
+                    "components.provider_card.action.connect_accessibility",
+                    { label: provider.label },
+                  )}
                   onPress={() => props.onConnect?.(provider)}
                 />
               </If>
@@ -173,11 +197,14 @@ export function ProviderCard(props: ProviderCardProps) {
                 }
               >
                 <Button
-                  label="TEST"
+                  label={t("components.provider_card.action.test")}
                   variant="ghost"
                   size="xs"
                   icon="refresh"
-                  accessibilityLabel={`Test connection ${provider.label}`}
+                  accessibilityLabel={t(
+                    "components.provider_card.action.test_accessibility",
+                    { label: provider.label },
+                  )}
                   onPress={() => props.onTest?.(provider)}
                 />
               </If>
@@ -189,10 +216,13 @@ export function ProviderCard(props: ProviderCardProps) {
                 }
               >
                 <Button
-                  label="SET DEFAULT"
+                  label={t("components.provider_card.action.set_default")}
                   variant="ghost"
                   size="xs"
-                  accessibilityLabel={`Set ${provider.label} as default`}
+                  accessibilityLabel={t(
+                    "components.provider_card.action.set_default_accessibility",
+                    { label: provider.label },
+                  )}
                   onPress={() => props.onSetDefault?.(provider)}
                 />
               </If>
@@ -200,11 +230,14 @@ export function ProviderCard(props: ProviderCardProps) {
                 when={provider.state === "error" && props.onRetry !== undefined}
               >
                 <Button
-                  label="RETRY"
+                  label={t("components.provider_card.action.retry")}
                   variant="outline"
                   size="xs"
                   icon="refresh"
-                  accessibilityLabel={`Retry ${provider.label}`}
+                  accessibilityLabel={t(
+                    "components.provider_card.action.retry_accessibility",
+                    { label: provider.label },
+                  )}
                   onPress={() => props.onRetry?.(provider)}
                 />
               </If>
@@ -214,17 +247,19 @@ export function ProviderCard(props: ProviderCardProps) {
         <If when={props.onAdd !== undefined}>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
             <Button
-              label="ADD PROVIDER"
+              label={t("components.provider_card.action.add_provider")}
               variant="outline"
               size="xs"
               icon="plus"
               disabled={!canAdd()}
-              accessibilityLabel="Add provider"
+              accessibilityLabel={t(
+                "components.provider_card.action.add_provider_accessibility",
+              )}
               onPress={props.onAdd}
             />
             <If when={!canAdd()}>
               <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                {props.addReason ?? "Connection editing is unavailable here."}
+                {props.addReason ?? t("components.provider_card.add_unavailable")}
               </Text>
             </If>
           </View>

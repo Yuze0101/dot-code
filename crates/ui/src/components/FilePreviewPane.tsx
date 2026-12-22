@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { effect, signal, Text, View, Image } from "nsh";
 import {
   Badge,
@@ -172,27 +173,29 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
     <View class="flex flex-row flex-wrap items-center gap-2">
       <If when={props.onOpenExternal !== undefined}>
         <Button
-          label="系统打开"
+          label={t("components.file_preview_pane.open_external")}
           variant="outline"
           size="xs"
           icon="external-link"
-          accessibilityLabel="使用系统应用打开文件"
+          accessibilityLabel={t(
+            "components.file_preview_pane.open_external_accessible",
+          )}
           onPress={props.onOpenExternal}
         />
       </If>
       <If when={props.onDownload !== undefined}>
         <Button
-          label="下载"
+          label={t("components.file_preview_pane.download")}
           variant="ghost"
           size="xs"
           icon="download"
-          accessibilityLabel="下载文件"
+          accessibilityLabel={t("components.file_preview_pane.download_accessible")}
           onPress={props.onDownload}
         />
       </If>
       <If when={props.onOpenExternal === undefined && props.onDownload === undefined}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          系统打开与下载不可用：宿主未提供回调。
+          {t("components.file_preview_pane.external_unavailable")}
         </Text>
       </If>
     </View>
@@ -227,9 +230,20 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           props.onTabChange?.(event.value);
         }}
       >
-        <TabsList variant="line" accessibilityLabel="Markdown 预览模式">
-          <TabsTrigger value="source" label="源" />
-          <TabsTrigger value="rendered" label="渲染" />
+        <TabsList
+          variant="line"
+          accessibilityLabel={t(
+            "components.file_preview_pane.markdown_mode_accessible",
+          )}
+        >
+          <TabsTrigger
+            value="source"
+            label={t("components.file_preview_pane.tab_source")}
+          />
+          <TabsTrigger
+            value="rendered"
+            label={t("components.file_preview_pane.tab_rendered")}
+          />
         </TabsList>
         <TabsContent value="source">
           <View class="pt-2">{codePreview("markdown")}</View>
@@ -257,14 +271,17 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
     return (
       <View class="flex w-full min-w-0 flex-col gap-1">
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {`CSV 预览 · 前 ${rows.length} 行 × 前 ${Math.min(
-            columns,
-            CSV_MAX_COLUMNS,
-          )} 列${
-            parsed.truncatedRows || parsed.truncatedColumns
-              ? `（原 ${parsed.totalRows} × ${parsed.totalColumns}，上限 1000×100）`
-              : ""
-          }`}
+          {parsed.truncatedRows || parsed.truncatedColumns
+            ? t("components.file_preview_pane.csv_summary_truncated", {
+                rows: rows.length,
+                columns: Math.min(columns, CSV_MAX_COLUMNS),
+                total_rows: parsed.totalRows,
+                total_columns: parsed.totalColumns,
+              })
+            : t("components.file_preview_pane.csv_summary", {
+                rows: rows.length,
+                columns: Math.min(columns, CSV_MAX_COLUMNS),
+              })}
         </Text>
         <ScrollArea
           orientation="horizontal"
@@ -304,8 +321,11 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
       return (
         <NoticeBanner
           tone="warning"
-          title="图片不可预览"
-          body={current.reason ?? "宿主没有返回图片地址。"}
+          title={t("components.file_preview_pane.image_unavailable_title")}
+          body={
+            current.reason ??
+            t("components.file_preview_pane.image_no_src")
+          }
         />
       );
     }
@@ -313,15 +333,20 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
       <View class="flex w-full min-w-0 flex-col items-start gap-2 bg-secondary p-3">
         <Image
           src={current.imageSrc ?? ""}
-          accessibilityLabel={`图片 ${current.name ?? current.path}`}
+          accessibilityLabel={t(
+            "components.file_preview_pane.image_accessible",
+            { name: current.name ?? current.path },
+          )}
           class="max-h-[360px] w-full object-contain"
         />
         <Button
-          label="全屏查看"
+          label={t("components.file_preview_pane.fullscreen")}
           variant="outline"
           size="xs"
           icon="eye"
-          accessibilityLabel="全屏查看图片"
+          accessibilityLabel={t(
+            "components.file_preview_pane.image_fullscreen_accessible",
+          )}
           onPress={() => imageOpen.set(true)}
         />
         <ImageViewer
@@ -344,21 +369,28 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           <View class="flex w-full min-w-0 flex-col items-start gap-2 bg-secondary p-3">
             <Image
               src={current.imageSrc ?? ""}
-              accessibilityLabel={`${current.name ?? current.path} 第一页`}
+              accessibilityLabel={t(
+                "components.file_preview_pane.pdf_page_accessible",
+                { name: current.name ?? current.path },
+              )}
               class="max-h-[360px] w-full object-contain"
             />
             <Button
-              label="全屏查看"
+              label={t("components.file_preview_pane.fullscreen")}
               variant="outline"
               size="xs"
               icon="eye"
-              accessibilityLabel="全屏查看 PDF 页"
+              accessibilityLabel={t(
+                "components.file_preview_pane.pdf_fullscreen_accessible",
+              )}
               onPress={() => imageOpen.set(true)}
             />
             <ImageViewer
               open={imageOpen()}
               src={current.imageSrc ?? ""}
-              alt={`${current.name ?? current.path} 第一页`}
+              alt={t("components.file_preview_pane.pdf_page_accessible", {
+                name: current.name ?? current.path,
+              })}
               onClose={() => imageOpen.set(false)}
             />
           </View>
@@ -366,10 +398,10 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         <If when={(current.imageSrc ?? "").length === 0}>
           <NoticeBanner
             tone="info"
-            title="PDF 内嵌预览不可用"
+            title={t("components.file_preview_pane.pdf_unavailable_title")}
             body={
               current.reason ??
-              "当前运行时未提供 PDF 渲染器；可使用系统打开或下载。"
+              t("components.file_preview_pane.pdf_unavailable_body")
             }
           />
           {externalActions()}
@@ -392,7 +424,10 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           >
             {breadcrumb().split("/").join(" / ")}
           </Text>
-          <Badge label="只读" variant="outline" />
+          <Badge
+            label={t("components.file_preview_pane.readonly_badge")}
+            variant="outline"
+          />
           <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
             {formatBytes(file()!.bytes)}
           </Text>
@@ -403,18 +438,20 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           </If>
           <If when={loading() && hasContent()}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              [~] 刷新中...
+              {t("components.file_preview_pane.refreshing")}
             </Text>
           </If>
           <If when={props.onRefresh !== undefined}>
             <Button
-              label="刷新"
+              label={t("components.file_preview_pane.refresh")}
               variant="ghost"
               size="xs"
               icon="refresh"
               loading={loading()}
               disabled={loading()}
-              accessibilityLabel="刷新文件预览"
+              accessibilityLabel={t(
+                "components.file_preview_pane.refresh_accessible",
+              )}
               onPress={props.onRefresh}
             />
           </If>
@@ -424,14 +461,14 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
       <If when={isOutOfBounds(file() ?? { path: "", bytes: 0, kind: "unsupported", status: "out_of_bounds" })}>
         <NoticeBanner
           tone="danger"
-          title="路径越界"
-          body="只允许预览项目内文件；已拒绝访问该路径。"
+          title={t("components.file_preview_pane.out_of_bounds_title")}
+          body={t("components.file_preview_pane.out_of_bounds_body")}
         />
       </If>
 
       <If when={file() === null}>
         <Text class="px-3 py-6 font-mono text-[11px] text-muted-foreground">
-          未选择文件。
+          {t("components.file_preview_pane.no_file_selected")}
         </Text>
       </If>
 
@@ -448,34 +485,44 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         <If when={file()!.status === "error"}>
           <NoticeBanner
             tone="danger"
-            title="预览失败"
-            body={file()!.error ?? file()!.reason ?? "无法读取该文件。"}
+            title={t("components.file_preview_pane.error_title")}
+            body={
+              file()!.error ??
+              file()!.reason ??
+              t("components.file_preview_pane.error_body")
+            }
           />
         </If>
 
         <If when={file()!.status === "empty"}>
           <NoticeBanner
             tone="info"
-            title="空文件"
-            body={file()!.reason ?? "文件存在，但没有可显示的内容。"}
+            title={t("components.file_preview_pane.empty_title")}
+            body={
+              file()!.reason ??
+              t("components.file_preview_pane.empty_body")
+            }
           />
         </If>
 
         <If when={file()!.status === "unsupported" && !tooLarge()}>
           <NoticeBanner
             tone="info"
-            title="不支持预览"
-            body={file()!.reason ?? "当前运行时无法内嵌预览此类型。"}
+            title={t("components.file_preview_pane.unsupported_title")}
+            body={
+              file()!.reason ??
+              t("components.file_preview_pane.unsupported_body")
+            }
           />
         </If>
 
         <If when={tooLarge()}>
           <NoticeBanner
             tone="warning"
-            title="[!] 文件过大"
+            title={t("components.file_preview_pane.too_large_title")}
             body={
               file()!.reason ??
-              "文本超过 2 MB 预览上限，已放弃预览，避免卡死。"
+              t("components.file_preview_pane.too_large_body")
             }
           />
         </If>
@@ -493,8 +540,8 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <NoticeBanner
                 tone="info"
-                title="仅显示源码"
-                body="HTML / SVG 永不执行，也不使用 iframe 或网页视图。"
+                title={t("components.file_preview_pane.source_only_title")}
+                body={t("components.file_preview_pane.source_only_body")}
               />
               <View class="w-full min-w-0 p-2">{codePreview("html")}</View>
             </View>
@@ -530,8 +577,11 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           >
             <NoticeBanner
               tone="warning"
-              title="二进制文件"
-              body={file()!.reason ?? "无法以只读文本方式预览。"}
+              title={t("components.file_preview_pane.binary_title")}
+              body={
+                file()!.reason ??
+                t("components.file_preview_pane.binary_body")
+              }
             />
             {externalActions()}
           </If>
@@ -544,17 +594,18 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         </If>
 
         <Text class="border-t border-border px-3 py-1.5 font-mono text-[11px] text-muted-foreground">
-          {`:: 只读预览 · ${formatBytes(file()!.bytes)} · ${
-            tooLarge()
-              ? "过大已放弃"
+          {t("components.file_preview_pane.footer", {
+            size: formatBytes(file()!.bytes),
+            status: tooLarge()
+              ? t("components.file_preview_pane.status_too_large")
               : file()!.status === "unsupported"
-                ? "不支持内嵌预览"
+                ? t("components.file_preview_pane.status_unsupported")
                 : file()!.status === "empty"
-                  ? "空文件"
+                  ? t("components.file_preview_pane.status_empty")
                   : file()!.status === "error"
-                    ? "读取失败"
-                    : "支持的模式可切换标签；HTML/SVG 仅源码"
-          }`}
+                    ? t("components.file_preview_pane.status_error")
+                    : t("components.file_preview_pane.status_ready"),
+          })}
         </Text>
       </If>
     </View>

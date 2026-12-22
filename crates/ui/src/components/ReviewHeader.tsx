@@ -1,4 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Button } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -52,13 +53,25 @@ export function ReviewHeader(props: ReviewHeaderProps) {
   const mergeableBadge = () => {
     switch (view()?.mergeable ?? "unknown") {
       case "mergeable":
-        return { label: "[OK] mergeable", variant: "accent" as const };
+        return {
+          label: t("components.review_header.mergeable"),
+          variant: "accent" as const,
+        };
       case "conflict":
-        return { label: "[!] 冲突", variant: "destructive" as const };
+        return {
+          label: t("components.review_header.conflict"),
+          variant: "destructive" as const,
+        };
       case "checking":
-        return { label: "[~] 检查中", variant: "outline" as const };
+        return {
+          label: t("components.review_header.checking"),
+          variant: "outline" as const,
+        };
       case "unknown":
-        return { label: "[i] 未知", variant: "outline" as const };
+        return {
+          label: t("components.review_header.unknown"),
+          variant: "outline" as const,
+        };
     }
   };
   const checksBadge = () => {
@@ -68,22 +81,35 @@ export function ReviewHeader(props: ReviewHeaderProps) {
     }
     if (checks.state === "failed") {
       return {
-        label: `[!] ${checks.passed}/${checks.total} 通过${
+        label:
           (checks.failedName ?? "").length > 0
-            ? ` · 失败 ${checks.failedName}`
-            : ` · ${checks.total - checks.passed} 失败`
-        }`,
+            ? t("components.review_header.checks_failed_with_name", {
+                passed: checks.passed,
+                total: checks.total,
+                name: checks.failedName ?? "",
+              })
+            : t("components.review_header.checks_failed_count", {
+                passed: checks.passed,
+                total: checks.total,
+                failed: checks.total - checks.passed,
+              }),
         variant: "destructive" as const,
       };
     }
     if (checks.state === "running") {
       return {
-        label: `[~] ${checks.passed}/${checks.total} 运行中`,
+        label: t("components.review_header.checks_running", {
+          passed: checks.passed,
+          total: checks.total,
+        }),
         variant: "outline" as const,
       };
     }
     return {
-      label: `[OK] ${checks.passed}/${checks.total} 通过`,
+      label: t("components.review_header.checks_passed", {
+        passed: checks.passed,
+        total: checks.total,
+      }),
       variant: "accent" as const,
     };
   };
@@ -93,13 +119,13 @@ export function ReviewHeader(props: ReviewHeaderProps) {
     (view()?.url ?? "").length === 0;
   const openReason = () => {
     if (view()?.readOnly === true) {
-      return "只读 · 无可用操作";
+      return t("components.review_header.read_only");
     }
     if (props.onOpen === undefined) {
-      return "宿主未提供打开回调";
+      return t("components.review_header.no_open_callback");
     }
     if ((view()?.url ?? "").length === 0) {
-      return "PR 未提供链接";
+      return t("components.review_header.no_pr_link");
     }
     return null;
   };
@@ -109,13 +135,13 @@ export function ReviewHeader(props: ReviewHeaderProps) {
     (view()?.url ?? "").length === 0;
   const copyReason = () => {
     if (view()?.readOnly === true) {
-      return "只读 · 无可用操作";
+      return t("components.review_header.read_only");
     }
     if (props.onCopyLink === undefined) {
-      return "宿主未提供复制回调";
+      return t("components.review_header.no_copy_callback");
     }
     if ((view()?.url ?? "").length === 0) {
-      return "PR 未提供链接";
+      return t("components.review_header.no_pr_link");
     }
     return null;
   };
@@ -125,7 +151,7 @@ export function ReviewHeader(props: ReviewHeaderProps) {
       <If when={view() === null}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-t border-b border-border px-1 py-2">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            未关联 PR
+            {t("components.review_header.no_linked_pr")}
           </Text>
         </View>
       </If>
@@ -164,34 +190,34 @@ export function ReviewHeader(props: ReviewHeaderProps) {
             <View class="flex-1" />
             <If when={view()?.readOnly === true}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                只读 · 无可用操作
+                {t("components.review_header.read_only")}
               </Text>
             </If>
             <If when={view()?.readOnly !== true}>
               <Button
-                label="打开 PR"
+                label={t("components.review_header.open_pr")}
                 variant="outline"
                 size="xs"
                 icon="external-link"
                 disabled={openDisabled()}
-                accessibilityLabel="打开 PR"
+                accessibilityLabel={t("components.review_header.open_pr")}
                 accessibilityHint={openReason() ?? undefined}
                 onPress={props.onOpen}
               />
               <Button
-                label="复制链接"
+                label={t("components.review_header.copy_link")}
                 variant="ghost"
                 size="xs"
                 icon="copy"
                 disabled={copyDisabled()}
-                accessibilityLabel="复制 PR 链接"
+                accessibilityLabel={t("components.review_header.copy_pr_link_accessible")}
                 accessibilityHint={copyReason() ?? undefined}
                 onPress={copyLink}
               />
             </If>
             <If when={copied()}>
               <Text class="font-mono text-[11px] font-bold text-primary">
-                [OK] 已复制
+                {t("components.review_header.copied")}
               </Text>
             </If>
           </View>

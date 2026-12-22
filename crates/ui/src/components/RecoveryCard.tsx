@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -10,6 +11,7 @@ import {
   KeyValueList,
   type KeyValueItem,
 } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export type RecoveryState =
@@ -51,7 +53,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
   const tone = () => view()?.tone ?? "warning";
   const backupAvailable = () => view()?.backupAvailable !== false;
   const backupReason = () =>
-    view()?.backupReason ?? "没有可用备份，无法从备份恢复";
+    localizeHostMessage(
+      view()?.backupReason ?? t("components.recovery_card.backup_unavailable"),
+    );
   const dataDirAvailable = () => view()?.dataDirAvailable !== false;
   const diagnosticsAvailable = () => view()?.diagnosticsAvailable !== false;
   const busy = () => state() === "recovering" || state() === "exporting";
@@ -61,13 +65,24 @@ export function RecoveryCard(props: RecoveryCardProps) {
       parts.push(backupReason());
     }
     if (!dataDirAvailable()) {
-      parts.push(view()?.dataDirReason ?? "数据目录不可读");
+      parts.push(
+        localizeHostMessage(
+          view()?.dataDirReason ?? t("components.recovery_card.data_dir_unreadable"),
+        ),
+      );
     }
     if (!diagnosticsAvailable()) {
-      parts.push(view()?.diagnosticsReason ?? "诊断导出不可用");
+      parts.push(
+        localizeHostMessage(
+          view()?.diagnosticsReason ??
+            t("components.recovery_card.diagnostics_unavailable"),
+        ),
+      );
     }
     if (props.onViewDiagnostics === undefined && state() === "recovered") {
-      parts.push("查看诊断不可用：宿主未提供回调");
+      parts.push(
+        t("components.recovery_card.diagnostics_no_callback_reason"),
+      );
     }
     return parts;
   };
@@ -81,26 +96,28 @@ export function RecoveryCard(props: RecoveryCardProps) {
               [OK]
             </Text>
             <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-              {`已恢复${
-                (view()?.recoveredLabel ?? "").length > 0
-                  ? ` · ${view()?.recoveredLabel ?? ""}`
-                  : ""
-              }`}
+              {(view()?.recoveredLabel ?? "").length > 0
+                ? t("components.recovery_card.recovered_with_label", {
+                    label: localizeHostMessage(view()?.recoveredLabel),
+                  })
+                : t("components.recovery_card.recovered")}
             </Text>
             <Button
-              label="查看诊断"
+              label={t("components.recovery_card.view_diagnostics")}
               variant="ghost"
               size="xs"
               icon="file-text"
               disabled={
                 props.onViewDiagnostics === undefined || !diagnosticsAvailable()
               }
-              accessibilityLabel="查看恢复诊断"
+              accessibilityLabel={t(
+                "components.recovery_card.view_diagnostics_accessible",
+              )}
               accessibilityHint={
                 props.onViewDiagnostics === undefined
-                  ? "宿主未提供查看诊断回调"
+                  ? t("components.recovery_card.diagnostics_no_callback_hint")
                   : !diagnosticsAvailable()
-                    ? "诊断导出不可用"
+                    ? t("components.recovery_card.diagnostics_unavailable")
                     : undefined
               }
               onPress={props.onViewDiagnostics}
@@ -126,11 +143,11 @@ export function RecoveryCard(props: RecoveryCardProps) {
                   {tone() === "danger" ? "[!]" : "[~]"}
                 </Text>
                 <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold text-foreground">
-                  {view()?.title ?? ""}
+                  {localizeHostMessage(view()?.title)}
                 </Text>
               </View>
               <Text class="w-full font-mono text-[11px] leading-relaxed text-muted-foreground">
-                {view()?.detail ?? ""}
+                {localizeHostMessage(view()?.detail)}
               </Text>
             </View>
 
@@ -144,54 +161,77 @@ export function RecoveryCard(props: RecoveryCardProps) {
                   [ERR]
                 </Text>
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-destructive">
-                  {view()?.error ?? "恢复失败，诊断信息已保留"}
+                  {localizeHostMessage(
+                    view()?.error ??
+                      t("components.recovery_card.recover_failed_fallback"),
+                  )}
                 </Text>
               </View>
             </If>
 
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               <Button
-                label={state() === "recovering" ? "[~] 恢复中…" : "从备份恢复"}
+                label={
+                  state() === "recovering"
+                    ? t("components.recovery_card.recovering")
+                    : t("components.recovery_card.recover_from_backup")
+                }
                 variant="default"
                 size="sm"
                 icon="refresh"
                 disabled={busy() || !backupAvailable()}
-                accessibilityLabel="从备份恢复"
+                accessibilityLabel={t(
+                  "components.recovery_card.recover_from_backup",
+                )}
                 accessibilityHint={
                   !backupAvailable() ? backupReason() : undefined
                 }
                 onPress={props.onRecover}
               />
               <Button
-                label="重置为默认"
+                label={t("components.recovery_card.reset_to_defaults")}
                 variant="destructive"
                 size="sm"
                 icon="trash"
                 disabled={busy()}
-                accessibilityLabel="重置为默认"
+                accessibilityLabel={t(
+                  "components.recovery_card.reset_to_defaults",
+                )}
                 onPress={() => confirmReset.set(true)}
               />
               <Button
-                label={state() === "exporting" ? "[~] 导出中…" : "导出诊断"}
+                label={
+                  state() === "exporting"
+                    ? t("components.recovery_card.exporting")
+                    : t("components.recovery_card.export_diagnostics")
+                }
                 variant="ghost"
                 size="sm"
                 icon="download"
                 disabled={busy() || !diagnosticsAvailable()}
-                accessibilityLabel="导出诊断"
+                accessibilityLabel={t(
+                  "components.recovery_card.export_diagnostics",
+                )}
                 accessibilityHint={
-                  !diagnosticsAvailable() ? "诊断导出不可用" : undefined
+                  !diagnosticsAvailable()
+                    ? t("components.recovery_card.diagnostics_unavailable")
+                    : undefined
                 }
                 onPress={props.onExport}
               />
               <Button
-                label="打开数据目录"
+                label={t("components.recovery_card.open_data_dir")}
                 variant="ghost"
                 size="sm"
                 icon="folder"
                 disabled={busy() || !dataDirAvailable()}
-                accessibilityLabel="打开数据目录"
+                accessibilityLabel={t(
+                  "components.recovery_card.open_data_dir",
+                )}
                 accessibilityHint={
-                  !dataDirAvailable() ? "数据目录不可读" : undefined
+                  !dataDirAvailable()
+                    ? t("components.recovery_card.data_dir_unreadable")
+                    : undefined
                 }
                 onPress={props.onOpenDataDir}
               />
@@ -199,17 +239,19 @@ export function RecoveryCard(props: RecoveryCardProps) {
 
             <If when={reasons().length > 0}>
               <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                {`不可用 · ${reasons().join(" · ")}`}
+                {t("components.recovery_card.unavailable_reasons", {
+                  reasons: reasons().join(" · "),
+                })}
               </Text>
             </If>
             <If when={state() === "recovering"}>
               <Text class="w-full font-mono text-[11px] text-primary">
-                [~] 恢复中… 不会修改未恢复的草稿与诊断。
+                {t("components.recovery_card.recovering_note")}
               </Text>
             </If>
             <If when={state() === "exporting"}>
               <Text class="w-full font-mono text-[11px] text-primary">
-                [~] 导出中… 诊断包只保存在本机。
+                {t("components.recovery_card.exporting_note")}
               </Text>
             </If>
           </View>
@@ -222,22 +264,28 @@ export function RecoveryCard(props: RecoveryCardProps) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle text="重置为默认？" />
-            <AlertDialogDescription text="将把配置恢复为默认值；当前诊断会保留，草稿不会被恢复。" />
+            <AlertDialogTitle text={t("components.recovery_card.reset_title")} />
+            <AlertDialogDescription
+              text={t("components.recovery_card.reset_description")}
+            />
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button
-              label="取消"
+              label={t("components.recovery_card.cancel")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="取消重置"
+              accessibilityLabel={t(
+                "components.recovery_card.cancel_reset_accessible",
+              )}
               onPress={() => confirmReset.set(false)}
             />
             <Button
-              label="确认重置"
+              label={t("components.recovery_card.confirm_reset")}
               variant="destructive"
               size="sm"
-              accessibilityLabel="确认重置为默认"
+              accessibilityLabel={t(
+                "components.recovery_card.confirm_reset_accessible",
+              )}
               onPress={() => {
                 confirmReset.set(false);
                 props.onReset?.();

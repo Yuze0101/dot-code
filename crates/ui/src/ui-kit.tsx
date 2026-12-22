@@ -1,5 +1,6 @@
 import type { JSX } from "nsh";
 import { platform, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Button,
   Kbd,
@@ -100,12 +101,12 @@ export function NoticeBanner(props: NoticeBannerProps) {
         </View>
       </If>
       <If when={props.dismissible === true}>
-        <WithTooltip label="Dismiss notice">
+        <WithTooltip label={t("ui_kit.notice_banner.dismiss")}>
           <Button
             label="×"
             variant="ghost"
             size="xs"
-            accessibilityLabel="Dismiss notice"
+            accessibilityLabel={t("ui_kit.notice_banner.dismiss")}
             onPress={props.onDismiss}
           />
         </WithTooltip>
@@ -126,11 +127,13 @@ export function IconButton(props: {
   tooltipPlacement?: TooltipPlacement;
   tooltipAlign?: TooltipAlign;
 }) {
-  const glyph = platform.idiom === "terminal" ? props.terminalGlyph : props.glyph;
   const button = (
     <Button
-      label={glyph ?? (platform.idiom === "terminal" ? props.terminalGlyph ?? null : null)}
-      icon={glyph || platform.idiom === "terminal" ? undefined : props.icon}
+      label={
+        (platform.idiom === "terminal" ? props.terminalGlyph : props.glyph) ??
+        null
+      }
+      icon={platform.idiom === "terminal" || props.glyph ? undefined : props.icon}
       variant={props.active ? "secondary" : "ghost"}
       size={platform.idiom === "terminal" ? "xs" : "icon-sm"}
       accessibilityLabel={props.label}

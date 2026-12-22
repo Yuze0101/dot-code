@@ -1,3 +1,9 @@
+import { t } from "nsh/i18n";
+import {
+  localizeCredential,
+  localizeGuidance,
+  localizeHostMessage,
+} from "./host-messages";
 import type {
   ActionResult,
   ContextView,
@@ -81,7 +87,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   events: [],
   git: {
     available: false,
-    reason: "Git status has not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.git_unloaded");
+    },
     isRepo: false,
     root: null,
     branch: null,
@@ -104,7 +112,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   commit: {
     available: false,
-    reason: "Commit status has not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.commit_unloaded");
+    },
     isRepo: false,
     stagedCount: 0,
     unstagedCount: 0,
@@ -122,7 +132,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   worktrees: {
     available: false,
-    reason: "Worktrees have not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.worktrees_unloaded");
+    },
     repositoryRoot: null,
     mainPath: null,
     currentPath: null,
@@ -133,7 +145,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     cwd: "",
     status: {
       available: false,
-      reason: "PR status has not been loaded.",
+      get reason() {
+        return t("workspace.defaults.reason.pr_unloaded");
+      },
       noPrReason: null,
       repository: null,
       pr: null,
@@ -142,12 +156,16 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   toolPermissions: {
     available: false,
-    reason: "Tool permissions have not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.tool_permissions_unloaded");
+    },
     rows: [],
   },
   recovery: {
     available: false,
-    reason: "Recovery status has not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.recovery_unloaded");
+    },
     needsRecovery: false,
     state: "idle",
     tone: null,
@@ -167,7 +185,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   highlights: {
     available: false,
-    reason: "Release highlights have not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.highlights_unloaded");
+    },
     currentVersion: "",
     source: null,
     releases: [],
@@ -176,13 +196,17 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   inbox: {
     available: false,
-    reason: "Cross-session messages have not been loaded.",
+    get reason() {
+      return t("workspace.defaults.reason.inbox_unloaded");
+    },
     unreadCount: 0,
     messages: [],
   },
   usage: {
     available: false,
-    reason: "No active session.",
+    get reason() {
+      return t("workspace.defaults.reason.no_active_session");
+    },
     sessionId: null,
     model: null,
     userTurns: 0,
@@ -198,7 +222,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   usageLimit: {
     available: false,
-    reason: "Usage limits are unavailable.",
+    get reason() {
+      return t("workspace.defaults.reason.usage_limits_unavailable");
+    },
     state: "unsupported",
     source: null,
     modelLabel: null,
@@ -220,7 +246,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   shellRunning: null,
   turnStats: {
     available: false,
-    reason: "No turn has been recorded.",
+    get reason() {
+      return t("workspace.defaults.reason.no_turn_recorded");
+    },
     state: "done",
     elapsedMs: null,
     steps: null,
@@ -236,7 +264,9 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   },
   recap: {
     available: false,
-    reason: "Session recaps are unavailable.",
+    get reason() {
+      return t("workspace.defaults.reason.recaps_unavailable");
+    },
     eligible: false,
     state: "unavailable",
     agoLabel: "",
@@ -291,6 +321,25 @@ export function emptyContextView(): ContextView {
   };
 }
 
+function localizeNullable(value: string | null | undefined): string | null {
+  return value === null || value === undefined || value.length === 0
+    ? null
+    : localizeHostMessage(value);
+}
+
+function localizeReasonFields<T extends object>(value: T): T {
+  const next: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const key of Object.keys(next)) {
+    if (
+      (key === "reason" || key.endsWith("Reason")) &&
+      typeof next[key] === "string"
+    ) {
+      next[key] = localizeHostMessage(next[key] as string);
+    }
+  }
+  return next as T;
+}
+
 export function parseSnapshot(raw: string | unknown): Snapshot {
   try {
     const value = (typeof raw === "string" ? JSON.parse(raw) : raw) as Partial<Snapshot>;
@@ -300,6 +349,7 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
     return {
       ...EMPTY_SNAPSHOT,
       ...value,
+      error: localizeNullable(value.error),
       totalSessions: value.totalSessions ?? value.sessions.length,
       query: value.query ?? "",
       cancelling: value.cancelling ?? false,
@@ -325,7 +375,15 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
           }))
         : [],
       projectCatalog: Array.isArray(value.projectCatalog) ? value.projectCatalog : [],
-      profiles: Array.isArray(value.profiles) ? value.profiles : [],
+      profiles: Array.isArray(value.profiles)
+        ? value.profiles.map((profile) => ({
+            ...profile,
+            credential: profile.credential
+              ? localizeCredential(profile.credential)
+              : profile.credential,
+            guidance: localizeGuidance(profile.guidance),
+          }))
+        : [],
       skills: Array.isArray(value.skills)
         ? value.skills.map((skill) => ({
             name: skill.name ?? "",
@@ -336,10 +394,26 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
             content: typeof skill.content === "string" ? skill.content : "",
           }))
         : [],
-      suggestion: value.suggestion ?? null,
+      suggestion: value.suggestion
+        ? {
+            ...value.suggestion,
+            error: localizeNullable(value.suggestion.error),
+          }
+        : null,
       shellRunning: value.shellRunning ?? null,
-      models: value.models ?? EMPTY_SNAPSHOT.models,
-      oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
+      models: value.models
+        ? {
+            ...value.models,
+            error: localizeNullable(value.models.error),
+          }
+        : EMPTY_SNAPSHOT.models,
+      oauth: value.oauth
+        ? {
+            ...value.oauth,
+            message: localizeNullable(value.oauth.message),
+            error: localizeNullable(value.oauth.error),
+          }
+        : EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",
       reasoningEffort: value.reasoningEffort ?? null,
       reasoningEfforts: Array.isArray(value.reasoningEfforts)
@@ -367,7 +441,12 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
             current: checkpoint.current ?? false,
           }))
         : [],
-      reconnect: value.reconnect ?? null,
+      reconnect: value.reconnect
+        ? {
+            ...value.reconnect,
+            message: localizeHostMessage(value.reconnect.message),
+          }
+        : null,
       retryText: value.retryText ?? null,
       sessions: value.sessions.map((session) => ({
         ...session,
@@ -385,47 +464,49 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
         patchPath: event.patchPath ?? "",
         files: Array.isArray(event.files) ? event.files : [],
       })),
-      git: {
+      git: localizeReasonFields({
         ...EMPTY_SNAPSHOT.git,
         ...(value.git ?? {}),
-      },
-      commit: {
+      }),
+      commit: localizeReasonFields({
         ...EMPTY_SNAPSHOT.commit,
         ...(value.commit ?? {}),
-      },
-      worktrees: {
+      }),
+      worktrees: localizeReasonFields({
         ...EMPTY_SNAPSHOT.worktrees,
         ...(value.worktrees ?? {}),
         worktrees: Array.isArray(value.worktrees?.worktrees)
           ? value.worktrees.worktrees
           : [],
-      },
+      }),
       review: {
         ...EMPTY_SNAPSHOT.review,
         ...(value.review ?? {}),
-        status: {
+        error: localizeNullable(value.review?.error),
+        status: localizeReasonFields({
           ...EMPTY_SNAPSHOT.review.status,
           ...(value.review?.status ?? {}),
-        },
+        }),
       },
-      toolPermissions: {
+      toolPermissions: localizeReasonFields({
         ...EMPTY_SNAPSHOT.toolPermissions,
         ...(value.toolPermissions ?? {}),
         rows: Array.isArray(value.toolPermissions?.rows)
           ? value.toolPermissions.rows
           : [],
-      },
-      recovery: {
+      }),
+      recovery: localizeReasonFields({
         ...EMPTY_SNAPSHOT.recovery,
         ...(value.recovery ?? {}),
+        error: localizeNullable(value.recovery?.error),
         summary: Array.isArray(value.recovery?.summary)
           ? value.recovery.summary
           : [],
         issues: Array.isArray(value.recovery?.issues)
           ? value.recovery.issues
           : [],
-      },
-      highlights: {
+      }),
+      highlights: localizeReasonFields({
         ...EMPTY_SNAPSHOT.highlights,
         ...(value.highlights ?? {}),
         releases: Array.isArray(value.highlights?.releases)
@@ -434,30 +515,31 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
         hiddenVersions: Array.isArray(value.highlights?.hiddenVersions)
           ? value.highlights.hiddenVersions
           : [],
-      },
-      inbox: {
+      }),
+      inbox: localizeReasonFields({
         ...EMPTY_SNAPSHOT.inbox,
         ...(value.inbox ?? {}),
         messages: Array.isArray(value.inbox?.messages)
           ? value.inbox.messages
           : [],
-      },
-      usage: {
+      }),
+      usage: localizeReasonFields({
         ...EMPTY_SNAPSHOT.usage,
         ...(value.usage ?? {}),
-      },
-      usageLimit: {
+      }),
+      usageLimit: localizeReasonFields({
         ...EMPTY_SNAPSHOT.usageLimit,
         ...(value.usageLimit ?? {}),
-      },
-      turnStats: {
+        message: localizeNullable(value.usageLimit?.message),
+      }),
+      turnStats: localizeReasonFields({
         ...EMPTY_SNAPSHOT.turnStats,
         ...(value.turnStats ?? {}),
-      },
-      recap: {
+      }),
+      recap: localizeReasonFields({
         ...EMPTY_SNAPSHOT.recap,
         ...(value.recap ?? {}),
-      },
+      }),
     };
   } catch {
     return EMPTY_SNAPSHOT;
@@ -474,9 +556,13 @@ export function parseJson<T>(raw: string, fallback: T): T {
 
 export function parseOutputChunk(raw: string): OutputChunk {
   try {
-    return JSON.parse(raw) as OutputChunk;
+    const value = JSON.parse(raw) as OutputChunk;
+    if (value && typeof value.error === "string") {
+      value.error = localizeHostMessage(value.error);
+    }
+    return value;
   } catch {
-    return { ok: false, error: "invalid output response" };
+    return { ok: false, error: t("workspace.coordinator.error.invalid_output_response") };
   }
 }
 
@@ -484,11 +570,17 @@ export function parseActionResult(raw: string): ActionResult {
   try {
     const value = JSON.parse(raw) as ActionResult;
     if (!value || typeof value.ok !== "boolean") {
-      return { ok: false, error: "invalid host response" };
+      return { ok: false, error: t("workspace.coordinator.error.invalid_host_response") };
+    }
+    if (typeof value.error === "string") {
+      value.error = localizeHostMessage(value.error);
+    }
+    if (typeof value.message === "string") {
+      value.message = localizeHostMessage(value.message);
     }
     return value;
   } catch {
-    return { ok: false, error: "invalid host response" };
+    return { ok: false, error: t("workspace.coordinator.error.invalid_host_response") };
   }
 }
 
@@ -541,11 +633,59 @@ export function imageAttachmentMeta(image: {
     image.resized && image.originalBytes && image.originalBytes > image.bytes
       ? `${formatBytes(image.originalBytes)} -> ${formatBytes(image.bytes)}`
       : formatBytes(image.bytes);
-  return `${image.mime} · ${size}${image.resized ? " · resized" : ""}`;
+  const meta = `${image.mime} · ${size}`;
+  return image.resized
+    ? t("workspace.coordinator.image_meta_resized", { meta })
+    : meta;
 }
 
 export function shortId(id: string): string {
   return id.length > 10 ? id.slice(-8) : id;
+}
+
+export function localizedSessionTitle(title: string): string {
+  if (title === "NO SESSION") {
+    return t("workspace.parts.status_bar.no_session");
+  }
+  if (title === "NEW CHAT") {
+    return t("workspace.parts.composer.new_chat");
+  }
+  return title;
+}
+
+export function localizedModelName(model: string): string {
+  return model === "NO MODEL" ? t("workspace.parts.status_bar.no_model") : model;
+}
+
+export function localizedStatus(status: string): string {
+  switch (status) {
+    case "idle":
+      return t("workspace.parts.status.idle");
+    case "running":
+      return t("workspace.parts.status.running");
+    case "waiting":
+      return t("workspace.parts.status.waiting");
+    case "cancelling":
+      return t("workspace.parts.status.cancelling");
+    case "error":
+      return t("workspace.parts.status.error");
+    case "interrupted":
+      return t("workspace.parts.status.interrupted");
+    case "completed":
+      return t("workspace.parts.status.completed");
+    case "cancelled":
+      return t("workspace.parts.status.cancelled");
+    case "max_turns":
+      return t("workspace.parts.status.max_turns");
+    case "refused":
+      return t("workspace.parts.status.refused");
+    case "context_full":
+      return t("workspace.parts.status.context_full");
+    case "stopped_max_cost":
+      return t("workspace.parts.status.stopped_max_cost");
+    default:
+      return status.toUpperCase();
+  }
 }
 
 export function toolCallStatus(

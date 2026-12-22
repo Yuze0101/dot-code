@@ -1,18 +1,18 @@
 import { effect, signal, Storage, Text, View } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import { Badge, Button, DiffView, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import { EmptyState, baseName } from "./ui-kit";
-import { tr } from "./i18n";
 import { formatBytes, parseJson, parseOutputChunk } from "./workspace-state";
 
 const PATCH_CHUNK = 65_536;
 const LAYOUT_KEY = "dotcode.changesLayout";
 const WRAP_KEY = "dotcode.changesWrap";
 
-const STATUS_LABEL: Record<string, string> = {
-  added: "Added",
-  modified: "Changed",
-  deleted: "Removed",
+const STATUS_LABEL: Record<string, TranslationKey> = {
+  added: "drawer.changes.status.added",
+  modified: "drawer.changes.status.modified",
+  deleted: "drawer.changes.status.deleted",
 };
 
 interface LineTarget {
@@ -157,7 +157,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       const chunk = parseOutputChunk(model.client.loadPatch(sessionId, step, 0, PATCH_CHUNK));
       if (!chunk.ok) {
         loading.set(false);
-        error.set(chunk.error ?? "Could not load the diff.");
+        error.set(chunk.error ?? t("drawer.changes.error.load_failed"));
         patchText.set("");
         return;
       }
@@ -218,22 +218,25 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   });
 
   const appendFeedback = (path: string, line: number | null, quote: string, note: string) => {
-    const header = line !== null ? `Review: ${path}:${line}` : `Review: ${path}`;
+    const target = line !== null ? `${path}:${line}` : path;
+    const header = t("drawer.changes.feedback.header", { target });
     const parts = [header];
     if (quote.trim().length > 0) {
       parts.push(`\`\`\`\n${quote}\n\`\`\``);
     }
     parts.push(note.trim());
     model.appendDraft(parts.join("\n"));
-    model.toast("Feedback added to your draft");
+    model.toast(t("drawer.changes.feedback.toast_added"));
   };
 
   const promptFeedback = (path: string, line: number | null, quote: string) => {
     model.prompt({
-      title: line !== null ? `Comment on ${path}:${line}` : `Comment / feedback on ${path}`,
-      body: "Describe the change you want. It is added to your draft, not sent automatically.",
-      placeholder: "What should change here?",
-      confirmLabel: "Add to draft",
+      title: line !== null
+        ? t("drawer.changes.feedback.title_line", { path, line })
+        : t("drawer.changes.feedback.title_file", { path }),
+      body: t("drawer.changes.feedback.body"),
+      placeholder: t("drawer.changes.feedback.placeholder"),
+      confirmLabel: t("drawer.changes.feedback.confirm"),
       multiline: true,
       onConfirm: (note) => {
         if (note.trim().length > 0) {
@@ -260,11 +263,11 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="pencil"
-          title={tr("No conversation yet")}
-          description={tr("A conversation's changed files show here. Starting one does not call a model.")}
+          title={t("drawer.changes.empty.no_conversation_title")}
+          description={t("drawer.changes.empty.no_conversation_description")}
         >
           <Button
-            label={tr("Start a conversation")}
+            label={t("drawer.changes.empty.start_conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -274,31 +277,44 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       <If when={model.activeId() !== null && checkpoint() === null}>
         <EmptyState
           icon="pencil"
-          title={tr("No changes yet")}
-          description={tr("No file has changed since your last message. What the model edits shows up here, to review before you keep it.")}
+          title={t("drawer.changes.empty.no_changes_title")}
+          description={t("drawer.changes.empty.no_changes_description")}
         />
       </If>
       <If when={model.activeId() !== null && checkpoint() !== null}>
         <View testID="changes-panel" class="flex w-full min-w-0 flex-col gap-2">
           <View class="flex w-full min-w-0 flex-col gap-1.5">
             <Text class="min-w-0 font-mono text-xs text-foreground">
-              {`${files().length} file${files().length === 1 ? "" : "s"} · +${added()} −${removed()}`}
+              {t(
+                files().length === 1
+                  ? "drawer.changes.summary.files_one"
+                  : "drawer.changes.summary.files_many",
+                { count: files().length, added: added(), removed: removed() },
+              )}
             </Text>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               <Button
-                label={layout() === "split" ? "Unified" : "Side by side"}
+                label={
+                  layout() === "split"
+                    ? t("drawer.changes.action.unified")
+                    : t("drawer.changes.action.side_by_side")
+                }
                 variant="outline"
                 size="xs"
                 onPress={changeLayout}
               />
               <Button
-                label={wrap() ? "Unwrap long lines" : "Wrap long lines"}
+                label={
+                  wrap()
+                    ? t("drawer.changes.action.unwrap")
+                    : t("drawer.changes.action.wrap")
+                }
                 variant={wrap() ? "secondary" : "outline"}
                 size="xs"
                 onPress={changeWrap}
               />
               <Button
-                label="Undo these"
+                label={t("drawer.changes.action.undo_all")}
                 variant="destructive"
                 size="xs"
                 disabled={snapshot().running}
@@ -310,13 +326,16 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           <If when={stagedOverlap().length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-0.5 border border-primary bg-background px-2 py-1.5">
               <Text class="font-mono text-[11px] text-foreground">
-                {`${stagedOverlap().length} file${
-                  stagedOverlap().length === 1 ? " is" : "s are"
-                } already staged in Git. Reverting ${
-                  stagedOverlap().length === 1 ? "it" : "them"
-                } also reverts ${stagedOverlap().length === 1 ? "its" : "their"} staged copy.`}
+                {t(
+                  stagedOverlap().length === 1
+                    ? "drawer.changes.staged_warning_one"
+                    : "drawer.changes.staged_warning_many",
+                  { count: stagedOverlap().length },
+                )}
               </Text>
-              <Text class="font-mono text-[11px] text-primary">Revert anyway?</Text>
+              <Text class="font-mono text-[11px] text-primary">
+                {t("drawer.changes.staged_confirm")}
+              </Text>
             </View>
           </If>
 
@@ -327,7 +346,9 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                   <View
                     role="button"
                     focusable
-                    accessibilityLabel={`Open ${file.path}`}
+                    accessibilityLabel={t("drawer.changes.open_file_accessibility", {
+                      path: file.path,
+                    })}
                     onPress={() =>
                       model.openDrawer("files", {
                         root: "work",
@@ -338,7 +359,9 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                     class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
                   >
                     <Badge
-                      label={STATUS_LABEL[file.status] ?? file.status}
+                      label={
+                        STATUS_LABEL[file.status] ? t(STATUS_LABEL[file.status]) : file.status
+                      }
                       variant={
                         file.status === "added"
                           ? "accent"
@@ -355,18 +378,22 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                   </View>
                   <View class="flex shrink-0 flex-row items-center gap-1">
                     <Button
-                      label="Revert"
+                      label={t("drawer.changes.action.revert")}
                       variant="ghost"
                       size="xs"
-                      accessibilityLabel={`Revert this file ${file.path}`}
+                      accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
+                        path: file.path,
+                      })}
                       disabled={snapshot().running}
                       onPress={() => model.revertFiles([file.path])}
                     />
                     <Button
-                      label="Comment / feedback"
+                      label={t("drawer.changes.action.comment")}
                       variant="ghost"
                       size="xs"
-                      accessibilityLabel={`Comment / feedback on ${file.path}`}
+                      accessibilityLabel={t("drawer.changes.comment_accessibility", {
+                        path: file.path,
+                      })}
                       onPress={() => promptFeedback(file.path, null, "")}
                     />
                   </View>
@@ -377,15 +404,21 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
 
           <If when={loading() && patchText().length === 0}>
             <View class="flex flex-row items-center gap-2">
-              <Spinner variant="matrix" size="sm" accessibilityLabel="Loading changes" />
-              <Text class="font-mono text-xs text-muted-foreground">Loading changes…</Text>
+              <Spinner
+                variant="matrix"
+                size="sm"
+                accessibilityLabel={t("drawer.changes.loading_accessibility")}
+              />
+              <Text class="font-mono text-xs text-muted-foreground">
+                {t("drawer.changes.loading")}
+              </Text>
             </View>
           </If>
           <If when={error() !== null}>
             <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
               <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
               <Button
-                label="Try again"
+                label={t("drawer.changes.action.try_again")}
                 variant="outline"
                 size="xs"
                 onPress={() => {
@@ -413,15 +446,21 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
             />
             <View class="flex w-full flex-row items-center gap-2">
               <Text class="font-mono text-[11px] text-muted-foreground">
-                {`${formatBytes(patchSize() || patchText().length)} diff${truncated() ? " · truncated, open the patch file for the rest" : ""}`}
+                {truncated()
+                  ? t("drawer.changes.diff.size_truncated", {
+                      size: formatBytes(patchSize() || patchText().length),
+                    })
+                  : t("drawer.changes.diff.size", {
+                      size: formatBytes(patchSize() || patchText().length),
+                    })}
               </Text>
             </View>
           </If>
           <If when={patchText().length === 0 && !loading() && error() === null}>
             <Text class="font-mono text-[11px] text-muted-foreground">
               {(checkpoint()?.steps.length ?? 0) === 0 || files().length === 0
-                ? "No tracked file changes in this turn; only the conversation context changed."
-                : "No textual diff is available for these changes."}
+                ? t("drawer.changes.empty_diff.no_tracked")
+                : t("drawer.changes.empty_diff.no_textual")}
             </Text>
           </If>
         </View>

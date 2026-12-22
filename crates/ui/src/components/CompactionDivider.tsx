@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AsciiRule,
   Badge,
@@ -64,13 +65,20 @@ export function CompactionDivider(props: CompactionDividerProps) {
       class="flex w-full min-w-0 flex-col gap-1 bg-background text-foreground"
     >
       <AsciiRule
-        label={state() === "compacting" ? "COMPACTING CONTEXT" : "CONTEXT COMPACTED"}
+        label={
+          state() === "compacting"
+            ? t("components.compaction_divider.ascii.compacting")
+            : t("components.compaction_divider.ascii.compacted")
+        }
         stretch
         length={8}
       />
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-1">
         <If when={state() === "compacting"}>
-          <ShimmerLabel label="Compacting context" state="running" />
+          <ShimmerLabel
+            label={t("components.compaction_divider.shimmer.compacting")}
+            state="running"
+          />
         </If>
         <If when={state() === "done"}>
           <View class="flex min-w-0 flex-row flex-wrap items-baseline gap-1.5">
@@ -82,20 +90,26 @@ export function CompactionDivider(props: CompactionDividerProps) {
               {formatTokens(after())}
             </Text>
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              TOKENS
+              {t("components.compaction_divider.tokens_label")}
             </Text>
           </View>
           <View class="flex-1" />
           <Badge
-            label={trigger() === "auto" ? "自动压缩" : "手动压缩"}
+            label={
+              trigger() === "auto"
+                ? t("components.compaction_divider.trigger.auto")
+                : t("components.compaction_divider.trigger.manual")
+            }
             variant="outline"
           />
           <If when={manualAvailable() && props.onManualCompact !== undefined}>
             <Button
-              label="手动压缩"
+              label={t("components.compaction_divider.manual_compact")}
               variant="ghost"
               size="xs"
-              accessibilityLabel="手动压缩上下文"
+              accessibilityLabel={t(
+                "components.compaction_divider.manual_compact_accessibility",
+              )}
               onPress={props.onManualCompact}
             />
           </If>
@@ -105,12 +119,12 @@ export function CompactionDivider(props: CompactionDividerProps) {
       <If when={state() === "done"}>
         <If when={summaryDeleted()}>
           <Text class="bg-secondary px-3 py-2 font-mono text-[11px] text-muted-foreground">
-            摘要已从本机移除（不修改上下文数据）。
+            {t("components.compaction_divider.summary.removed")}
           </Text>
         </If>
         <If when={!summaryDeleted() && summary() === null}>
           <Text class="bg-secondary px-3 py-2 font-mono text-[11px] text-muted-foreground">
-            没有可展开的摘要。
+            {t("components.compaction_divider.summary.none")}
           </Text>
         </If>
         <If when={!summaryDeleted() && summary() !== null}>
@@ -119,7 +133,9 @@ export function CompactionDivider(props: CompactionDividerProps) {
               role="button"
               focusable
               accessibilityLabel={
-                expanded() ? "收起压缩摘要" : "展开压缩摘要"
+                expanded()
+                  ? t("components.compaction_divider.summary.collapse_accessibility")
+                  : t("components.compaction_divider.summary.expand_accessibility")
               }
               accessibilityState={{ expanded: expanded() }}
               captureKeys="all"
@@ -135,10 +151,12 @@ export function CompactionDivider(props: CompactionDividerProps) {
                 {expanded() ? "▾" : "▸"}
               </Text>
               <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                {`摘要（可展开 · ${withCommas(charCount())} 字）`}
+                {t("components.compaction_divider.summary.toggle", {
+                  count: withCommas(charCount()),
+                })}
               </Text>
               <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                保留最近 2 轮原文
+                {t("components.compaction_divider.summary.keep_recent")}
               </Text>
             </View>
             <If when={expanded()}>
@@ -152,7 +170,7 @@ export function CompactionDivider(props: CompactionDividerProps) {
                 <If when={(summary()!.goal ?? "").length > 0}>
                   <View class="flex w-full min-w-0 flex-col gap-0.5">
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                      目标
+                      {t("components.compaction_divider.summary.goal")}
                     </Text>
                     <Text class="font-mono text-[13px] text-foreground">
                       {summary()!.goal ?? ""}
@@ -162,7 +180,7 @@ export function CompactionDivider(props: CompactionDividerProps) {
                 <If when={(summary()!.done ?? []).length > 0}>
                   <View class="flex w-full min-w-0 flex-col gap-0.5">
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                      已完成
+                      {t("components.compaction_divider.summary.done")}
                     </Text>
                     {(summary()!.done ?? []).map((item) => (
                       <Text class="font-mono text-[11px] text-foreground">
@@ -174,7 +192,7 @@ export function CompactionDivider(props: CompactionDividerProps) {
                 <If when={(summary()!.todo ?? []).length > 0}>
                   <View class="flex w-full min-w-0 flex-col gap-0.5">
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                      待办
+                      {t("components.compaction_divider.summary.todo")}
                     </Text>
                     {(summary()!.todo ?? []).map((item) => (
                       <Text class="font-mono text-[11px] text-foreground">
@@ -184,7 +202,7 @@ export function CompactionDivider(props: CompactionDividerProps) {
                   </View>
                 </If>
                 <Text class="border-t border-border pt-2 font-mono text-[11px] text-muted-foreground">
-                  :: 摘要仅用于显示，修改或移除不会改写会话上下文
+                  {t("components.compaction_divider.summary.footer")}
                 </Text>
               </View>
             </If>

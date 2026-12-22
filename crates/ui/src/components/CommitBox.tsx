@@ -1,4 +1,5 @@
 import { effect, keymap, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Button, Textarea } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -39,19 +40,19 @@ export function CommitBox(props: CommitBoxProps) {
   const isRepo = () => view().isRepo !== false;
   const blockedReason = () => {
     if (!isRepo()) {
-      return view().notRepoReason ?? "当前目录不是 Git 仓库";
+      return view().notRepoReason ?? t("components.commit_box.not_repo");
     }
     if (view().conflict === true) {
-      return "有未解决的冲突，先解决后再提交";
+      return t("components.commit_box.conflict_reason");
     }
     if (view().stagedCount <= 0) {
-      return "没有已暂存的改动，暂存改动后可提交";
+      return t("components.commit_box.nothing_staged");
     }
     if (message().trim().length === 0) {
-      return "请输入提交信息";
+      return t("components.commit_box.message_required");
     }
     if (submitting()) {
-      return "提交中，请稍候";
+      return t("components.commit_box.submitting_reason");
     }
     return null;
   };
@@ -84,14 +85,16 @@ export function CommitBox(props: CommitBoxProps) {
       <If when={!isRepo()}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-b border-border px-1 py-2">
           <Text class="font-mono text-[11px] font-bold text-foreground">
-            提交
+            {t("components.commit_box.heading")}
           </Text>
           <Button
-            label="提交"
+            label={t("components.commit_box.submit")}
             variant="default"
             size="sm"
             disabled
-            accessibilityLabel="提交不可用"
+            accessibilityLabel={t(
+              "components.commit_box.submit_unavailable_accessible",
+            )}
             accessibilityHint={blockedReason() ?? undefined}
           />
           <Text class="font-mono text-[11px] text-muted-foreground">
@@ -104,10 +107,12 @@ export function CommitBox(props: CommitBoxProps) {
         <View class="flex w-full min-w-0 flex-col gap-2 border-t border-b border-border px-1 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Text class="font-mono text-[13px] font-bold text-foreground">
-              提交
+              {t("components.commit_box.heading")}
             </Text>
             <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {`${view().stagedCount} 个文件已暂存`}
+              {t("components.commit_box.staged_count", {
+                count: view().stagedCount,
+              })}
             </Text>
             <Text class="font-mono text-[11px] tabular-nums text-primary">
               {`+${view().additions}`}
@@ -117,11 +122,11 @@ export function CommitBox(props: CommitBoxProps) {
             </Text>
             <If when={props.onUnstage !== undefined && view().stagedCount > 0}>
               <Button
-                label="取消暂存"
+                label={t("components.commit_box.unstage")}
                 variant="ghost"
                 size="xs"
                 disabled={submitting()}
-                accessibilityLabel="取消全部暂存"
+                accessibilityLabel={t("components.commit_box.unstage_accessible")}
                 onPress={props.onUnstage}
               />
             </If>
@@ -129,10 +134,12 @@ export function CommitBox(props: CommitBoxProps) {
 
           <Textarea
             value={message()}
-            placeholder="提交信息（首行 ≤ 72 字）"
+            placeholder={t("components.commit_box.message_placeholder")}
             disabled={submitting()}
             invalid={overlong() || view().conflict === true}
-            accessibilityLabel="提交信息"
+            accessibilityLabel={t(
+              "components.commit_box.message_accessible",
+            )}
             class="w-full min-h-20"
             onFocus={() => focused.set(true)}
             onBlur={() => focused.set(false)}
@@ -150,12 +157,14 @@ export function CommitBox(props: CommitBoxProps) {
             </If>
             <If when={overlong()}>
               <Text class="font-mono text-[11px] text-destructive">
-                {`[!] 首行过长（${firstLine().length}/72），不会截断，请自行精简`}
+                {t("components.commit_box.overlong_warning", {
+                  length: firstLine().length,
+                })}
               </Text>
             </If>
             <View class="flex-1" />
             <Text class="font-mono text-[11px] text-muted-foreground">
-              Ctrl/Cmd+Enter 提交
+              {t("components.commit_box.shortcut_hint")}
             </Text>
           </View>
 
@@ -165,25 +174,32 @@ export function CommitBox(props: CommitBoxProps) {
                 [~]
               </Text>
               <Text class="min-w-0 flex-1 font-mono text-[11px] text-foreground">
-                {`还有 ${view().unstagedCount ?? 0} 个未暂存文件，不会包含在本次提交中`}
+                {t(
+                  (view().unstagedCount ?? 0) === 1
+                    ? "components.commit_box.unstaged_note_one"
+                    : "components.commit_box.unstaged_note_other",
+                  { count: view().unstagedCount ?? 0 },
+                )}
               </Text>
               <Button
-                label="查看"
+                label={t("components.commit_box.view")}
                 variant="ghost"
                 size="xs"
                 icon="eye"
                 disabled={props.onViewUnstaged === undefined}
-                accessibilityLabel="查看未暂存改动"
+                accessibilityLabel={t(
+                  "components.commit_box.view_unstaged_accessible",
+                )}
                 accessibilityHint={
                   props.onViewUnstaged === undefined
-                    ? "宿主未提供查看回调"
+                    ? t("components.commit_box.no_view_callback")
                     : undefined
                 }
                 onPress={props.onViewUnstaged}
               />
               <If when={props.onViewUnstaged === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  查看不可用：宿主未提供回调
+                  {t("components.commit_box.view_unavailable")}
                 </Text>
               </If>
             </View>
@@ -191,18 +207,22 @@ export function CommitBox(props: CommitBoxProps) {
 
           <If when={view().conflict === true}>
             <Text class="font-mono text-[11px] text-destructive">
-              [!] 有未解决的冲突，先解决后再提交
+              {t("components.commit_box.conflict_warning")}
             </Text>
           </If>
 
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Button
-              label={submitting() ? "[~] 提交中…" : "提交"}
+              label={
+                submitting()
+                  ? t("components.commit_box.submitting")
+                  : t("components.commit_box.submit")
+              }
               variant="default"
               size="sm"
               icon="git-commit"
               disabled={blockedReason() !== null}
-              accessibilityLabel="提交"
+              accessibilityLabel={t("components.commit_box.submit")}
               accessibilityHint={blockedReason() ?? undefined}
               onPress={submit}
             />
@@ -227,21 +247,23 @@ export function CommitBox(props: CommitBoxProps) {
               <View class="flex-1" />
               <If when={view().canUndo === true && props.onUndo !== undefined}>
                 <Button
-                  label="撤销提交"
+                  label={t("components.commit_box.undo_commit")}
                   variant="outline"
                   size="xs"
                   icon="undo"
-                  accessibilityLabel="撤销提交"
+                  accessibilityLabel={t("components.commit_box.undo_commit")}
                   onPress={props.onUndo}
                 />
               </If>
               <If when={view().canUndo !== true || props.onUndo === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
                   {view().undoExpired === true
-                    ? "撤销已过期"
-                    : `撤销不可用 · ${
-                        view().undoReason ?? "宿主未提供撤销回调"
-                      }`}
+                    ? t("components.commit_box.undo_expired")
+                    : t("components.commit_box.undo_unavailable", {
+                        reason:
+                          view().undoReason ??
+                          t("components.commit_box.no_undo_callback"),
+                      })}
                 </Text>
               </If>
             </View>

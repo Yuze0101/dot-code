@@ -1,4 +1,5 @@
 import { effect, keymap, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Dialog,
   DialogBody,
@@ -109,25 +110,25 @@ export function QuickSwitcher(props: { model: AppModel }) {
 
   const openDrawer = (kind: DrawerKind, label: string): PaletteItem => ({
     id: `drawer:${kind}`,
-    group: "Side panel",
+    group: t("palette.groups.side_panel"),
     label,
-    detail: "Open the side panel",
+    detail: t("palette.drawers.open_detail"),
     icon: "layout",
     run: () => model.openDrawer(kind, null),
   });
 
   const openSettings = (page: SettingsPageId, label: string): PaletteItem => ({
     id: `settings:${page}`,
-    group: "Settings",
+    group: t("palette.groups.settings"),
     label,
-    detail: "Open Settings",
+    detail: t("palette.settings.open_detail"),
     icon: "settings-2",
     run: () => model.openSettings(page),
   });
 
   const slashCommand = (command: string, label: string, run: () => void): PaletteItem => ({
     id: `cmd:${command}`,
-    group: "Commands",
+    group: t("palette.groups.commands"),
     label: `/${command} · ${label}`,
     hint: "Enter",
     run,
@@ -170,7 +171,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
       add(command.name, command.description, command.body, "message");
     }
     for (const skill of current.skills) {
-      add(skill.name, skill.description || "Use this skill", skill.content ?? "", "skill");
+      add(skill.name, skill.description || t("palette.skill_default_description"), skill.content ?? "", "skill");
     }
     dynamicCommands.set(list);
   });
@@ -203,11 +204,11 @@ export function QuickSwitcher(props: { model: AppModel }) {
       case "/rename":
         if (id) {
           model.prompt({
-            title: "Rename conversation",
-            body: "A short title for this conversation.",
+            title: t("palette.rename.title"),
+            body: t("palette.rename.body"),
             value: current.title,
-            placeholder: "Conversation title",
-            confirmLabel: "Rename",
+            placeholder: t("palette.rename.placeholder"),
+            confirmLabel: t("palette.rename.confirm"),
             onConfirm: (value) => {
               model.renameSession(id, value.trim());
             },
@@ -261,12 +262,12 @@ export function QuickSwitcher(props: { model: AppModel }) {
     const sessions = allSessions(model).slice(0, 40);
     for (const session of sessions) {
       const project = projectNameFor(model, session.id);
-      const detail = [project || "No project", formatTime(session.updatedAt)].filter(Boolean).join(" · ");
+      const detail = [project || t("palette.item.no_project"), formatTime(session.updatedAt)].filter(Boolean).join(" · ");
       if (matches(`${session.title} ${session.model} ${detail}`)) {
         result.push({
           id: `session:${session.id}`,
-          group: "Sessions",
-          label: session.title || "(no title)",
+          group: t("palette.groups.sessions"),
+          label: session.title || t("palette.item.untitled"),
           detail,
           icon: session.running ? "clock" : "message-text",
           run: () => model.selectSession(session.id),
@@ -280,9 +281,14 @@ export function QuickSwitcher(props: { model: AppModel }) {
       if (matches(`${project.name} ${project.cwd}`)) {
         result.push({
           id: `project:${project.cwd}`,
-          group: "Projects",
+          group: t("palette.groups.projects"),
           label: project.name || project.cwd,
-          detail: `${project.cwd} · ${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`,
+          detail: t(
+            project.sessions.length === 1
+              ? "palette.projects.detail_one"
+              : "palette.projects.detail_many",
+            { cwd: project.cwd, count: project.sessions.length },
+          ),
           icon: "folder",
           run: () => model.newChat(project.cwd),
         });
@@ -292,52 +298,52 @@ export function QuickSwitcher(props: { model: AppModel }) {
     const actions: PaletteItem[] = [
       {
         id: "action:filter",
-        group: "Actions",
-        label: "Filter sessions",
-        detail: "Search the sidebar",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.filter_sessions.label"),
+        detail: t("palette.actions.filter_sessions.detail"),
         icon: "search",
         run: () => model.sidebarFilterOpen.set(true),
       },
       {
         id: "action:new",
-        group: "Actions",
-        label: "New conversation",
-        detail: "Start in the current project",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.new_conversation.label"),
+        detail: t("palette.actions.new_conversation.detail"),
         icon: "plus-box",
         hint: prettyShortcut(model.shortcut("new")),
         run: () => model.newChat(),
       },
       {
         id: "action:settings",
-        group: "Actions",
-        label: "Settings",
-        detail: "Models, appearance, shortcuts and more",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.settings.label"),
+        detail: t("palette.actions.settings.detail"),
         icon: "settings-2",
         hint: prettyShortcut(model.shortcut("settings")),
         run: () => model.openSettings(),
       },
       {
         id: "action:terminal",
-        group: "Actions",
-        label: "Toggle terminal",
-        detail: "Integrated PTY dock",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.terminal.label"),
+        detail: t("palette.actions.terminal.detail"),
         icon: "terminal",
         hint: prettyShortcut(model.shortcut("terminal")),
         run: () => model.terminalOpen.update((open) => !open),
       },
       {
         id: "action:panel",
-        group: "Actions",
-        label: "Toggle side panel",
-        detail: "Changes, files, Git, preview",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.panel.label"),
+        detail: t("palette.actions.panel.detail"),
         icon: "layout",
         hint: prettyShortcut(model.shortcut("panel")),
         run: () => model.toggleDrawer(),
       },
       {
         id: "action:sidebar",
-        group: "Actions",
-        label: "Toggle sidebar",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.sidebar.label"),
         icon: "menu",
         hint: prettyShortcut(model.shortcut("sidebar")),
         run: () => model.toggleSidebar(),
@@ -351,7 +357,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
 
     const commands: PaletteItem[] = BUILTIN_COMMANDS.map((command) => ({
       id: `cmd:${command.name}`,
-      group: "Commands",
+      group: t("palette.groups.commands"),
       label: `${command.name} · ${command.description}`,
       hint: "Enter",
       run: () => executeBuiltin(command.name),
@@ -363,7 +369,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
     }
     const serverCommands: PaletteItem[] = dynamicCommands().map((command) => ({
       id: `server-cmd:${command.name}`,
-      group: "Commands",
+      group: t("palette.groups.commands"),
       label: `/${command.name} · ${command.description}`,
       hint: "Enter",
       icon: command.kind === "skill" ? "sparkles" : "terminal",
@@ -379,12 +385,12 @@ export function QuickSwitcher(props: { model: AppModel }) {
     }
 
     const panels: PaletteItem[] = [
-      openDrawer("changes", "Changes"),
-      openDrawer("files", "Files"),
-      openDrawer("git", "Git"),
-      openDrawer("preview", "Preview"),
-      openDrawer("activity", "Activity"),
-      openDrawer("context", "The model's context"),
+      openDrawer("changes", t("palette.drawers.changes")),
+      openDrawer("files", t("palette.drawers.files")),
+      openDrawer("git", t("palette.drawers.git")),
+      openDrawer("preview", t("palette.drawers.preview")),
+      openDrawer("activity", t("palette.drawers.activity")),
+      openDrawer("context", t("palette.drawers.context")),
     ];
     for (const item of panels) {
       if (matches(`${item.label} ${item.detail ?? ""}`)) {
@@ -393,17 +399,17 @@ export function QuickSwitcher(props: { model: AppModel }) {
     }
 
     const settings: PaletteItem[] = [
-      openSettings("general", "General"),
-      openSettings("appearance", "Appearance"),
-      openSettings("shortcuts", "Shortcuts"),
-      openSettings("models", "Models"),
-      openSettings("context", "Context"),
-      openSettings("mcp", "MCP servers"),
-      openSettings("skills", "Skills"),
-      openSettings("usage", "Usage"),
-      openSettings("workspaces", "Workspaces"),
-      openSettings("trash", "Trash"),
-      openSettings("about", "About"),
+      openSettings("general", t("palette.settings.pages.general")),
+      openSettings("appearance", t("palette.settings.pages.appearance")),
+      openSettings("shortcuts", t("palette.settings.pages.shortcuts")),
+      openSettings("models", t("palette.settings.pages.models")),
+      openSettings("context", t("palette.settings.pages.context")),
+      openSettings("mcp", t("palette.settings.pages.mcp")),
+      openSettings("skills", t("palette.settings.pages.skills")),
+      openSettings("usage", t("palette.settings.pages.usage")),
+      openSettings("workspaces", t("palette.settings.pages.workspaces")),
+      openSettings("trash", t("palette.settings.pages.trash")),
+      openSettings("about", t("palette.settings.pages.about")),
     ];
     for (const item of settings) {
       if (matches(`${item.label} ${item.detail ?? ""}`)) {
@@ -412,9 +418,9 @@ export function QuickSwitcher(props: { model: AppModel }) {
     }
     const help: PaletteItem = {
       id: "action:help",
-      group: "Actions",
-      label: "Keys and commands",
-      detail: "Every shortcut, command and mention",
+      group: t("palette.groups.actions"),
+      label: t("palette.help.label"),
+      detail: t("palette.help.detail"),
       icon: "help",
       hint: prettyShortcut("mod+/"),
       run: () => model.openHelp(),
@@ -431,8 +437,8 @@ export function QuickSwitcher(props: { model: AppModel }) {
         }
         result.push({
           id: `hit:${hit.id}`,
-          group: "Search results",
-          label: hit.title || "(no title)",
+          group: t("palette.groups.search_results"),
+          label: hit.title || t("palette.item.untitled"),
           detail: hit.line || hit.project,
           icon: "search",
           run: () => model.selectSession(hit.id),
@@ -535,13 +541,13 @@ export function QuickSwitcher(props: { model: AppModel }) {
     >
       <DialogContent showCloseButton={false} class="max-w-[600px]">
         <DialogHeader>
-          <DialogTitle text="Go anywhere" />
+          <DialogTitle text={t("palette.title")} />
         </DialogHeader>
         <View class="flex w-full min-w-0 flex-col gap-2 p-2">
           <Input
             value={query()}
-            placeholder="Search sessions, projects and actions…"
-            accessibilityLabel="Go anywhere"
+            placeholder={t("palette.placeholder")}
+            accessibilityLabel={t("palette.title")}
             autoFocus
             autoCorrect={false}
             class="h-9 w-full"
@@ -550,11 +556,11 @@ export function QuickSwitcher(props: { model: AppModel }) {
               selected.set(0);
             }}
           />
-          <DialogBody size="lg" gutter={false} accessibilityLabel="Quick switcher results">
+          <DialogBody size="lg" gutter={false} accessibilityLabel={t("palette.results_accessibility")}>
               <View class="flex w-full min-w-0 flex-col">
               <If when={flatItems().length === 0}>
                 <Text class="px-2 py-3 font-mono text-xs text-muted-foreground">
-                  {searching() ? "Searching conversations…" : "No matches"}
+                  {searching() ? t("palette.searching") : t("palette.empty")}
                 </Text>
               </If>
               {grouped().map((group) => (
@@ -604,11 +610,11 @@ export function QuickSwitcher(props: { model: AppModel }) {
           </DialogBody>
           <View class="flex w-full flex-row items-center gap-2 px-1 pb-1">
             <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-              ↑ ↓ to choose · Enter to open · Esc to close
+              {t("palette.footer_hint")}
             </Text>
             <If when={searching()}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Searching conversations…
+                {t("palette.searching")}
               </Text>
             </If>
           </View>

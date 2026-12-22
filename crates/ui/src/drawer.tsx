@@ -9,13 +9,14 @@ import { GitPanel } from "./drawer-git";
 import { ContextPanel } from "./drawer-context";
 import { PreviewPanel } from "./drawer-preview";
 import { baseName, IconButton } from "./ui-kit";
-import { compactUi, tr } from "./i18n";
+import { compactUi } from "./i18n";
+import { t, type TranslationKey } from "nsh/i18n";
 
-const TABS: { kind: DrawerKind; label: string }[] = [
-  { kind: "changes", label: "Changes" },
-  { kind: "files", label: "Files" },
-  { kind: "git", label: "Git" },
-  { kind: "preview", label: "Preview" },
+const TABS: { kind: DrawerKind; labelKey: TranslationKey }[] = [
+  { kind: "changes", labelKey: "drawer.common.tab_changes" },
+  { kind: "files", labelKey: "drawer.common.tab_files" },
+  { kind: "git", labelKey: "drawer.common.tab_git" },
+  { kind: "preview", labelKey: "drawer.common.tab_preview" },
 ];
 
 export function SideDrawer(props: { model: AppModel }) {
@@ -33,14 +34,14 @@ export function SideDrawer(props: { model: AppModel }) {
   const showTabs = () => tabbedKind() !== null && !previewMode();
   const title = () => {
     if (kind() === "activity") {
-      return tr("Activity");
+      return t("drawer.common.title_activity");
     }
     if (kind() === "context") {
-      return tr("The model's context");
+      return t("drawer.common.title_context");
     }
     const current = tabbedKind();
     const found = TABS.find((tab) => tab.kind === current);
-    return found ? tr(found.label) : current ?? "";
+    return found ? t(found.labelKey) : current ?? "";
   };
   const isActiveTab = (tab: FilePreviewTarget) => {
     const active = model.filePreview();
@@ -59,7 +60,7 @@ export function SideDrawer(props: { model: AppModel }) {
       <View class="flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1.5">
         <If when={previewMode()}>
           <Button
-            label={tr("Files")}
+            label={t("drawer.common.tab_files")}
             icon="arrow-left-box"
             variant="ghost"
             size="sm"
@@ -100,7 +101,7 @@ export function SideDrawer(props: { model: AppModel }) {
                 <IconButton
                   icon="close"
                   terminalGlyph="×"
-                  label={`Close ${baseName(tab.path)}`}
+                  label={t("drawer.common.close_tab", { name: baseName(tab.path) })}
                   onPress={() => model.closeFileTab(tab)}
                 />
               </View>
@@ -110,14 +111,14 @@ export function SideDrawer(props: { model: AppModel }) {
         <If when={showTabs()}>
           <View
             role="tablist"
-            accessibilityLabel={tr("Side panel")}
+            accessibilityLabel={t("drawer.common.side_panel")}
             class="flex min-w-0 flex-row items-center"
           >
             {TABS.map((tab, index) => (
               <View
                 role="tab"
                 focusable
-                accessibilityLabel={`${tab.label} panel`}
+                accessibilityLabel={t("drawer.common.tab_panel_a11y", { panel: t(tab.labelKey) })}
                 accessibilityState={{ selected: tabbedKind() === tab.kind }}
                 onPress={() => model.openDrawer(tab.kind, null)}
                 onKeyDown={(event) => {
@@ -140,7 +141,7 @@ export function SideDrawer(props: { model: AppModel }) {
                     : "border-b-transparent text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <Text class="font-mono text-xs">{tr(tab.label)}</Text>
+                <Text class="font-mono text-xs">{t(tab.labelKey)}</Text>
               </View>
             ))}
           </View>
@@ -156,7 +157,7 @@ export function SideDrawer(props: { model: AppModel }) {
         <IconButton
           icon="refresh"
           terminalGlyph="↻"
-          label={tr("Refresh panel")}
+          label={t("drawer.common.refresh_panel")}
           tooltipPlacement="bottom"
           tooltipAlign="end"
           onPress={refresh}
@@ -164,7 +165,7 @@ export function SideDrawer(props: { model: AppModel }) {
         <IconButton
           icon="close"
           terminalGlyph="×"
-          label={tr("Close the side panel")}
+          label={t("drawer.common.close_side_panel")}
           tooltipPlacement="bottom"
           tooltipAlign="end"
           onPress={() => model.closeDrawer()}

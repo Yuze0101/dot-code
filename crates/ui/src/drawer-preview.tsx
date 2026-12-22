@@ -1,7 +1,7 @@
 import { effect, openUrl, signal, Storage, Text, untracked, View, WebView } from "nsh";
+import { t } from "nsh/i18n";
 import { Button, Input, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
-import { tr } from "./i18n";
 import { EmptyState, IconButton, NoticeBanner } from "./ui-kit";
 import { parseJson } from "./workspace-state";
 
@@ -14,16 +14,16 @@ function normalizePreviewUrl(raw: string): string {
   try {
     url = new URL(withScheme);
   } catch {
-    throw new Error("Enter a local address, for example http://localhost:3000");
+    throw new Error(t("drawer.preview.error.invalid_address"));
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Preview only opens http and https addresses.");
+    throw new Error(t("drawer.preview.error.scheme"));
   }
   if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
-    throw new Error("Use an address on this computer: localhost or 127.0.0.1.");
+    throw new Error(t("drawer.preview.error.host"));
   }
   if (url.username || url.password) {
-    throw new Error("Credentials are not allowed in the preview address.");
+    throw new Error(t("drawer.preview.error.credentials"));
   }
   return url.href;
 }
@@ -131,11 +131,11 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
     Promise.resolve(openUrl(url))
       .then((result) => {
         if (result && result.opened === false) {
-          model.toast("Could not open this address in your browser.", undefined, "danger");
+          model.toast(t("drawer.preview.error.open_browser"), undefined, "danger");
         }
       })
       .catch(() =>
-        model.toast("Could not open this address in your browser.", undefined, "danger"),
+        model.toast(t("drawer.preview.error.open_browser"), undefined, "danger"),
       );
   };
 
@@ -144,11 +144,11 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="globe"
-          title={tr("No conversation yet")}
-          description={tr("A conversation's web preview shows here. Starting one does not call a model.")}
+          title={t("drawer.preview.empty.no_conversation_title")}
+          description={t("drawer.preview.empty.no_conversation_description")}
         >
           <Button
-            label={tr("Start a conversation")}
+            label={t("drawer.preview.empty.start_conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -161,7 +161,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
             <IconButton
               icon="refresh"
               terminalGlyph="↻"
-              label="Load again"
+              label={t("drawer.preview.action.load_again")}
               tooltipPlacement="top"
               tooltipAlign="start"
               onPress={reload}
@@ -169,7 +169,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
             <Input
               value={address()}
               placeholder="localhost:3000"
-              accessibilityLabel="Development server URL"
+              accessibilityLabel={t("drawer.preview.url_accessibility")}
               autoCorrect={false}
               submitBehavior="submit"
               class="h-8 min-w-[150px] flex-1"
@@ -180,25 +180,25 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               onSubmit={load}
             />
             <Button
-              label="Panel"
+              label={t("drawer.preview.action.panel")}
               variant={phone() ? "ghost" : "secondary"}
               size="xs"
-              accessibilityLabel="As wide as the panel"
+              accessibilityLabel={t("drawer.preview.panel_accessibility")}
               accessibilityState={{ pressed: !phone() }}
               onPress={() => phone.set(false)}
             />
             <Button
-              label="Phone"
+              label={t("drawer.preview.action.phone")}
               variant={phone() ? "secondary" : "ghost"}
               size="xs"
-              accessibilityLabel="As wide as a phone"
+              accessibilityLabel={t("drawer.preview.phone_accessibility")}
               accessibilityState={{ pressed: phone() }}
               onPress={() => phone.set(true)}
             />
             <IconButton
               icon="external-link"
               terminalGlyph="↗"
-              label="Open in your browser"
+              label={t("drawer.preview.action.open_browser")}
               tooltipPlacement="top"
               tooltipAlign="end"
               onPress={openBrowser}
@@ -206,29 +206,33 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
           </View>
 
           <If when={(error() ?? "").length > 0}>
-            <NoticeBanner tone="warning" title="Preview address" body={error() ?? ""} />
+            <NoticeBanner
+              tone="warning"
+              title={t("drawer.preview.notice.address_title")}
+              body={error() ?? ""}
+            />
           </If>
           <If when={available() === false}>
             <NoticeBanner
               tone="warning"
-              title="Web preview is unavailable"
-              body="This platform does not show web views in the side panel. Open the local address in your browser instead."
+              title={t("drawer.preview.notice.unavailable_title")}
+              body={t("drawer.preview.notice.unavailable_body")}
             />
           </If>
           <If when={currentUrl().length === 0}>
             <EmptyState
               icon="globe"
-              title="Preview a local site"
-              description="Start your dev server in a terminal, then type its address above. Only addresses on this computer open here."
+              title={t("drawer.preview.empty.preview_title")}
+              description={t("drawer.preview.empty.preview_description")}
             >
               <View class="flex flex-row flex-wrap items-center gap-2">
                 <Button
-                  label="Open a terminal"
+                  label={t("drawer.preview.action.open_terminal")}
                   variant="outline"
                   size="sm"
                   onPress={() => model.terminalOpen.set(true)}
                 />
-                <Button label="Open" size="sm" onPress={load} />
+                <Button label={t("drawer.preview.action.open")} size="sm" onPress={load} />
               </View>
             </EmptyState>
           </If>
@@ -240,7 +244,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                     ref={(node) => webRef.set(node)}
                     src={currentUrl()}
                     javaScriptEnabled={true}
-                    accessibilityLabel="Local development server"
+                    accessibilityLabel={t("drawer.preview.webview_accessibility")}
                     class="h-[420px] w-full border border-border bg-background"
                     onLoadStart={() => loading.set(true)}
                     onLoad={() => {
@@ -250,19 +254,21 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                     }}
                     onError={(event) => {
                       loading.set(false);
-                      error.set(event.message || "The preview could not load.");
+                      error.set(event.message || t("drawer.preview.error.load_failed"));
                     }}
                   />
                 </View>
               </View>
               <View class="flex w-full flex-row items-center gap-2">
                 <If when={loading()}>
-                  <Spinner variant="matrix" size="sm" accessibilityLabel="Loading preview" />
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel={t("drawer.preview.loading_accessibility")}
+                  />
                 </If>
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                  {hint()
-                    ? "A blank page? The server may refuse to be framed: open it in your browser."
-                    : ""}
+                  {hint() ? t("drawer.preview.hint.blank_page") : ""}
                 </Text>
               </View>
             </View>

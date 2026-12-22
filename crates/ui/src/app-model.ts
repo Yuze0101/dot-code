@@ -98,7 +98,6 @@ export interface AppearancePrefs {
   font: "system" | "serif" | "mono";
   size: number;
   density: "comfortable" | "compact";
-  language: "en" | "zh";
 }
 
 export interface ImageLightboxItem {
@@ -189,7 +188,6 @@ export interface AppModel {
   prompt: (request: PromptRequest) => void;
   setNotice: (text: string | null) => void;
   setAppearance: (prefs: AppearancePrefs) => void;
-  tr: (en: string, zh: string) => string;
   shortcut: (id: string) => string;
   setShortcut: (id: string, combo: string | null) => void;
   resetShortcuts: () => void;

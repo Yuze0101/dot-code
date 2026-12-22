@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Button, PixelIcon } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -57,9 +58,16 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
         <View
           role="button"
           focusable
-          accessibilityLabel={`来自 @${message()?.sender ?? ""} 的消息：${oneLine(
-            message()?.body ?? "",
-          )}。${expanded() ? "已展开" : "已折叠"}`}
+          accessibilityLabel={t(
+            "components.incoming_message_row.accessibility",
+            {
+              sender: message()?.sender ?? "",
+              body: oneLine(message()?.body ?? ""),
+              state: expanded()
+                ? t("components.incoming_message_row.expanded")
+                : t("components.incoming_message_row.collapsed"),
+            },
+          )}
           accessibilityState={{ expanded: expanded() }}
           captureKeys="all"
           onPress={toggle}
@@ -81,7 +89,11 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
             name={expanded() ? "mail-open" : "mail"}
             size="xs"
             tone={unread() ? "primary" : "muted"}
-            accessibilityLabel={unread() ? "未读消息" : "消息"}
+            accessibilityLabel={
+              unread()
+                ? t("components.incoming_message_row.unread_accessible")
+                : t("components.incoming_message_row.message_accessible")
+            }
           />
           <If when={unread()}>
             <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
@@ -89,7 +101,9 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
             </Text>
           </If>
           <Text class="shrink-0 font-mono text-[11px] font-bold text-foreground">
-            {`Message from @${message()?.sender ?? ""}`}
+            {t("components.incoming_message_row.header", {
+              sender: message()?.sender ?? "",
+            })}
           </Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
             {oneLine(message()?.body ?? "")}
@@ -106,7 +120,9 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
               tone="muted"
             />
             <Text class="font-mono text-[11px] text-muted-foreground">
-              {expanded() ? "收起" : "展开"}
+              {expanded()
+                ? t("components.incoming_message_row.collapse")
+                : t("components.incoming_message_row.expand")}
             </Text>
           </View>
         </View>
@@ -118,21 +134,24 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
             <If when={props.onOpen !== undefined}>
               <View class="flex w-full min-w-0 flex-row items-center gap-2">
                 <Button
-                  label="打开会话"
+                  label={t("components.incoming_message_row.open_session")}
                   variant="ghost"
                   size="xs"
                   icon="external-link"
-                  accessibilityLabel={`打开 @${message()?.sender ?? ""} 的会话`}
+                  accessibilityLabel={t(
+                    "components.incoming_message_row.open_session_accessible",
+                    { sender: message()?.sender ?? "" },
+                  )}
                   onPress={props.onOpen}
                 />
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-                  仅显示与跳转，不会自动成为命令或输入内容
+                  {t("components.incoming_message_row.display_note")}
                 </Text>
               </View>
             </If>
             <If when={props.onOpen === undefined}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                不打断当前轮 · 无自动聚焦或弹窗 · 不自动变成命令或输入内容
+                {t("components.incoming_message_row.passive_note")}
               </Text>
             </If>
           </View>

@@ -22,7 +22,9 @@ import type {
   ToolOutputView,
 } from "./workspace-types";
 import { Welcome } from "./welcome";
-import { compactUi, tr } from "./i18n";
+import { compactUi } from "./i18n";
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "./host-messages";
 import { WithTooltip } from "./ui-kit";
 
 const OUTPUT_CHUNK = 65_536;
@@ -130,31 +132,35 @@ function shellLabel(event: EventRow): string {
 
 function shellStatus(event: EventRow): string {
   if (event.running) {
-    return "running";
+    return t("transcript.status.running");
   }
   const status = event.status.trim();
   if (status.length > 0) {
     return status;
   }
-  return "you ran this";
+  return t("transcript.shell.you_ran");
 }
 
 function toolStatusText(event: EventRow): string {
   if (event.running) {
-    return event.durationMs > 0 ? `running · ${durationLabel(event.durationMs)}` : "running";
+    return event.durationMs > 0
+      ? t("transcript.status.running_with_duration", {
+          duration: durationLabel(event.durationMs),
+        })
+      : t("transcript.status.running");
   }
   if (toolStopped(event)) {
-    return "stopped";
+    return t("transcript.status.stopped");
   }
   const parts: string[] = [];
   if (event.exitCode !== null) {
-    parts.push(`exit ${event.exitCode}`);
+    parts.push(t("transcript.status.exit_code", { code: event.exitCode }));
   } else if (toolFailed(event)) {
-    parts.push("failed");
+    parts.push(t("transcript.status.failed"));
   } else if (event.status === "changed") {
-    parts.push("changed files");
+    parts.push(t("transcript.status.changed_files"));
   } else if (event.status === "ok") {
-    parts.push("ok");
+    parts.push(t("transcript.status.ok"));
   }
   if (event.durationMs > 0) {
     parts.push(durationLabel(event.durationMs));
@@ -181,11 +187,11 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
           void Promise.resolve(openUrl(url))
             .then((result) => {
               if (!result.opened) {
-                model.toast("Could not open this link.", undefined, "danger");
+                model.toast(t("transcript.error.open_link_failed"), undefined, "danger");
               }
             })
             .catch(() => {
-              model.toast("Could not open this link.", undefined, "danger");
+              model.toast(t("transcript.error.open_link_failed"), undefined, "danger");
             });
           return;
         }
@@ -275,7 +281,11 @@ function ToolStep(props: {
           tone="muted"
         />
         <If when={props.event.running}>
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Command running" />
+          <Spinner
+            variant="matrix"
+            size="sm"
+            accessibilityLabel={t("transcript.tool.command_running")}
+          />
         </If>
         <Text
           class={`min-w-0 flex-1 truncate font-mono text-xs ${
@@ -286,7 +296,13 @@ function ToolStep(props: {
         </Text>
         <If when={props.event.files.length > 0}>
           <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-            {`${props.event.files.length} file${props.event.files.length === 1 ? "" : "s"}`}
+            {props.event.files.length === 1
+              ? t("transcript.tool.file_count_one", {
+                  count: props.event.files.length,
+                })
+              : t("transcript.tool.file_count_many", {
+                  count: props.event.files.length,
+                })}
           </Text>
         </If>
         <Text
@@ -307,10 +323,10 @@ function ToolStep(props: {
           <If when={props.event.description.trim().length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                COMMAND
+                {t("transcript.tool.section.command")}
               </Text>
               <Text class="font-mono text-[11px] text-foreground">
-                {`$ ${props.event.command || "(command unavailable)"}`}
+                {`$ ${props.event.command || t("transcript.tool.command_unavailable")}`}
               </Text>
             </View>
           </If>
@@ -324,24 +340,32 @@ function ToolStep(props: {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  FILES
+                  {t("transcript.tool.section.files")}
                 </Text>
                 <View class="flex-1" />
                 <If when={hasDiff()}>
                   <Button
-                    label={tr(diffOpen() ? "Hide diff" : "Show diff")}
+                    label={
+                      diffOpen()
+                        ? t("transcript.tool.diff.hide")
+                        : t("transcript.tool.diff.show")
+                    }
                     variant="outline"
                     size="xs"
                     onPress={toggleDiff}
                   />
                   <Button
-                    label="Open patch"
+                    label={t("transcript.tool.diff.open_patch")}
                     variant="ghost"
                     size="xs"
                     onPress={() => {
                       const sessionId = model.activeId();
                       if (!sessionId || !model.client.openPatch(sessionId, props.event.step)) {
-                        model.toast("Could not open the patch file.", undefined, "danger");
+                        model.toast(
+                          t("transcript.tool.diff.open_patch_failed"),
+                          undefined,
+                          "danger",
+                        );
                       }
                     }}
                   />
@@ -354,7 +378,9 @@ function ToolStep(props: {
                       {file.path}
                     </Text>
                     <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {file.binary ? "binary" : `+${file.added} -${file.removed}`}
+                      {file.binary
+                        ? t("transcript.tool.file_binary")
+                        : `+${file.added} -${file.removed}`}
                     </Text>
                   </View>
                 ))}
@@ -366,8 +392,14 @@ function ToolStep(props: {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <If when={diff().loading && !diff().loaded}>
                 <View class="flex flex-row items-center gap-2">
-                  <Spinner variant="matrix" size="sm" accessibilityLabel="Loading diff" />
-                  <Text class="font-mono text-[11px] text-muted-foreground">Loading diff…</Text>
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel={t("transcript.tool.diff.loading_accessibility")}
+                  />
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {t("transcript.tool.diff.loading")}
+                  </Text>
                 </View>
               </If>
               <If when={(diff().loadError ?? "").length > 0}>
@@ -388,13 +420,13 @@ function ToolStep(props: {
               </If>
               <If when={diff().loaded && diff().text.length === 0}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  No text diff.
+                  {t("transcript.tool.diff.no_text")}
                 </Text>
               </If>
               <View class="flex flex-row items-center gap-2">
                 <If when={diff().loaded && !diff().eof}>
                   <Button
-                    label="Load more diff"
+                    label={t("transcript.tool.diff.load_more")}
                     variant="outline"
                     size="xs"
                     onPress={() => props.onLoadDiff(props.event, true)}
@@ -402,7 +434,9 @@ function ToolStep(props: {
                 </If>
                 <If when={diff().loaded && diff().text.length > 0}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {`${formatBytes(diff().size)} patch`}
+                    {t("transcript.tool.diff.size", {
+                      size: formatBytes(diff().size),
+                    })}
                   </Text>
                 </If>
               </View>
@@ -412,23 +446,31 @@ function ToolStep(props: {
           <View class="flex w-full min-w-0 flex-col gap-1">
             <View class="flex w-full flex-row items-center gap-2">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                OUTPUT
+                {t("transcript.tool.section.output")}
               </Text>
               <View class="flex-1" />
               <Button
-                label={tr(outputOpen() ? "Hide output" : "Show full output")}
+                label={
+                  outputOpen()
+                    ? t("transcript.tool.output.hide")
+                    : t("transcript.tool.output.show")
+                }
                 variant="outline"
                 size="xs"
                 onPress={toggleOutput}
               />
               <If when={props.event.outputPath.length > 0}>
                 <Button
-                  label="Open output"
+                  label={t("transcript.tool.output.open")}
                   variant="ghost"
                   size="xs"
                   onPress={() => {
                     if (!model.client.openOutput(props.event.outputPath)) {
-                      model.toast("Could not open the output file.", undefined, "danger");
+                      model.toast(
+                        t("transcript.tool.output.open_failed"),
+                        undefined,
+                        "danger",
+                      );
                     }
                   }}
                 />
@@ -437,7 +479,7 @@ function ToolStep(props: {
             <If when={!outputOpen()}>
               <Scroll class="max-h-24 w-full">
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {props.event.outputPreview || "(no output)"}
+                  {props.event.outputPreview || t("transcript.tool.output.empty")}
                 </Text>
               </Scroll>
             </If>
@@ -448,7 +490,7 @@ function ToolStep(props: {
                     {output().error ?? ""}
                   </Text>
                   <Button
-                    label="Try again"
+                    label={t("transcript.tool.output.retry")}
                     variant="outline"
                     size="xs"
                     onPress={() => props.onLoadOutput(props.event, false)}
@@ -459,28 +501,37 @@ function ToolStep(props: {
                 <Scroll class="max-h-[300px] w-full">
                   <View testID="tool-call-output" class="flex w-full flex-col p-1.5">
                     <Text class="font-mono text-[11px] text-foreground">
-                      {output().text || "(no output)"}
+                      {output().text || t("transcript.tool.output.empty")}
                     </Text>
                   </View>
                 </Scroll>
                 <View class="flex flex-row flex-wrap items-center gap-2">
                   <If when={!output().eof}>
                     <Button
-                      label="Load more output"
+                      label={t("transcript.tool.output.load_more")}
                       variant="outline"
                       size="xs"
                       onPress={() => props.onLoadOutput(props.event, true)}
                     />
                   </If>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {`${formatBytes(output().nextOffset)} of ${formatBytes(output().size)}`}
+                    {t("transcript.tool.output.offset", {
+                      offset: formatBytes(output().nextOffset),
+                      size: formatBytes(output().size),
+                    })}
                   </Text>
                 </View>
               </If>
               <If when={output().loading && !output().loaded}>
                 <View class="flex flex-row items-center gap-2">
-                  <Spinner variant="matrix" size="sm" accessibilityLabel="Loading output" />
-                  <Text class="font-mono text-[11px] text-muted-foreground">Loading output…</Text>
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel={t("transcript.tool.output.loading_accessibility")}
+                  />
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {t("transcript.tool.output.loading")}
+                  </Text>
                 </View>
               </If>
             </If>
@@ -488,15 +539,19 @@ function ToolStep(props: {
           <If when={shell()}>
             <Text class="font-mono text-[11px] text-muted-foreground">
               {isSharedShell(props.event)
-                ? "The model sees this command and its output with your next message."
-                : "Not shared with the model."}
+                ? t("transcript.shell.shared_note")
+                : t("transcript.shell.local_note")}
             </Text>
           </If>
           <If when={failed() || stopped()}>
             <Text class="font-mono text-[11px] text-destructive">
               {failed()
-                ? `Command failed${props.event.exitCode !== null ? ` with exit code ${props.event.exitCode}` : ""}.`
-                : "Command stopped."}
+                ? props.event.exitCode !== null
+                  ? t("transcript.command.failed_exit", {
+                      code: props.event.exitCode,
+                    })
+                  : t("transcript.command.failed")
+                : t("transcript.command.stopped")}
             </Text>
           </If>
         </View>
@@ -526,21 +581,27 @@ function WorkFold(props: {
       if (props.runningLabel.trim().length > 0) {
         return props.runningLabel;
       }
-      return tr("Working");
+      return t("transcript.work.working");
     }
-    const parts = [tr("Worked")];
+    const parts = [t("transcript.work.worked")];
     const duration = totalDuration();
     if (duration >= 1200) {
-      parts[0] = `Worked for ${durationLabel(duration)}`;
+      parts[0] = t("transcript.work.worked_for", {
+        duration: durationLabel(duration),
+      });
     }
     if (tools().length > 0) {
-      parts.push(`${tools().length} command${tools().length === 1 ? "" : "s"}`);
+      parts.push(
+        tools().length === 1
+          ? t("transcript.work.commands_one", { count: tools().length })
+          : t("transcript.work.commands_many", { count: tools().length }),
+      );
     }
     if (failedCount() > 0) {
-      parts.push(`${failedCount()} failed`);
+      parts.push(t("transcript.work.failed", { count: failedCount() }));
     }
     if (stoppedCount() > 0) {
-      parts.push(`${stoppedCount()} stopped`);
+      parts.push(t("transcript.work.stopped", { count: stoppedCount() }));
     }
     return parts.join(" · ");
   };
@@ -572,7 +633,11 @@ function WorkFold(props: {
           tone="muted"
         />
         <If when={props.live}>
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Working" />
+          <Spinner
+            variant="matrix"
+            size="sm"
+            accessibilityLabel={t("transcript.work.working")}
+          />
         </If>
         <Text
           class={`min-w-0 flex-1 truncate font-mono text-xs ${
@@ -583,7 +648,7 @@ function WorkFold(props: {
         </Text>
         <If when={!props.live && failedCount() > 0}>
           <Text class="shrink-0 font-mono text-[11px] text-destructive">
-            {`${failedCount()} failed`}
+            {t("transcript.work.failed", { count: failedCount() })}
           </Text>
         </If>
       </View>
@@ -618,7 +683,7 @@ function WorkFold(props: {
                       event.error ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
-                    {event.text}
+                    {localizeHostMessage(event.text)}
                   </Text>
                 );
               }
@@ -627,7 +692,7 @@ function WorkFold(props: {
                   <View class="flex w-full flex-row items-center gap-2 px-1 py-1">
                     <View class="h-px flex-1 bg-border" />
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                      STOPPED
+                      {t("transcript.cancelled")}
                     </Text>
                     <View class="h-px flex-1 bg-border" />
                   </View>
@@ -672,7 +737,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                   <View
                     role="button"
                     focusable
-                    accessibilityLabel={`Attached image ${image.name}`}
+                    accessibilityLabel={t("transcript.image.attached_accessibility", {
+                      name: image.name,
+                    })}
                     onPress={() => openImagePreview(image)}
                     class="min-w-0 max-w-[420px] cursor-pointer border border-border bg-background px-2 py-1"
                   >
@@ -683,7 +750,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                 ) : (
                   <View
                     role="group"
-                    accessibilityLabel={`Attached image ${image.name}`}
+                    accessibilityLabel={t("transcript.image.attached_accessibility", {
+                      name: image.name,
+                    })}
                     class="min-w-0 max-w-[420px] border border-border bg-background px-2 py-1"
                   >
                     <Text class="truncate font-mono text-[11px] text-foreground">
@@ -703,7 +772,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                     <View
                       role="button"
                       focusable
-                      accessibilityLabel={`Attached image ${image.name}`}
+                      accessibilityLabel={t("transcript.image.attached_accessibility", {
+                      name: image.name,
+                    })}
                       onPress={() => openImagePreview(image)}
                       class="cursor-pointer border border-border bg-card"
                     >
@@ -725,7 +796,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                     glyph="IMG"
                     status="ready"
                     size="xs"
-                    accessibilityLabel={`Attached image ${image.name}`}
+                    accessibilityLabel={t("transcript.image.attached_accessibility", {
+                      name: image.name,
+                    })}
                   />
                 ))}
             </View>
@@ -742,19 +815,19 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
       <View class="flex flex-row items-center gap-1">
         <CopyActionButton
           text={event.text}
-          label={tr("Copy message")}
-          copiedLabel={tr("Message copied", "消息已复制")}
-          terminalLabel={tr("Copy", "复制")}
-          terminalCopiedLabel={tr("[OK] Copied", "[OK] 已复制")}
+          label={t("transcript.message.copy")}
+          copiedLabel={t("transcript.message.copied")}
+          terminalLabel={t("transcript.common.copy")}
+          terminalCopiedLabel={t("transcript.common.copied_terminal")}
         />
         <If when={event.turn !== null && event.turn !== undefined}>
-          <WithTooltip label={tr("Go back to before this message")}>
+          <WithTooltip label={t("transcript.message.rewind")}>
             <Button
-              label={platform.idiom === "terminal" ? tr("Rewind", "回退") : null}
+              label={platform.idiom === "terminal" ? t("transcript.message.rewind_action") : null}
               icon={platform.idiom === "terminal" ? undefined : "undo"}
               variant="ghost"
               size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-              accessibilityLabel={tr("Go back to before this message")}
+              accessibilityLabel={t("transcript.message.rewind")}
               disabled={model.state().running}
               onPress={() => model.requestRewind(event)}
             />
@@ -779,13 +852,21 @@ function ChangesChip(props: { model: AppModel; turn: number }) {
         <View
           role="button"
           focusable
-          accessibilityLabel={`${checkpoint()?.fileCount ?? 0} files changed. Open changes panel.`}
+          accessibilityLabel={t("transcript.changes.accessibility", {
+            count: checkpoint()?.fileCount ?? 0,
+          })}
           onPress={() => props.model.openDrawer("changes")}
           class="flex cursor-pointer flex-row items-center gap-1.5 border border-border bg-background px-2 py-1 hover:border-primary"
         >
           <PixelIcon name="pencil" size="xs" tone="muted" />
           <Text class="font-mono text-[11px] text-foreground">
-            {`${checkpoint()?.fileCount ?? 0} file${(checkpoint()?.fileCount ?? 0) === 1 ? "" : "s"} changed`}
+            {(checkpoint()?.fileCount ?? 0) === 1
+              ? t("transcript.changes.label_one", {
+                  count: checkpoint()?.fileCount ?? 0,
+                })
+              : t("transcript.changes.label_many", {
+                  count: checkpoint()?.fileCount ?? 0,
+                })}
           </Text>
           <Text class="font-mono text-[11px] text-primary">{`+${added()}`}</Text>
           <Text class="font-mono text-[11px] text-destructive">{`-${removed()}`}</Text>
@@ -850,7 +931,7 @@ export function TranscriptView(props: { model: AppModel }) {
         ...current,
         loaded: true,
         loading: false,
-        error: "No output file was recorded for this step.",
+        error: t("transcript.output.no_file_recorded"),
       }));
       return;
     }
@@ -865,7 +946,7 @@ export function TranscriptView(props: { model: AppModel }) {
       updateOutput(key, (value) => ({
         ...value,
         loading: false,
-        error: chunk.error ?? "Output is unavailable.",
+        error: chunk.error ?? t("transcript.output.unavailable"),
       }));
       return;
     }
@@ -888,7 +969,7 @@ export function TranscriptView(props: { model: AppModel }) {
         ...value,
         loaded: true,
         loading: false,
-        loadError: "No patch was recorded for this step.",
+        loadError: t("transcript.diff.no_patch_recorded"),
       }));
       return;
     }
@@ -903,7 +984,7 @@ export function TranscriptView(props: { model: AppModel }) {
       updateDiff(key, (value) => ({
         ...value,
         loading: false,
-        loadError: chunk.error ?? "Diff is unavailable.",
+        loadError: chunk.error ?? t("transcript.diff.unavailable"),
       }));
       return;
     }
@@ -944,12 +1025,12 @@ export function TranscriptView(props: { model: AppModel }) {
     const runningTools = group.events.filter((event) => event.kind === "tool" && event.running);
     const last = runningTools[runningTools.length - 1];
     if (last) {
-      return last.description.trim() || last.command.trim() || "Working";
+      return last.description.trim() || last.command.trim() || t("transcript.work.working");
     }
     if (group.events.some((event) => event.kind === "assistant" && event.streaming)) {
-      return "Responding";
+      return t("transcript.work.responding");
     }
-    return "Working";
+    return t("transcript.work.working");
   };
 
   const currentFindEvent = () => {
@@ -1049,19 +1130,19 @@ export function TranscriptView(props: { model: AppModel }) {
             <View class="flex flex-row items-center gap-1">
               <CopyActionButton
                 text={answer?.text ?? ""}
-                label={tr("Copy reply")}
-                copiedLabel={tr("Reply copied", "回复已复制")}
-                terminalLabel={tr("Copy", "复制")}
-                terminalCopiedLabel={tr("[OK] Copied", "[OK] 已复制")}
+                label={t("transcript.reply.copy")}
+                copiedLabel={t("transcript.reply.copied")}
+                terminalLabel={t("transcript.common.copy")}
+                terminalCopiedLabel={t("transcript.common.copied_terminal")}
               />
               <If when={turn > 0}>
-                <WithTooltip label={tr("Branch in new chat")}>
+                <WithTooltip label={t("transcript.reply.branch")}>
                   <Button
-                    label={platform.idiom === "terminal" ? tr("Branch", "分支") : null}
+                    label={platform.idiom === "terminal" ? t("transcript.reply.branch_action") : null}
                     icon={platform.idiom === "terminal" ? undefined : "git-branch"}
                     variant="ghost"
                     size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-                    accessibilityLabel={tr("Branch in new chat")}
+                    accessibilityLabel={t("transcript.reply.branch")}
                     disabled={snapshot().running}
                     onPress={() => model.branchAtTurn(turn)}
                   />
@@ -1098,7 +1179,7 @@ export function TranscriptView(props: { model: AppModel }) {
                     event.error ? "text-destructive" : "text-muted-foreground"
                   }`}
                 >
-                  {event.text}
+                  {localizeHostMessage(event.text)}
                 </Text>
               );
             }
@@ -1107,7 +1188,7 @@ export function TranscriptView(props: { model: AppModel }) {
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    STOPPED
+                    {t("transcript.cancelled")}
                   </Text>
                   <View class="h-px flex-1 bg-border" />
                 </View>
@@ -1135,12 +1216,12 @@ export function TranscriptView(props: { model: AppModel }) {
     const shell = group.events.find(isShellEvent);
     if (shell) {
       const command = shell.command.trim().split("\n")[0] ?? "";
-      return command.length > 0 ? `$ ${command}` : "Shell command";
+      return command.length > 0 ? `$ ${command}` : t("transcript.turn.shell_command");
     }
     const text = group.events
       .map((event) => event.text.trim().split("\n")[0] ?? "")
       .find((value) => value.length > 0);
-    return text && text.length > 48 ? `${text.slice(0, 48)}…` : text || "Turn";
+    return text && text.length > 48 ? `${text.slice(0, 48)}…` : text || t("transcript.turn.fallback");
   };
   const turnPreview = (group: { user: EventRow | null; events: EventRow[] }) => {
     for (let index = group.events.length - 1; index >= 0; index -= 1) {
@@ -1154,7 +1235,9 @@ export function TranscriptView(props: { model: AppModel }) {
     if (userText.length > 0) {
       return userText.length > 180 ? `${userText.slice(0, 180)}…` : userText;
     }
-    return group.events.some(isShellEvent) ? "Shell command in this folder." : "Waiting for a reply.";
+    return group.events.some(isShellEvent)
+      ? t("transcript.turn.preview_shell")
+      : t("transcript.turn.preview_waiting");
   };
   const jumpToTurn = (index: number) => {
     const all = turns();
@@ -1204,18 +1287,24 @@ export function TranscriptView(props: { model: AppModel }) {
       <If when={active()}>
         <If when={snapshot().loading && events().length === 0}>
           <View class="flex w-full flex-row items-center gap-2 px-4 py-2">
-            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
-            <Text class="font-mono text-xs text-muted-foreground">Waiting for host events…</Text>
+            <Spinner
+              variant="matrix"
+              size="sm"
+              accessibilityLabel={t("transcript.loading")}
+            />
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("transcript.waiting_host_events")}
+            </Text>
           </View>
         </If>
         <If when={events().length === 0 && !snapshot().loading}>
           <View class="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6">
             <Text class="font-mono text-xs text-muted-foreground">
-              {tr("No messages yet. Write a task below to start the conversation.")}
+              {t("transcript.empty.no_messages")}
             </Text>
             <If when={snapshot().currentProject.cwd.length > 0 && !snapshot().currentProject.trusted}>
               <Button
-                label={tr("Trust project and continue")}
+                label={t("transcript.empty.trust_project")}
                 variant="outline"
                 size="sm"
                 onPress={() => model.trustProject(snapshot().currentProject.cwd)}
@@ -1227,10 +1316,10 @@ export function TranscriptView(props: { model: AppModel }) {
           <View class="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <MessageScroller
               testID="transcript-list"
-              accessibilityLabel="Conversation"
+              accessibilityLabel={t("transcript.conversation.accessibility")}
               class="min-h-0 flex-1"
               showScrollToBottom
-              scrollToBottomLabel={tr("Back to latest")}
+              scrollToBottomLabel={t("transcript.back_to_latest")}
               threshold={32}
               initialScrollAtEnd
             >
@@ -1242,7 +1331,7 @@ export function TranscriptView(props: { model: AppModel }) {
                 <If when={visibleStart() > 0}>
                   <View class="flex w-full justify-center">
                     <Button
-                      label={tr("Load earlier messages")}
+                      label={t("transcript.load_earlier")}
                       variant="outline"
                       size="xs"
                       onPress={() => visibleCount.update((value) => value + PAGE_SIZE)}
@@ -1295,7 +1384,7 @@ export function TranscriptView(props: { model: AppModel }) {
                 testID="timeline-rail"
                 role="navigation"
                 focusable
-                accessibilityLabel="Conversation timeline"
+                accessibilityLabel={t("transcript.timeline.accessibility")}
                 onFocusIn={() => {
                   railFocused.set(true);
                   if (railFocus() < 0) {
@@ -1332,7 +1421,10 @@ export function TranscriptView(props: { model: AppModel }) {
                 {turns().map((group, index) => (
                   <View
                     role="button"
-                    accessibilityLabel={`Jump to turn ${index + 1}: ${turnTitle(group)}`}
+                    accessibilityLabel={t("transcript.turn.jump", {
+                      index: index + 1,
+                      title: turnTitle(group),
+                    })}
                     onMouseEnter={() => {
                       hoverTurn.set(index);
                       if (railFocused()) {
@@ -1373,7 +1465,9 @@ export function TranscriptView(props: { model: AppModel }) {
                   }}
                 >
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    {`TURN ${(turns()[hoverTurn()!]?.user?.turn ?? (hoverTurn() ?? 0) + 1)}`}
+                    {t("transcript.turn.preview_turn", {
+                      turn: turns()[hoverTurn()!]?.user?.turn ?? (hoverTurn() ?? 0) + 1,
+                    })}
                   </Text>
                   <Text class="min-w-0 font-mono text-xs font-bold text-foreground">
                     {turnTitle(turns()[hoverTurn()!]!)}

@@ -1,4 +1,5 @@
 import { Clipboard, effect, Image, platform, Scroll, signal, Storage, Text, untracked, View, WebView } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Button,
   Input,
@@ -15,7 +16,6 @@ import type { AppModel, FilePreviewTarget } from "./app-model";
 import { CodePreview } from "./code-preview";
 import { fileLanguage, fileTypeDescriptor } from "./file-types";
 import { FileTypeIcon } from "./file-type-icon";
-import { tr } from "./i18n";
 import {
   baseName,
   Divider,
@@ -157,12 +157,12 @@ function rowMenuContent(
   const runAction = (action: string, editor: string | null = null) => {
     close();
     if (!model.client.fileAction) {
-      model.toast("File actions are not available in this host build.", undefined, "danger");
+      model.toast(t("drawer.files.actions_unavailable"), undefined, "danger");
       return;
     }
     const result = parseActionResult(model.client.fileAction(root, item.path, action, editor));
     if (!result.ok) {
-      model.toast(result.error ?? "The file action failed.", undefined, "danger");
+      model.toast(result.error ?? t("drawer.files.action_failed"), undefined, "danger");
     }
   };
   const runEditor = () => {
@@ -177,12 +177,12 @@ function rowMenuContent(
     Promise.resolve(Clipboard.writeText(full))
       .then((result) => {
         if (result === "failed") {
-          model.toast("Could not copy to the clipboard.", undefined, "danger");
+          model.toast(t("drawer.files.copy_failed"), undefined, "danger");
         } else {
-          model.toast("file path copied");
+          model.toast(t("drawer.files.path_copied"));
         }
       })
-      .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
+      .catch(() => model.toast(t("drawer.files.copy_failed"), undefined, "danger"));
   };
   return (
     <PopoverContent contentClass="min-w-[210px] p-0">
@@ -190,7 +190,7 @@ function rowMenuContent(
         <MenuHeading text={item.name} />
         <If when={!item.directory}>
           <MenuRow
-            label="Preview in sidebar"
+            label={t("drawer.files.preview_in_sidebar")}
             icon="eye"
             onPress={() => {
               close();
@@ -200,30 +200,30 @@ function rowMenuContent(
         </If>
         <If when={model.client.fileAction !== undefined}>
           <MenuRow
-            label="Open in browser"
+            label={t("drawer.common.open_in_browser")}
             icon="external-link"
             onPress={() => runAction("browser")}
           />
         </If>
         <MenuRow
-          label="Open with default app"
+          label={t("drawer.common.open_with_default_app")}
           icon="external-link"
           onPress={() => runAction("open")}
         />
         <MenuRow
-          label="Show in file manager"
+          label={t("drawer.common.show_in_file_manager")}
           icon="folder"
           onPress={() => runAction("reveal")}
         />
         <If when={model.client.fileAction !== undefined}>
           <MenuRow
-            label="Open in editor"
+            label={t("drawer.common.open_in_editor")}
             icon="code"
             onPress={runEditor}
           />
         </If>
         <Divider />
-        <MenuRow label="Copy path" icon="copy" onPress={copyPath} />
+        <MenuRow label={t("drawer.common.copy_path")} icon="copy" onPress={copyPath} />
       </MenuPanel>
     </PopoverContent>
   );
@@ -301,7 +301,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
 
   const loadFolder = (path: string, isRoot = false) => {
     if (!model.client.browseFiles) {
-      const message = "File browsing is not available in this host build.";
+      const message = t("drawer.files.browsing_unavailable");
       if (isRoot) {
         loading.set(false);
         error.set(message);
@@ -316,7 +316,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
       const message =
         parsed && "error" in parsed && parsed.error
           ? parsed.error
-          : "Could not read this folder.";
+          : t("drawer.files.read_folder_failed");
       if (isRoot) {
         loading.set(false);
         error.set(message);
@@ -413,8 +413,8 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
 
   const rootLabel = () =>
     root() === "session"
-      ? "Conversation data"
-      : baseName(rootPath() || snapshot().currentProject.name || "Project");
+      ? t("drawer.files.root_conversation_data")
+      : baseName(rootPath() || snapshot().currentProject.name || t("drawer.files.project_fallback"));
 
   const resetRootView = () => {
     expanded.set([]);
@@ -540,12 +540,12 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
   const openAction = (action: string, editor: string | null = null) => {
     optionsOpen.set(false);
     if (!model.client.fileAction) {
-      model.toast("File actions are not available in this host build.", undefined, "danger");
+      model.toast(t("drawer.files.actions_unavailable"), undefined, "danger");
       return;
     }
     const result = parseActionResult(model.client.fileAction("work", ".", action, editor));
     if (!result.ok) {
-      model.toast(result.error ?? "The file action failed.", undefined, "danger");
+      model.toast(result.error ?? t("drawer.files.action_failed"), undefined, "danger");
     }
   };
 
@@ -566,13 +566,15 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
         onOpenChange={({ open }) => rowMenuKey.set(open ? entry.id : null)}
       >
         <WithTooltip
-          label={tr("File actions")}
+          label={t("drawer.files.file_actions")}
           placement="bottom"
           align="end"
         >
           <PopoverTrigger
             label={null}
-            accessibilityLabel={`${tr("File actions")}: ${entry.label}`}
+            accessibilityLabel={t("drawer.files.file_actions_for", {
+              label: entry.label,
+            })}
             class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary"
           >
             <If when={platform.idiom === "terminal"}>
@@ -666,11 +668,11 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="folder"
-          title={tr("No conversation yet")}
-          description={tr("A conversation's files, Git and preview show here. Starting one does not call a model.")}
+          title={t("drawer.files.no_conversation")}
+          description={t("drawer.files.empty_description")}
         >
           <Button
-            label={tr("Start a conversation")}
+            label={t("drawer.files.start_conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -694,10 +696,10 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
               open={optionsOpen()}
               onOpenChange={({ open }) => optionsOpen.set(open)}
             >
-              <WithTooltip label="Folder actions" placement="bottom" align="end">
+              <WithTooltip label={t("drawer.files.folder_actions")} placement="bottom" align="end">
                 <PopoverTrigger
                   label={null}
-                  accessibilityLabel="Folder actions"
+                  accessibilityLabel={t("drawer.files.folder_actions")}
                   class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
                 >
                   <PixelIcon name="more-horizontal" size="xs" tone="muted" />
@@ -705,29 +707,29 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
               </WithTooltip>
               <PopoverContent contentClass="min-w-[220px] p-0">
                 <MenuPanel>
-                  <MenuHeading text="SHOW" />
+                  <MenuHeading text={t("drawer.files.menu_show")} />
                   <MenuRow
-                    label="All files"
+                    label={t("drawer.files.all_files")}
                     icon="file"
                     selected={root() === "work" && mode() === "all"}
                     onPress={() => selectRootMode("work", "all")}
                   />
                   <MenuRow
-                    label="Changed files"
+                    label={t("drawer.files.changed_files")}
                     icon="pencil"
                     selected={root() === "work" && mode() === "changed"}
                     onPress={() => selectRootMode("work", "changed")}
                   />
                   <MenuRow
-                    label="Conversation data"
+                    label={t("drawer.files.root_conversation_data")}
                     icon="archive"
                     selected={root() === "session"}
                     onPress={() => selectRootMode("session", "all")}
                   />
                   <Divider />
-                  <MenuHeading text="SORT BY" />
+                  <MenuHeading text={t("drawer.files.menu_sort_by")} />
                   <MenuRow
-                    label="Name"
+                    label={t("drawer.files.sort_name")}
                     selected={order() === "name"}
                     onPress={() => {
                       order.set("name");
@@ -735,7 +737,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                     }}
                   />
                   <MenuRow
-                    label="Recently modified"
+                    label={t("drawer.files.sort_recently_modified")}
                     selected={order() === "modified"}
                     onPress={() => {
                       order.set("modified");
@@ -744,12 +746,12 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                   />
                   <Divider />
                   <MenuRow
-                    label="Open working folder"
+                    label={t("drawer.files.open_working_folder")}
                     icon="folder"
                     onPress={() => openAction("open")}
                   />
                   <MenuRow
-                    label="Open in editor"
+                    label={t("drawer.common.open_in_editor")}
                     icon="code"
                     onPress={openFolderEditor}
                   />
@@ -760,8 +762,8 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
 
           <Input
             value={query()}
-            placeholder="Filter files"
-            accessibilityLabel="Filter files"
+            placeholder={t("drawer.files.filter_files")}
+            accessibilityLabel={t("drawer.files.filter_files")}
             autoCorrect={false}
             class="h-8 w-full"
             onChange={(event) => query.set(event.value)}
@@ -769,15 +771,15 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
 
           <If when={loading() && listings()["."] === undefined}>
             <View class="flex flex-row items-center gap-2">
-              <Spinner variant="matrix" size="sm" accessibilityLabel="Loading files" />
-              <Text class="font-mono text-xs text-muted-foreground">Loading files…</Text>
+              <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_files")} />
+              <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_files_ellipsis")}</Text>
             </View>
           </If>
           <If when={error() !== null}>
             <View class="flex w-full flex-col gap-1 border border-destructive bg-background p-2">
               <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
               <Button
-                label="Try again"
+                label={t("drawer.common.try_again")}
                 variant="outline"
                 size="xs"
                 onPress={() => {
@@ -795,7 +797,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
               class="min-h-0 w-full flex-1"
               style={{ minHeight: 0 }}
               onLayout={(event) => treeWidth.set(event.bounds.size.width)}
-              accessibilityLabel="Files"
+              accessibilityLabel={t("drawer.common.tab_files")}
               items={treeItems()}
               expanded={expanded()}
               selected={selected()}
@@ -850,7 +852,7 @@ export function FilePreviewPanel(props: {
       content.set(null);
       csvTable.set(null);
       loading.set(false);
-      error.set("File preview is not available in this host build.");
+      error.set(t("drawer.files.preview_unavailable_host"));
       return;
     }
     loading.set(true);
@@ -866,7 +868,7 @@ export function FilePreviewPanel(props: {
       error.set(
         parsed && "error" in parsed && parsed.error
           ? parsed.error
-          : "Could not read this file.",
+          : t("drawer.files.read_file_failed"),
       );
       return;
     }
@@ -915,9 +917,13 @@ export function FilePreviewPanel(props: {
   const canToggle = () => loadedIsHtml() || loadedIsMarkdown();
   const toggleLabel = () => {
     if (source()) {
-      return loadedIsHtml() ? "Show rendered HTML" : "Show rendered Markdown";
+      return loadedIsHtml()
+        ? t("drawer.files.toggle_show_rendered_html")
+        : t("drawer.files.toggle_show_rendered_markdown");
     }
-    return loadedIsHtml() ? "Show HTML source" : "Show Markdown source";
+    return loadedIsHtml()
+      ? t("drawer.files.toggle_show_html_source")
+      : t("drawer.files.toggle_show_markdown_source");
   };
   const showSizeLede = () => {
     const loaded = content();
@@ -936,7 +942,7 @@ export function FilePreviewPanel(props: {
   const runAction = (action: string, editor: string | null = null) => {
     actionsOpen.set(false);
     if (!model.client.fileAction) {
-      model.toast("File actions are not available in this host build.", undefined, "danger");
+      model.toast(t("drawer.files.actions_unavailable"), undefined, "danger");
       return;
     }
     const current = target();
@@ -944,7 +950,7 @@ export function FilePreviewPanel(props: {
       model.client.fileAction(current.root, current.path, action, editor),
     );
     if (!result.ok) {
-      model.toast(result.error ?? "The file action failed.", undefined, "danger");
+      model.toast(result.error ?? t("drawer.files.action_failed"), undefined, "danger");
     }
   };
 
@@ -961,12 +967,12 @@ export function FilePreviewPanel(props: {
     Promise.resolve(Clipboard.writeText(path))
       .then((result) => {
         if (result === "failed") {
-          model.toast("Could not copy to the clipboard.", undefined, "danger");
+          model.toast(t("drawer.files.copy_failed"), undefined, "danger");
         } else {
-          model.toast("file path copied");
+          model.toast(t("drawer.files.path_copied"));
         }
       })
-      .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
+      .catch(() => model.toast(t("drawer.files.copy_failed"), undefined, "danger"));
   };
 
   const openImage = () => {
@@ -984,27 +990,27 @@ export function FilePreviewPanel(props: {
     <View class="flex flex-row flex-wrap items-center gap-2">
       <If when={model.client.fileAction !== undefined}>
         <Button
-          label="Open in browser"
+          label={t("drawer.common.open_in_browser")}
           variant="outline"
           size="sm"
           onPress={() => runAction("browser")}
         />
         <Button
-          label="Open with default app"
+          label={t("drawer.common.open_with_default_app")}
           variant="outline"
           size="sm"
           onPress={() => runAction("open")}
         />
         <Button
-          label="Open in editor"
+          label={t("drawer.common.open_in_editor")}
           variant="outline"
           size="sm"
           onPress={runEditor}
         />
       </If>
-      <Button label="Copy path" variant="outline" size="sm" onPress={copyPath} />
+      <Button label={t("drawer.common.copy_path")} variant="outline" size="sm" onPress={copyPath} />
       <Button
-        label="Try again"
+        label={t("drawer.common.try_again")}
         variant="outline"
         size="sm"
         onPress={() => localTick.update((value) => value + 1)}
@@ -1015,20 +1021,20 @@ export function FilePreviewPanel(props: {
   const binaryActions = () => (
     <View class="flex flex-row flex-wrap items-center gap-2">
       <Button
-        label="Open with default app"
+        label={t("drawer.common.open_with_default_app")}
         variant="outline"
         size="sm"
         onPress={() => runAction("open")}
       />
       <Button
-        label="Show in file manager"
+        label={t("drawer.common.show_in_file_manager")}
         variant="outline"
         size="sm"
         onPress={() => runAction("reveal")}
       />
       <If when={model.client.fileAction !== undefined}>
         <Button
-          label="Open in browser"
+          label={t("drawer.common.open_in_browser")}
           variant="outline"
           size="sm"
           onPress={() => runAction("browser")}
@@ -1048,8 +1054,8 @@ export function FilePreviewPanel(props: {
         return (
           <EmptyState
             icon="file"
-            title="Image preview unavailable"
-            description="This image is too large to preview here. Open it in its default app or reveal it in the file manager."
+            title={t("drawer.files.image_unavailable_title")}
+            description={t("drawer.files.image_unavailable_body")}
           >
             {binaryActions()}
           </EmptyState>
@@ -1068,7 +1074,7 @@ export function FilePreviewPanel(props: {
               </Text>
             </View>
             <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-              Image previews are unavailable in the terminal. Open the file in its default app or browser.
+              {t("drawer.files.image_terminal_note")}
             </Text>
             {binaryActions()}
           </View>
@@ -1078,7 +1084,7 @@ export function FilePreviewPanel(props: {
         <View
           role="button"
           focusable
-          accessibilityLabel={`Preview ${loaded.name || name}`}
+          accessibilityLabel={t("drawer.files.preview_image_a11y", { name: loaded.name || name })}
           onPress={openImage}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
@@ -1101,7 +1107,7 @@ export function FilePreviewPanel(props: {
       return (
         <View class="flex w-full min-w-0 flex-col gap-1">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            Read only · first 1,000 rows / 100 columns
+            {t("drawer.files.csv_read_only_note")}
           </Text>
           <Scroll horizontal scrollbar={false} class="w-full min-w-0">
             <View class="flex w-fit flex-col border border-border bg-background">
@@ -1127,14 +1133,14 @@ export function FilePreviewPanel(props: {
               ))}
               <If when={rows.length === 0}>
                 <Text class="px-2 py-2 font-mono text-[11px] text-muted-foreground">
-                  This file has no rows.
+                  {t("drawer.files.csv_no_rows")}
                 </Text>
               </If>
             </View>
           </Scroll>
           <If when={(table?.cut ?? false) || loaded.truncated === true}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              More rows available in the downloaded file.
+              {t("drawer.files.csv_more_rows")}
             </Text>
           </If>
         </View>
@@ -1155,8 +1161,8 @@ export function FilePreviewPanel(props: {
           <View class="flex w-full min-w-0 flex-col gap-1">
             <NoticeBanner
               tone="warning"
-              title="Web preview is unavailable"
-              body="This platform cannot show HTML in a web view. Showing the source instead."
+              title={t("drawer.files.web_preview_unavailable_title")}
+              body={t("drawer.files.web_preview_unavailable_body")}
             />
             <CodePreview
               code={loaded.content ?? ""}
@@ -1169,15 +1175,15 @@ export function FilePreviewPanel(props: {
       if (available() === null) {
         return (
           <View class="flex flex-row items-center gap-2">
-            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading file" />
-            <Text class="font-mono text-xs text-muted-foreground">Loading file…</Text>
+            <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
+            <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
           </View>
         );
       }
       return (
         <View class="flex w-full min-w-0 flex-col gap-1">
           <If when={(webError() ?? "").length > 0}>
-            <NoticeBanner tone="warning" title="HTML preview" body={webError() ?? ""} />
+            <NoticeBanner tone="warning" title={t("drawer.files.html_preview")} body={webError() ?? ""} />
           </If>
           <WebView
             html={loaded.content ?? ""}
@@ -1186,7 +1192,7 @@ export function FilePreviewPanel(props: {
             class="h-[460px] w-full border border-border bg-white"
             onLoad={() => webError.set(null)}
             onError={(event) =>
-              webError.set(event.message || "The page could not be shown.")
+              webError.set(event.message || t("drawer.files.page_load_failed"))
             }
           />
         </View>
@@ -1198,8 +1204,8 @@ export function FilePreviewPanel(props: {
         return (
           <EmptyState
             icon="file"
-            title="Preview unavailable"
-            description="This PDF is too large to preview here. Open it in its default app or in your browser."
+            title={t("drawer.files.preview_unavailable_title")}
+            description={t("drawer.files.pdf_unavailable_body")}
           >
             {errorActions()}
           </EmptyState>
@@ -1210,19 +1216,19 @@ export function FilePreviewPanel(props: {
         <View class="flex w-full min-w-0 flex-col gap-2">
           <View class="flex flex-row flex-wrap items-center gap-2">
             <Button
-              label="Open with default app"
+              label={t("drawer.common.open_with_default_app")}
               variant="outline"
               size="sm"
               onPress={() => runAction("open")}
             />
             <Button
-              label="Open in browser"
+              label={t("drawer.common.open_in_browser")}
               variant="outline"
               size="sm"
               onPress={() => runAction("browser")}
             />
             <Button
-              label="Show in file manager"
+              label={t("drawer.common.show_in_file_manager")}
               variant="outline"
               size="sm"
               onPress={() => runAction("reveal")}
@@ -1231,21 +1237,21 @@ export function FilePreviewPanel(props: {
           <If when={available() === false}>
             <EmptyState
               icon="file"
-              title="Preview unavailable"
-              description="This platform cannot show PDF in a web view. Open it in its default app or in your browser."
+              title={t("drawer.files.preview_unavailable_title")}
+              description={t("drawer.files.pdf_platform_unavailable_body")}
             >
               {errorActions()}
             </EmptyState>
           </If>
           <If when={available() === null}>
             <View class="flex flex-row items-center gap-2">
-              <Spinner variant="matrix" size="sm" accessibilityLabel="Loading file" />
-              <Text class="font-mono text-xs text-muted-foreground">Loading file…</Text>
+              <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
+              <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
             </View>
           </If>
           <If when={available() === true}>
             <If when={(webError() ?? "").length > 0}>
-              <NoticeBanner tone="warning" title="PDF preview" body={webError() ?? ""} />
+              <NoticeBanner tone="warning" title={t("drawer.files.pdf_preview")} body={webError() ?? ""} />
             </If>
             <WebView
               html={embedHtml}
@@ -1254,7 +1260,7 @@ export function FilePreviewPanel(props: {
               class="h-[520px] w-full border border-border bg-white"
               onLoad={() => webError.set(null)}
               onError={(event) =>
-                webError.set(event.message || "The PDF could not be shown.")
+                webError.set(event.message || t("drawer.files.pdf_load_failed"))
               }
             />
           </If>
@@ -1265,8 +1271,11 @@ export function FilePreviewPanel(props: {
       return (
         <EmptyState
           icon="file"
-          title="No preview for this file"
-          description={`${loaded.mime || "Unknown type"} · ${formatBytes(loaded.size)}. Open it in its default app or reveal it in the file manager.`}
+          title={t("drawer.files.no_preview_title")}
+          description={t("drawer.files.binary_description", {
+            mime: loaded.mime || t("drawer.files.unknown_type"),
+            size: formatBytes(loaded.size),
+          })}
         >
           {binaryActions()}
         </EmptyState>
@@ -1299,7 +1308,7 @@ export function FilePreviewPanel(props: {
         <IconButton
           icon="folder"
           terminalGlyph="←"
-          label="Browse files"
+          label={t("drawer.files.browse_files")}
           tooltipPlacement="bottom"
           tooltipAlign="start"
           onPress={() => model.openDrawer("files", null)}
@@ -1321,7 +1330,7 @@ export function FilePreviewPanel(props: {
         </View>
         <If when={canToggle()}>
           <Button
-            label={source() ? "Rendered" : "Source"}
+            label={source() ? t("drawer.common.rendered") : t("drawer.common.source")}
             variant="outline"
             size="xs"
             accessibilityLabel={toggleLabel()}
@@ -1332,7 +1341,7 @@ export function FilePreviewPanel(props: {
           <IconButton
             icon="external-link"
             terminalGlyph="↗"
-            label="Open in browser"
+            label={t("drawer.common.open_in_browser")}
             tooltipPlacement="bottom"
             tooltipAlign="end"
             disabled={loading()}
@@ -1342,7 +1351,7 @@ export function FilePreviewPanel(props: {
         <IconButton
           icon="refresh"
           terminalGlyph="↻"
-          label="Refresh"
+          label={t("drawer.common.refresh")}
           tooltipPlacement="bottom"
           tooltipAlign="end"
           disabled={loading()}
@@ -1354,10 +1363,10 @@ export function FilePreviewPanel(props: {
           open={actionsOpen()}
           onOpenChange={({ open }) => actionsOpen.set(open)}
         >
-          <WithTooltip label="File actions" placement="bottom" align="end">
+          <WithTooltip label={t("drawer.files.file_actions")} placement="bottom" align="end">
             <PopoverTrigger
               label={null}
-              accessibilityLabel="File actions"
+              accessibilityLabel={t("drawer.files.file_actions")}
               class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
             >
               <If when={platform.idiom === "terminal"}>
@@ -1372,23 +1381,23 @@ export function FilePreviewPanel(props: {
             <MenuPanel>
               <MenuHeading text={fileName()} />
               <MenuRow
-                label="Open in browser"
+                label={t("drawer.common.open_in_browser")}
                 icon="external-link"
                 onPress={() => runAction("browser")}
               />
-              <MenuRow label="Open in editor" icon="code" onPress={runEditor} />
+              <MenuRow label={t("drawer.common.open_in_editor")} icon="code" onPress={runEditor} />
               <MenuRow
-                label="Open with default app"
+                label={t("drawer.common.open_with_default_app")}
                 icon="external-link"
                 onPress={() => runAction("open")}
               />
               <MenuRow
-                label="Show in file manager"
+                label={t("drawer.common.show_in_file_manager")}
                 icon="folder"
                 onPress={() => runAction("reveal")}
               />
               <Divider />
-              <MenuRow label="Copy path" icon="copy" onPress={copyPath} />
+              <MenuRow label={t("drawer.common.copy_path")} icon="copy" onPress={copyPath} />
             </MenuPanel>
           </PopoverContent>
         </Popover>
@@ -1396,14 +1405,14 @@ export function FilePreviewPanel(props: {
 
       <If when={loading() && content() === null}>
         <View class="flex flex-row items-center gap-2">
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading file" />
-          <Text class="font-mono text-xs text-muted-foreground">Loading file…</Text>
+          <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
+          <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
         </View>
       </If>
       <If when={error() !== null}>
         <EmptyState
           icon="file"
-          title="Preview unavailable"
+          title={t("drawer.files.preview_unavailable_title")}
           description={error() ?? ""}
         >
           {errorActions()}
@@ -1413,18 +1422,21 @@ export function FilePreviewPanel(props: {
         <View class="flex w-full min-w-0 flex-col gap-2">
           <If when={content()?.truncated === true}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              File is large; only the beginning is shown.
+              {t("drawer.files.large_file_notice")}
             </Text>
           </If>
           <If when={showSizeLede()}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              {`Read only · ${formatBytes(content()?.size ?? 0)}`}
+              {t("drawer.files.read_only_size", { size: formatBytes(content()?.size ?? 0) })}
             </Text>
           </If>
           {body()}
         </View>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {`${content()?.mime || "unknown type"} · ${formatBytes(content()?.size ?? 0)}`}
+          {t("drawer.files.meta_mime_size", {
+            mime: content()?.mime || t("drawer.files.unknown_type_lower"),
+            size: formatBytes(content()?.size ?? 0),
+          })}
         </Text>
       </If>
     </View>

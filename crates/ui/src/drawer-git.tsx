@@ -1,4 +1,5 @@
 import { Clipboard, effect, signal, Text, View } from "nsh";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -68,7 +69,7 @@ function statusCode(file: GitFileRow): string {
 }
 
 function commitMessageOf(result: { ok?: boolean; message?: string; error?: string }): string | null {
-  return result.ok ? result.message ?? null : result.error ?? "Git action failed.";
+  return result.ok ? result.message ?? null : result.error ?? t("drawer.git.action_failed");
 }
 
 export function GitPanel(props: { model: AppModel; tick: () => number }) {
@@ -102,7 +103,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
   const loadDiff = (path: string, staged: boolean) => {
     if (!model.client.gitDiff) {
-      diffError.set("Git diff is not available in this host build.");
+      diffError.set(t("drawer.git.diff_unavailable"));
       diffText.set("");
       return;
     }
@@ -115,7 +116,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     diffLoading.set(false);
     if (!parsed || !parsed.ok) {
       diffText.set("");
-      diffError.set(parsed?.error ?? "Could not load this diff.");
+      diffError.set(parsed?.error ?? t("drawer.git.diff_load_failed"));
       return;
     }
     diffText.set(parsed.patch ?? "");
@@ -128,14 +129,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     if (activeTab === "changes") {
       if (!model.client.gitFiles) {
         loading.set(false);
-        error.set("Git status is not available in this host build.");
+        error.set(t("drawer.git.status_unavailable"));
         return;
       }
       const parsed = parseJson<GitFilesResult | null>(model.client.gitFiles(targetCwd), null);
       loading.set(false);
       if (!parsed || !parsed.ok) {
         files.set([]);
-        error.set(parsed?.error ?? "Could not read Git status.");
+        error.set(parsed?.error ?? t("drawer.git.status_read_failed"));
         return;
       }
       const loaded = parsed.files ?? [];
@@ -155,14 +156,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     if (activeTab === "history") {
       if (!model.client.gitLog) {
         loading.set(false);
-        error.set("Git history is not available in this host build.");
+        error.set(t("drawer.git.history_unavailable"));
         return;
       }
       const parsed = parseJson<GitLogResult | null>(model.client.gitLog(targetCwd, 40), null);
       loading.set(false);
       if (!parsed || !parsed.ok) {
         entries.set([]);
-        error.set(parsed?.error ?? "Could not read Git history.");
+        error.set(parsed?.error ?? t("drawer.git.history_read_failed"));
         return;
       }
       entries.set(parsed.entries ?? []);
@@ -172,14 +173,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     if (activeTab === "branches") {
       if (!model.client.gitBranches) {
         loading.set(false);
-        error.set("Git branches are not available in this host build.");
+        error.set(t("drawer.git.branches_unavailable"));
         return;
       }
       const parsed = parseJson<GitBranchesResult | null>(model.client.gitBranches(targetCwd), null);
       loading.set(false);
       if (!parsed || !parsed.ok) {
         branches.set([]);
-        error.set(parsed?.error ?? "Could not read Git branches.");
+        error.set(parsed?.error ?? t("drawer.git.branches_read_failed"));
         return;
       }
       branches.set(parsed.branches ?? []);
@@ -188,14 +189,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     if (activeTab === "remotes") {
       if (!model.client.gitRemotes) {
         loading.set(false);
-        error.set("Git remotes are not available in this host build.");
+        error.set(t("drawer.git.remotes_unavailable"));
         return;
       }
       const parsed = parseJson<GitRemotesResult | null>(model.client.gitRemotes(targetCwd), null);
       loading.set(false);
       if (!parsed || !parsed.ok) {
         remotes.set([]);
-        error.set(parsed?.error ?? "Could not read Git remotes.");
+        error.set(parsed?.error ?? t("drawer.git.remotes_read_failed"));
         return;
       }
       remotes.set(parsed.remotes ?? []);
@@ -242,61 +243,64 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
   };
 
   const runAction = (action: "fetch" | "pull" | "push" | "stash" | "stash-pop") => {
-    showToastResult(model.client.gitAction(cwd(), action), `Could not run Git ${action}.`);
+    showToastResult(
+      model.client.gitAction(cwd(), action),
+      t("drawer.git.run_action_failed", { action }),
+    );
   };
 
   const branchAction = (action: "switch" | "create" | "delete" | "merge", branch: string) => {
     if (!model.client.gitBranchAction) {
-      model.toast("Git branch operations are not available in this host build.", undefined, "danger");
+      model.toast(t("drawer.git.branch_actions_unavailable"), undefined, "danger");
       return;
     }
     showToastResult(
       model.client.gitBranchAction(cwd(), action, branch),
-      `Could not ${action} branch ${branch}.`,
+      t("drawer.git.branch_action_failed", { action, branch }),
     );
   };
 
   const stageSelected = () => {
     if (!model.client.stagePaths) {
-      model.toast("Staging files is not available in this host build.", undefined, "danger");
+      model.toast(t("drawer.git.staging_unavailable"), undefined, "danger");
       return;
     }
     const paths = Object.keys(chosen()).filter((path) => chosen()[path]);
     if (paths.length === 0) {
-      model.toast("Select files first.", undefined, "danger");
+      model.toast(t("drawer.git.select_files_first"), undefined, "danger");
       return;
     }
-    showToastResult(model.client.stagePaths(cwd(), paths), "Could not stage the selected files.");
+    showToastResult(model.client.stagePaths(cwd(), paths), t("drawer.git.stage_failed"));
   };
 
   const unstageSelected = () => {
     const paths = Object.keys(chosen()).filter((path) => chosen()[path]);
     if (paths.length === 0) {
-      model.toast("Select files first.", undefined, "danger");
+      model.toast(t("drawer.git.select_files_first"), undefined, "danger");
       return;
     }
-    showToastResult(model.client.unstage(cwd(), paths), "Could not unstage the selected files.");
+    showToastResult(model.client.unstage(cwd(), paths), t("drawer.git.unstage_failed"));
   };
 
   const discardSelected = () => {
     const paths = Object.keys(chosen()).filter((path) => chosen()[path]);
     if (paths.length === 0) {
-      model.toast("Select files first.", undefined, "danger");
+      model.toast(t("drawer.git.select_files_first"), undefined, "danger");
       return;
     }
     model.confirm({
-      title: "Discard unstaged changes?",
+      title: t("drawer.git.discard_confirm_title"),
       body: paths.join("\n"),
-      confirmLabel: "Discard",
+      confirmLabel: t("drawer.git.discard_confirm_label"),
       danger: true,
       onConfirm: () => {
         if (!model.client.discardPaths) {
-          model.toast("Discarding changes is not available in this host build.", undefined, "danger");
+          model.toast(t("drawer.git.discard_unavailable"), undefined, "danger");
           return;
         }
         showToastResult(
           model.client.discardPaths(cwd(), paths, true),
-          "Could not discard the selected changes.",
+          t("drawer.git.discard_failed"),
         );
       },
     });
@@ -305,17 +309,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
   const commitStaged = () => {
     const message = commitMessage().trim();
     if (!message) {
-      model.toast("Write a commit message first.", undefined, "danger");
+      model.toast(t("drawer.git.commit_message_required"), undefined, "danger");
       return;
     }
     model.confirm({
-      title: "Commit staged files?",
-      body: "Git hooks and signing run as configured. Only the index is committed.",
-      confirmLabel: "Commit",
+      title: t("drawer.git.commit_confirm_title"),
+      body: t("drawer.git.commit_confirm_body"),
+      confirmLabel: t("drawer.git.commit_confirm_label"),
       onConfirm: () => {
         const success = showToastResult(
           model.client.commit(cwd(), message),
-          "Could not commit the staged files.",
+          t("drawer.git.commit_failed"),
         );
         if (success) {
           commitMessage.set("");
@@ -326,10 +330,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
   const createBranch = () => {
     model.prompt({
-      title: "New branch",
-      body: "Branch name. Uncommitted changes carry over.",
+      title: t("drawer.git.new_branch_title"),
+      body: t("drawer.git.new_branch_body"),
       placeholder: "feat/my-change",
-      confirmLabel: "Create & switch",
+      confirmLabel: t("drawer.git.create_and_switch"),
       onConfirm: (value) => {
         const name = value.trim();
         if (name) {
@@ -341,27 +345,27 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
   const addRemote = () => {
     model.prompt({
-      title: "Remote name",
-      body: "For example: origin",
+      title: t("drawer.git.remote_name_title"),
+      body: t("drawer.git.remote_name_body"),
       placeholder: "origin",
-      confirmLabel: "Next",
+      confirmLabel: t("drawer.git.next"),
       onConfirm: (name) => {
         const remoteName = name.trim();
         if (!remoteName) {
           return;
         }
         model.prompt({
-          title: "Remote URL",
-          body: "HTTPS or git@host:repository; no embedded passwords.",
+          title: t("drawer.git.remote_url_title"),
+          body: t("drawer.git.remote_url_body"),
           placeholder: "https://github.com/owner/repo.git",
-          confirmLabel: "Add remote",
+          confirmLabel: t("drawer.git.add_remote_confirm"),
           onConfirm: (url) => {
             if (!url.trim() || !model.client.gitRemoteAction) {
               return;
             }
             showToastResult(
               model.client.gitRemoteAction(cwd(), "add", remoteName, url.trim()),
-              "Could not add this remote.",
+              t("drawer.git.add_remote_failed"),
             );
           },
         });
@@ -371,10 +375,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
   const newWorktree = () => {
     model.prompt({
-      title: "New isolated worktree",
-      body: "New branch name. A worktree folder is created beside the repository.",
+      title: t("drawer.git.new_worktree_title"),
+      body: t("drawer.git.new_worktree_body"),
       placeholder: "feat/isolated-change",
-      confirmLabel: "Create worktree",
+      confirmLabel: t("drawer.git.create_worktree"),
       onConfirm: (value) => {
         const name = value.trim();
         if (!name) {
@@ -382,7 +386,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
         }
         showToastResult(
           model.client.createWorktree(cwd(), name, null),
-          "Could not create this worktree.",
+          t("drawer.git.create_worktree_failed"),
         );
       },
     });
@@ -394,16 +398,16 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     if (git.ahead > 0 || git.behind > 0) {
       return `↑${git.ahead} ↓${git.behind}`;
     }
-    return git.upstream ? "Up to date" : "No upstream";
+    return git.upstream ? t("drawer.git.up_to_date") : t("drawer.git.no_upstream");
   };
 
   const activeChosen = () => Object.values(chosen()).some(Boolean);
-  const tabs: { id: GitTab; label: string }[] = [
-    { id: "changes", label: "Changes" },
-    { id: "history", label: "History" },
-    { id: "branches", label: "Branches" },
-    { id: "remotes", label: "Remotes" },
-    { id: "worktrees", label: "Worktrees" },
+  const tabs: { id: GitTab; labelKey: TranslationKey }[] = [
+    { id: "changes", labelKey: "drawer.common.tab_changes" },
+    { id: "history", labelKey: "drawer.git.tab_history" },
+    { id: "branches", labelKey: "drawer.git.tab_branches" },
+    { id: "remotes", labelKey: "drawer.git.tab_remotes" },
+    { id: "worktrees", labelKey: "drawer.git.tab_worktrees" },
   ];
 
   return (
@@ -412,8 +416,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       else={
         <EmptyState
           icon="git-branch"
-          title="No Git repository"
-          description={repo().reason ?? "This project is not a Git repository. Git actions are unavailable here."}
+          title={t("drawer.git.no_repo_title")}
+          description={repo().reason ?? t("drawer.git.no_repo_description")}
         />
       }
     >
@@ -421,17 +425,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       <View class="flex w-full min-w-0 flex-row items-center gap-1.5">
         <PixelIcon name="git-branch" size="sm" tone="muted" />
         <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
-          {repo().branch ?? "Detached HEAD"}
+          {repo().branch ?? t("drawer.git.detached_head")}
         </Text>
         <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
           {syncText()}
         </Text>
         <View class="flex-1" />
         <Popover placement="bottom" align="end">
-          <WithTooltip label="Git actions" placement="bottom" align="end">
+          <WithTooltip label={t("drawer.git.git_actions")} placement="bottom" align="end">
             <PopoverTrigger
               label={null}
-              accessibilityLabel="Git actions"
+              accessibilityLabel={t("drawer.git.git_actions")}
               class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
             >
               <PixelIcon name="more-horizontal" size="xs" tone="muted" />
@@ -439,29 +443,29 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           </WithTooltip>
           <PopoverContent contentClass="min-w-[210px] p-0">
             <MenuPanel>
-              <MenuRow label="Fetch" icon="refresh" disabled={snapshot().busy} onPress={() => runAction("fetch")} />
-              <MenuRow label="Pull (fast-forward only)" icon="arrow-down" disabled={snapshot().busy} onPress={() => runAction("pull")} />
-              <MenuRow label="Push" icon="arrow-up" disabled={snapshot().busy} onPress={() => runAction("push")} />
+              <MenuRow label={t("drawer.git.fetch")} icon="refresh" disabled={snapshot().busy} onPress={() => runAction("fetch")} />
+              <MenuRow label={t("drawer.git.pull_fast_forward")} icon="arrow-down" disabled={snapshot().busy} onPress={() => runAction("pull")} />
+              <MenuRow label={t("drawer.git.push")} icon="arrow-up" disabled={snapshot().busy} onPress={() => runAction("push")} />
               <MenuRow
-                label="Stash (including untracked)"
+                label={t("drawer.git.stash_untracked")}
                 icon="archive"
                 disabled={snapshot().busy}
                 onPress={() => runAction("stash")}
               />
               <MenuRow
-                label="Pop stash"
+                label={t("drawer.git.pop_stash")}
                 icon="undo"
                 disabled={snapshot().busy}
                 onPress={() => runAction("stash-pop")}
               />
               <Divider />
               <MenuRow
-                label="Undo last commit"
+                label={t("drawer.git.undo_last_commit")}
                 icon="undo"
                 disabled={snapshot().busy || !snapshot().commit.canUndo}
                 hint={snapshot().commit.undoReason ?? ""}
                 onPress={() =>
-                  showToastResult(model.client.undoCommit(cwd()), "Could not undo the last commit.")
+                  showToastResult(model.client.undoCommit(cwd()), t("drawer.git.undo_failed"))
                 }
               />
             </MenuPanel>
@@ -474,7 +478,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           <View
             role="button"
             focusable
-            accessibilityLabel={`${item.label} tab`}
+            accessibilityLabel={t("drawer.git.tab_a11y", { tab: t(item.labelKey) })}
             onPress={() => {
               tab.set(item.id);
               error.set(null);
@@ -485,22 +489,22 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 : "border-b-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Text class="font-mono text-xs">{item.label}</Text>
+            <Text class="font-mono text-xs">{t(item.labelKey)}</Text>
           </View>
         ))}
       </View>
 
       <If when={loading()}>
         <View class="flex flex-row items-center gap-2">
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading Git panel" />
-          <Text class="font-mono text-xs text-muted-foreground">Loading…</Text>
+          <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.git.loading_panel")} />
+          <Text class="font-mono text-xs text-muted-foreground">{t("drawer.git.loading")}</Text>
         </View>
       </If>
       <If when={error() !== null}>
         <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
           <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
           <Button
-            label="Try again"
+            label={t("drawer.common.try_again")}
             variant="outline"
             size="xs"
             onPress={() => {
@@ -516,8 +520,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           <If when={files().length === 0 && !loading() && error() === null}>
             <EmptyState
               icon="check"
-              title="Nothing to commit"
-              description="Working tree clean"
+              title={t("drawer.git.nothing_to_commit")}
+              description={t("drawer.git.working_tree_clean")}
             />
           </If>
           <If when={files().length > 0}>
@@ -534,7 +538,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     <View
                       role="checkbox"
                       focusable
-                      accessibilityLabel={`Select ${file.path}`}
+                      accessibilityLabel={t("drawer.git.select_file_a11y", { path: file.path })}
                       onPress={() =>
                         chosen.update((current) => ({
                           ...current,
@@ -550,7 +554,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     <View
                       role="button"
                       focusable
-                      accessibilityLabel={`Inspect ${file.path}`}
+                      accessibilityLabel={t("drawer.git.inspect_file_a11y", { path: file.path })}
                       onPress={() => loadDiff(file.path, file.staged && !file.unstaged)}
                       class="flex min-h-8 min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary"
                     >
@@ -561,10 +565,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                         {file.path}
                       </Text>
                       <If when={file.staged}>
-                        <Badge label="Staged" variant="secondary" />
+                        <Badge label={t("drawer.git.badge_staged")} variant="secondary" />
                       </If>
                       <If when={file.unstaged || file.untracked}>
-                        <Badge label="Working" variant="outline" />
+                        <Badge label={t("drawer.git.badge_working")} variant="outline" />
                       </If>
                       <If when={!file.binary}>
                         <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
@@ -577,19 +581,19 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
             </View>
             <If when={activeChosen()}>
               <View class="flex w-full flex-row flex-wrap items-center gap-1.5 border border-border bg-secondary p-1.5">
-                <Button label="Stage selected" variant="outline" size="xs" onPress={stageSelected} />
-                <Button label="Unstage" variant="outline" size="xs" onPress={unstageSelected} />
-                <Button label="Discard unstaged…" variant="destructive" size="xs" onPress={discardSelected} />
+                <Button label={t("drawer.git.stage_selected")} variant="outline" size="xs" onPress={stageSelected} />
+                <Button label={t("drawer.git.unstage")} variant="outline" size="xs" onPress={unstageSelected} />
+                <Button label={t("drawer.git.discard_unstaged")} variant="destructive" size="xs" onPress={discardSelected} />
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                COMMIT MESSAGE
+                {t("drawer.git.commit_message_heading")}
               </Text>
               <Input
                 value={commitMessage()}
-                placeholder="Commit message"
-                accessibilityLabel="Commit message"
+                placeholder={t("drawer.git.commit_message_placeholder")}
+                accessibilityLabel={t("drawer.git.commit_message_placeholder")}
                 autoCorrect={false}
                 submitBehavior="submit"
                 class="h-8 w-full"
@@ -598,7 +602,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               />
               <View class="flex flex-row items-center gap-2">
                 <Button
-                  label="Commit staged"
+                  label={t("drawer.git.commit_staged")}
                   variant="default"
                   size="sm"
                   loading={snapshot().busy}
@@ -610,26 +614,26 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   onPress={commitStaged}
                 />
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {snapshot().commit.commitReason ?? `${snapshot().commit.stagedCount} staged`}
+                  {snapshot().commit.commitReason ?? t("drawer.git.staged_count", { count: snapshot().commit.stagedCount })}
                 </Text>
               </View>
             </View>
             <If when={files().some((file) => `${file.index}${file.worktree}`.includes("U"))}>
               <Text class="font-mono text-[11px] text-destructive">
-                Resolve conflicting files in your editor, then stage.
+                {t("drawer.git.resolve_conflicts")}
               </Text>
             </If>
             <If when={selectedFile() !== null}>
               <View class="flex w-full flex-col gap-1 border-t border-border pt-2">
                 <View class="flex w-full flex-row items-center gap-2">
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    {selectedStaged() ? "STAGED" : "WORKING TREE"}
+                    {selectedStaged() ? t("drawer.git.staged_heading") : t("drawer.git.working_tree_heading")}
                   </Text>
                   <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                     {selectedFile() ?? ""}
                   </Text>
                   <Button
-                    label="Preview"
+                    label={t("drawer.common.tab_preview")}
                     variant="ghost"
                     size="xs"
                     onPress={() =>
@@ -657,11 +661,11 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </If>
                 <If when={diffText().length === 0 && diffError() === null && !diffLoading()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    No textual difference.
+                    {t("drawer.git.no_text_diff")}
                   </Text>
                 </If>
                 <If when={diffCut()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">Diff truncated.</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">{t("drawer.git.diff_truncated")}</Text>
                 </If>
               </View>
             </If>
@@ -672,25 +676,29 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       <If when={tab() === "history"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <If when={entries().length === 0 && !loading() && error() === null}>
-            <EmptyState icon="clock" title="No commits yet" description="This repository has no commits." />
+            <EmptyState
+              icon="clock"
+              title={t("drawer.git.no_commits_title")}
+              description={t("drawer.git.no_commits_description")}
+            />
           </If>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {entries().map((entry) => (
               <View
                 role="button"
                 focusable
-                accessibilityLabel={`Commit ${entry.shortHash} ${entry.subject}`}
+                accessibilityLabel={t("drawer.git.commit_a11y", { hash: entry.shortHash, subject: entry.subject })}
                 onPress={() => {
                   selectedCommit.set(entry);
                   Promise.resolve(Clipboard.writeText(entry.hash))
                     .then((result) => {
                       if (result === "failed") {
-                        model.toast("Could not copy the commit hash.", undefined, "danger");
+                        model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger");
                       } else {
-                        model.toast(`Copied commit ${entry.shortHash} hash`);
+                        model.toast(t("drawer.git.copied_commit_hash", { hash: entry.shortHash }));
                       }
                     })
-                    .catch(() => model.toast("Could not copy the commit hash.", undefined, "danger"));
+                    .catch(() => model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger"));
                 }}
                 class="flex min-h-8 w-full min-w-0 cursor-pointer flex-col gap-0.5 border-b border-border px-2 py-1.5 last:border-b-0 hover:bg-secondary"
               >
@@ -723,7 +731,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
       <If when={tab() === "branches"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Button label="Create & switch branch…" variant="outline" size="xs" onPress={createBranch} />
+          <Button label={t("drawer.git.create_switch_branch")} variant="outline" size="xs" onPress={createBranch} />
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {branches().map((branch) => (
               <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-1.5 border-b border-border px-2 py-1.5 last:border-b-0">
@@ -731,11 +739,11 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   {branch.name}
                 </Text>
                 <If when={branch.current}>
-                  <Badge label="Current" variant="accent" />
+                  <Badge label={t("drawer.git.current")} variant="accent" />
                 </If>
                 <If when={!branch.current}>
                   <Button
-                    label="Switch"
+                    label={t("drawer.git.switch")}
                     variant="outline"
                     size="xs"
                     onPress={() => branchAction("switch", branch.name)}
@@ -743,14 +751,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </If>
                 <If when={!branch.current}>
                   <Button
-                    label="Merge…"
+                    label={t("drawer.git.merge")}
                     variant="ghost"
                     size="xs"
                     onPress={() =>
                       model.confirm({
-                        title: "Merge branch?",
-                        body: `Merge ${branch.name} into ${repo().branch ?? "current branch"}?`,
-                        confirmLabel: "Merge",
+                        title: t("drawer.git.merge_confirm_title"),
+                        body: t("drawer.git.merge_confirm_body", {
+                          branch: branch.name,
+                          target: repo().branch ?? t("drawer.git.current_branch"),
+                        }),
+                        confirmLabel: t("drawer.git.merge_confirm_label"),
                         onConfirm: () => branchAction("merge", branch.name),
                       })
                     }
@@ -758,14 +769,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </If>
                 <If when={!branch.current && branch.merged}>
                   <Button
-                    label="Delete…"
+                    label={t("drawer.git.delete")}
                     variant="ghost"
                     size="xs"
                     onPress={() =>
                       model.confirm({
-                        title: "Delete branch?",
-                        body: `Delete merged branch ${branch.name}? Worktrees are kept.`,
-                        confirmLabel: "Delete",
+                        title: t("drawer.git.delete_confirm_title"),
+                        body: t("drawer.git.delete_confirm_body", { branch: branch.name }),
+                        confirmLabel: t("drawer.git.delete_confirm_label"),
                         danger: true,
                         onConfirm: () => branchAction("delete", branch.name),
                       })
@@ -781,7 +792,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       <If when={tab() === "remotes"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <Text class="font-mono text-[11px] text-muted-foreground">
-            Git uses its own credentials. Do not put passwords in remote URLs.
+            {t("drawer.git.remotes_note")}
           </Text>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {remotes().map((remote) => (
@@ -793,20 +804,20 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   {remote.url}
                 </Text>
                 <Button
-                  label="Remove…"
+                  label={t("drawer.git.remove")}
                   variant="destructive"
                   size="xs"
                   onPress={() =>
                     model.confirm({
-                      title: "Remove remote?",
-                      body: `Remove ${remote.name}? Local branches and commits are kept.`,
-                      confirmLabel: "Remove",
+                      title: t("drawer.git.remove_remote_title"),
+                      body: t("drawer.git.remove_remote_body", { name: remote.name }),
+                      confirmLabel: t("drawer.git.remove_confirm_label"),
                       danger: true,
                       onConfirm: () => {
                         if (model.client.gitRemoteAction) {
                           showToastResult(
                             model.client.gitRemoteAction(cwd(), "remove", remote.name, null),
-                            "Could not remove this remote.",
+                            t("drawer.git.remove_remote_failed"),
                           );
                         }
                       },
@@ -816,20 +827,20 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             ))}
           </View>
-          <Button label="Add remote…" variant="outline" size="xs" onPress={addRemote} />
+          <Button label={t("drawer.git.add_remote")} variant="outline" size="xs" onPress={addRemote} />
         </View>
       </If>
 
       <If when={tab() === "worktrees"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-            Parallel conversations sharing a folder can overlap. A worktree isolates files and the Git index while sharing repository history.
+            {t("drawer.git.worktrees_note")}
           </Text>
           <If when={snapshot().worktrees.worktrees.length === 0}>
             <EmptyState
               icon="git-merge"
-              title="No worktrees"
-              description={snapshot().worktrees.reason ?? "No additional worktrees exist for this repository."}
+              title={t("drawer.git.no_worktrees_title")}
+              description={snapshot().worktrees.reason ?? t("drawer.git.no_worktrees_description")}
             />
           </If>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
@@ -837,10 +848,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               <View class="flex min-h-9 w-full min-w-0 flex-col gap-1 border-b border-border px-2 py-1.5 last:border-b-0">
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
                   <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
-                    {worktree.branch ?? "Detached HEAD"}
+                    {worktree.branch ?? t("drawer.git.detached_head")}
                   </Text>
                   <If when={worktree.isCurrent}>
-                    <Badge label="Current" variant="accent" />
+                    <Badge label={t("drawer.git.current")} variant="accent" />
                   </If>
                 </View>
                 <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
@@ -848,26 +859,26 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </Text>
                 <View class="flex flex-row flex-wrap items-center gap-1.5">
                   <Button
-                    label="Open project"
+                    label={t("drawer.git.open_project")}
                     variant="outline"
                     size="xs"
                     onPress={() => void model.addProject(worktree.path)}
                   />
                   <Button
-                    label="Remove…"
+                    label={t("drawer.git.remove")}
                     variant="destructive"
                     size="xs"
                     disabled={!worktree.canRemove || snapshot().busy}
                     onPress={() =>
                       model.confirm({
-                        title: "Remove worktree?",
-                        body: `Remove ${worktree.path}? Only a clean worktree without active conversations can be removed; the branch and history are kept.`,
-                        confirmLabel: "Remove",
+                        title: t("drawer.git.remove_worktree_title"),
+                        body: t("drawer.git.remove_worktree_body", { path: worktree.path }),
+                        confirmLabel: t("drawer.git.remove_confirm_label"),
                         danger: true,
                         onConfirm: () =>
                           showToastResult(
                             model.client.removeWorktree(cwd(), worktree.path),
-                            "Could not remove this worktree.",
+                            t("drawer.git.remove_worktree_failed"),
                           ),
                       })
                     }
@@ -881,7 +892,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             ))}
           </View>
-          <Button label="New isolated worktree…" variant="outline" size="xs" onPress={newWorktree} />
+          <Button label={t("drawer.git.new_isolated_worktree")} variant="outline" size="xs" onPress={newWorktree} />
         </View>
       </If>
     </View>

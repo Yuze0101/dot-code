@@ -11,6 +11,7 @@ import {
   View,
 } from "nsh";
 import { writeFile } from "fs/promises";
+import { t } from "nsh/i18n";
 import {
   Attachment,
   Badge,
@@ -44,7 +45,7 @@ import {
   WithTooltip,
 } from "./ui-kit";
 import type { ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
-import { compactUi, tr } from "./i18n";
+import { compactUi } from "./i18n";
 import {
   BUILTIN_COMMANDS,
   BUILTIN_MESSAGE_COMMANDS,
@@ -73,12 +74,15 @@ function attachmentMeta(attachment: AttachmentDraft): string {
     attachment.resized && attachment.originalBytes
       ? `${formatBytes(attachment.originalBytes)} -> ${formatBytes(attachment.size)}`
       : formatBytes(attachment.size);
-  return `${attachment.mime || attachment.kind} · ${size}${attachment.truncated ? " · truncated" : ""}`;
+  const type = attachment.mime || attachment.kind;
+  return attachment.truncated
+    ? t("composer.attachment_meta_truncated", { type, size })
+    : t("composer.attachment_meta", { type, size });
 }
 
 function modelLabel(id: string): string {
   const name = String(id || "").split("/").pop() ?? "";
-  return name || id || "NO MODEL";
+  return name || id || t("composer.model_unknown");
 }
 
 function currentConnection(snapshot: Snapshot): string {
@@ -161,7 +165,7 @@ function ModelChip(props: { model: AppModel }) {
     }
     handledPanel.set(request.seq);
     if (snapshot().model === "NO MODEL") {
-      model.toast("Choose a connection and model first.", undefined, "danger");
+      model.toast(t("composer.choose_connection_and_model_first"), undefined, "danger");
       model.openSettings("models");
       return;
     }
@@ -177,18 +181,26 @@ function ModelChip(props: { model: AppModel }) {
   const chooseModel = (modelId: string) => {
     const conn = connection();
     if (!conn) {
-      model.toast("Choose a connection first.", undefined, "danger");
+      model.toast(t("composer.choose_connection_first"), undefined, "danger");
       return;
     }
     if (snapshot().running) {
-      model.toast("Wait for the current turn to end before switching models.", undefined, "danger");
+      model.toast(
+        t("composer.wait_turn_before_switch_model"),
+        undefined,
+        "danger",
+      );
       return;
     }
     if (snapshot().activeId) {
       const raw = model.client.selectModel(conn, modelId);
       const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
       if (!result.ok) {
-        model.toast(result.error ?? "Could not select this model.", undefined, "danger");
+        model.toast(
+          result.error ?? t("composer.select_model_failed"),
+          undefined,
+          "danger",
+        );
         return;
       }
     } else {
@@ -197,7 +209,11 @@ function ModelChip(props: { model: AppModel }) {
         { ok: false },
       );
       if (!saved.ok) {
-        model.toast(saved.error ?? "Could not set the default model.", undefined, "danger");
+        model.toast(
+          saved.error ?? t("composer.set_default_model_failed"),
+          undefined,
+          "danger",
+        );
         return;
       }
       const connectionResult = parseJson<{ ok: boolean; error?: string }>(
@@ -206,7 +222,7 @@ function ModelChip(props: { model: AppModel }) {
       );
       if (!connectionResult.ok) {
         model.toast(
-          connectionResult.error ?? "Could not select this connection.",
+          connectionResult.error ?? t("composer.select_connection_failed"),
           undefined,
           "danger",
         );
@@ -221,13 +237,21 @@ function ModelChip(props: { model: AppModel }) {
       return;
     }
     if (!model.client.setReasoningEffort) {
-      model.toast("Reasoning effort is not available in this host build.", undefined, "danger");
+      model.toast(
+        t("composer.reasoning_effort_unavailable"),
+        undefined,
+        "danger",
+      );
       return;
     }
     const raw = model.client.setReasoningEffort(effort);
     const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
     if (!result.ok) {
-      model.toast(result.error ?? "Could not change reasoning effort.", undefined, "danger");
+      model.toast(
+        result.error ?? t("composer.change_effort_failed"),
+        undefined,
+        "danger",
+      );
       return;
     }
     model.refresh();
@@ -247,7 +271,7 @@ function ModelChip(props: { model: AppModel }) {
 
   const modelText = () => {
     const current = snapshot().model;
-    return current === "NO MODEL" ? tr("No model") : modelLabel(current);
+    return current === "NO MODEL" ? t("composer.no_model") : modelLabel(current);
   };
 
   const hasReadyProfile = () =>
@@ -277,7 +301,9 @@ function ModelChip(props: { model: AppModel }) {
     >
       <PopoverTrigger
         label={null}
-        accessibilityLabel={`Model ${snapshot().model}. Open model and reasoning effort picker.`}
+        accessibilityLabel={t("composer.model_picker_accessibility", {
+          model: snapshot().model,
+        })}
         disabled={
           snapshot().running || (snapshot().model === "NO MODEL" && !hasReadyProfile())
         }
@@ -292,7 +318,7 @@ function ModelChip(props: { model: AppModel }) {
             <PixelIcon name="sparkles" size="sm" tone="muted" />
           </If>
           <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
-            {snapshot().model === "NO MODEL" ? tr("No model") : modelText()}
+            {snapshot().model === "NO MODEL" ? t("composer.no_model") : modelText()}
           </Text>
           <If when={effortHint().length > 0}>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
@@ -316,18 +342,18 @@ function ModelChip(props: { model: AppModel }) {
                   value: item.name,
                   title: item.credentialReady
                     ? item.label
-                    : `${item.label} · needs setup`,
+                    : t("composer.connection_needs_setup", { label: item.label }),
                 }))}
                 value={connection()}
-                accessibilityLabel="Connection"
+                accessibilityLabel={t("composer.connection_accessibility")}
                 size="sm"
                 onChange={(event) => loadFor(event.value)}
               />
             </If>
             <Input
               value={query()}
-              placeholder="Search models, connections or sources"
-              accessibilityLabel="Search models"
+              placeholder={t("composer.search_placeholder")}
+              accessibilityLabel={t("composer.search_models_accessibility")}
               autoFocus
               autoCorrect={false}
               class="h-8 w-full"
@@ -350,8 +376,14 @@ function ModelChip(props: { model: AppModel }) {
             <View class="flex w-full min-w-0 flex-col">
             <If when={loading()}>
               <View class="flex flex-row items-center gap-2 px-2.5 py-2">
-                <Spinner variant="matrix" size="sm" accessibilityLabel="Loading models" />
-                <Text class="font-mono text-xs text-muted-foreground">Loading models…</Text>
+                <Spinner
+                  variant="matrix"
+                  size="sm"
+                  accessibilityLabel={t("composer.loading_models_accessibility")}
+                />
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("composer.loading_models")}
+                </Text>
               </View>
             </If>
             <If when={!loading() && (error() ?? "").length > 0}>
@@ -360,14 +392,14 @@ function ModelChip(props: { model: AppModel }) {
               </Text>
             </If>
             <If when={!loading() && favoriteModels().length > 0 && query().trim().length === 0}>
-              <MenuHeading text="FAVORITES" />
+              <MenuHeading text={t("composer.favorites_heading")} />
             </If>
             {favoriteModels().map((id) => (
               <View class="flex w-full min-w-0 flex-row items-center gap-1">
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel={`Use model ${id}`}
+                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
                   onPress={() => chooseModel(id)}
                   class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
                 >
@@ -383,20 +415,26 @@ function ModelChip(props: { model: AppModel }) {
                   glyph="★"
                   terminalGlyph="★"
                   active={true}
-                  label={`Remove ${id} from favorites`}
+                  label={t("composer.remove_favorite_label", { model: id })}
                   onPress={() => toggleFavorite(id)}
                 />
               </View>
             ))}
             <If when={!loading() && otherModels().length > 0 && query().trim().length === 0}>
-              <MenuHeading text={favoriteModels().length > 0 ? "ALL MODELS" : connection() || "MODELS"} />
+              <MenuHeading
+                text={
+                  favoriteModels().length > 0
+                    ? t("composer.all_models_heading")
+                    : connection() || t("composer.models_heading")
+                }
+              />
             </If>
             {otherModels().map((id) => (
               <View class="flex w-full min-w-0 flex-row items-center gap-1">
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel={`Use model ${id}`}
+                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
                   onPress={() => chooseModel(id)}
                   class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
                 >
@@ -411,21 +449,21 @@ function ModelChip(props: { model: AppModel }) {
                   icon="star"
                   glyph="☆"
                   terminalGlyph="☆"
-                  label={`Add ${id} to favorites`}
+                  label={t("composer.add_favorite_label", { model: id })}
                   onPress={() => toggleFavorite(id)}
                 />
               </View>
             ))}
             <If when={!loading() && query().trim().length > 0 && !exactMatch()}>
               <MenuRow
-                label={`Use "${query().trim()}"`}
+                label={t("composer.use_query_label", { query: query().trim() })}
                 icon="plus-box"
                 onPress={() => chooseModel(query().trim())}
               />
             </If>
             <If when={!loading() && filteredModels().length === 0 && query().trim().length === 0}>
               <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-                This connection does not list its models. Type a model's name to use it.
+                {t("composer.connection_no_models")}
               </Text>
             </If>
             </View>
@@ -447,13 +485,16 @@ function ModelChip(props: { model: AppModel }) {
               }
             >
               <Text class="font-mono text-[10px] text-destructive">
-                {`Saved ${effortLabel(snapshot().reasoningEffort)} is not supported by ${modelLabel(snapshot().model)}; it will not be sent.`}
+                {t("composer.effort_unsupported_saved", {
+                  effort: effortLabel(snapshot().reasoningEffort),
+                  model: modelLabel(snapshot().model),
+                })}
               </Text>
             </If>
           </View>
           <Divider />
           <MenuRow
-            label="Manage connections"
+            label={t("composer.manage_connections")}
             icon="settings-2"
             onPress={() => {
               close();
@@ -477,7 +518,7 @@ function AttachButton(props: { model: AppModel }) {
     try {
       const clipboard = await Clipboard.readImage();
       if (!clipboard) {
-        model.toast("The clipboard does not hold an image.");
+        model.toast(t("composer.clipboard_no_image"));
         return;
       }
       const response = await fetch(clipboard.url);
@@ -486,7 +527,7 @@ function AttachButton(props: { model: AppModel }) {
       await writeFile(target, bytes);
       await model.attachPaths([target]);
     } catch {
-      model.toast("Could not paste an image from the clipboard here.", undefined, "danger");
+      model.toast(t("composer.paste_image_failed"), undefined, "danger");
     }
   };
   return (
@@ -496,10 +537,14 @@ function AttachButton(props: { model: AppModel }) {
       open={open()}
       onOpenChange={({ open: next }) => open.set(next)}
     >
-      <WithTooltip label="Attach images or files" placement="top" align="start">
+      <WithTooltip
+        label={t("composer.attach_images_files")}
+        placement="top"
+        align="start"
+      >
         <PopoverTrigger
           label={null}
-          accessibilityLabel="Attach images or files"
+          accessibilityLabel={t("composer.attach_images_files")}
           disabled={snapshot().status === "waiting"}
           class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
         >
@@ -515,7 +560,7 @@ function AttachButton(props: { model: AppModel }) {
         <MenuPanel>
           <If when={platform.idiom !== "terminal"}>
             <MenuRow
-              label="Choose images…"
+              label={t("composer.choose_images")}
               icon="attachment"
               disabled={imageCount() >= 8}
               onPress={() => {
@@ -524,7 +569,7 @@ function AttachButton(props: { model: AppModel }) {
               }}
             />
             <MenuRow
-              label="Paste image from clipboard"
+              label={t("composer.paste_image")}
               icon="copy"
               disabled={imageCount() >= 8}
               onPress={() => {
@@ -534,15 +579,15 @@ function AttachButton(props: { model: AppModel }) {
             />
           </If>
           <MenuRow
-            label="Attach file by path…"
+            label={t("composer.attach_file_by_path")}
             icon="file-text"
             onPress={() => {
               close();
               model.prompt({
-                title: "Attach file",
-                body: "Absolute or project-relative path. Images, text files, and other local files are accepted.",
-                placeholder: "/path/to/file",
-                confirmLabel: "Attach",
+                title: t("composer.attach_file_title"),
+                body: t("composer.attach_file_body"),
+                placeholder: t("composer.attach_file_placeholder"),
+                confirmLabel: t("composer.attach_file_confirm"),
                 onConfirm: (value) => {
                   void model.attachPaths([value]);
                 },
@@ -568,28 +613,36 @@ function BranchChip(props: { model: AppModel }) {
   const createBranch = () => {
     close();
     model.prompt({
-      title: "New branch",
-      body: "Name for the new branch. Uncommitted changes carry over.",
-      placeholder: "feat/my-change",
-      confirmLabel: "Create & switch",
+      title: t("composer.new_branch_title"),
+      body: t("composer.new_branch_body"),
+      placeholder: t("composer.new_branch_placeholder"),
+      confirmLabel: t("composer.new_branch_confirm"),
       onConfirm: (value) => {
         const name = value.trim();
         if (!name) {
           return;
         }
         if (!model.client.gitBranchAction) {
-          model.toast("Branch creation is not available in this host build.", undefined, "danger");
+          model.toast(
+            t("composer.branch_create_unavailable"),
+            undefined,
+            "danger",
+          );
           return;
         }
         const result = parseJson<{ ok: boolean; error?: string }>(
           model.client.gitBranchAction(snapshot().cwd, "create", name),
-          { ok: false, error: "Could not create this branch." },
+          { ok: false, error: t("composer.create_branch_failed") },
         );
         model.refresh();
         if (!result.ok) {
-          model.toast(result.error ?? "Could not create this branch.", undefined, "danger");
+          model.toast(
+            result.error ?? t("composer.create_branch_failed"),
+            undefined,
+            "danger",
+          );
         } else {
-          model.toast(`Switched to ${name}`);
+          model.toast(t("composer.switched_to_branch", { name }));
         }
       },
     });
@@ -597,10 +650,10 @@ function BranchChip(props: { model: AppModel }) {
   const createWorktree = () => {
     close();
     model.prompt({
-      title: "New isolated worktree",
-      body: "New branch name. A worktree folder is created beside the repository.",
-      placeholder: "feat/isolated-change",
-      confirmLabel: "Create worktree",
+      title: t("composer.new_worktree_title"),
+      body: t("composer.new_worktree_body"),
+      placeholder: t("composer.new_worktree_placeholder"),
+      confirmLabel: t("composer.create_worktree_confirm"),
       onConfirm: (value) => {
         const name = value.trim();
         if (!name) {
@@ -609,13 +662,17 @@ function BranchChip(props: { model: AppModel }) {
         const raw = model.client.createWorktree(snapshot().cwd, name, null);
         const result = parseJson<{ ok: boolean; error?: string; message?: string }>(
           raw,
-          { ok: false, error: "Could not create this worktree." },
+          { ok: false, error: t("composer.create_worktree_failed") },
         );
         model.refresh();
         if (result.ok) {
-          model.toast(result.message ?? "Worktree created.");
+          model.toast(result.message ?? t("composer.worktree_created"));
         } else {
-          model.toast(result.error ?? "Could not create this worktree.", undefined, "danger");
+          model.toast(
+            result.error ?? t("composer.create_worktree_failed"),
+            undefined,
+            "danger",
+          );
         }
       },
     });
@@ -630,7 +687,9 @@ function BranchChip(props: { model: AppModel }) {
       >
         <PopoverTrigger
           label={null}
-          accessibilityLabel={`On branch ${branch()}. Open branch menu.`}
+          accessibilityLabel={t("composer.branch_menu_accessibility", {
+            branch: branch(),
+          })}
           class={`cursor-pointer border border-border bg-background hover:border-primary ${
             platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2 py-1"
           }`}
@@ -652,21 +711,24 @@ function BranchChip(props: { model: AppModel }) {
         </PopoverTrigger>
         <PopoverContent contentClass="min-w-[230px] p-0">
           <MenuPanel>
-            <MenuHeading text="ON BRANCH" />
+            <MenuHeading text={t("composer.on_branch_heading")} />
             <MenuRow
-              label={`${branch()} · ${changedCount()} changed`}
+              label={t("composer.branch_changed_summary", {
+                branch: branch(),
+                count: changedCount(),
+              })}
               disabled
             />
             <Divider />
             <MenuRow
-              label="New branch…"
+              label={t("composer.new_branch_menu")}
               icon="git-branch"
               disabled={snapshot().busy}
               onPress={createBranch}
             />
             <If when={snapshot().worktrees.available}>
               <MenuRow
-                label="New worktree…"
+                label={t("composer.new_worktree_menu")}
                 icon="git-merge"
                 disabled={snapshot().busy}
                 onPress={createWorktree}
@@ -674,7 +736,7 @@ function BranchChip(props: { model: AppModel }) {
             </If>
             <Divider />
             <MenuRow
-              label="Open the Git panel"
+              label={t("composer.open_git_panel")}
               icon="git-commit"
               onPress={() => {
                 close();
@@ -715,7 +777,7 @@ export function InteractionGate(props: { model: AppModel }) {
     submitting.set(true);
     const raw = model.client.resolveApproval(sessionId, requestId, optionId, note);
     submitting.set(false);
-    finish(raw, "Could not send the approval decision.");
+    finish(raw, t("composer.approval_decision_failed"));
   };
 
   const answer = (requestId: string, response: QuestionCardResponse) => {
@@ -733,7 +795,7 @@ export function InteractionGate(props: { model: AppModel }) {
       }),
     );
     submitting.set(false);
-    finish(raw, "Could not send the answer.");
+    finish(raw, t("composer.answer_failed"));
   };
 
   return (
@@ -749,7 +811,7 @@ export function InteractionGate(props: { model: AppModel }) {
         >
           <View class="flex w-full min-w-0 flex-col gap-2">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              {`WAITING FOR YOUR DECISION · ${pendingCount()}`}
+              {t("composer.waiting_for_decision", { count: pendingCount() })}
             </Text>
             <ApprovalQueue
               approvals={() => model.state().approvals}
@@ -792,7 +854,7 @@ function NoticeStack(props: { model: AppModel }) {
       <If when={snapshot().error !== null && snapshot().error !== dismissedError()}>
         <NoticeBanner
           tone="danger"
-          title="Host error"
+          title={t("composer.host_error_title")}
           body={snapshot().error ?? ""}
           dismissible
           onDismiss={() => {
@@ -811,12 +873,12 @@ function NoticeStack(props: { model: AppModel }) {
           }
           title={
             reconnect()?.phase === "recovered"
-              ? "Reconnected"
+              ? t("composer.reconnected_title")
               : reconnect()?.phase === "failed"
-                ? "Connection failed"
+                ? t("composer.connection_failed_title")
                 : reconnect()?.phase === "cancelled"
-                  ? "Reconnect stopped"
-                  : "Reconnecting"
+                  ? t("composer.reconnect_stopped_title")
+                  : t("composer.reconnecting_title")
           }
           body={reconnect()?.message ?? ""}
         />
@@ -824,7 +886,7 @@ function NoticeStack(props: { model: AppModel }) {
       <If when={model.notice() !== null}>
         <NoticeBanner
           tone="warning"
-          title="Notice"
+          title={t("composer.notice_title")}
           body={model.notice() ?? ""}
           dismissible
           onDismiss={() => model.setNotice(null)}
@@ -833,10 +895,12 @@ function NoticeStack(props: { model: AppModel }) {
       <If when={!waiting() && retryText() !== null}>
         <NoticeBanner
           tone="warning"
-          title="The turn was cancelled"
-          body={`Your last message was not completed: ${retryText() ?? ""}`}
+          title={t("composer.turn_cancelled_title")}
+          body={t("composer.turn_cancelled_body", {
+            message: retryText() ?? "",
+          })}
           actions={[
-            { id: "retry", label: "Retry" },
+            { id: "retry", label: t("composer.retry") },
           ]}
           onAction={(event) => {
             if (event.id === "retry") {
@@ -848,9 +912,13 @@ function NoticeStack(props: { model: AppModel }) {
       <If when={limitBanner() !== null}>
         <NoticeBanner
           tone={limitBanner()?.state === "exhausted" ? "danger" : "warning"}
-          title={limitBanner()?.state === "exhausted" ? "Usage limit reached" : "Usage limit near"}
+          title={
+            limitBanner()?.state === "exhausted"
+              ? t("composer.usage_limit_reached_title")
+              : t("composer.usage_limit_near_title")
+          }
           body={limitBanner()?.message ?? limitBanner()?.remainingLabel ?? ""}
-          actions={[{ id: "model", label: "Switch model" }]}
+          actions={[{ id: "model", label: t("composer.switch_model") }]}
           onAction={() => model.openSettings("models")}
         />
       </If>
@@ -947,13 +1015,16 @@ export function ComposerDock(props: { model: AppModel }) {
     }
     for (const command of commands()) {
       const label = `/${command.name}`;
+      const description =
+        command.description ||
+        (command.kind === "skill" ? t("composer.skill_default_description") : "");
       if (
         command.name.toLowerCase().includes(query) ||
-        command.description.toLowerCase().includes(query)
+        description.toLowerCase().includes(query)
       ) {
         items.push({
           name: label,
-          description: command.description,
+          description,
           builtin: false,
           command,
         });
@@ -1032,7 +1103,7 @@ export function ComposerDock(props: { model: AppModel }) {
       add(command.name, command.description, command.body, "message");
     }
     for (const skill of current.skills) {
-      add(skill.name, skill.description || "Use this skill", skill.content ?? "", "skill");
+      add(skill.name, skill.description || "", skill.content ?? "", "skill");
     }
     dynamicCommands.set(list);
   });
@@ -1149,7 +1220,7 @@ export function ComposerDock(props: { model: AppModel }) {
         return true;
       case "/rename": {
         if (!id) {
-          model.toast("Open a conversation first.", undefined, "danger");
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
           return true;
         }
         const title = args.trim();
@@ -1157,11 +1228,11 @@ export function ComposerDock(props: { model: AppModel }) {
           model.renameSession(id, title);
         } else {
           model.prompt({
-            title: "Rename conversation",
-            body: "A short title for this conversation.",
+            title: t("composer.rename_conversation_title"),
+            body: t("composer.rename_conversation_body"),
             value: current.title,
-            placeholder: "Conversation title",
-            confirmLabel: "Rename",
+            placeholder: t("composer.rename_conversation_placeholder"),
+            confirmLabel: t("composer.rename_conversation_confirm"),
             onConfirm: (value) => {
               model.renameSession(id, value.trim());
             },
@@ -1177,7 +1248,7 @@ export function ComposerDock(props: { model: AppModel }) {
         return true;
       case "/pin": {
         if (!id) {
-          model.toast("Open a conversation first.", undefined, "danger");
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
           return true;
         }
         const row = current.sessions.find((item) => item.id === id);
@@ -1186,7 +1257,7 @@ export function ComposerDock(props: { model: AppModel }) {
       }
       case "/archive": {
         if (!id) {
-          model.toast("Open a conversation first.", undefined, "danger");
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
           return true;
         }
         model.archiveSession(id, true);
@@ -1358,7 +1429,7 @@ export function ComposerDock(props: { model: AppModel }) {
     try {
       const clipboard = await Clipboard.readImage();
       if (!clipboard) {
-        model.toast("The clipboard does not hold an image.");
+        model.toast(t("composer.clipboard_no_image"));
         return;
       }
       const response = await fetch(clipboard.url);
@@ -1367,7 +1438,7 @@ export function ComposerDock(props: { model: AppModel }) {
       await writeFile(target, bytes);
       await model.attachPaths([target]);
     } catch {
-      model.toast("Could not paste an image from the clipboard here.", undefined, "danger");
+      model.toast(t("composer.paste_image_failed"), undefined, "danger");
     }
   };
 
@@ -1390,7 +1461,11 @@ export function ComposerDock(props: { model: AppModel }) {
       for (const item of event.files) {
         const file = item.file;
         if (!file) {
-          model.toast(`"${item.name}" is too large to attach.`, undefined, "danger");
+          model.toast(
+            t("composer.attachment_too_large", { name: item.name }),
+            undefined,
+            "danger",
+          );
           continue;
         }
         try {
@@ -1400,7 +1475,11 @@ export function ComposerDock(props: { model: AppModel }) {
           await writeFile(target, bytes);
           paths.push(target);
         } catch {
-          model.toast(`Could not read "${item.name}".`, undefined, "danger");
+          model.toast(
+            t("composer.attachment_read_failed", { name: item.name }),
+            undefined,
+            "danger",
+          );
         }
       }
     }
@@ -1411,44 +1490,32 @@ export function ComposerDock(props: { model: AppModel }) {
 
   const hint = () => {
     if (snapshot().cancelling) {
-      return tr("Stopping…");
+      return t("composer.hint_stopping");
     }
     if (shellMode()) {
-      return tr(
-        "Enter runs it in this folder · Esc leaves shell mode",
-        "Enter 在此文件夹运行 · Esc 退出 Shell 模式",
-      );
+      return t("composer.hint_shell_mode");
     }
     if (snapshot().running) {
       if (model.draft().trim().length > 0 || model.attachments().length > 0) {
-        return tr(
-          `Enter steers · ${mod}Enter queues · Esc stops`,
-          `Enter 引导 · ${mod}Enter 排队 · Esc 停止`,
-        );
+        return t("composer.hint_running_with_draft", { mod });
       }
-      return tr(
-        `${mod}Enter queues a follow-up · Esc stops`,
-        `${mod}Enter 排队后续消息 · Esc 停止`,
-      );
+      return t("composer.hint_running_idle", { mod });
     }
     if (snapshot().shellRunning) {
-      return tr("Shell command running · Esc stops", "Shell 命令运行中 · Esc 停止");
+      return t("composer.hint_shell_running");
     }
     return mod === "⌘"
-      ? tr("Enter sends · ⌘Enter queues · Shift+Enter newline")
-      : tr("Enter sends · Ctrl+Enter queues · Shift+Enter newline");
+      ? t("composer.hint_send_mac")
+      : t("composer.hint_send_other");
   };
   const placeholder = () => {
     if (waiting()) {
-      return tr(
-        "Answer the request above to continue this turn...",
-        "请回答上方的请求以继续本轮…",
-      );
+      return t("composer.placeholder_waiting");
     }
     if (shellMode()) {
-      return tr("Run a shell command in this folder", "在此文件夹中运行 Shell 命令");
+      return t("composer.placeholder_shell");
     }
-    return tr("Ask anything, or describe a task");
+    return t("composer.placeholder_default");
   };
 
   const attachmentsHeader = () => {
@@ -1475,7 +1542,10 @@ export function ComposerDock(props: { model: AppModel }) {
               <View class="flex min-w-0 max-w-full flex-row items-center gap-2 border border-border bg-background px-2 py-1">
                 <View
                   role="group"
-                  accessibilityLabel={`Attached ${attachment.kind} ${attachment.name}`}
+                  accessibilityLabel={t("composer.attached_accessibility", {
+                    kind: attachment.kind,
+                    name: attachment.name,
+                  })}
                   class="flex min-w-0 flex-1 flex-row items-center gap-1.5"
                 >
                   <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
@@ -1489,10 +1559,12 @@ export function ComposerDock(props: { model: AppModel }) {
                   </Text>
                 </View>
                 <Button
-                  label="Remove"
+                  label={t("composer.remove_label")}
                   variant="ghost"
                   size="xs"
-                  accessibilityLabel={`Remove ${attachment.name}`}
+                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                    name: attachment.name,
+                  })}
                   onPress={() => model.removeAttachment(attachment.key)}
                 />
               </View>
@@ -1506,7 +1578,9 @@ export function ComposerDock(props: { model: AppModel }) {
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel={`Attached image ${attachment.name}`}
+                  accessibilityLabel={t("composer.attached_image_accessibility", {
+                    name: attachment.name,
+                  })}
                   onPress={() => {
                     const items = previewItems();
                     const index = items.findIndex((item) => item.src === dataUrl);
@@ -1525,10 +1599,12 @@ export function ComposerDock(props: { model: AppModel }) {
                   </Text>
                 </View>
                 <Button
-                  label="Remove"
+                  label={t("composer.remove_label")}
                   variant="ghost"
                   size="xs"
-                  accessibilityLabel={`Remove ${attachment.name}`}
+                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                    name: attachment.name,
+                  })}
                   onPress={() => model.removeAttachment(attachment.key)}
                 />
               </View>
@@ -1541,13 +1617,18 @@ export function ComposerDock(props: { model: AppModel }) {
               glyph={attachmentGlyph(attachment)}
               status="ready"
               size="xs"
-              accessibilityLabel={`Attached ${attachment.kind} ${attachment.name}`}
+              accessibilityLabel={t("composer.attached_accessibility", {
+                kind: attachment.kind,
+                name: attachment.name,
+              })}
             >
               <Button
-                label="Remove"
+                label={t("composer.remove_label")}
                 variant="ghost"
                 size="xs"
-                accessibilityLabel={`Remove ${attachment.name}`}
+                accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                  name: attachment.name,
+                })}
                 onPress={() => model.removeAttachment(attachment.key)}
               />
             </Attachment>
@@ -1584,13 +1665,17 @@ export function ComposerDock(props: { model: AppModel }) {
           const heading =
             entry.kind === "shell"
               ? entry.share === false
-                ? "Waiting to be sent · shell output not shared"
-                : "Waiting to be sent · shell output shared"
+                ? t("composer.queue_waiting_shell_no_share")
+                : t("composer.queue_waiting_shell_share")
               : entry.attachments.length > 0
-                ? `Waiting to be sent · ${entry.attachments.length} attachment${
-                    entry.attachments.length === 1 ? "" : "s"
-                  }`
-                : "Waiting to be sent";
+                ? entry.attachments.length === 1
+                  ? t("composer.queue_waiting_attachments_one", {
+                      count: entry.attachments.length,
+                    })
+                  : t("composer.queue_waiting_attachments_many", {
+                      count: entry.attachments.length,
+                    })
+                : t("composer.queue_waiting");
           return (
             <View class="flex w-full min-w-0 flex-row items-start gap-2 border border-border bg-background px-2 py-1.5">
               <View class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -1599,7 +1684,7 @@ export function ComposerDock(props: { model: AppModel }) {
                 </Text>
                 <Text class="min-w-0 font-mono text-xs text-foreground">
                   {expanded || !long
-                    ? entry.text || "(attachments only)"
+                    ? entry.text || t("composer.queue_attachments_only")
                     : `${entry.text.slice(0, 160)}…`}
                 </Text>
                 <If when={expanded && entry.attachments.length > 0}>
@@ -1615,14 +1700,18 @@ export function ComposerDock(props: { model: AppModel }) {
               </View>
               <If when={long}>
                 <Button
-                  label={tr(expanded ? "Hide full message" : "Show full message")}
+                  label={
+                    expanded
+                      ? t("composer.hide_full_message")
+                      : t("composer.show_full_message")
+                  }
                   variant="ghost"
                   size="xs"
                   onPress={() => toggle(entry.id)}
                 />
               </If>
               <Button
-                label={tr("Take back")}
+                label={t("composer.take_back")}
                 variant="ghost"
                 size="xs"
                 onPress={() => model.takeBackQueued(entry.id)}
@@ -1650,14 +1739,14 @@ export function ComposerDock(props: { model: AppModel }) {
           class="flex w-full min-w-0 flex-col border border-border bg-popover"
         >
           <Text class="px-2 py-1 font-mono text-[11px] font-bold text-muted-foreground">
-            {commandMode ? tr("COMMANDS") : tr("FILES")}
+            {commandMode ? t("composer.commands_heading") : t("composer.files_heading")}
           </Text>
           <Scroll class="max-h-[220px] w-full min-w-0">
             <View class="flex w-full min-w-0 flex-col">
               {items.length === 0
                 ? (
                     <Text class="px-2 py-1.5 font-mono text-xs text-muted-foreground">
-                      {tr("No files match", "没有匹配的文件")}
+                      {t("composer.no_files_match")}
                     </Text>
                   )
                 : commandMode
@@ -1665,7 +1754,9 @@ export function ComposerDock(props: { model: AppModel }) {
                       <View
                         role="button"
                         focusable
-                        accessibilityLabel={`${item.name} command`}
+                        accessibilityLabel={t("composer.command_accessibility", {
+                          name: item.name,
+                        })}
                         onMouseEnter={() => popupIndex.set(index)}
                         onPress={() => choosePopup(index, false)}
                         class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
@@ -1684,7 +1775,9 @@ export function ComposerDock(props: { model: AppModel }) {
                       <View
                         role="button"
                         focusable
-                        accessibilityLabel={`Use file ${path}`}
+                        accessibilityLabel={t("composer.use_file_accessibility", {
+                          path,
+                        })}
                         onMouseEnter={() => popupIndex.set(index)}
                         onPress={() => choosePopup(index, false)}
                         class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
@@ -1782,13 +1875,19 @@ export function ComposerDock(props: { model: AppModel }) {
           value={model.draft()}
           placeholder={placeholder()}
           prompt=""
-          submitLabel={tr(snapshot().running ? "Steer" : "Send")}
-          stopLabel={tr(snapshot().cancelling ? "Stopping…" : "Stop")}
+          submitLabel={
+            snapshot().running ? t("composer.steer") : t("composer.send")
+          }
+          stopLabel={
+            snapshot().cancelling
+              ? t("composer.hint_stopping")
+              : t("composer.stop")
+          }
           hint=""
           running={stopRunning()}
           cancelling={snapshot().cancelling}
           disabled={waiting()}
-          accessibilityLabel="Message Dot Code"
+          accessibilityLabel={t("composer.message_accessibility")}
           ghostSuggestion={ghostSuggestion()}
           history={historyList()}
           historySearch
@@ -1802,13 +1901,16 @@ export function ComposerDock(props: { model: AppModel }) {
               }`}
             >
               <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
-                {waiting() ? "Answer the request above to continue." : hint()}
+                {waiting() ? t("composer.answer_to_continue") : hint()}
               </Text>
               <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
                 <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                   {platform.idiom === "terminal" && model.drawer() !== null
                     ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
-                    : `${formatTokens(snapshot().contextTokens)} / ${formatTokens(snapshot().contextWindow ?? 0)} ctx`}
+                    : t("composer.context_usage", {
+                        used: formatTokens(snapshot().contextTokens),
+                        total: formatTokens(snapshot().contextWindow ?? 0),
+                      })}
                 </Text>
               </If>
             </View>

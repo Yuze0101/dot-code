@@ -1,5 +1,6 @@
 import { cleanup, Clipboard, effect, keymap, openUrl, platform, signal, Storage, Text, View, windowSize } from "nsh";
 import { pickSavePath } from "nsh/desktop";
+import { t } from "nsh/i18n";
 import {
   Button,
   Checkbox,
@@ -18,7 +19,7 @@ import {
 } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import { prettyShortcut } from "./shortcuts";
-import { compactUi, tr } from "./i18n";
+import { compactUi } from "./i18n";
 import { baseName, Divider, IconButton, MenuPanel, MenuRow, WithTooltip } from "./ui-kit";
 import { parseJson } from "./workspace-state";
 import type { GitFileRow, ProjectScriptRow } from "./workspace-types";
@@ -30,25 +31,26 @@ export async function exportSessionFile(
 ) {
   const id = idOverride ?? model.activeId();
   if (!id) {
-    model.toast("There is no session yet.", undefined, "danger");
+    model.toast(t("header.export_no_session"), undefined, "danger");
     return;
   }
   const current = model.state();
+  const fallbackTitle = t("header.conversation_fallback");
   const title =
     (id === current.activeId
       ? current.title
       : current.sessions.find((session) => session.id === id)?.title) ||
-    "conversation";
-  const fileName = `${title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "conversation"}.${format}`;
+    fallbackTitle;
+  const fileName = `${title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || fallbackTitle}.${format}`;
   let destination: string | null = null;
   try {
     destination = await pickSavePath({
       fileName,
-      title: "Export conversation",
-      buttonLabel: "Export",
+      title: t("header.export_dialog_title"),
+      buttonLabel: t("header.export_button"),
       filters: [
         {
-          name: format === "md" ? "Markdown" : "Web page",
+          name: format === "md" ? t("header.format_markdown") : t("header.format_web_page"),
           extensions: [format],
         },
       ],
@@ -63,12 +65,12 @@ export async function exportSessionFile(
       ok: false,
     });
     if (!result.ok) {
-      model.toast(result.error ?? "Could not export this session.", undefined, "danger");
+      model.toast(result.error ?? t("header.export_failed"), undefined, "danger");
       return;
     }
     if (result.text) {
       await Promise.resolve(Clipboard.writeText(result.text)).catch(() => "failed");
-      model.toast("The save dialog is unavailable; the export was copied instead.");
+      model.toast(t("header.export_copied"));
       return;
     }
   }
@@ -78,12 +80,12 @@ export async function exportSessionFile(
   const raw = model.client.exportSession?.(id, format, destination) ?? "";
   const result = parseJson<{ ok: boolean; path?: string; error?: string }>(raw, {
     ok: false,
-    error: "Export is not available in this host build.",
+    error: t("header.export_unavailable"),
   });
   if (result.ok) {
-    model.toast(`Exported to ${result.path ?? destination}`);
+    model.toast(t("header.exported_to", { path: result.path ?? destination }));
   } else {
-    model.toast(result.error ?? "Could not export this session.", undefined, "danger");
+    model.toast(result.error ?? t("header.export_failed"), undefined, "danger");
   }
 }
 
@@ -93,9 +95,6 @@ const EDITOR_LABELS: Record<string, string> = {
   windsurf: "Windsurf",
   zed: "Zed",
 };
-
-const SCRIPTS_DESCRIPTION =
-  "Commands you run often in this project. Run starts one in a terminal of the conversation's folder; nothing is sent to the model. They are kept in your Freehand settings, not in the repository.";
 
 type QuickGitAction = "commit" | "commit-push" | "push" | "pull" | "view-pr";
 
@@ -131,8 +130,8 @@ export function MainHeader(props: { model: AppModel }) {
     active()
       ? snapshot().title && snapshot().title !== "NO SESSION"
         ? snapshot().title
-        : currentSession()?.title ?? tr("Untitled", "未命名")
-      : tr("New conversation");
+        : currentSession()?.title ?? t("header.untitled")
+      : t("header.new_conversation");
   const projectName = () => {
     const current = snapshot();
     const activeRow = current.activeId
@@ -143,12 +142,12 @@ export function MainHeader(props: { model: AppModel }) {
       (current.activeId &&
         (current.conversations ?? []).some((session) => session.id === current.activeId))
     ) {
-      return tr("No project", "无项目");
+      return t("header.no_project");
     }
     if (current.currentProject.name) {
       return current.currentProject.name;
     }
-    return current.cwd ? baseName(current.cwd) : tr("No project", "无项目");
+    return current.cwd ? baseName(current.cwd) : t("header.no_project");
   };
   const projectCwd = () => snapshot().cwd || snapshot().currentProject.cwd || "";
 
@@ -239,7 +238,7 @@ export function MainHeader(props: { model: AppModel }) {
       return;
     }
     if (!model.renameSession(id, next)) {
-      model.toast("Could not rename this session.", undefined, "danger");
+      model.toast(t("header.rename_session_failed"), undefined, "danger");
     }
   };
 
@@ -252,13 +251,13 @@ export function MainHeader(props: { model: AppModel }) {
     try {
       const result = await Promise.resolve(Clipboard.writeText(text));
       if (result === "failed") {
-        model.toast("Could not copy to the clipboard.", undefined, "danger");
+        model.toast(t("header.copy_failed"), undefined, "danger");
         return false;
       }
       model.toast(message);
       return true;
     } catch {
-      model.toast("Could not copy to the clipboard.", undefined, "danger");
+      model.toast(t("header.copy_failed"), undefined, "danger");
       return false;
     }
   };
@@ -276,11 +275,11 @@ export function MainHeader(props: { model: AppModel }) {
   const openEditor = async () => {
     const current = snapshot();
     if (!current.cwd) {
-      model.toast("Choose a project first.", undefined, "danger");
+      model.toast(t("header.choose_project_first"), undefined, "danger");
       return;
     }
     if (!model.client.fileAction) {
-      model.toast("Opening an editor is not available in this host build.", undefined, "danger");
+      model.toast(t("header.editor_unavailable"), undefined, "danger");
       return;
     }
     let editor = "code";
@@ -293,7 +292,7 @@ export function MainHeader(props: { model: AppModel }) {
     const raw = model.client.fileAction("work", ".", "editor", editor);
     const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
     if (!result.ok) {
-      model.toast(result.error ?? "Could not open the editor.", undefined, "danger");
+      model.toast(result.error ?? t("header.open_editor_failed"), undefined, "danger");
     }
   };
 
@@ -309,8 +308,11 @@ export function MainHeader(props: { model: AppModel }) {
     if (current.contextTokens > 0) {
       parts.push(
         current.contextWindow
-          ? `${current.contextTokens} of ${current.contextWindow} tokens in context`
-          : `${current.contextTokens} tokens in context`,
+          ? t("header.context_tokens_of_window", {
+              tokens: current.contextTokens,
+              window: current.contextWindow,
+            })
+          : t("header.context_tokens_only", { tokens: current.contextTokens }),
       );
     }
     if (current.costUsd !== null) {
@@ -328,7 +330,7 @@ export function MainHeader(props: { model: AppModel }) {
       (git.remote && git.branch ? `${git.remote}/${git.branch}` : "") ||
       git.remote ||
       "";
-    return to || "remote";
+    return to || t("header.remote_fallback");
   };
 
   const quickGit = (): QuickGit | null => {
@@ -348,18 +350,27 @@ export function MainHeader(props: { model: AppModel }) {
     const hasRemote = Boolean(remote || git.hasRemote || git.upstream);
     if (changes > 0) {
       if (hasRemote && git.behind === 0) {
-        const label = `Commit all changes and push to ${to}`;
+        const label = t("header.commit_push_all", { target: to });
         return { action: "commit-push", label, description: label };
       }
-      const label = `Commit all ${changes} changed files on ${branch}`;
+      const label = t(
+        changes === 1 ? "header.commit_changed_files_one" : "header.commit_changed_files_many",
+        { count: changes, branch },
+      );
       return { action: "commit", label, description: label };
     }
     if (git.ahead > 0) {
-      const label = `Push ${git.ahead} commits to ${to}`;
+      const label = t(git.ahead === 1 ? "header.push_commits_one" : "header.push_commits_many", {
+        count: git.ahead,
+        target: to,
+      });
       return { action: "push", label, description: label };
     }
     if (git.behind > 0) {
-      const label = `Pull ${git.behind} commits from ${to}`;
+      const label = t(git.behind === 1 ? "header.pull_commits_one" : "header.pull_commits_many", {
+        count: git.behind,
+        target: to,
+      });
       return { action: "pull", label, description: label };
     }
     const prUrl = current.review.status.pr?.url ?? "";
@@ -372,23 +383,23 @@ export function MainHeader(props: { model: AppModel }) {
   const commitAll = (action: "commit" | "commit-push", description: string) => {
     const cwd = snapshot().cwd || snapshot().currentProject.cwd;
     if (!cwd) {
-      model.toast("Choose a project first.", undefined, "danger");
+      model.toast(t("header.choose_project_first"), undefined, "danger");
       return;
     }
     if (!model.client.commit || !model.client.gitFiles) {
-      model.toast("Git commits are not available in this host build.", undefined, "danger");
+      model.toast(t("header.git_commits_unavailable"), undefined, "danger");
       return;
     }
     model.prompt({
-      title: "Commit message",
+      title: t("header.commit_message_title"),
       body: description,
       value: "",
-      placeholder: "Commit message",
-      confirmLabel: "Continue",
+      placeholder: t("header.commit_message_title"),
+      confirmLabel: t("header.continue"),
       onConfirm: (value) => {
         const message = value.trim();
         if (!message) {
-          model.toast("Write a commit message.", undefined, "danger");
+          model.toast(t("header.commit_message_required"), undefined, "danger");
           return;
         }
         const files = parseJson<{ ok?: boolean; files?: GitFileRow[]; error?: string }>(
@@ -396,13 +407,13 @@ export function MainHeader(props: { model: AppModel }) {
           { ok: false },
         );
         if (!files.ok) {
-          model.toast(files.error ?? "Could not read the changed files.", undefined, "danger");
+          model.toast(files.error ?? t("header.read_changed_files_failed"), undefined, "danger");
           return;
         }
         const paths = (files.files ?? []).map((file) => file.path).filter(Boolean);
         if (paths.length > 0) {
           if (!model.client.stagePaths) {
-            model.toast("Staging files is not available in this host build.", undefined, "danger");
+            model.toast(t("header.stage_unavailable"), undefined, "danger");
             return;
           }
           const staged = parseJson<{ ok?: boolean; error?: string }>(
@@ -410,7 +421,7 @@ export function MainHeader(props: { model: AppModel }) {
             { ok: false },
           );
           if (!staged.ok) {
-            model.toast(staged.error ?? "Could not stage the changed files.", undefined, "danger");
+            model.toast(staged.error ?? t("header.stage_failed"), undefined, "danger");
             return;
           }
         }
@@ -420,7 +431,7 @@ export function MainHeader(props: { model: AppModel }) {
         );
         if (!committed.ok) {
           model.refresh();
-          model.toast(committed.error ?? "Could not commit.", undefined, "danger");
+          model.toast(committed.error ?? t("header.commit_failed"), undefined, "danger");
           return;
         }
         if (action === "commit-push") {
@@ -430,14 +441,14 @@ export function MainHeader(props: { model: AppModel }) {
           );
           model.refresh();
           if (!pushed.ok) {
-            model.toast(pushed.error ?? "Committed, but the push failed.", undefined, "danger");
+            model.toast(pushed.error ?? t("header.commit_push_failed"), undefined, "danger");
             return;
           }
-          model.toast("Committed and pushed");
+          model.toast(t("header.committed_and_pushed"));
           return;
         }
         model.refresh();
-        model.toast("Committed");
+        model.toast(t("header.committed"));
       },
     });
   };
@@ -446,15 +457,15 @@ export function MainHeader(props: { model: AppModel }) {
     const current = snapshot();
     const cwd = current.cwd || current.currentProject.cwd;
     if (!cwd) {
-      model.toast("Choose a project first.", undefined, "danger");
+      model.toast(t("header.choose_project_first"), undefined, "danger");
       return;
     }
     const branch = current.git.branch ?? "";
     const to = gitTarget();
     model.confirm({
-      title: "Push?",
-      body: `${current.git.ahead} commits on ${branch} go to ${to}.`,
-      confirmLabel: "Push",
+      title: t("header.push_confirm_title"),
+      body: t("header.push_confirm_body", { count: current.git.ahead, branch, target: to }),
+      confirmLabel: t("header.push_button"),
       onConfirm: () => {
         const result = parseJson<{ ok?: boolean; error?: string }>(
           model.client.gitAction(cwd, "push"),
@@ -462,9 +473,9 @@ export function MainHeader(props: { model: AppModel }) {
         );
         model.refresh();
         if (result.ok) {
-          model.toast("Pushed");
+          model.toast(t("header.pushed"));
         } else {
-          model.toast(result.error ?? "Could not push.", undefined, "danger");
+          model.toast(result.error ?? t("header.push_failed"), undefined, "danger");
         }
       },
     });
@@ -474,15 +485,15 @@ export function MainHeader(props: { model: AppModel }) {
     const current = snapshot();
     const cwd = current.cwd || current.currentProject.cwd;
     if (!cwd) {
-      model.toast("Choose a project first.", undefined, "danger");
+      model.toast(t("header.choose_project_first"), undefined, "danger");
       return;
     }
     const branch = current.git.branch ?? "";
     const to = gitTarget();
     model.confirm({
-      title: "Pull?",
-      body: `Fast-forward ${branch} to ${to}.`,
-      confirmLabel: "Pull",
+      title: t("header.pull_confirm_title"),
+      body: t("header.pull_confirm_body", { branch, target: to }),
+      confirmLabel: t("header.pull_button"),
       onConfirm: () => {
         const result = parseJson<{ ok?: boolean; error?: string }>(
           model.client.gitAction(cwd, "pull"),
@@ -490,9 +501,9 @@ export function MainHeader(props: { model: AppModel }) {
         );
         model.refresh();
         if (result.ok) {
-          model.toast("Pulled");
+          model.toast(t("header.pulled"));
         } else {
-          model.toast(result.error ?? "Could not pull.", undefined, "danger");
+          model.toast(result.error ?? t("header.pull_failed"), undefined, "danger");
         }
       },
     });
@@ -508,7 +519,7 @@ export function MainHeader(props: { model: AppModel }) {
       confirmPull();
     } else {
       void Promise.resolve(openUrl(quick.description)).catch(() =>
-        model.toast("Could not open the pull request.", undefined, "danger"),
+        model.toast(t("header.open_pr_failed"), undefined, "danger"),
       );
     }
   };
@@ -542,11 +553,11 @@ export function MainHeader(props: { model: AppModel }) {
   const saveScripts = () => {
     const cwd = projectCwd();
     if (!cwd) {
-      model.toast("Choose a project first.", undefined, "danger");
+      model.toast(t("header.choose_project_first"), undefined, "danger");
       return;
     }
     if (!model.client.saveProjectScripts) {
-      model.toast("Saving project scripts is not available in this host build.", undefined, "danger");
+      model.toast(t("header.save_scripts_unavailable"), undefined, "danger");
       return;
     }
     const items = scriptDraft().filter(
@@ -557,12 +568,12 @@ export function MainHeader(props: { model: AppModel }) {
       { ok: false },
     );
     if (!result.ok) {
-      model.toast(result.error ?? "Could not save the scripts.", undefined, "danger");
+      model.toast(result.error ?? t("header.save_scripts_failed"), undefined, "danger");
       return;
     }
     scripts.set(result.items ?? items);
     scriptsOpen.set(false);
-    model.toast("Scripts saved");
+    model.toast(t("header.scripts_saved"));
   };
 
   const runScript = (item: ProjectScriptRow) => {
@@ -571,7 +582,7 @@ export function MainHeader(props: { model: AppModel }) {
     if (!sid) {
       const cwd = projectCwd();
       if (!model.client.createSession) {
-        model.toast("Open a conversation before running a script.", undefined, "danger");
+        model.toast(t("header.open_conversation_for_script"), undefined, "danger");
         return;
       }
       const created = parseJson<{ ok?: boolean; id?: string; error?: string }>(
@@ -579,7 +590,11 @@ export function MainHeader(props: { model: AppModel }) {
         { ok: false },
       );
       if (!created.ok || !created.id) {
-        model.toast(created.error ?? "Open a conversation before running a script.", undefined, "danger");
+        model.toast(
+          created.error ?? t("header.open_conversation_for_script"),
+          undefined,
+          "danger",
+        );
         return;
       }
       sid = created.id;
@@ -588,7 +603,7 @@ export function MainHeader(props: { model: AppModel }) {
       model.refresh();
     }
     if (!sid) {
-      model.toast("Open a conversation before running a script.", undefined, "danger");
+      model.toast(t("header.open_conversation_for_script"), undefined, "danger");
       return;
     }
     model.runInTerminal(item.command, item.name);
@@ -597,7 +612,7 @@ export function MainHeader(props: { model: AppModel }) {
   const terminalShortcut = () => prettyShortcut(model.shortcut("terminal")) || "";
   const editorLabel = () => {
     const name = EDITOR_LABELS[editorId()];
-    return name ? `Open in ${name}` : "Open in editor";
+    return name ? t("header.open_in_editor_named", { editor: name }) : t("header.open_in_editor");
   };
 
   return (
@@ -611,7 +626,7 @@ export function MainHeader(props: { model: AppModel }) {
           <IconButton
             icon="menu"
             terminalGlyph="≡"
-            label={narrowTerminal() ? tr("Open navigation") : tr("Show the sidebar")}
+            label={narrowTerminal() ? t("header.open_navigation") : t("header.show_sidebar")}
             tooltipPlacement="bottom"
             tooltipAlign="start"
             onPress={() => {
@@ -634,7 +649,7 @@ export function MainHeader(props: { model: AppModel }) {
             <View
               role="button"
               focusable={active()}
-              accessibilityLabel="Rename session"
+              accessibilityLabel={t("header.rename_session")}
               onPress={startEdit}
               class={`min-w-0 truncate ${
                 active() ? "cursor-text hover:bg-secondary" : ""
@@ -654,7 +669,7 @@ export function MainHeader(props: { model: AppModel }) {
             <Input
               testID="title-input"
               value={editValue()}
-              accessibilityLabel="Session title"
+              accessibilityLabel={t("header.session_title")}
               autoFocus
               selectTextOnFocus
               autoCorrect={false}
@@ -678,10 +693,10 @@ export function MainHeader(props: { model: AppModel }) {
             open={sessionMenuOpen()}
             onOpenChange={({ open }) => sessionMenuOpen.set(open)}
           >
-            <WithTooltip label={tr("Session menu")} placement="bottom" align="end">
+            <WithTooltip label={t("header.session_menu")} placement="bottom" align="end">
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={tr("Session menu")}
+                accessibilityLabel={t("header.session_menu")}
                 disabled={!active()}
                 class={
                   platform.idiom === "terminal"
@@ -690,7 +705,7 @@ export function MainHeader(props: { model: AppModel }) {
                 }
               >
                 <If when={platform.idiom === "terminal"}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Session")} ▾]`}</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${t("header.session")} ▾]`}</Text>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
                   <PixelIcon name="more-vertical" size="sm" tone="muted" />
@@ -704,7 +719,7 @@ export function MainHeader(props: { model: AppModel }) {
                   <Divider />
                 </If>
                 <MenuRow
-                  label={tr("Undo those changes")}
+                  label={t("header.undo_changes")}
                   icon="undo"
                   disabled={!active() || snapshot().busy}
                   onPress={() => {
@@ -713,7 +728,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label={tr("Go back to an earlier message")}
+                  label={t("header.rewind_to_earlier")}
                   icon="arrow-left-box"
                   disabled={!active() || snapshot().busy}
                   onPress={() => {
@@ -722,7 +737,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label={tr("Look inside the model's context")}
+                  label={t("header.look_inside_context")}
                   icon="file-text"
                   disabled={!active()}
                   onPress={() => {
@@ -731,7 +746,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label={tr("Copy the last reply")}
+                  label={t("header.copy_last_reply")}
                   icon="copy"
                   disabled={!active() || lastAssistantText().length === 0}
                   onPress={() => {
@@ -740,17 +755,17 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label="Copy working directory"
+                  label={t("header.copy_working_directory")}
                   icon="folder"
                   disabled={snapshot().cwd.length === 0}
                   onPress={() => {
                     closeMenus();
-                    void copyText(snapshot().cwd, "working directory copied");
+                    void copyText(snapshot().cwd, t("header.working_directory_copied"));
                   }}
                 />
                 <Divider />
                 <MenuRow
-                  label="Rename"
+                  label={t("header.rename")}
                   icon="pencil"
                   disabled={!active()}
                   onPress={() => {
@@ -759,7 +774,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label={currentSession()?.pinned ? "Unpin" : "Pin to the top"}
+                  label={currentSession()?.pinned ? t("header.unpin") : t("header.pin_to_top")}
                   icon="bookmark"
                   disabled={!active()}
                   onPress={() => {
@@ -771,7 +786,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label={currentSession()?.archived ? "Unarchive" : "Archive"}
+                  label={currentSession()?.archived ? t("header.unarchive") : t("header.archive")}
                   icon="archive"
                   disabled={!active()}
                   onPress={() => {
@@ -783,7 +798,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label="Export as Markdown"
+                  label={t("header.export_as_markdown")}
                   icon="download"
                   disabled={!active()}
                   onPress={() => {
@@ -792,7 +807,7 @@ export function MainHeader(props: { model: AppModel }) {
                   }}
                 />
                 <MenuRow
-                  label="Export as a web page"
+                  label={t("header.export_as_web_page")}
                   icon="download"
                   disabled={!active()}
                   onPress={() => {
@@ -802,7 +817,7 @@ export function MainHeader(props: { model: AppModel }) {
                 />
                 <Divider />
                 <MenuRow
-                  label="Delete"
+                  label={t("header.delete")}
                   icon="trash"
                   danger
                   disabled={!active()}
@@ -833,10 +848,10 @@ export function MainHeader(props: { model: AppModel }) {
               }
             }}
           >
-            <WithTooltip label={tr("Workspace menu")} placement="bottom" align="end">
+            <WithTooltip label={t("header.workspace_menu")} placement="bottom" align="end">
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={tr("Workspace menu")}
+                accessibilityLabel={t("header.workspace_menu")}
                 disabled={!snapshot().cwd && !active()}
                 class={
                   platform.idiom === "terminal"
@@ -845,7 +860,7 @@ export function MainHeader(props: { model: AppModel }) {
                 }
               >
                 <If when={platform.idiom === "terminal"}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Workspace")} ▾]`}</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${t("header.workspace")} ▾]`}</Text>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
                   <PixelIcon name="folder" size="sm" tone="muted" />
@@ -857,7 +872,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuPanel>
                   {scripts().map((item) => (
                     <MenuRow
-                      label={item.name || item.command || "Run script"}
+                      label={item.name || item.command || t("header.run_script")}
                       icon="terminal"
                       onPress={() => runScript(item)}
                     />
@@ -866,7 +881,9 @@ export function MainHeader(props: { model: AppModel }) {
                     <Divider />
                   </If>
                   <MenuRow
-                    label={scripts().length > 0 ? "Edit scripts…" : "Add script…"}
+                    label={
+                      scripts().length > 0 ? t("header.edit_scripts") : t("header.add_script")
+                    }
                     icon={scripts().length > 0 ? "pencil" : "plus"}
                     onPress={openScriptEditor}
                   />
@@ -875,7 +892,7 @@ export function MainHeader(props: { model: AppModel }) {
               <If when={workspaceView() !== "scripts"}>
                 <MenuPanel>
                   <MenuRow
-                    label="Files"
+                    label={t("header.files")}
                     icon="folder"
                     hint={prettyShortcut(model.shortcut("files"))}
                     onPress={() => {
@@ -885,12 +902,17 @@ export function MainHeader(props: { model: AppModel }) {
                   />
                   <If when={active()}>
                     <MenuRow
-                      label="Changes"
+                      label={t("header.changes")}
                       icon="pencil"
                       hint={(() => {
                         const checkpoint = snapshot().checkpoints.find((item) => item.current);
                         return checkpoint && checkpoint.fileCount > 0
-                          ? `${checkpoint.fileCount} file${checkpoint.fileCount === 1 ? "" : "s"}`
+                          ? t(
+                              checkpoint.fileCount === 1
+                                ? "header.file_count_one"
+                                : "header.file_count_many",
+                              { count: checkpoint.fileCount },
+                            )
                           : "";
                       })()}
                       onPress={() => {
@@ -900,7 +922,9 @@ export function MainHeader(props: { model: AppModel }) {
                     />
                   </If>
                   <MenuRow
-                    label={model.terminalOpen() ? "Hide terminal" : "Terminal"}
+                    label={
+                      model.terminalOpen() ? t("header.hide_terminal") : t("header.terminal")
+                    }
                     icon="terminal"
                     hint={terminalShortcut()}
                     onPress={() => {
@@ -929,7 +953,7 @@ export function MainHeader(props: { model: AppModel }) {
                       />
                     </If>
                     <MenuRow
-                      label="Git actions…"
+                      label={t("header.git_actions")}
                       icon="git-branch"
                       hint={snapshot().git.branch ?? ""}
                       onPress={() => {
@@ -941,7 +965,7 @@ export function MainHeader(props: { model: AppModel }) {
                   <If when={projectCwd().length > 0}>
                     <Divider />
                     <MenuRow
-                      label="Project scripts…"
+                      label={t("header.project_scripts_menu")}
                       icon="terminal"
                       onPress={openScriptsMenu}
                     />
@@ -953,11 +977,11 @@ export function MainHeader(props: { model: AppModel }) {
 
           <IconButton
             icon="layout"
-            terminalGlyph={`[${tr("Panel")}]`}
+            terminalGlyph={`[${t("header.panel")}]`}
             label={
               model.drawer() !== null
-                ? tr("Hide the side panel")
-                : tr("Show the side panel")
+                ? t("header.hide_side_panel")
+                : t("header.show_side_panel")
             }
             tooltipPlacement="bottom"
             tooltipAlign="end"
@@ -975,17 +999,17 @@ export function MainHeader(props: { model: AppModel }) {
       >
         <DialogContent showCloseButton={false} class="w-[720px] max-w-[720px]">
           <DialogHeader>
-            <DialogTitle text="Project scripts" />
-            <DialogDescription text={SCRIPTS_DESCRIPTION} />
+            <DialogTitle text={t("header.project_scripts_title")} />
+            <DialogDescription text={t("header.scripts_description")} />
           </DialogHeader>
-          <DialogBody size="lg" gutter accessibilityLabel="Project scripts">
+          <DialogBody size="lg" gutter accessibilityLabel={t("header.project_scripts_title")}>
             <View class="flex w-full min-w-0 flex-col gap-2">
               {scriptDraft().map((item, index) => (
                 <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-background p-2">
                   <Input
                     value={item.name}
-                    placeholder="Name (Dev server)"
-                    accessibilityLabel="Name (Dev server)"
+                    placeholder={t("header.script_name_placeholder")}
+                    accessibilityLabel={t("header.script_name_placeholder")}
                     autoCorrect={false}
                     class="h-8 min-w-[150px] flex-1"
                     onChange={(event) => updateDraft(index, { name: event.value })}
@@ -1000,20 +1024,20 @@ export function MainHeader(props: { model: AppModel }) {
                   />
                   <Checkbox
                     checked={item.setup}
-                    label="Run in new worktrees"
+                    label={t("header.run_in_worktrees")}
                     onCheckedChange={(event) => updateDraft(index, { setup: event.checked })}
                   />
                   <IconButton
                     icon="close"
                     terminalGlyph="×"
-                    label="Remove"
+                    label={t("header.remove")}
                     onPress={() => removeDraftRow(index)}
                   />
                 </View>
               ))}
               <View class="flex w-full flex-row">
                 <Button
-                  label="Add a script"
+                  label={t("header.add_a_script")}
                   icon="plus"
                   variant="outline"
                   size="xs"
@@ -1024,12 +1048,12 @@ export function MainHeader(props: { model: AppModel }) {
           </DialogBody>
           <DialogFooter>
             <Button
-              label="Cancel"
+              label={t("header.cancel")}
               variant="ghost"
               size="sm"
               onPress={() => scriptsOpen.set(false)}
             />
-            <Button label="Save" size="sm" onPress={saveScripts} />
+            <Button label={t("header.save")} size="sm" onPress={saveScripts} />
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -1063,8 +1087,8 @@ export function FindBar(props: { model: AppModel }) {
     <View testID="find-bar" class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-card px-3 py-1.5">
       <Input
         value={model.findQuery()}
-        placeholder={tr("Find in this conversation")}
-        accessibilityLabel={tr("Find in this conversation")}
+        placeholder={t("header.find_in_conversation")}
+        accessibilityLabel={t("header.find_in_conversation")}
         autoFocus
         autoCorrect={false}
         submitBehavior="submit"
@@ -1084,14 +1108,14 @@ export function FindBar(props: { model: AppModel }) {
       <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
         {count() === 0
           ? model.findQuery().trim().length > 0
-            ? "none"
+            ? t("header.find_no_matches")
             : ""
-          : `${currentIndex() + 1} of ${count()}`}
+          : t("header.find_position", { current: currentIndex() + 1, total: count() })}
       </Text>
       <IconButton
         icon="chevron-up"
         terminalGlyph="↑"
-        label="Previous match"
+        label={t("header.previous_match")}
         tooltipPlacement="bottom"
         tooltipAlign="end"
         disabled={count() === 0}
@@ -1100,7 +1124,7 @@ export function FindBar(props: { model: AppModel }) {
       <IconButton
         icon="chevron-down"
         terminalGlyph="↓"
-        label="Next match"
+        label={t("header.next_match")}
         tooltipPlacement="bottom"
         tooltipAlign="end"
         disabled={count() === 0}
@@ -1109,7 +1133,7 @@ export function FindBar(props: { model: AppModel }) {
       <IconButton
         icon="close"
         terminalGlyph="×"
-        label="Close find"
+        label={t("header.close_find")}
         tooltipPlacement="bottom"
         tooltipAlign="end"
         onPress={() => {

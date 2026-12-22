@@ -1,4 +1,5 @@
 import { appInfo, Clipboard, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   ContextMenu,
@@ -38,7 +39,7 @@ import type {
   Snapshot,
 } from "./workspace-types";
 import { parseJson } from "./workspace-state";
-import { compactUi, tr } from "./i18n";
+import { compactUi } from "./i18n";
 import { prettyShortcut } from "./shortcuts";
 
 function searchMatchProjects(snapshot: Snapshot, query: string) {
@@ -100,12 +101,12 @@ export function SidebarView(props: { model: AppModel }) {
     Promise.resolve(Clipboard.writeText(path))
       .then((result) => {
         if (result === "failed") {
-          model.toast("Could not copy to the clipboard.", undefined, "danger");
+          model.toast(t("sidebar.copy_failed"), undefined, "danger");
         } else {
-          model.toast("path copied");
+          model.toast(t("sidebar.path_copied"));
         }
       })
-      .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
+      .catch(() => model.toast(t("sidebar.copy_failed"), undefined, "danger"));
   };
 
   const shortcutHint = (id: string) => prettyShortcut(model.shortcut(id));
@@ -197,11 +198,11 @@ export function SidebarView(props: { model: AppModel }) {
 
   const renameWithPrompt = (session: SessionRow) => {
     model.prompt({
-      title: "Rename",
-      body: "A title for this session.",
+      title: t("sidebar.rename_title"),
+      body: t("sidebar.rename_body"),
       value: session.title,
-      placeholder: "Session title",
-      confirmLabel: "Rename",
+      placeholder: t("sidebar.session_title_placeholder"),
+      confirmLabel: t("sidebar.rename_confirm"),
       onConfirm: (value) => {
         model.renameSession(session.id, value);
       },
@@ -261,7 +262,7 @@ export function SidebarView(props: { model: AppModel }) {
   const sessionActions = (session: SessionRow): SessionMenuAction[] => {
     const actions: SessionMenuAction[] = [
       {
-        label: "Rename",
+        label: t("sidebar.rename_title"),
         icon: "pencil",
         onPress: () => {
           closeMenu();
@@ -269,7 +270,7 @@ export function SidebarView(props: { model: AppModel }) {
         },
       },
       {
-        label: session.pinned ? "Unpin" : "Pin to the top",
+        label: session.pinned ? t("sidebar.unpin") : t("sidebar.pin_to_top"),
         icon: "bookmark",
         onPress: () => {
           closeMenu();
@@ -279,7 +280,7 @@ export function SidebarView(props: { model: AppModel }) {
     ];
     if (!session.archived && !isRunningSession(session) && !isSessionUnread(session)) {
       actions.push({
-        label: "Mark as unread",
+        label: t("sidebar.mark_unread"),
         icon: "inbox",
         onPress: () => {
           closeMenu();
@@ -289,7 +290,7 @@ export function SidebarView(props: { model: AppModel }) {
     }
     actions.push(
       {
-        label: session.archived ? "Unarchive" : "Archive",
+        label: session.archived ? t("sidebar.unarchive") : t("sidebar.archive"),
         icon: "archive",
         onPress: () => {
           closeMenu();
@@ -297,7 +298,7 @@ export function SidebarView(props: { model: AppModel }) {
         },
       },
       {
-        label: "Export as Markdown",
+        label: t("sidebar.export_markdown"),
         icon: "download",
         onPress: () => {
           closeMenu();
@@ -305,7 +306,7 @@ export function SidebarView(props: { model: AppModel }) {
         },
       },
       {
-        label: "Export as a web page",
+        label: t("sidebar.export_web_page"),
         icon: "download",
         onPress: () => {
           closeMenu();
@@ -313,7 +314,7 @@ export function SidebarView(props: { model: AppModel }) {
         },
       },
       {
-        label: "Delete",
+        label: t("sidebar.delete"),
         icon: "trash",
         danger: true,
         dividerBefore: true,
@@ -382,7 +383,7 @@ export function SidebarView(props: { model: AppModel }) {
         <View
           role="button"
           focusable
-          accessibilityLabel={session.title || tr("Untitled session")}
+          accessibilityLabel={session.title || t("sidebar.untitled_session")}
           accessibilityState={{ selected: current }}
           onPress={() => openSession(session)}
           onKeyDown={(event) => {
@@ -411,7 +412,7 @@ export function SidebarView(props: { model: AppModel }) {
               current ? "font-bold text-foreground" : "text-foreground"
             }`}
           >
-            {session.title || "(no title)"}
+            {session.title || t("sidebar.no_title")}
           </Text>
           <If when={(meta ?? "").length > 0}>
             <Text class="max-w-[45%] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
@@ -425,11 +426,17 @@ export function SidebarView(props: { model: AppModel }) {
           open={menuKey() === key}
           onOpenChange={({ open }) => menuKey.set(open ? key : null)}
         >
-          <WithTooltip label={tr("Session actions")} placement="top" align="end">
+          <WithTooltip
+            label={t("sidebar.session_actions")}
+            placement="top"
+            align="end"
+          >
             <PopoverTrigger
               label={null}
               testID={`session-menu-${session.id}`}
-              accessibilityLabel={`${tr("Session actions")}: ${session.title || tr("Untitled session")}`}
+              accessibilityLabel={t("sidebar.session_actions_named", {
+                title: session.title || t("sidebar.untitled_session"),
+              })}
               class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               <If when={platform.idiom === "terminal"}>
@@ -461,7 +468,7 @@ export function SidebarView(props: { model: AppModel }) {
       <MenuPanel>
         <If when={project.exists}>
           <MenuRow
-            label={tr("New conversation here")}
+            label={t("sidebar.new_conversation_here")}
             icon="plus-box"
             onPress={() => {
               closeMenu();
@@ -470,7 +477,7 @@ export function SidebarView(props: { model: AppModel }) {
           />
         </If>
         <MenuRow
-          label={tr("Copy its path")}
+          label={t("sidebar.copy_path")}
           icon="copy"
           onPress={() => {
             closeMenu();
@@ -480,8 +487,8 @@ export function SidebarView(props: { model: AppModel }) {
         <MenuRow
           label={
             snapshot().archivedView
-              ? "Hide archived conversations"
-              : "Show archived conversations"
+              ? t("sidebar.hide_archived")
+              : t("sidebar.show_archived")
           }
           icon="archive"
           selected={snapshot().archivedView}
@@ -494,7 +501,7 @@ export function SidebarView(props: { model: AppModel }) {
         />
         <Divider />
         <MenuRow
-          label="Remove from the sidebar"
+          label={t("sidebar.remove_project")}
           icon="close"
           danger
           onPress={() => {
@@ -524,7 +531,11 @@ export function SidebarView(props: { model: AppModel }) {
           <View
             role="button"
             focusable
-            accessibilityLabel={`${open ? "Collapse" : "Expand"} project ${project.name}`}
+            accessibilityLabel={
+              open
+                ? t("sidebar.collapse_project", { name: project.name })
+                : t("sidebar.expand_project", { name: project.name })
+            }
             accessibilityState={{ expanded: open }}
             onPress={() => toggleProject(project.cwd)}
             onKeyDown={(event) => {
@@ -547,14 +558,14 @@ export function SidebarView(props: { model: AppModel }) {
               {project.name}
             </Text>
             <If when={!project.exists}>
-              <Badge label="missing" variant="destructive" />
+              <Badge label={t("sidebar.missing")} variant="destructive" />
             </If>
           </View>
           <If when={project.exists}>
             <IconButton
               icon="plus"
               terminalGlyph="+"
-              label={`New conversation in ${project.name}`}
+              label={t("sidebar.new_conversation_in", { project: project.name })}
               tooltipPlacement="top"
               tooltipAlign="end"
               onPress={() => model.newChat(project.cwd)}
@@ -567,13 +578,15 @@ export function SidebarView(props: { model: AppModel }) {
             onOpenChange={({ open: next }) => menuKey.set(next ? key : null)}
           >
             <WithTooltip
-              label={tr("Project actions")}
+              label={t("sidebar.project_actions")}
               placement="top"
               align="end"
             >
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={`${tr("Project actions")}: ${project.name}`}
+                accessibilityLabel={t("sidebar.project_actions_named", {
+                  project: project.name,
+                })}
                 class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
               >
                 <If when={platform.idiom === "terminal"}>
@@ -591,13 +604,15 @@ export function SidebarView(props: { model: AppModel }) {
           <View class="flex w-full min-w-0 flex-col">
             <If when={sessions.length === 0}>
               <Text class="py-1 pl-[26px] pr-2 font-mono text-[11px] text-muted-foreground">
-                {tr("No sessions yet")}
+                {t("sidebar.no_sessions")}
               </Text>
             </If>
             {shown.map((session) =>
               sessionRow(
                 session,
-                session.archived ? `archived · ${formatTime(session.updatedAt)}` : formatTime(session.updatedAt),
+                session.archived
+                  ? t("sidebar.archived_meta", { time: formatTime(session.updatedAt) })
+                  : formatTime(session.updatedAt),
                 `${project.cwd}:`,
               ),
             )}
@@ -605,12 +620,12 @@ export function SidebarView(props: { model: AppModel }) {
               <View
                 role="button"
                 focusable
-                accessibilityLabel={`Show ${more} more sessions`}
+                accessibilityLabel={t("sidebar.show_more_sessions", { count: more })}
                 onPress={() => toggleExpanded(project.cwd)}
                 class="cursor-pointer py-1 pl-[26px] pr-2 hover:bg-secondary"
               >
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {`Show ${more} more`}
+                  {t("sidebar.show_more", { count: more })}
                 </Text>
               </View>
             </If>
@@ -636,17 +651,17 @@ export function SidebarView(props: { model: AppModel }) {
     const localOnly = localSessions.filter((session) => !hitIds.has(session.id));
     return (
       <View class="flex w-full min-w-0 flex-col gap-2 py-1">
-        <MenuHeading text="PROJECTS" />
+        <MenuHeading text={t("sidebar.filter_projects_heading")} />
         <If when={matchedProjects.length === 0}>
           <Text class="px-2.5 font-mono text-[11px] text-muted-foreground">
-            No project matches
+            {t("sidebar.no_project_matches")}
           </Text>
         </If>
         {matchedProjects.map((project) => (
           <View
             role="button"
             focusable
-            accessibilityLabel={`Open ${project.name}`}
+            accessibilityLabel={t("sidebar.open_project", { project: project.name })}
             onPress={() => model.newChat(project.cwd)}
             class="flex w-full min-w-0 flex-row items-center gap-1.5 px-2.5 py-1.5 hover:bg-secondary"
           >
@@ -655,16 +670,21 @@ export function SidebarView(props: { model: AppModel }) {
               {project.name}
             </Text>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-              {`${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`}
+              {t(
+                project.sessions.length === 1
+                  ? "sidebar.project_session_count_one"
+                  : "sidebar.project_session_count_many",
+                { count: project.sessions.length },
+              )}
             </Text>
           </View>
         ))}
-        <MenuHeading text="SESSIONS" />
+        <MenuHeading text={t("sidebar.filter_sessions_heading")} />
         {hitRows.map((hit) => (
           <View
             role="button"
             focusable
-            accessibilityLabel={hit.title || "Untitled session"}
+            accessibilityLabel={hit.title || t("sidebar.untitled_session")}
             onPress={() => {
               markSeen(hit.id);
               model.selectSession(hit.id);
@@ -673,7 +693,7 @@ export function SidebarView(props: { model: AppModel }) {
           >
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
               <Text class="min-w-0 truncate font-mono text-xs text-foreground">
-                {hit.title || "(no title)"}
+                {hit.title || t("sidebar.no_title")}
               </Text>
               <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                 {hit.line ? hit.line : hit.project}
@@ -693,12 +713,12 @@ export function SidebarView(props: { model: AppModel }) {
         )}
         <If when={hitRows.length === 0 && localOnly.length === 0 && matchedProjects.length === 0}>
           <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-            {searchPending() ? "Searching conversations…" : "No session matches."}
+            {searchPending() ? t("sidebar.searching") : t("sidebar.no_session_matches")}
           </Text>
         </If>
         <If when={(result?.hits.length ?? 0) === 0 && localOnly.length === 0 && matchedProjects.length > 0}>
           <Text class="px-2.5 py-1 font-mono text-[11px] text-muted-foreground">
-            {searchPending() ? "Searching conversations…" : "No session matches."}
+            {searchPending() ? t("sidebar.searching") : t("sidebar.no_session_matches")}
           </Text>
         </If>
       </View>
@@ -710,7 +730,7 @@ export function SidebarView(props: { model: AppModel }) {
   const serviceName = () => {
     const current = snapshot();
     if (!current.connection) {
-      return tr("No model");
+      return t("sidebar.no_model");
     }
     const profile = current.profiles.find((item) => item.name === current.connection);
     return profile?.label ?? current.connection;
@@ -720,17 +740,19 @@ export function SidebarView(props: { model: AppModel }) {
     const limit = snapshot().usageLimit;
     const parts: string[] = [];
     if (limit.remainingLabel) {
-      parts.push(`Remaining: ${limit.remainingLabel}`);
+      parts.push(t("sidebar.usage_remaining", { value: limit.remainingLabel }));
     } else if (limit.remainingUsd !== null) {
-      parts.push(`Remaining: $${limit.remainingUsd.toFixed(2)}`);
+      parts.push(t("sidebar.usage_remaining", { value: `$${limit.remainingUsd.toFixed(2)}` }));
     } else if (limit.remainingPercent !== null) {
-      parts.push(`Remaining: ${Math.round(limit.remainingPercent)}%`);
+      parts.push(
+        t("sidebar.usage_remaining", { value: `${Math.round(limit.remainingPercent)}%` }),
+      );
     }
     if (limit.limitUsd !== null) {
-      parts.push(`Limit: $${limit.limitUsd.toFixed(2)}`);
+      parts.push(t("sidebar.usage_limit", { value: `$${limit.limitUsd.toFixed(2)}` }));
     }
     if (limit.resetAt) {
-      parts.push(`Resets: ${limit.resetAt}`);
+      parts.push(t("sidebar.usage_resets", { time: limit.resetAt }));
     }
     if (parts.length > 0) {
       return parts.join(" · ");
@@ -786,8 +808,8 @@ export function SidebarView(props: { model: AppModel }) {
         </Text>
         <IconButton
           icon="layout"
-          terminalGlyph={`[${tr("Hide")}]`}
-          label={`${tr("Hide the sidebar")} (${shortcutHint("sidebar")})`}
+          terminalGlyph={`[${t("sidebar.hide")}]`}
+          label={t("sidebar.hide_sidebar_shortcut", { shortcut: shortcutHint("sidebar") })}
           tooltipPlacement="bottom"
           tooltipAlign="end"
           onPress={() => model.setSidebarHidden(true)}
@@ -795,13 +817,13 @@ export function SidebarView(props: { model: AppModel }) {
       </View>
       <View class={`flex w-full shrink-0 flex-col gap-0.5 px-2 ${compactUi() ? "pb-0.5" : ""}`}>
         <MenuRow
-          label={tr("New conversation")}
+          label={t("sidebar.new_conversation")}
           icon="plus-box"
           hint={shortcutHint("new")}
           onPress={() => model.newChat()}
         />
         <MenuRow
-          label={tr("Search")}
+          label={t("sidebar.search")}
           icon="search"
           hint={shortcutHint("switcher")}
           onPress={() => model.paletteOpen.set(true)}
@@ -809,7 +831,7 @@ export function SidebarView(props: { model: AppModel }) {
         <View
           role="button"
           focusable
-          accessibilityLabel={`Activity: running and unread conversations`}
+          accessibilityLabel={t("sidebar.activity_a11y")}
           accessibilityState={{ selected: model.drawer() === "activity" }}
           onPress={() => model.openDrawer("activity")}
           onKeyDown={(event) => {
@@ -825,7 +847,7 @@ export function SidebarView(props: { model: AppModel }) {
         >
           <PixelIcon name="inbox" size="sm" tone="muted" />
           <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-            {tr("Activity")}
+            {t("sidebar.activity")}
           </Text>
           <If when={runningCount() > 0}>
             <Badge label={`${runningCount()}`} variant="accent" />
@@ -840,8 +862,8 @@ export function SidebarView(props: { model: AppModel }) {
         <View class="flex w-full shrink-0 flex-row items-center gap-1 px-2 pb-1 pt-2">
           <Input
             value={model.sidebarFilter()}
-            placeholder={tr("Search sessions")}
-            accessibilityLabel={tr("Search sessions")}
+            placeholder={t("sidebar.search_sessions")}
+            accessibilityLabel={t("sidebar.search_sessions")}
             autoFocus
             autoCorrect={false}
             class="h-8 min-w-0 flex-1"
@@ -863,7 +885,7 @@ export function SidebarView(props: { model: AppModel }) {
           <IconButton
             icon="close"
             terminalGlyph="×"
-            label="Close search"
+            label={t("sidebar.close_search")}
             tooltipPlacement="bottom"
             tooltipAlign="end"
             onPress={() => {
@@ -883,7 +905,7 @@ export function SidebarView(props: { model: AppModel }) {
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel="Pinned"
+                  accessibilityLabel={t("sidebar.pinned")}
                   accessibilityState={{ expanded: !sectionFolded("pinned") }}
                   onPress={() => toggleSection("pinned")}
                   onKeyDown={(event) => {
@@ -899,7 +921,7 @@ export function SidebarView(props: { model: AppModel }) {
                     tone="muted"
                   />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    {tr("Pinned")}
+                    {t("sidebar.pinned")}
                   </Text>
                 </View>
                 <If when={!sectionFolded("pinned")}>
@@ -915,7 +937,7 @@ export function SidebarView(props: { model: AppModel }) {
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel="Conversations"
+                  accessibilityLabel={t("sidebar.conversations")}
                   accessibilityState={{ expanded: !sectionFolded("conversations") }}
                   onPress={() => toggleSection("conversations")}
                   onKeyDown={(event) => {
@@ -931,27 +953,27 @@ export function SidebarView(props: { model: AppModel }) {
                     tone="muted"
                   />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    {tr("Conversations")}
+                    {t("sidebar.conversations")}
                   </Text>
                 </View>
                 <IconButton
                   icon="plus"
                   terminalGlyph="+"
-                  label={tr("New conversation without a project")}
+                  label={t("sidebar.new_conversation_no_project")}
                   onPress={() => model.newChat("")}
                 />
               </View>
               <If when={!sectionFolded("conversations")}>
                 <If when={conversations().length === 0}>
                   <Text class="py-1 pl-6 pr-2 font-mono text-[11px] text-muted-foreground">
-                    {tr("No conversations yet")}
+                    {t("sidebar.no_conversations")}
                   </Text>
                 </If>
                 {orderedSessions(conversations()).map((session) =>
                   sessionRow(
                     session,
                     session.archived
-                      ? `archived · ${formatTime(session.updatedAt)}`
+                      ? t("sidebar.archived_meta", { time: formatTime(session.updatedAt) })
                       : formatTime(session.updatedAt),
                     "conversation:",
                   ),
@@ -964,7 +986,7 @@ export function SidebarView(props: { model: AppModel }) {
                 <View
                   role="button"
                   focusable
-                  accessibilityLabel="Projects"
+                  accessibilityLabel={t("sidebar.projects")}
                   accessibilityState={{ expanded: !sectionFolded("projects") }}
                   onPress={() => toggleSection("projects")}
                   onKeyDown={(event) => {
@@ -980,22 +1002,22 @@ export function SidebarView(props: { model: AppModel }) {
                     tone="muted"
                   />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    {tr("Projects")}
+                    {t("sidebar.projects")}
                   </Text>
                 </View>
                 <IconButton
                   icon="plus"
                   terminalGlyph="+"
-                  label={tr("Add a project")}
+                  label={t("sidebar.add_project")}
                   tooltipPlacement="top"
                   tooltipAlign="start"
                   onPress={() => {
                     if (platform.idiom === "terminal") {
                       model.prompt({
-                        title: "Add project",
-                        body: "Absolute path to the project folder.",
+                        title: t("sidebar.add_project_title"),
+                        body: t("sidebar.add_project_body"),
                         placeholder: "/path/to/project",
-                        confirmLabel: "Add project",
+                        confirmLabel: t("sidebar.add_project"),
                         onConfirm: (value) => {
                           void model.addProject(value);
                         },
@@ -1009,7 +1031,7 @@ export function SidebarView(props: { model: AppModel }) {
               <If when={!sectionFolded("projects")}>
                 <If when={projects().length === 0}>
                   <Text class="py-1 pl-6 pr-2 font-mono text-[11px] text-muted-foreground">
-                    {tr("No projects yet")}
+                    {t("sidebar.no_projects")}
                   </Text>
                 </If>
                 {projects().map((project) => renderProject(project))}
@@ -1021,7 +1043,7 @@ export function SidebarView(props: { model: AppModel }) {
 
       <View class="flex w-full shrink-0 flex-col gap-0.5 border-t border-border p-2">
         <MenuRow
-          label={tr("Settings")}
+          label={t("sidebar.settings")}
           icon="settings-2"
           hint={shortcutHint("settings")}
           onPress={() => model.openSettings()}

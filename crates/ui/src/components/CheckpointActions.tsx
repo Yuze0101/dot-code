@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { DecisionCard, NoticeBanner } from "nsh-glyph";
 import { formatClock, read, type Readable } from "./shared";
 
@@ -53,7 +54,11 @@ export function CheckpointActions(props: CheckpointActionsProps) {
   const preview = () => {
     const files = checkpoint().files ?? [];
     if (files.length === 0) {
-      return `${checkpoint().fileCount} file${checkpoint().fileCount === 1 ? "" : "s"} saved for this turn`;
+      return checkpoint().fileCount === 1
+        ? t("components.checkpoint_actions.preview.saved_one")
+        : t("components.checkpoint_actions.preview.saved_many", {
+            count: checkpoint().fileCount,
+          });
     }
     return files
       .slice(0, 3)
@@ -67,9 +72,14 @@ export function CheckpointActions(props: CheckpointActionsProps) {
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`Kept checkpoint · turn ${checkpoint().turn} · ${checkpoint().fileCount} file${
-              checkpoint().fileCount === 1 ? "" : "s"
-            }`}
+            {checkpoint().fileCount === 1
+              ? t("components.checkpoint_actions.kept.one", {
+                  turn: checkpoint().turn,
+                })
+              : t("components.checkpoint_actions.kept.many", {
+                  turn: checkpoint().turn,
+                  count: checkpoint().fileCount,
+                })}
           </Text>
           <Text class="font-mono text-[11px] text-muted-foreground">
             {formatClock(checkpoint().createdAt)}
@@ -81,7 +91,9 @@ export function CheckpointActions(props: CheckpointActionsProps) {
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-l-2 border-l-destructive bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-destructive">[~]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`Discarded checkpoint · turn ${checkpoint().turn}`}
+            {t("components.checkpoint_actions.discarded", {
+              turn: checkpoint().turn,
+            })}
           </Text>
         </View>
       </If>
@@ -90,28 +102,51 @@ export function CheckpointActions(props: CheckpointActionsProps) {
         <If when={state() === "expired"}>
           <NoticeBanner
             tone="warning"
-            title="CHECKPOINT STILL PENDING"
-            body="The decision window closed, but the checkpoint remains on disk until you answer."
+            title={t("components.checkpoint_actions.expired.title")}
+            body={t("components.checkpoint_actions.expired.body")}
           />
         </If>
         <DecisionCard
           testID="checkpoint-decision"
           tone="caution"
-          title={`Checkpoint saved · ${checkpoint().fileCount} file${
-            checkpoint().fileCount === 1 ? "" : "s"
-          }`}
-          toneLabel={`[~] TURN ${checkpoint().turn} · ${formatClock(checkpoint().createdAt)}`}
+          title={
+            checkpoint().fileCount === 1
+              ? t("components.checkpoint_actions.pending.title_one")
+              : t("components.checkpoint_actions.pending.title_many", {
+                  count: checkpoint().fileCount,
+                })
+          }
+          toneLabel={t("components.checkpoint_actions.pending.tone_label", {
+            turn: checkpoint().turn,
+            time: formatClock(checkpoint().createdAt),
+          })}
           status={submitting() ? "submitting" : "pending"}
-          body="Keep the changes, discard them, or send the checkpoint back for another pass."
+          body={t("components.checkpoint_actions.pending.body")}
           preview={preview()}
           options={[
-            { id: "keep", label: "Keep", kind: "primary", safe: true },
-            { id: "discard", label: "Discard", kind: "destructive" },
-            { id: "revise", label: "Revise...", kind: "outline" },
+            {
+              id: "keep",
+              label: t("components.checkpoint_actions.pending.option.keep"),
+              kind: "primary",
+              safe: true,
+            },
+            {
+              id: "discard",
+              label: t("components.checkpoint_actions.pending.option.discard"),
+              kind: "destructive",
+            },
+            {
+              id: "revise",
+              label: t("components.checkpoint_actions.pending.option.revise"),
+              kind: "outline",
+            },
           ]}
           defaultSelected="keep"
           showNote={false}
-          accessibilityLabel={`Checkpoint for turn ${checkpoint().turn}`}
+          accessibilityLabel={t(
+            "components.checkpoint_actions.pending.accessibility",
+            { turn: checkpoint().turn },
+          )}
           onDecide={(event) => {
             if (event.option === "keep") {
               remember("kept");
@@ -131,20 +166,33 @@ export function CheckpointActions(props: CheckpointActionsProps) {
         <DecisionCard
           testID="checkpoint-revise"
           tone="neutral"
-          title="Send the checkpoint back?"
-          toneLabel="[i] NEXT PASS"
+          title={t("components.checkpoint_actions.editing.title")}
+          toneLabel={t("components.checkpoint_actions.editing.tone_label")}
           status={submitting() ? "submitting" : "pending"}
-          body="The note is added to the composer, not sent automatically. The checkpoint stays intact."
+          body={t("components.checkpoint_actions.editing.body")}
           preview={preview()}
           options={[
-            { id: "send", label: "Add note to composer", kind: "primary", safe: true },
-            { id: "back", label: "Back", kind: "ghost" },
+            {
+              id: "send",
+              label: t("components.checkpoint_actions.editing.option.send"),
+              kind: "primary",
+              safe: true,
+            },
+            {
+              id: "back",
+              label: t("components.checkpoint_actions.editing.option.back"),
+              kind: "ghost",
+            },
           ]}
           defaultSelected="send"
           showNote={true}
-          noteLabel="What should change?"
-          notePlaceholder="Describe the next pass"
-          accessibilityLabel="Checkpoint revision note"
+          noteLabel={t("components.checkpoint_actions.editing.note_label")}
+          notePlaceholder={t(
+            "components.checkpoint_actions.editing.note_placeholder",
+          )}
+          accessibilityLabel={t(
+            "components.checkpoint_actions.editing.accessibility",
+          )}
           onDecide={(event) => {
             if (event.option === "send") {
               editing.set(false);

@@ -1,4 +1,5 @@
 import { signal, Text } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Button,
   CodeBlockActions,
@@ -48,7 +49,9 @@ export function CodePreview(props: {
           </Text>
           <CodeBlockCopyButton
             value={props.code}
-            accessibilityLabel={`Copy ${props.fileName}`}
+            accessibilityLabel={t("components.code_preview.copy_accessible", {
+              file: props.fileName,
+            })}
           />
         </CodeBlockActions>
       </CodeBlockHeader>
@@ -61,13 +64,16 @@ export function CodePreview(props: {
       <If when={total() > shownCount()}>
         <CodeBlockFooter>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            {`Showing first ${shownCount()} of ${total()} lines`}
+            {t("components.code_preview.showing_first", {
+              shown: shownCount(),
+              total: total(),
+            })}
           </Text>
           <Button
-            label="Load more"
+            label={t("components.code_preview.load_more")}
             variant="outline"
             size="xs"
-            accessibilityLabel="Load more code lines"
+            accessibilityLabel={t("components.code_preview.load_more_accessible")}
             onPress={() => visibleLines.update((value) => value + LINE_WINDOW)}
           />
         </CodeBlockFooter>
