@@ -124,11 +124,11 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
                 {worktree()?.branch ?? ""}
               </Text>
-              <Text class="min-w-0 max-w-[150px] truncate font-mono text-[10px] text-muted-foreground">
+              <Text class="min-w-0 max-w-[150px] truncate font-mono text-[11px] text-muted-foreground">
                 {shortPath()}
               </Text>
               <If when={worktree()?.dirty === true}>
-                <Text class="shrink-0 font-mono text-[10px] font-bold text-destructive">
+                <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
                   [!] 未提交
                 </Text>
               </If>

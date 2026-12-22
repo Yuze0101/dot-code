@@ -182,7 +182,7 @@ export function CommitBox(props: CommitBoxProps) {
                 onPress={props.onViewUnstaged}
               />
               <If when={props.onViewUnstaged === undefined}>
-                <Text class="font-mono text-[10px] text-muted-foreground">
+                <Text class="font-mono text-[11px] text-muted-foreground">
                   查看不可用：宿主未提供回调
                 </Text>
               </If>

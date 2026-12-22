@@ -444,7 +444,7 @@ export function GlobalHelp(props: { model: AppModel }) {
         <Scroll class="min-h-0 flex-1">
           <View class="flex w-full min-w-0 flex-col gap-4 p-3">
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">KEYBOARD</Text>
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">KEYBOARD</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {fixedKeys.map((row) => (
                   <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
@@ -469,7 +469,7 @@ export function GlobalHelp(props: { model: AppModel }) {
               </View>
             </View>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">COMMANDS</Text>
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">COMMANDS</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {BUILTIN_COMMANDS.map((command) => (
                   <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
@@ -485,7 +485,7 @@ export function GlobalHelp(props: { model: AppModel }) {
             </View>
             <If when={commands().length > 0}>
               <View class="flex w-full flex-col gap-1">
-                <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   THIS FOLDER
                 </Text>
                 <View class="flex w-full flex-col border border-border bg-background">
@@ -503,7 +503,7 @@ export function GlobalHelp(props: { model: AppModel }) {
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 MENTIONS AND SHELL
               </Text>
               <View class="flex w-full flex-col border border-border bg-background">

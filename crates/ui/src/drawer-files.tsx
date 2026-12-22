@@ -576,7 +576,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                     {item.name}
                   </Text>
                   <If when={!item.directory}>
-                    <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                       {formatBytes(item.size)}
                     </Text>
                   </If>
@@ -849,11 +849,11 @@ export function FilePreviewPanel(props: {
         return (
           <View testID="image-file-preview" class="flex w-full min-w-0 flex-col gap-2 p-2">
             <View class="flex w-full min-w-0 flex-row items-center gap-2 border border-border bg-background px-2 py-1">
-              <Text class="shrink-0 font-mono text-[10px] font-bold text-muted-foreground">IMG</Text>
+              <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">IMG</Text>
               <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                 {loaded.name || name}
               </Text>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                 {`${loaded.mime || "image"} · ${formatBytes(loaded.size)}`}
               </Text>
             </View>
@@ -901,7 +901,7 @@ export function FilePreviewPanel(props: {
                     rowIndex === 0 ? "bg-card" : ""
                   }`}
                 >
-                  <Text class="w-[48px] shrink-0 border-r border-border px-2 py-1 text-right font-mono text-[10px] text-muted-foreground">
+                  <Text class="w-[48px] shrink-0 border-r border-border px-2 py-1 text-right font-mono text-[11px] text-muted-foreground">
                     {rowIndex + 1}
                   </Text>
                   {row.map((cell) => (
@@ -923,7 +923,7 @@ export function FilePreviewPanel(props: {
             </View>
           </Scroll>
           <If when={(table?.cut ?? false) || loaded.truncated === true}>
-            <Text class="font-mono text-[10px] text-muted-foreground">
+            <Text class="font-mono text-[11px] text-muted-foreground">
               More rows available in the downloaded file.
             </Text>
           </If>
@@ -1174,7 +1174,7 @@ export function FilePreviewPanel(props: {
       <If when={content() !== null}>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <If when={content()?.truncated === true}>
-            <Text class="font-mono text-[10px] text-muted-foreground">
+            <Text class="font-mono text-[11px] text-muted-foreground">
               File is large; only the beginning is shown.
             </Text>
           </If>
@@ -1185,7 +1185,7 @@ export function FilePreviewPanel(props: {
           </If>
           {body()}
         </View>
-        <Text class="font-mono text-[10px] text-muted-foreground">
+        <Text class="font-mono text-[11px] text-muted-foreground">
           {`${content()?.mime || "unknown type"} · ${formatBytes(content()?.size ?? 0)}`}
         </Text>
       </If>

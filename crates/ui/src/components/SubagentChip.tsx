@@ -100,7 +100,7 @@ export function SubagentChip(props: SubagentChipProps) {
         <PixelIcon name="external-link" size="xs" tone="muted" />
       </If>
       <If when={interactive()}>
-        <Text class="shrink-0 text-[10px] text-muted-foreground">打开</Text>
+        <Text class="shrink-0 text-[11px] text-muted-foreground">打开</Text>
       </If>
       <If when={!interactive() && !readonly() && props.onOpen === undefined}>
         <Badge label="无跳转" variant="outline" />

@@ -669,6 +669,9 @@ test("side drawer files browse, preview and git diff render in the panel", async
   await app.press("label:Workspace overview");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
+  if (app.shows("id:terminal-shell")) {
+    expect(app.shows("id:sidebar")).toBe(false);
+  }
   const drawer = app.layout("id:side-drawer");
   expect(drawer).not.toBeNull();
   expect(drawer!.width).toBe(drawerWidthFor(app));
@@ -848,6 +851,29 @@ test("terminal dock opens a terminal for the active conversation", async () => {
   expect(app.shows("label:Hide the terminal")).toBe(true);
 
   await app.press("label:Hide the terminal");
+  await app.waitUntil(() => app.shows("id:terminal-dock") === false);
+});
+
+test("closing a running terminal asks before stopping its process", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-dock");
+
+  await app.keyboard.press("mod+j");
+  await app.waitFor("id:terminal-dock");
+  await app.waitFor("label:Close Terminal");
+
+  await app.press("label:Close Terminal");
+  await app.waitFor("id:terminal-close-confirm");
+  expect(app.texts()).toContain(
+    "Close this running terminal? Its process will stop. (Terminal)",
+  );
+
+  await app.press("label:Cancel");
+  await app.waitUntil(() => app.shows("id:terminal-close-confirm") === false);
+
+  await app.press("label:Close Terminal");
+  await app.waitFor("id:terminal-close-confirm");
+  await app.press("label:Close running terminal");
   await app.waitUntil(() => app.shows("id:terminal-dock") === false);
 });
 
@@ -1539,4 +1565,18 @@ test("magpie local profile exposes detected models without an API key", async ()
   await app.waitFor("label:Use model opencode-go/model-a");
   await app.press("label:Use model opencode-go/model-a");
   await app.waitUntil(() => app.texts().includes("model-a"));
+});
+
+test("narrow terminal collapses the sidebar into command navigation", async () => {
+  const app = await openHarness(activeFixture(), { width: 640, height: 640 });
+  await app.waitFor("id:composer-dock");
+  if (app.shows("id:terminal-shell")) {
+    expect(app.shows("id:sidebar")).toBe(false);
+    await app.press("label:Open navigation");
+    await app.waitFor("text:Go anywhere");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => app.texts().includes("Go anywhere") === false);
+  } else {
+    expect(app.shows("id:sidebar")).toBe(true);
+  }
 });

@@ -142,7 +142,7 @@ export function Welcome(props: { model: AppModel }) {
             <Text class="font-mono text-lg font-bold text-foreground">
               {tr("Welcome to Dot Code")}
             </Text>
-            <Text class="font-mono text-xs text-muted-foreground">
+            <Text class="font-mono text-[13px] text-muted-foreground">
               {tr("Pick the service you have an account with to start.")}
             </Text>
           </View>
@@ -216,7 +216,7 @@ export function Welcome(props: { model: AppModel }) {
             </Text>
             <Text class="font-mono text-base font-bold text-primary">&gt;_</Text>
           </View>
-          <Text class="max-w-[560px] text-center font-mono text-xs leading-relaxed text-muted-foreground">
+          <Text class="max-w-[560px] text-center font-mono text-[13px] leading-relaxed text-muted-foreground">
             {tr(
               "One loop, one bash tool, and a transcript the model edits itself.",
               "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
@@ -285,7 +285,7 @@ export function Welcome(props: { model: AppModel }) {
                           <Text class="min-w-0 truncate font-mono text-xs text-foreground">
                             {project.name}
                           </Text>
-                          <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                          <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                             {projectPath(project)}
                           </Text>
                         </View>

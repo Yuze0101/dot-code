@@ -102,7 +102,7 @@ export function SideDrawer(props: { model: AppModel }) {
                       model.selectFileTab(tab);
                     }
                   }}
-                  class="flex h-8 max-w-[180px] cursor-pointer flex-row items-center gap-1.5 px-2"
+                  class="flex h-8 max-w-[180px] cursor-pointer flex-row items-center gap-1.5 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <PixelIcon name={fileIconName(tab.path)} size="sm" tone="muted" />
                   <Text class="truncate font-mono text-xs text-foreground">
@@ -120,14 +120,31 @@ export function SideDrawer(props: { model: AppModel }) {
           </Scroll>
         </If>
         <If when={showTabs()}>
-          <View class="flex min-w-0 flex-row items-center">
-            {TABS.map((tab) => (
+          <View
+            role="tablist"
+            accessibilityLabel={tr("Side panel")}
+            class="flex min-w-0 flex-row items-center"
+          >
+            {TABS.map((tab, index) => (
               <View
-                role="button"
+                role="tab"
                 focusable
                 accessibilityLabel={`${tab.label} panel`}
+                accessibilityState={{ selected: tabbedKind() === tab.kind }}
                 onPress={() => model.openDrawer(tab.kind, null)}
-                class={`flex h-8 cursor-pointer items-center border-b-2 font-mono text-xs ${
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    model.openDrawer(tab.kind, null);
+                  } else if (event.key === "ArrowRight") {
+                    model.openDrawer(TABS[(index + 1) % TABS.length].kind, null);
+                  } else if (event.key === "ArrowLeft") {
+                    model.openDrawer(
+                      TABS[(index - 1 + TABS.length) % TABS.length].kind,
+                      null,
+                    );
+                  }
+                }}
+                class={`flex h-8 cursor-pointer items-center border-b-2 font-mono text-xs focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                   platform.idiom === "terminal" ? "px-1" : "px-2.5"
                 } ${
                   tabbedKind() === tab.kind

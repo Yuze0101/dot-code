@@ -153,7 +153,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
                   {formatTokens(row.tokens)}
                 </Text>
                 <View class="flex-1" />
-                <Text class="font-mono text-[10px] text-muted-foreground">
+                <Text class="font-mono text-[11px] text-muted-foreground">
                   {`${share(row.tokens)}%`}
                 </Text>
               </View>
@@ -207,7 +207,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
         />
         <View class="flex-1" />
         <If when={!eof()}>
-          <Text class="font-mono text-[10px] text-muted-foreground">
+          <Text class="font-mono text-[11px] text-muted-foreground">
             {`${formatBytes(nextOffset())} of ${formatBytes(size())}`}
           </Text>
         </If>
@@ -254,7 +254,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
               }}
             />
           </If>
-          <Text class="font-mono text-[10px] text-muted-foreground">
+          <Text class="font-mono text-[11px] text-muted-foreground">
             {path().length > 0 ? path() : "Read-only view; nothing here changes the context."}
           </Text>
         </View>

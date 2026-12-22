@@ -164,26 +164,26 @@ export function BranchSelector(props: BranchSelectorProps) {
                 {branch() ?? ""}
               </Text>
               <If when={dirty()}>
-                <Text class="shrink-0 font-mono text-[10px] font-bold text-primary">
+                <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
                   [!]
                 </Text>
               </If>
               <If when={aheadCount() > 0}>
-                <Text class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {`↑${aheadCount()}`}
                 </Text>
               </If>
               <If when={behindCount() > 0}>
-                <Text class="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {`↓${behindCount()}`}
                 </Text>
               </If>
               <If when={switching()}>
-                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                   [~]
                 </Text>
               </If>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                 ▾
               </Text>
             </View>

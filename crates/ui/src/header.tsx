@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, keymap, openUrl, platform, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, keymap, openUrl, platform, signal, Storage, Text, View, windowSize } from "nsh";
 import { pickSavePath } from "nsh/desktop";
 import {
   Button,
@@ -109,6 +109,8 @@ const blankScript = (): ProjectScriptRow => ({ name: "", command: "", setup: fal
 
 export function MainHeader(props: { model: AppModel }) {
   const model = props.model;
+  const narrowTerminal = () =>
+    platform.idiom === "terminal" && windowSize().width < 960;
   const sessionMenuOpen = signal(false);
   const workspaceMenuOpen = signal(false);
   const workspaceView = signal<"overview" | "scripts">("overview");
@@ -595,12 +597,20 @@ export function MainHeader(props: { model: AppModel }) {
           compactUi() ? "py-1.5" : "py-2"
         }`}
       >
-        <IconButton
-          icon="menu"
-          terminalGlyph="≡"
-          label={model.sidebarHidden() ? tr("Show the sidebar") : tr("Sessions")}
-          onPress={() => model.sidebarHidden.update((hidden) => !hidden)}
-        />
+        <If when={narrowTerminal() || model.sidebarHidden()}>
+          <IconButton
+            icon="menu"
+            terminalGlyph="≡"
+            label={narrowTerminal() ? tr("Open navigation") : tr("Show the sidebar")}
+            onPress={() => {
+              if (narrowTerminal()) {
+                model.paletteOpen.set(true);
+                return;
+              }
+              model.sidebarHidden.set(false);
+            }}
+          />
+        </If>
         <View class="flex min-w-0 flex-1 flex-row items-center gap-2">
           <Text
             testID="header-crumb"
@@ -823,7 +833,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Workspace")} ▾]`}</Text>
               </If>
               <If when={platform.idiom !== "terminal"}>
-                <PixelIcon name="layout-solid" size="sm" tone="muted" />
+                <PixelIcon name="folder" size="sm" tone="muted" />
               </If>
             </PopoverTrigger>
             <PopoverContent contentClass="min-w-[260px] p-0">
@@ -851,6 +861,7 @@ export function MainHeader(props: { model: AppModel }) {
                   <MenuRow
                     label="Files"
                     icon="folder"
+                    hint={prettyShortcut(model.shortcut("files"))}
                     onPress={() => {
                       closeMenus();
                       model.openDrawer("files");

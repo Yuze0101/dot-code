@@ -250,7 +250,7 @@ export function HomeStart(props: HomeStartProps) {
                   />
                   <Text class="font-mono text-[11px] font-bold">{entry.name}</Text>
                   <If when={(entry.branch ?? "").length > 0}>
-                    <Text class="font-mono text-[10px] text-muted-foreground">
+                    <Text class="font-mono text-[11px] text-muted-foreground">
                       {entry.branch ?? ""}
                     </Text>
                   </If>

@@ -316,12 +316,12 @@ function ModelChip(props: { model: AppModel }) {
             {snapshot().model === "NO MODEL" ? tr("No model") : modelText()}
           </Text>
           <If when={effortHint().length > 0}>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
               {effortHint()}
             </Text>
           </If>
           <If when={platform.idiom === "terminal"}>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
           </If>
           <If when={platform.idiom !== "terminal"}>
             <PixelIcon name="chevron-down" size="xs" tone="muted" />
@@ -450,7 +450,7 @@ function ModelChip(props: { model: AppModel }) {
           </Scroll>
           <Divider />
           <View class="flex w-full flex-col gap-1 p-2">
-            <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
               REASONING EFFORT
             </Text>
             <ToggleGroup
@@ -665,7 +665,7 @@ function BranchChip(props: { model: AppModel }) {
               {branch()}
             </Text>
             <If when={platform.idiom === "terminal"}>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
             </If>
             <If when={platform.idiom !== "terminal"}>
               <PixelIcon name="chevron-down" size="xs" tone="muted" />
@@ -1500,13 +1500,13 @@ export function ComposerDock(props: { model: AppModel }) {
                   accessibilityLabel={`Attached ${attachment.kind} ${attachment.name}`}
                   class="flex min-w-0 flex-1 flex-row items-center gap-1.5"
                 >
-                  <Text class="shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
                     {attachmentGlyph(attachment)}
                   </Text>
                   <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
                     {attachment.name}
                   </Text>
-                  <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                     {attachmentMeta(attachment)}
                   </Text>
                 </View>
@@ -1542,7 +1542,7 @@ export function ComposerDock(props: { model: AppModel }) {
                   <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
                     {attachment.name}
                   </Text>
-                  <Text class="max-w-[180px] truncate font-mono text-[10px] text-muted-foreground">
+                  <Text class="max-w-[180px] truncate font-mono text-[11px] text-muted-foreground">
                     {attachmentMeta(attachment)}
                   </Text>
                 </View>
@@ -1616,7 +1616,7 @@ export function ComposerDock(props: { model: AppModel }) {
           return (
             <View class="flex w-full min-w-0 flex-row items-start gap-2 border border-border bg-background px-2 py-1.5">
               <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   {heading}
                 </Text>
                 <Text class="min-w-0 font-mono text-xs text-foreground">
@@ -1671,7 +1671,7 @@ export function ComposerDock(props: { model: AppModel }) {
           testID="composer-popup"
           class="flex w-full min-w-0 flex-col border border-border bg-popover"
         >
-          <Text class="px-2 py-1 font-mono text-[10px] font-bold text-muted-foreground">
+          <Text class="px-2 py-1 font-mono text-[11px] font-bold text-muted-foreground">
             {commandMode ? tr("COMMANDS") : tr("FILES")}
           </Text>
           <Scroll class="max-h-[220px] w-full min-w-0">
@@ -1779,8 +1779,8 @@ export function ComposerDock(props: { model: AppModel }) {
   return (
     <View
       testID="composer-dock"
-      class={`flex w-full min-w-0 shrink-0 flex-col gap-2 border-t ${
-        platform.idiom === "terminal" ? "px-2" : "px-4"
+      class={`flex w-full min-w-0 shrink-0 flex-col border-t ${
+        platform.idiom === "terminal" ? "px-2" : "px-0"
       } ${
         compactUi() ? "py-2" : "py-3"
       } ${dragActive() ? "border-primary bg-secondary" : "border-border bg-card"}`}
@@ -1791,70 +1791,76 @@ export function ComposerDock(props: { model: AppModel }) {
         void handleDrop(event);
       }}
     >
-      <NoticeStack model={model} />
-      <InteractionGate model={model} />
-      <Composer
-        ref={(node) => composerRef.set(node)}
-        fieldTestID="composer-input"
-        value={model.draft()}
-        placeholder={placeholder()}
-        prompt=""
-        submitLabel={tr(snapshot().running ? "Steer" : "Send")}
-        stopLabel={tr(snapshot().cancelling ? "Stopping…" : "Stop")}
-        hint=""
-        running={stopRunning()}
-        cancelling={snapshot().cancelling}
-        disabled={waiting()}
-        accessibilityLabel="Message Dot Code"
-        ghostSuggestion={ghostSuggestion()}
-        history={historyList()}
-        historySearch
-        header={suggestionHeader()}
-        queue={queueSlot()}
-        trailing={trailing()}
-        footer={
-          <View
-            class={`flex w-full flex-row items-center justify-between ${
-              platform.idiom === "terminal" ? "gap-1" : "gap-2"
-            }`}
-          >
-            <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
-              {waiting() ? "Answer the request above to continue." : hint()}
-            </Text>
-            <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {platform.idiom === "terminal" && model.drawer() !== null
-                  ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
-                  : `${formatTokens(snapshot().contextTokens)} / ${formatTokens(snapshot().contextWindow ?? 0)} ctx`}
+      <View
+        class={`flex w-full min-w-0 flex-col gap-2 ${
+          platform.idiom === "terminal" ? "" : "mx-auto max-w-[880px] px-5"
+        }`}
+      >
+        <NoticeStack model={model} />
+        <InteractionGate model={model} />
+        <Composer
+          ref={(node) => composerRef.set(node)}
+          fieldTestID="composer-input"
+          value={model.draft()}
+          placeholder={placeholder()}
+          prompt=""
+          submitLabel={tr(snapshot().running ? "Steer" : "Send")}
+          stopLabel={tr(snapshot().cancelling ? "Stopping…" : "Stop")}
+          hint=""
+          running={stopRunning()}
+          cancelling={snapshot().cancelling}
+          disabled={waiting()}
+          accessibilityLabel="Message Dot Code"
+          ghostSuggestion={ghostSuggestion()}
+          history={historyList()}
+          historySearch
+          header={suggestionHeader()}
+          queue={queueSlot()}
+          trailing={trailing()}
+          footer={
+            <View
+              class={`flex w-full flex-row items-center justify-between ${
+                platform.idiom === "terminal" ? "gap-1" : "gap-2"
+              }`}
+            >
+              <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
+                {waiting() ? "Answer the request above to continue." : hint()}
               </Text>
-            </If>
-          </View>
-        }
-        onChange={(event) => {
-          const before = model.draft();
-          const next = event.value;
-          model.draft.set(next);
-          const sid = snapshot().activeId;
-          const turn = lastTurn();
-          const key = suggestionKeyFor(sid, turn);
-          if (key && before.trim().length === 0 && next.trim().length > 0) {
-            const suggestion = model.suggestion();
-            if (
-              suggestion &&
-              suggestion.sessionId === sid &&
-              suggestion.turn === turn &&
-              (suggestion.status === "pending" || suggestion.status === "ready")
-            ) {
-              model.cancelSuggestion(turn);
-            }
-            dismissedKey.set(key);
+              <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  {platform.idiom === "terminal" && model.drawer() !== null
+                    ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
+                    : `${formatTokens(snapshot().contextTokens)} / ${formatTokens(snapshot().contextWindow ?? 0)} ctx`}
+                </Text>
+              </If>
+            </View>
           }
-        }}
-        onSubmit={(event) => {
-          submitText(event.value ?? model.draft());
-        }}
-        onStop={() => model.cancelRun()}
-      />
+          onChange={(event) => {
+            const before = model.draft();
+            const next = event.value;
+            model.draft.set(next);
+            const sid = snapshot().activeId;
+            const turn = lastTurn();
+            const key = suggestionKeyFor(sid, turn);
+            if (key && before.trim().length === 0 && next.trim().length > 0) {
+              const suggestion = model.suggestion();
+              if (
+                suggestion &&
+                suggestion.sessionId === sid &&
+                suggestion.turn === turn &&
+                (suggestion.status === "pending" || suggestion.status === "ready")
+              ) {
+                model.cancelSuggestion(turn);
+              }
+              dismissedKey.set(key);
+            }
+          }}
+          onSubmit={(event) => {
+            submitText(event.value ?? model.draft());
+          }}
+          onStop={() => model.cancelRun()}
+        />
+      </View>
     </View>
   );
 }

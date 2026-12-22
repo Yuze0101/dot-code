@@ -35,6 +35,7 @@ import type {
 } from "./workspace-types";
 import { parseJson } from "./workspace-state";
 import { compactUi, tr } from "./i18n";
+import { prettyShortcut } from "./shortcuts";
 
 function searchMatchProjects(snapshot: Snapshot, query: string) {
   const lower = query.toLowerCase();
@@ -103,7 +104,7 @@ export function SidebarView(props: { model: AppModel }) {
       .catch(() => model.toast("Could not copy to the clipboard.", undefined, "danger"));
   };
 
-  const mod = platform.os === "macos" ? "⌘" : "Ctrl+";
+  const shortcutHint = (id: string) => prettyShortcut(model.shortcut(id));
   const allSessions = () => {
     const seen = new Set<string>();
     const rows: SessionRow[] = [];
@@ -325,21 +326,24 @@ export function SidebarView(props: { model: AppModel }) {
     return (
       <View
         testID={`session-row-${session.id}`}
-        class={`flex w-full min-w-0 flex-row items-center gap-0.5 rounded-none ${
-          current ? "bg-secondary" : "hover:bg-secondary"
+        class={`flex w-full min-w-0 flex-row items-center gap-0.5 rounded-none border-l-2 ${
+          current
+            ? "border-l-primary bg-secondary"
+            : "border-l-transparent hover:bg-secondary"
         }`}
       >
         <View
           role="button"
           focusable
           accessibilityLabel={session.title || "Untitled session"}
+          accessibilityState={{ selected: current }}
           onPress={() => openSession(session)}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") {
               openSession(session);
             }
           }}
-          class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2 ${
+          class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
             compactUi() ? "py-1" : "py-1.5"
           }`}
         >
@@ -348,7 +352,7 @@ export function SidebarView(props: { model: AppModel }) {
               <Text class="font-mono text-[11px] text-primary">●</Text>
             </If>
             <If when={!running && unread}>
-              <Text class="font-mono text-[11px] text-primary">●</Text>
+              <Text class="font-mono text-[11px] text-primary">○</Text>
             </If>
             <If when={!running && !unread && session.pinned}>
               <PixelIcon name="bookmark" size="xs" tone="muted" />
@@ -362,7 +366,7 @@ export function SidebarView(props: { model: AppModel }) {
             {session.title || "(no title)"}
           </Text>
           <If when={(meta ?? "").length > 0}>
-            <Text class="max-w-[40%] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+            <Text class="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-muted-foreground">
               {meta ?? ""}
             </Text>
           </If>
@@ -461,15 +465,20 @@ export function SidebarView(props: { model: AppModel }) {
             role="button"
             focusable
             accessibilityLabel={`${open ? "Collapse" : "Expand"} project ${project.name}`}
+            accessibilityState={{ expanded: open }}
             onPress={() => toggleProject(project.cwd)}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 toggleProject(project.cwd);
               }
             }}
-            class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1.5 px-2 py-1 hover:bg-secondary"
+            class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1.5 px-2 py-1 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
-            <PixelIcon name={open ? "folder" : "folder"} size="sm" tone="muted" />
+            <PixelIcon
+              name={open ? "chevron-down" : "chevron-right"}
+              size="xs"
+              tone="muted"
+            />
             <Text
               class={`min-w-0 flex-1 truncate font-mono text-xs ${
                 here ? "font-bold text-foreground" : "text-foreground"
@@ -575,7 +584,7 @@ export function SidebarView(props: { model: AppModel }) {
             <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
               {project.name}
             </Text>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
               {`${project.sessions.length} session${project.sessions.length === 1 ? "" : "s"}`}
             </Text>
           </View>
@@ -596,11 +605,11 @@ export function SidebarView(props: { model: AppModel }) {
               <Text class="min-w-0 truncate font-mono text-xs text-foreground">
                 {hit.title || "(no title)"}
               </Text>
-              <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+              <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                 {hit.line ? hit.line : hit.project}
               </Text>
             </View>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
               {hit.project}
             </Text>
           </View>
@@ -700,9 +709,13 @@ export function SidebarView(props: { model: AppModel }) {
     <View
       testID="sidebar"
       class={`h-full w-[264px] shrink-0 flex-col border-r border-border bg-card ${
-        platform.idiom !== "terminal" && model.drawer() !== null
-          ? "hidden xl:flex"
-          : "flex"
+        platform.idiom === "terminal"
+          ? model.drawer() !== null
+            ? "hidden"
+            : "flex"
+          : model.drawer() !== null
+            ? "hidden xl:flex"
+            : "flex"
       }`}
     >
       <View class="flex w-full shrink-0 flex-row items-center justify-between px-2 pb-2 pt-3">
@@ -712,7 +725,7 @@ export function SidebarView(props: { model: AppModel }) {
         <IconButton
           icon="layout"
           terminalGlyph={`[${tr("Hide")}]`}
-          label={`${tr("Hide the sidebar")} (${mod}B)`}
+          label={`${tr("Hide the sidebar")} (${shortcutHint("sidebar")})`}
           onPress={() => model.sidebarHidden.set(true)}
         />
       </View>
@@ -720,23 +733,31 @@ export function SidebarView(props: { model: AppModel }) {
         <MenuRow
           label={tr("New conversation")}
           icon="plus-box"
-          hint={`${mod}N`}
+          hint={shortcutHint("new")}
           onPress={() => model.newChat()}
         />
         <MenuRow
           label={tr("Search")}
           icon="search"
-          hint={`${mod}K`}
+          hint={shortcutHint("switcher")}
           onPress={() => model.paletteOpen.set(true)}
         />
         <View
           role="button"
           focusable
           accessibilityLabel={`Activity: running and unread conversations`}
+          accessibilityState={{ selected: model.drawer() === "activity" }}
           onPress={() => model.openDrawer("activity")}
-          class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2.5 hover:bg-secondary ${
-            compactUi() ? "min-h-7 py-1" : "min-h-8 py-1.5"
-          }`}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              model.openDrawer("activity");
+            }
+          }}
+          class={`flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 px-2.5 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+            model.drawer() === "activity"
+              ? "border-l-primary bg-secondary"
+              : "border-l-transparent"
+          } ${compactUi() ? "min-h-7 py-1" : "min-h-8 py-1.5"}`}
         >
           <PixelIcon name="inbox" size="sm" tone="muted" />
           <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
@@ -797,9 +818,20 @@ export function SidebarView(props: { model: AppModel }) {
                   role="button"
                   focusable
                   accessibilityLabel="Pinned"
+                  accessibilityState={{ expanded: !sectionFolded("pinned") }}
                   onPress={() => toggleSection("pinned")}
-                  class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-1 px-2 py-1"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      toggleSection("pinned");
+                    }
+                  }}
+                  class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-1 px-2 py-1 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
+                  <PixelIcon
+                    name={sectionFolded("pinned") ? "chevron-right" : "chevron-down"}
+                    size="xs"
+                    tone="muted"
+                  />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     {tr("Pinned")}
                   </Text>
@@ -818,9 +850,20 @@ export function SidebarView(props: { model: AppModel }) {
                   role="button"
                   focusable
                   accessibilityLabel="Projects"
+                  accessibilityState={{ expanded: !sectionFolded("projects") }}
                   onPress={() => toggleSection("projects")}
-                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      toggleSection("projects");
+                    }
+                  }}
+                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
+                  <PixelIcon
+                    name={sectionFolded("projects") ? "chevron-right" : "chevron-down"}
+                    size="xs"
+                    tone="muted"
+                  />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     {tr("Projects")}
                   </Text>
@@ -863,11 +906,11 @@ export function SidebarView(props: { model: AppModel }) {
         <MenuRow
           label={tr("Settings")}
           icon="settings-2"
-          hint={`${mod},`}
+          hint={shortcutHint("settings")}
           onPress={() => model.openSettings()}
         />
         {serviceRow()}
-        <Text class="px-2.5 pt-1 font-mono text-[10px] text-muted-foreground">
+        <Text class="px-2.5 pt-1 font-mono text-[11px] text-muted-foreground">
           {`v${appInfo().version ?? "1.0.0"}`}
         </Text>
       </View>

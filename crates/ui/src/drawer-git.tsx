@@ -422,7 +422,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
         <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
           {repo().branch ?? "Detached HEAD"}
         </Text>
-        <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
           {syncText()}
         </Text>
         <View class="flex-1" />
@@ -564,8 +564,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                         <Badge label="Working" variant="outline" />
                       </If>
                       <If when={!file.binary}>
-                        <Text class="shrink-0 font-mono text-[10px] text-primary">{`+${file.added}`}</Text>
-                        <Text class="shrink-0 font-mono text-[10px] text-destructive">{`−${file.removed}`}</Text>
+                        <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
+                        <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
                       </If>
                     </View>
                   </View>
@@ -580,7 +580,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 COMMIT MESSAGE
               </Text>
               <Input
@@ -606,7 +606,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   }
                   onPress={commitStaged}
                 />
-                <Text class="font-mono text-[10px] text-muted-foreground">
+                <Text class="font-mono text-[11px] text-muted-foreground">
                   {snapshot().commit.commitReason ?? `${snapshot().commit.stagedCount} staged`}
                 </Text>
               </View>
@@ -619,7 +619,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
             <If when={selectedFile() !== null}>
               <View class="flex w-full flex-col gap-1 border-t border-border pt-2">
                 <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     {selectedStaged() ? "STAGED" : "WORKING TREE"}
                   </Text>
                   <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
@@ -658,7 +658,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   </Text>
                 </If>
                 <If when={diffCut()}>
-                  <Text class="font-mono text-[10px] text-muted-foreground">Diff truncated.</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">Diff truncated.</Text>
                 </If>
               </View>
             </If>
@@ -699,7 +699,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     {entry.subject}
                   </Text>
                 </View>
-                <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                   {`${entry.author} · ${entry.date}`}
                 </Text>
               </View>
@@ -710,7 +710,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               <Text class="font-mono text-xs font-bold text-foreground">
                 {selectedCommit()?.subject ?? ""}
               </Text>
-              <Text class="font-mono text-[10px] text-muted-foreground">
+              <Text class="font-mono text-[11px] text-muted-foreground">
                 {`${selectedCommit()?.hash ?? ""} · ${selectedCommit()?.author ?? ""} · ${selectedCommit()?.date ?? ""}`}
               </Text>
             </View>
@@ -840,7 +840,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     <Badge label="Current" variant="accent" />
                   </If>
                 </View>
-                <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                   {worktree.path}
                 </Text>
                 <View class="flex flex-row flex-wrap items-center gap-1.5">
@@ -871,7 +871,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                 </View>
                 <If when={worktree.removeReason && !worktree.canRemove}>
-                  <Text class="font-mono text-[10px] text-muted-foreground">
+                  <Text class="font-mono text-[11px] text-muted-foreground">
                     {worktree.removeReason}
                   </Text>
                 </If>

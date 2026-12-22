@@ -1,4 +1,4 @@
-import { Clipboard, effect, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -235,12 +235,12 @@ function ToolStep(props: {
           {label()}
         </Text>
         <If when={props.event.files.length > 0}>
-          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
             {`${props.event.files.length} file${props.event.files.length === 1 ? "" : "s"}`}
           </Text>
         </If>
         <Text
-          class={`shrink-0 font-mono text-[10px] ${
+          class={`shrink-0 font-mono text-[11px] ${
             failed()
               ? "text-destructive"
               : props.event.running
@@ -256,7 +256,7 @@ function ToolStep(props: {
         <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card px-3 py-2">
           <If when={props.event.description.trim().length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 COMMAND
               </Text>
               <Text class="font-mono text-[11px] text-foreground">
@@ -273,7 +273,7 @@ function ToolStep(props: {
           <If when={props.event.files.length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
-                <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   FILES
                 </Text>
                 <View class="flex-1" />
@@ -303,7 +303,7 @@ function ToolStep(props: {
                     <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                       {file.path}
                     </Text>
-                    <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                       {file.binary ? "binary" : `+${file.added} -${file.removed}`}
                     </Text>
                   </View>
@@ -351,7 +351,7 @@ function ToolStep(props: {
                   />
                 </If>
                 <If when={diff().loaded && diff().text.length > 0}>
-                  <Text class="font-mono text-[10px] text-muted-foreground">
+                  <Text class="font-mono text-[11px] text-muted-foreground">
                     {`${formatBytes(diff().size)} patch`}
                   </Text>
                 </If>
@@ -361,7 +361,7 @@ function ToolStep(props: {
 
           <View class="flex w-full min-w-0 flex-col gap-1">
             <View class="flex w-full flex-row items-center gap-2">
-              <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                 OUTPUT
               </Text>
               <View class="flex-1" />
@@ -422,7 +422,7 @@ function ToolStep(props: {
                       onPress={() => props.onLoadOutput(props.event, true)}
                     />
                   </If>
-                  <Text class="font-mono text-[10px] text-muted-foreground">
+                  <Text class="font-mono text-[11px] text-muted-foreground">
                     {`${formatBytes(output().nextOffset)} of ${formatBytes(output().size)}`}
                   </Text>
                 </View>
@@ -436,7 +436,7 @@ function ToolStep(props: {
             </If>
           </View>
           <If when={shell()}>
-            <Text class="font-mono text-[10px] text-muted-foreground">
+            <Text class="font-mono text-[11px] text-muted-foreground">
               {isSharedShell(props.event)
                 ? "The model sees this command and its output with your next message."
                 : "Not shared with the model."}
@@ -575,7 +575,7 @@ function WorkFold(props: {
                 return (
                   <View class="flex w-full flex-row items-center gap-2 px-1 py-1">
                     <View class="h-px flex-1 bg-border" />
-                    <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                    <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                       STOPPED
                     </Text>
                     <View class="h-px flex-1 bg-border" />
@@ -1073,7 +1073,7 @@ export function TranscriptView(props: { model: AppModel }) {
               return (
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
-                  <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     STOPPED
                   </Text>
                   <View class="h-px flex-1 bg-border" />
@@ -1134,7 +1134,10 @@ export function TranscriptView(props: { model: AppModel }) {
     }
     railFocus.set(index);
     setTimeout(() => {
-      turnRefs[index]?.reveal({ vertical: "start", animated: true });
+      turnRefs[index]?.reveal({
+        vertical: "start",
+        animated: !reduceMotion(),
+      });
     }, 0);
   };
   const moveRailFocus = (delta: number | "first" | "last") => {
@@ -1336,7 +1339,7 @@ export function TranscriptView(props: { model: AppModel }) {
                     )}%`,
                   }}
                 >
-                  <Text class="font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     {`TURN ${(turns()[hoverTurn()!]?.user?.turn ?? (hoverTurn() ?? 0) + 1)}`}
                   </Text>
                   <Text class="min-w-0 font-mono text-xs font-bold text-foreground">

@@ -271,19 +271,19 @@ export function ActivityInbox(props: ActivityInboxProps) {
         <TabsContent value="all">
           <View class="flex w-full min-w-0 flex-col gap-1 pt-2">
             <If when={running().length > 0}>
-              <Text class="px-3 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 font-mono text-[11px] font-bold text-muted-foreground">
                 {`:: RUNNING ${running().length}`}
               </Text>
               {renderItems("running")}
             </If>
             <If when={unread().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
                 {`:: UNREAD ${unread().length}`}
               </Text>
               {renderItems("unread")}
             </If>
             <If when={failed().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
                 {`:: FAILED ${failed().length}`}
               </Text>
               {renderItems("failed")}

@@ -96,17 +96,17 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                 <TableRow>
                   <TableHead text="工具域" style={{ borderRightWidth: 0 }} />
                   <TableHead text="允许" style={{ borderRightWidth: 0 }}>
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [OK]
                     </Text>
                   </TableHead>
                   <TableHead text="询问" style={{ borderRightWidth: 0 }}>
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [?]
                     </Text>
                   </TableHead>
                   <TableHead text="拒绝" style={{ borderRightWidth: 0 }}>
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [!]
                     </Text>
                   </TableHead>
@@ -153,7 +153,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     {EFFECTS.map((effect) => (
                       <TableCell style={{ borderRightWidth: 0 }}>
                         <View class="flex min-h-9 min-w-[88px] flex-row items-center gap-1.5">
-                          <Text class="font-mono text-[10px] text-muted-foreground">
+                          <Text class="font-mono text-[11px] text-muted-foreground">
                             {effectSymbol(effect)}
                           </Text>
                           <Checkbox

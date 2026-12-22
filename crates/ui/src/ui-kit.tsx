@@ -130,15 +130,15 @@ export function MenuRow(props: {
           activate();
         }
       }}
-      class={`flex min-h-8 w-full min-w-0 flex-row items-center gap-2 px-2.5 py-1.5 text-left ${
-        props.disabled ? "opacity-50" : "cursor-pointer hover:bg-secondary"
+      class={`flex min-h-8 w-full min-w-0 flex-row items-center gap-2 px-2.5 py-1.5 text-left focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+        props.disabled ? "opacity-60" : "cursor-pointer hover:bg-secondary"
       }`}
     >
       <If when={(props.icon ?? "").length > 0}>
         <PixelIcon name={props.icon ?? ""} size="sm" tone="muted" />
       </If>
       <Text
-        class={`min-w-0 flex-1 truncate font-mono text-xs ${
+        class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
           props.danger ? "text-destructive" : "text-foreground"
         }`}
       >
@@ -191,7 +191,7 @@ export function EmptyState(props: {
       <PixelIcon name={props.icon} size="lg" tone="muted" />
       <Text class="font-mono text-sm font-bold text-foreground">{props.title}</Text>
       <If when={(props.description ?? "").length > 0}>
-        <Text class="max-w-[420px] font-mono text-xs leading-relaxed text-muted-foreground">
+        <Text class="max-w-[420px] font-mono text-[13px] leading-relaxed text-muted-foreground">
           {props.description ?? ""}
         </Text>
       </If>

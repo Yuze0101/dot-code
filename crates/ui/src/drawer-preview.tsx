@@ -250,7 +250,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                 <If when={loading()}>
                   <Spinner variant="matrix" size="sm" accessibilityLabel="Loading preview" />
                 </If>
-                <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                   {hint()
                     ? "A blank page? The server may refuse to be framed: open it in your browser."
                     : ""}

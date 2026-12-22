@@ -316,7 +316,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                   stagedOverlap().length === 1 ? "it" : "them"
                 } also reverts ${stagedOverlap().length === 1 ? "its" : "their"} staged copy.`}
               </Text>
-              <Text class="font-mono text-[10px] text-primary">Revert anyway?</Text>
+              <Text class="font-mono text-[11px] text-primary">Revert anyway?</Text>
             </View>
           </If>
 
@@ -350,8 +350,8 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                     <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                       {file.path}
                     </Text>
-                    <Text class="shrink-0 font-mono text-[10px] text-primary">{`+${file.added}`}</Text>
-                    <Text class="shrink-0 font-mono text-[10px] text-destructive">{`−${file.removed}`}</Text>
+                    <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
+                    <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
                   </View>
                   <View class="flex shrink-0 flex-row items-center gap-1">
                     <Button
@@ -412,7 +412,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
               class="w-full"
             />
             <View class="flex w-full flex-row items-center gap-2">
-              <Text class="font-mono text-[10px] text-muted-foreground">
+              <Text class="font-mono text-[11px] text-muted-foreground">
                 {`${formatBytes(patchSize() || patchText().length)} diff${truncated() ? " · truncated, open the patch file for the rest" : ""}`}
               </Text>
             </View>

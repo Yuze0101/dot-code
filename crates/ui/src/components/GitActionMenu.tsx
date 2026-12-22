@@ -65,7 +65,7 @@ function MenuNote(props: { text: string; badge?: string | null }) {
       <If when={(props.badge ?? "").length > 0}>
         <Badge label={props.badge ?? ""} variant="outline" />
       </If>
-      <Text class="font-mono text-[10px] text-muted-foreground">
+      <Text class="font-mono text-[11px] text-muted-foreground">
         {props.text}
       </Text>
     </View>

@@ -10,6 +10,7 @@ import {
   signal,
   Storage,
   View,
+  windowSize,
 } from "nsh";
 import { showToast, Theme } from "nsh-glyph";
 import type {
@@ -1708,13 +1709,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     return font === "serif" ? "font-serif" : font === "mono" ? "font-mono" : "font-sans";
   };
 
+  const showSidebar = () =>
+    !model.sidebarHidden() &&
+    !(platform.idiom === "terminal" && windowSize().width < 960);
+
   return (
     <View
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
       class={`flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground ${rootFont()}`}
     >
       <View class="flex min-h-0 min-w-0 w-full flex-1 flex-row">
-        <If when={!model.sidebarHidden()}>
+        <If when={showSidebar()}>
           <SidebarView model={model} />
         </If>
         <View class="flex min-h-0 min-w-0 flex-1 flex-col">

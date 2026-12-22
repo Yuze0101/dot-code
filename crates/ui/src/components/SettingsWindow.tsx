@@ -1823,7 +1823,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               );
             })}
             <View class="hidden md:flex md:flex-1" />
-            <Text class="hidden font-mono text-[10px] text-muted-foreground md:block">
+            <Text class="hidden font-mono text-[11px] text-muted-foreground md:block">
               :: ESC 返回原栏目
             </Text>
           </View>

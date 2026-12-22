@@ -1,5 +1,5 @@
 import { effect, PanResponder, platform, Scroll, signal, Storage, Text, untracked, View } from "nsh";
-import { CodeText, Input, Terminal, type TerminalRef } from "nsh-glyph";
+import { Button, CodeText, Input, Terminal, type TerminalRef } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import { tr } from "./i18n";
 import { IconButton } from "./ui-kit";
@@ -69,6 +69,7 @@ export function TerminalDock(props: { model: AppModel }) {
   const status = signal("Terminal");
   const creating = signal(false);
   const height = signal(DEFAULT_TERM_HEIGHT);
+  const pendingClose = signal<string | null>(null);
   const commandTick = signal(0);
   const tuiOutput = signal("");
   const tuiCommand = signal("");
@@ -353,7 +354,7 @@ export function TerminalDock(props: { model: AppModel }) {
     setTimeout(() => termRef?.focus(), 40);
   };
 
-  const closeTerminal = (id: string) => {
+  const closeTerminalNow = (id: string) => {
     const sid = sessionId();
     if (!sid) {
       return;
@@ -363,6 +364,9 @@ export function TerminalDock(props: { model: AppModel }) {
     }
     const remaining = terminals().filter((item) => item.id !== id);
     terminals.set(remaining);
+    if (pendingClose() === id) {
+      pendingClose.set(null);
+    }
     if (activeId() === id) {
       const next = remaining[0] ?? null;
       activeId.set(next ? next.id : null);
@@ -374,6 +378,26 @@ export function TerminalDock(props: { model: AppModel }) {
         model.terminalOpen.set(false);
       }
     }
+  };
+
+  const requestClose = (id: string) => {
+    const item = terminals().find((existing) => existing.id === id);
+    if (!item) {
+      return;
+    }
+    if (item.running) {
+      pendingClose.set(id);
+      return;
+    }
+    closeTerminalNow(id);
+  };
+
+  const pendingTerminal = () =>
+    terminals().find((item) => item.id === pendingClose()) ?? null;
+
+  const pendingRunning = () => {
+    const item = pendingTerminal();
+    return item !== null && item.running;
   };
 
   const sendData = (data: string) => {
@@ -440,54 +464,71 @@ export function TerminalDock(props: { model: AppModel }) {
           }
           style={platform.idiom === "terminal" ? undefined : { cursor: "row-resize" }}
           class={`flex w-full shrink-0 items-center justify-center border-b border-border bg-card ${
-            platform.idiom === "terminal" ? "h-8" : "h-3"
+            platform.idiom === "terminal" ? "h-7" : "h-2.5"
           }`}
         >
           <If when={platform.idiom === "terminal"}>
-            <View class="flex h-full w-full flex-row items-center justify-center gap-3">
+            <View class="flex h-full w-full flex-row items-center justify-center gap-4">
               <View
                 role="button"
                 focusable
                 accessibilityLabel="Shrink terminal"
                 onPress={() => stepHeight(-40)}
-                class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    stepHeight(-40);
+                  }
+                }}
+                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <Text class="font-mono text-[11px] text-muted-foreground">−</Text>
               </View>
-              <Text class="font-mono text-[9px] leading-none text-muted-foreground">
-                {`${height()}px`}
-              </Text>
               <View
                 role="button"
                 focusable
                 accessibilityLabel="Grow terminal"
                 onPress={() => stepHeight(40)}
-                class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    stepHeight(40);
+                  }
+                }}
+                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <Text class="font-mono text-[11px] text-muted-foreground">+</Text>
               </View>
             </View>
           </If>
           <If when={platform.idiom !== "terminal"}>
-            <Text class="font-mono text-[9px] leading-none text-muted-foreground">
-              {`${height()}px`}
-            </Text>
+            <View class="h-0.5 w-8 bg-border" />
           </If>
         </View>
         <View class="flex w-full min-w-0 shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1">
-          <View class="flex min-w-0 flex-1 flex-row items-center gap-0.5 flex-wrap">
-            {terminals().map((item, index) => (
-              <View
-                class={`flex shrink-0 flex-row items-center gap-0.5 ${
-                  item.id === activeId() ? "bg-secondary" : ""
-                }`}
-              >
+          <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
+            <View
+              role="tablist"
+              accessibilityLabel={tr("Terminal tabs")}
+              class="flex min-w-0 flex-row flex-wrap items-center gap-0.5"
+            >
+              {terminals().map((item, index, list) => (
                 <View
-                  role="button"
+                  role="tab"
                   focusable
                   accessibilityLabel={item.name || `Terminal ${index + 1}`}
+                  accessibilityState={{ selected: item.id === activeId() }}
                   onPress={() => selectTerminal(item.id)}
-                  class="flex h-7 cursor-pointer flex-row items-center gap-1.5 px-2 hover:bg-secondary"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      selectTerminal(item.id);
+                    } else if (event.key === "ArrowRight") {
+                      selectTerminal(list[(index + 1) % list.length].id);
+                    } else if (event.key === "ArrowLeft") {
+                      selectTerminal(list[(index - 1 + list.length) % list.length].id);
+                    }
+                  }}
+                  class={`flex h-7 shrink-0 cursor-pointer flex-row items-center gap-1.5 px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    item.id === activeId() ? "bg-secondary" : ""
+                  }`}
                 >
                   <Text
                     class={`font-mono text-[11px] ${
@@ -497,19 +538,11 @@ export function TerminalDock(props: { model: AppModel }) {
                     {item.name || `Terminal ${index + 1}`}
                   </Text>
                   <If when={item.running}>
-                    <Text class="font-mono text-[10px] text-primary">●</Text>
+                    <Text class="font-mono text-[11px] text-primary">●</Text>
                   </If>
                 </View>
-                <IconButton
-                  icon="close"
-                  terminalGlyph="×"
-                  label={`Close ${
-                    item.name || `Terminal ${index + 1}`
-                  }`}
-                  onPress={() => closeTerminal(item.id)}
-                />
-              </View>
-            ))}
+              ))}
+            </View>
             <IconButton
               icon="plus"
               terminalGlyph="+"
@@ -528,7 +561,12 @@ export function TerminalDock(props: { model: AppModel }) {
             focusable
             accessibilityLabel="Send Ctrl-C"
             onPress={sendInterrupt}
-            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                sendInterrupt();
+              }
+            }}
+            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <Text class="font-mono text-[11px] text-muted-foreground">^C</Text>
           </View>
@@ -537,10 +575,27 @@ export function TerminalDock(props: { model: AppModel }) {
             focusable
             accessibilityLabel={tr("Clear the screen")}
             onPress={clearScreen}
-            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                clearScreen();
+              }
+            }}
+            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <Text class="font-mono text-[11px] text-muted-foreground">{tr("Clear")}</Text>
           </View>
+          <IconButton
+            icon="close"
+            terminalGlyph="×"
+            label={`Close ${activeTerminal()?.name || "Terminal"}`}
+            disabled={activeTerminal() === null}
+            onPress={() => {
+              const current = activeTerminal();
+              if (current) {
+                requestClose(current.id);
+              }
+            }}
+          />
           <IconButton
             icon="chevron-down"
             terminalGlyph={`[${tr("Hide")}]`}
@@ -548,6 +603,39 @@ export function TerminalDock(props: { model: AppModel }) {
             onPress={() => model.terminalOpen.set(false)}
           />
         </View>
+
+        <If when={pendingRunning()}>
+          <View
+            testID="terminal-close-confirm"
+            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-2 border-b border-l-2 border-border border-l-destructive bg-background px-2 py-1.5"
+          >
+            <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">[!]</Text>
+            <Text class="min-w-[140px] flex-1 truncate font-mono text-[11px] text-foreground">
+              {`${tr("Close this running terminal? Its process will stop.", "关闭正在运行的终端？进程将停止。")} (${
+                pendingTerminal()?.name || "Terminal"
+              })`}
+            </Text>
+            <Button
+              label={tr("Close terminal", "关闭终端")}
+              variant="destructive"
+              size="xs"
+              accessibilityLabel={tr("Close running terminal", "关闭正在运行的终端")}
+              onPress={() => {
+                const id = pendingClose();
+                pendingClose.set(null);
+                if (id) {
+                  closeTerminalNow(id);
+                }
+              }}
+            />
+            <Button
+              label={tr("Cancel")}
+              variant="ghost"
+              size="xs"
+              onPress={() => pendingClose.set(null)}
+            />
+          </View>
+        </If>
 
         <If when={sessionId() !== null && activeTerminal() !== null}>
           <If when={platform.idiom === "terminal"}>
@@ -564,6 +652,7 @@ export function TerminalDock(props: { model: AppModel }) {
                 value={tuiCommand()}
                 placeholder="Type a command and press Enter"
                 accessibilityLabel="Terminal command"
+                autoFocus
                 autoCorrect={false}
                 submitBehavior="submit"
                 class="h-8 w-full min-w-0"
@@ -609,10 +698,10 @@ export function TerminalDock(props: { model: AppModel }) {
         </If>
 
         <View class="flex w-full shrink-0 flex-row items-center gap-2 border-t border-border bg-card px-2 py-1">
-          <Text class="min-w-0 flex-1 truncate font-mono text-[10px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
             {status()}
           </Text>
-          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
             {platform.idiom === "terminal"
               ? "Output stays local."
               : "Output stays local and is never sent to the model automatically."}

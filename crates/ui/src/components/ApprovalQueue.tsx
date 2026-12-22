@@ -146,7 +146,7 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                   {`${approval.request.title} · ${kindLabel(approval.request.kind)}`}
                 </Text>
-                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                   {approval.request.tool}
                 </Text>
               </View>

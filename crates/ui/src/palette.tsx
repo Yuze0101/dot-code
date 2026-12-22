@@ -304,7 +304,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         label: "New conversation",
         detail: "Start in the current project",
         icon: "plus-box",
-        hint: "⌘N",
+        hint: prettyShortcut(model.shortcut("new")),
         run: () => model.newChat(),
       },
       {
@@ -313,7 +313,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         label: "Settings",
         detail: "Models, appearance, shortcuts and more",
         icon: "settings-2",
-        hint: "⌘,",
+        hint: prettyShortcut(model.shortcut("settings")),
         run: () => model.openSettings(),
       },
       {
@@ -322,7 +322,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         label: "Toggle terminal",
         detail: "Integrated PTY dock",
         icon: "terminal",
-        hint: "⌘J",
+        hint: prettyShortcut(model.shortcut("terminal")),
         run: () => model.terminalOpen.update((open) => !open),
       },
       {
@@ -331,7 +331,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         label: "Toggle side panel",
         detail: "Changes, files, Git, preview",
         icon: "layout",
-        hint: "⌘⌥B",
+        hint: prettyShortcut(model.shortcut("panel")),
         run: () => model.toggleDrawer(),
       },
       {
@@ -339,7 +339,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         group: "Actions",
         label: "Toggle sidebar",
         icon: "menu",
-        hint: "⌘B",
+        hint: prettyShortcut(model.shortcut("sidebar")),
         run: () => model.sidebarHidden.update((hidden) => !hidden),
       },
     ];
@@ -559,34 +559,40 @@ export function QuickSwitcher(props: { model: AppModel }) {
               </If>
               {grouped().map((group) => (
                 <View class="flex w-full min-w-0 flex-col">
-                  <Text class="px-2 pb-1 pt-2 font-mono text-[10px] font-bold text-muted-foreground">
+                  <Text class="px-2 pb-1 pt-2 font-mono text-[11px] font-bold text-muted-foreground">
                     {group.name.toUpperCase()}
                   </Text>
                   {group.items.map(({ item, index }) => (
                     <View
                       role="button"
-                      focusable
                       accessibilityLabel={item.label}
+                      accessibilityState={{ selected: index === selected() }}
                       onPress={() => runItem(item)}
-                      class={`flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 ${
-                        index === selected() ? "bg-secondary" : "hover:bg-secondary"
+                      class={`flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 px-2 py-1.5 ${
+                        index === selected()
+                          ? "border-l-primary bg-secondary"
+                          : "border-l-transparent hover:bg-secondary"
                       }`}
                     >
                       <If when={(item.icon ?? "").length > 0}>
                         <PixelIcon name={item.icon ?? ""} size="sm" tone="muted" />
                       </If>
                       <View class="flex min-w-0 flex-1 flex-col">
-                        <Text class="min-w-0 truncate font-mono text-xs text-foreground">
+                        <Text
+                          class={`min-w-0 truncate font-mono text-xs text-foreground ${
+                            index === selected() ? "font-bold" : ""
+                          }`}
+                        >
                           {item.label}
                         </Text>
                         <If when={(item.detail ?? "").length > 0}>
-                          <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                          <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
                             {item.detail ?? ""}
                           </Text>
                         </If>
                       </View>
                       <If when={(item.hint ?? "").length > 0}>
-                        <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                           {item.hint ?? ""}
                         </Text>
                       </If>
@@ -597,11 +603,11 @@ export function QuickSwitcher(props: { model: AppModel }) {
               </View>
           </DialogBody>
           <View class="flex w-full flex-row items-center gap-2 px-1 pb-1">
-            <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">
+            <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
               ↑ ↓ to choose · Enter to open · Esc to close
             </Text>
             <If when={searching()}>
-              <Text class="font-mono text-[10px] text-muted-foreground">
+              <Text class="font-mono text-[11px] text-muted-foreground">
                 Searching conversations…
               </Text>
             </If>
