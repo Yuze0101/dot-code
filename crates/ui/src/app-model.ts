@@ -142,6 +142,8 @@ export interface AppModel {
   activeId: () => string | null;
 
   sidebarHidden: Signal<boolean>;
+  setSidebarHidden: (hidden: boolean) => void;
+  toggleSidebar: () => void;
   sidebarFilterOpen: Signal<boolean>;
   sidebarFilter: Signal<string>;
   drawer: Signal<DrawerKind | null>;

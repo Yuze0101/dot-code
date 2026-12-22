@@ -3,8 +3,10 @@ import {
   Clipboard,
   effect,
   keymap,
+  LayoutAnimation,
   Notifications,
   platform,
+  reduceMotion,
   setColorScheme,
   setFontScale,
   signal,
@@ -12,7 +14,7 @@ import {
   View,
   windowSize,
 } from "nsh";
-import { showToast, Theme } from "nsh-glyph";
+import { ResizablePanel, ResizablePanelGroup, showToast, Theme } from "nsh-glyph";
 import type {
   AppModel,
   AppearancePrefs,
@@ -75,6 +77,21 @@ const APPEARANCE_KEY = "dotcode.appearance";
 const NEXT_QUESTION_KEY = "dotcode.next_question";
 const NOTIFY_KEY = "dotcode.notify";
 const DRAFT_LIMIT = 40;
+const SIDEBAR_WIDTH_KEY = "dotcode.sidebar.width";
+const DRAWER_WIDTH_KEY = "dotcode.drawer.width";
+const SIDEBAR_DEFAULT = 264;
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 420;
+const DRAWER_DEFAULT_DESKTOP = 420;
+const DRAWER_DEFAULT_TERMINAL = 320;
+const DRAWER_MIN_DESKTOP = 300;
+const DRAWER_MAX_DESKTOP = 720;
+const DRAWER_MIN_TERMINAL = 240;
+const DRAWER_MAX_TERMINAL = 520;
+
+function clampPanelWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
 
 const DEFAULT_APPEARANCE: AppearancePrefs = {
   themeId: DEFAULT_THEME_ID,
@@ -131,6 +148,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const activeId = signal<string | null>(initial.activeId);
 
   const sidebarHidden = signal(false);
+  const sidebarWidth = signal(SIDEBAR_DEFAULT);
+  const drawerWidth = signal(
+    platform.idiom === "terminal" ? DRAWER_DEFAULT_TERMINAL : DRAWER_DEFAULT_DESKTOP,
+  );
   const sidebarFilterOpen = signal(false);
   const sidebarFilter = signal("");
   const drawer = signal<DrawerKind | null>(null);
@@ -187,6 +208,23 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     return next;
   };
 
+  const drawerMinWidth = () =>
+    platform.idiom === "terminal" ? DRAWER_MIN_TERMINAL : DRAWER_MIN_DESKTOP;
+  const drawerMaxWidth = () =>
+    platform.idiom === "terminal" ? DRAWER_MAX_TERMINAL : DRAWER_MAX_DESKTOP;
+
+  const setSidebarWidth = (size: number) => {
+    const next = clampPanelWidth(size, SIDEBAR_MIN, SIDEBAR_MAX);
+    sidebarWidth.set(next);
+    Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(next))).catch(() => {});
+  };
+
+  const setDrawerWidth = (size: number) => {
+    const next = clampPanelWidth(size, drawerMinWidth(), drawerMaxWidth());
+    drawerWidth.set(next);
+    Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(next))).catch(() => {});
+  };
+
   Promise.resolve(Storage.getItem(APPEARANCE_KEY))
     .then((raw) => {
       if (!raw) {
@@ -211,6 +249,30 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           density: parsed.density === "compact" ? "compact" : "comfortable",
           language: parsed.language === "zh" ? "zh" : "en",
         });
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(SIDEBAR_WIDTH_KEY))
+    .then((raw) => {
+      if (!raw) {
+        return;
+      }
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) {
+        sidebarWidth.set(clampPanelWidth(value, SIDEBAR_MIN, SIDEBAR_MAX));
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(DRAWER_WIDTH_KEY))
+    .then((raw) => {
+      if (!raw) {
+        return;
+      }
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) {
+        drawerWidth.set(clampPanelWidth(value, drawerMinWidth(), drawerMaxWidth()));
       }
     })
     .catch(() => {});
@@ -604,6 +666,45 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
+  const animateChrome = (change: () => void) => {
+    if (!reduceMotion() && platform.idiom !== "terminal") {
+      LayoutAnimation.configureNext({
+        duration: 220,
+        update: { type: "bezier", bezier: [0.2, 0, 0, 1], duration: 220 },
+        create: {
+          type: "bezier",
+          bezier: [0.2, 0, 0, 1],
+          duration: 160,
+          property: "opacity",
+        },
+        delete: {
+          type: "bezier",
+          bezier: [0.2, 0, 0, 1],
+          duration: 160,
+          property: "opacity",
+        },
+      });
+    }
+    change();
+  };
+
+  const setSidebarHidden = (hidden: boolean) => {
+    if (sidebarHidden() === hidden) {
+      return;
+    }
+    animateChrome(() => sidebarHidden.set(hidden));
+  };
+
+  const toggleSidebar = () => setSidebarHidden(!sidebarHidden());
+
+  const setDrawerKind = (kind: DrawerKind | null) => {
+    if ((drawer() !== null) !== (kind !== null)) {
+      animateChrome(() => drawer.set(kind));
+      return;
+    }
+    drawer.set(kind);
+  };
+
   const sameFile = (left: FilePreviewTarget, right: FilePreviewTarget) =>
     left.root === right.root && left.path === right.path;
 
@@ -618,11 +719,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     } else if (file === null || kind !== "files") {
       filePreview.set(null);
     }
-    drawer.set(kind);
+    setDrawerKind(kind);
   };
 
   const closeDrawer = () => {
-    drawer.set(null);
+    setDrawerKind(null);
     filePreview.set(null);
   };
 
@@ -1467,6 +1568,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     refresh,
     activeId,
     sidebarHidden,
+    setSidebarHidden,
+    toggleSidebar,
     sidebarFilterOpen,
     sidebarFilter,
     drawer,
@@ -1590,7 +1693,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           openSettings();
           break;
         case "sidebar":
-          sidebarHidden.update((hidden) => !hidden);
+          toggleSidebar();
           break;
         case "terminal":
           terminalOpen.update((open) => !open);
@@ -1720,27 +1823,55 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
       class={`flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground ${rootFont()}`}
     >
-      <View class="flex min-h-0 min-w-0 w-full flex-1 flex-row">
-        <If when={showSidebar()}>
+      <ResizablePanelGroup
+        orientation="horizontal"
+        withHandle
+        step={16}
+        handleAccessibilityLabel={tr("Resize sidebar", "调整侧栏宽度")}
+        class="min-h-0 min-w-0 w-full flex-1"
+      >
+        <ResizablePanel
+          visible={showSidebar()}
+          size={sidebarWidth()}
+          minSize={SIDEBAR_MIN}
+          maxSize={SIDEBAR_MAX}
+          onResize={({ size }) => setSidebarWidth(size)}
+        >
           <SidebarView model={model} />
-        </If>
-        <View class="flex min-h-0 min-w-0 flex-1 flex-col">
-          <MainHeader model={model} />
-          <If when={model.findOpen()}>
-            <FindBar model={model} />
-          </If>
-          <View class="flex min-h-0 min-w-0 flex-1 flex-row">
-            <View class="flex min-h-0 min-w-0 flex-1 flex-col">
-              <TranscriptView model={model} />
-              <ComposerDock model={model} />
-              <TerminalDock model={model} />
-            </View>
-            <If when={model.drawer() !== null}>
-              <SideDrawer model={model} />
+        </ResizablePanel>
+        <ResizablePanel minSize={280}>
+          <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
+            <MainHeader model={model} />
+            <If when={model.findOpen()}>
+              <FindBar model={model} />
             </If>
+            <ResizablePanelGroup
+              orientation="horizontal"
+              withHandle
+              step={16}
+              handleAccessibilityLabel={tr("Resize side panel", "调整右侧面板宽度")}
+              class="min-h-0 min-w-0 w-full flex-1"
+            >
+              <ResizablePanel minSize={280}>
+                <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
+                  <TranscriptView model={model} />
+                  <ComposerDock model={model} />
+                  <TerminalDock model={model} />
+                </View>
+              </ResizablePanel>
+              <ResizablePanel
+                visible={model.drawer() !== null}
+                size={drawerWidth()}
+                minSize={drawerMinWidth()}
+                maxSize={drawerMaxWidth()}
+                onResize={({ size }) => setDrawerWidth(size)}
+              >
+                <SideDrawer model={model} />
+              </ResizablePanel>
+            </ResizablePanelGroup>
           </View>
-        </View>
-      </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
       <SettingsDialog model={model} />
       <QuickSwitcher model={model} />
       <GlobalDialogs model={model} />

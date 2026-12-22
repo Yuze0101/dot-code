@@ -619,7 +619,7 @@ export function MainHeader(props: { model: AppModel }) {
                 model.paletteOpen.set(true);
                 return;
               }
-              model.sidebarHidden.set(false);
+              model.setSidebarHidden(false);
             }}
           />
         </If>

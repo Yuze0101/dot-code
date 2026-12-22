@@ -254,11 +254,13 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
 function openHarness(
   fixture: Fixture,
   size: { width: number; height: number } = { width: 1280, height: 800 },
+  options: { reducedMotion?: boolean } = {},
 ) {
   return open("./tests/Harness.tsx", {
     width: size.width,
     height: size.height,
     platform: "macos",
+    reducedMotion: options.reducedMotion ?? null,
     host: {
       params: { fixture: JSON.stringify(fixture) },
     },
@@ -383,7 +385,7 @@ test("shell lays out sidebar, header, transcript and composer across the window"
   expect(transcript).not.toBeNull();
   expect(composer).not.toBeNull();
   expect(sidebar!.width).toBe(264);
-  expect(header!.x).toBe(sidebar!.width);
+  expect(header!.x).toBeGreaterThanOrEqual(sidebar!.width);
   expect(header!.width).toBeGreaterThan(900);
   expect(transcript!.width).toBeGreaterThan(900);
   expect(composer!.width).toBeGreaterThan(900);
@@ -439,6 +441,100 @@ test("new conversation works without a project and lists under Conversations", a
   expect(app.shows("id:session-row-session-new-1")).toBe(true);
   expect(app.texts()).toContain("No project task");
   expect(app.texts()).not.toContain("missing");
+});
+
+test("panel toggle opens the right drawer without changing the sidebar", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:sidebar");
+  const sidebar = app.layout("id:sidebar");
+  expect(sidebar).not.toBeNull();
+  expect(sidebar!.width).toBe(264);
+
+  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.waitFor("id:side-drawer");
+  expect(app.shows("id:sidebar")).toBe(true);
+  expect(app.layout("id:sidebar")!.width).toBe(sidebar!.width);
+  expect(app.layout("id:main-header")!.x).toBeGreaterThanOrEqual(sidebar!.width);
+
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
+  expect(app.shows("id:sidebar")).toBe(true);
+  expect(app.layout("id:sidebar")!.width).toBe(sidebar!.width);
+
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => app.shows("id:sidebar") === false);
+  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.waitFor("id:side-drawer");
+  expect(app.shows("id:sidebar")).toBe(false);
+
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
+  expect(app.shows("id:sidebar")).toBe(false);
+  await app.press("label:Show the sidebar");
+  await app.waitFor("id:sidebar");
+  expect(app.layout("id:sidebar")!.width).toBe(sidebar!.width);
+});
+
+test("sidebar and side panel resize, persist widths and stay independent", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:sidebar");
+  expect(app.shows("role:adjustable[Resize sidebar]")).toBe(true);
+  const initialSidebar = app.layout("id:sidebar")!.width;
+  await app.drag("role:adjustable[Resize sidebar]", { x: 48, y: 0 });
+  await app.waitUntil(() => app.layout("id:sidebar")!.width > initialSidebar + 20);
+  const sidebarWidth = app.layout("id:sidebar")!.width;
+  expect(sidebarWidth).toBeLessThanOrEqual(420);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - sidebarWidth) <= 1,
+  );
+
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => app.shows("id:sidebar") === false);
+  await app.keyboard.press("mod+b");
+  await app.waitFor("id:sidebar");
+  await app.waitUntil(() =>
+    Math.abs(app.layout("id:sidebar")!.width - sidebarWidth) <= 1,
+  );
+
+  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.waitFor("id:side-drawer");
+  expect(app.shows("role:adjustable[Resize side panel]")).toBe(true);
+  const initialDrawer = app.layout("id:side-drawer")!.width;
+  await app.drag("role:adjustable[Resize side panel]", { x: -40, y: 0 });
+  await app.waitUntil(() => app.layout("id:side-drawer")!.width > initialDrawer + 20);
+  const drawerWidth = app.layout("id:side-drawer")!.width;
+  expect(drawerWidth).toBeLessThanOrEqual(app.shows("id:terminal-shell") ? 520 : 720);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.drawer.width"]) - drawerWidth) <= 1,
+  );
+
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
+  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.waitFor("id:side-drawer");
+  await app.waitUntil(() =>
+    Math.abs(app.layout("id:side-drawer")!.width - drawerWidth) <= 1,
+  );
+  await app.waitUntil(() =>
+    Math.abs(app.layout("id:sidebar")!.width - sidebarWidth) <= 1,
+  );
+});
+
+test("panel chrome toggles without motion under reduced motion", async () => {
+  const app = await openHarness(
+    activeFixture(),
+    { width: 1280, height: 800 },
+    { reducedMotion: true },
+  );
+  await app.waitFor("id:sidebar");
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => app.shows("id:sidebar") === false);
+  await app.keyboard.press("mod+b");
+  await app.waitFor("id:sidebar");
+  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.waitFor("id:side-drawer");
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
 });
 
 test("sending, queuing and taking back a message works from the composer", async () => {
@@ -584,6 +680,61 @@ test("tool output and diff load in the transcript and changes chip opens the pan
   expect(app.texts().some((text) => text.includes("1 file"))).toBe(true);
 });
 
+test("worked and tool blocks use flat chrome without nested borders", async () => {
+  const workedEvents = [
+    event("user", { turn: 1, text: "Run the checks" }),
+    event("assistant", { text: "Working on it." }),
+    toolEvents[2],
+    event("assistant", { text: "Done." }),
+  ];
+  const app = await openHarness(
+    activeFixture(
+      { events: workedEvents, checkpoints: [baseCheckpoint] },
+      { outputs: { [outputPath]: fullOutput }, patches: { "s1:1": patchText } },
+    ),
+  );
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("text:$ cargo test");
+  await app.press("$ cargo test");
+  await app.waitFor("text:Show full output");
+  await app.press("Show full output");
+  await app.waitFor("text:Hide output");
+
+  const fold = app.viewStyle("id:work-fold");
+  expect(fold).not.toBeNull();
+  expect(fold!.borderWidths ?? null).toBeNull();
+  expect(fold!.backgroundColor ?? null).toBeNull();
+
+  const foldBody = app.viewStyle("id:work-fold-body");
+  expect(foldBody).not.toBeNull();
+  expect(foldBody!.borderWidths ?? null).toBeNull();
+  expect(foldBody!.backgroundColor ?? null).toBeNull();
+
+  const foldAssistant = app.viewStyle("id:work-fold-assistant");
+  expect(foldAssistant).not.toBeNull();
+  expect(foldAssistant!.borderWidths ?? null).toBeNull();
+  expect(foldAssistant!.backgroundColor ?? null).toBeNull();
+
+  const tool = app.viewStyle("id:tool-call");
+  expect(tool).not.toBeNull();
+  expect(tool!.backgroundColor ?? null).toBeNull();
+  expect(tool!.borderWidths?.[0] ?? 0).toBe(0);
+  expect(tool!.borderWidths?.[1] ?? 0).toBe(0);
+  expect(tool!.borderWidths?.[2] ?? 0).toBe(0);
+  expect(tool!.borderWidths?.[3] ?? 0).toBe(2);
+
+  const toolBody = app.viewStyle("id:tool-call-body");
+  expect(toolBody).not.toBeNull();
+  expect(toolBody!.borderWidths ?? null).toBeNull();
+  expect(toolBody!.backgroundColor ?? null).toBeNull();
+
+  const output = app.viewStyle("id:tool-call-output");
+  expect(output).not.toBeNull();
+  expect(output!.borderWidths ?? null).toBeNull();
+  expect(output!.backgroundColor ?? null).toBeNull();
+});
+
 test("rewind returns the user message to the composer and updates the session", async () => {
   const app = await openHarness(
     activeFixture(
@@ -685,7 +836,26 @@ test("side drawer files browse, preview and git diff render in the panel", async
         },
       },
       {
-        fileListings: { "work:.": readme },
+        fileListings: {
+          "work:.": readme,
+          "work:src": {
+            ok: true,
+            root: "work",
+            rootPath: "/work/dot-code",
+            folder: "/work/dot-code/src",
+            relative: "src",
+            items: [
+              {
+                name: "app.ts",
+                path: "src/app.ts",
+                relative: "app.ts",
+                directory: false,
+                size: 40,
+                modified: "2026-12-19T09:00:00Z",
+              },
+            ],
+          },
+        },
         fileContents: { "work:README.md": content },
         git: {
           files,
@@ -710,19 +880,33 @@ test("side drawer files browse, preview and git diff render in the panel", async
   await app.press("label:Workspace overview");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
-  if (app.shows("id:terminal-shell")) {
-    expect(app.shows("id:sidebar")).toBe(false);
-  }
+  expect(app.shows("id:sidebar")).toBe(true);
+  expect(app.layout("id:sidebar")!.width).toBe(264);
   const drawer = app.layout("id:side-drawer");
   expect(drawer).not.toBeNull();
   expect(drawer!.width).toBe(drawerWidthFor(app));
+  expect(app.shows("id:files-tree")).toBe(true);
   expect(app.texts()).toContain("README.md");
   expect(app.texts()).toContain("src");
+
+  await app.press("src");
+  await app.waitFor("text:app.ts");
+  expect(app.texts()).toContain("app.ts");
+  await app.press("label:Refresh panel");
+  await app.waitFor("text:app.ts");
+  await app.press("src");
+  await app.waitUntil(() => app.texts().includes("app.ts") === false);
+  await app.press("src");
+  await app.waitFor("text:app.ts");
 
   await app.press("README.md");
   await app.waitFor("text:readme body");
   expect(app.texts().some((text) => text.includes("readme body"))).toBe(true);
 
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  await app.press("README.md");
+  await app.waitFor("text:readme body");
   await app.press("Files");
   await app.waitFor("label:Git panel");
   await app.press("label:Git panel");
@@ -734,6 +918,124 @@ test("side drawer files browse, preview and git diff render in the panel", async
   await app.press("label:History tab");
   await app.waitFor("text:Initial commit");
   expect(app.texts()).toContain("Initial commit");
+});
+
+test("files tree expands folders, sorts, filters changed files and opens row menus", async () => {
+  const rootListing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: "/work/dot-code",
+    relative: ".",
+    items: [
+      {
+        name: "src",
+        path: "src",
+        relative: "src/",
+        directory: true,
+        size: 0,
+        modified: "2026-12-18T09:00:00Z",
+      },
+      {
+        name: "alpha.md",
+        path: "alpha.md",
+        relative: "alpha.md",
+        directory: false,
+        size: 12,
+        modified: "2026-12-21T09:00:00Z",
+      },
+      {
+        name: "beta.ts",
+        path: "beta.ts",
+        relative: "beta.ts",
+        directory: false,
+        size: 20,
+        modified: "2026-12-19T09:00:00Z",
+      },
+      {
+        name: "zeta.ts",
+        path: "zeta.ts",
+        relative: "zeta.ts",
+        directory: false,
+        size: 30,
+        modified: "2026-12-20T09:00:00Z",
+      },
+    ],
+  };
+  const srcListing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: "/work/dot-code/src",
+    relative: "src",
+    items: [
+      {
+        name: "app.ts",
+        path: "src/app.ts",
+        relative: "app.ts",
+        directory: false,
+        size: 40,
+        modified: "2026-12-19T09:00:00Z",
+      },
+    ],
+  };
+  const alphaContent: FileContentRow = {
+    ok: true,
+    root: "work",
+    path: "alpha.md",
+    absPath: "/work/dot-code/alpha.md",
+    name: "alpha.md",
+    kind: "markdown",
+    size: 12,
+    mime: "text/markdown",
+    content: "# Alpha\nalpha body",
+    truncated: false,
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: [], checkpoints: [baseCheckpoint] },
+      {
+        fileListings: { "work:.": rootListing, "work:src": srcListing },
+        fileContents: { "work:alpha.md": alphaContent },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace overview");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+
+  const y = (label: string) => app.layout(`label:${label}`)!.y;
+  expect(y("src")).toBeLessThan(y("alpha.md"));
+  expect(y("alpha.md")).toBeLessThan(y("beta.ts"));
+  expect(y("beta.ts")).toBeLessThan(y("zeta.ts"));
+
+  await app.press("label:Folder actions");
+  await app.press("Recently modified");
+  expect(y("src")).toBeLessThan(y("alpha.md"));
+  expect(y("alpha.md")).toBeLessThan(y("zeta.ts"));
+  expect(y("zeta.ts")).toBeLessThan(y("beta.ts"));
+
+  await app.press("label:Folder actions");
+  await app.press("Changed files");
+  await app.waitFor("text:app.ts");
+  expect(app.texts()).toContain("M");
+  expect(app.texts()).toContain("+2");
+  expect(app.texts()).toContain("-1");
+  expect(app.texts()).not.toContain("alpha.md");
+
+  await app.press("label:Folder actions");
+  await app.press("All files");
+  await app.waitFor("text:alpha.md");
+
+  await app.press("label:More for alpha.md");
+  await app.waitFor("text:Preview in sidebar");
+  await app.press("Preview in sidebar");
+  await app.waitFor("id:file-preview");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("alpha body")),
+  );
+  expect(app.texts().some((text) => text.includes("alpha body"))).toBe(true);
 });
 
 test("image file preview adapts to the active dialect", async () => {
@@ -780,6 +1082,7 @@ test("image file preview adapts to the active dialect", async () => {
   await app.press("label:Workspace overview");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
+  await app.waitFor("id:files-tree");
   await app.press("shot.png");
   await app.waitFor("id:image-lightbox");
   expect(app.texts()).toContain("shot.png");

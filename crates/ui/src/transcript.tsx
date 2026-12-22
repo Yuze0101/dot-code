@@ -255,7 +255,7 @@ function ToolStep(props: {
           : props.event.running
             ? "border-l-primary"
             : "border-l-border"
-      } bg-background`}
+      }`}
     >
       <View
         role="button"
@@ -303,7 +303,7 @@ function ToolStep(props: {
       </View>
 
       <If when={expanded()}>
-        <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card px-3 py-2">
+        <View testID="tool-call-body" class="flex w-full min-w-0 flex-col gap-2 px-2 py-1.5">
           <If when={props.event.description.trim().length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
@@ -457,7 +457,7 @@ function ToolStep(props: {
               </If>
               <If when={output().loaded}>
                 <Scroll class="max-h-[300px] w-full">
-                  <View class="flex w-full flex-col border border-border bg-background p-2">
+                  <View testID="tool-call-output" class="flex w-full flex-col p-1.5">
                     <Text class="font-mono text-[11px] text-foreground">
                       {output().text || "(no output)"}
                     </Text>
@@ -552,8 +552,9 @@ function WorkFold(props: {
         (event.kind !== "note" || event.text.trim().length > 0),
     );
   return (
-    <View class="flex w-full min-w-0 flex-col">
+    <View testID="work-fold" class="flex w-full min-w-0 flex-col">
       <View
+        testID="work-fold-toggle"
         role="button"
         focusable
         accessibilityLabel={summary()}
@@ -587,7 +588,7 @@ function WorkFold(props: {
         </If>
       </View>
       <If when={open()}>
-        <View class="flex w-full min-w-0 flex-col gap-1 border-l border-border pl-2">
+        <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-1.5 py-0.5">
           {props.events
             .filter((event) => event.kind !== "thinking")
             .map((event) => {
@@ -605,7 +606,7 @@ function WorkFold(props: {
               }
               if (event.kind === "assistant") {
                 return event.text.trim().length > 0 ? (
-                  <View class="py-1">
+                  <View testID="work-fold-assistant" class="py-1">
                     <MarkdownBlock text={event.text} model={props.model} />
                   </View>
                 ) : null;

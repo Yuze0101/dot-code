@@ -53,20 +53,7 @@ export function SideDrawer(props: { model: AppModel }) {
   return (
     <View
       testID="side-drawer"
-      style={
-        previewMode()
-          ? { width: platform.idiom === "terminal" ? "42%" : "48%" }
-          : undefined
-      }
-      class={`flex h-full shrink-0 flex-col border-l border-border bg-card ${
-        previewMode()
-          ? platform.idiom === "terminal"
-            ? "min-w-[320px] max-w-[520px]"
-            : "min-w-[420px] max-w-[720px]"
-          : platform.idiom === "terminal"
-            ? "w-[320px]"
-            : "w-[420px]"
-      }`}
+      class="flex h-full min-w-0 w-full flex-col bg-card"
     >
       <View class="flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1.5">
         <If when={previewMode()}>
@@ -182,28 +169,32 @@ export function SideDrawer(props: { model: AppModel }) {
           onPress={() => model.closeDrawer()}
         />
       </View>
-      <Scroll class="min-h-0 flex-1">
-        <View class={`flex w-full min-w-0 flex-col ${compactUi() ? "p-2" : "p-3"}`}>
-          <If when={kind() === "changes"}>
-            <ChangesPanel model={model} tick={() => refreshTick()} />
-          </If>
-          <If when={kind() === "files"}>
-            <FilesPanel model={model} tick={() => refreshTick()} />
-          </If>
-          <If when={kind() === "git"}>
-            <GitPanel model={model} tick={() => refreshTick()} />
-          </If>
-          <If when={kind() === "preview"}>
-            <PreviewPanel model={model} tick={() => refreshTick()} />
-          </If>
-          <If when={kind() === "activity"}>
-            <ActivityPanel model={model} tick={() => refreshTick()} />
-          </If>
-          <If when={kind() === "context"}>
-            <ContextPanel model={model} tick={() => refreshTick()} />
-          </If>
+      <If when={kind() !== "files"}>
+        <Scroll class="min-h-0 flex-1">
+          <View class={`flex w-full min-w-0 flex-col ${compactUi() ? "p-2" : "p-3"}`}>
+            <If when={kind() === "changes"}>
+              <ChangesPanel model={model} tick={() => refreshTick()} />
+            </If>
+            <If when={kind() === "git"}>
+              <GitPanel model={model} tick={() => refreshTick()} />
+            </If>
+            <If when={kind() === "preview"}>
+              <PreviewPanel model={model} tick={() => refreshTick()} />
+            </If>
+            <If when={kind() === "activity"}>
+              <ActivityPanel model={model} tick={() => refreshTick()} />
+            </If>
+            <If when={kind() === "context"}>
+              <ContextPanel model={model} tick={() => refreshTick()} />
+            </If>
+          </View>
+        </Scroll>
+      </If>
+      <If when={kind() === "files"}>
+        <View class={`flex min-h-0 min-w-0 flex-1 flex-col ${compactUi() ? "p-2" : "p-3"}`}>
+          <FilesPanel model={model} tick={() => refreshTick()} />
         </View>
-      </Scroll>
+      </If>
     </View>
   );
 }

@@ -1,4 +1,4 @@
-import { Clipboard, effect, Image, platform, Scroll, signal, Storage, Text, View, WebView } from "nsh";
+import { Clipboard, effect, Image, platform, Scroll, signal, Storage, Text, untracked, View, WebView } from "nsh";
 import {
   Button,
   CodeText,
@@ -9,7 +9,9 @@ import {
   PopoverTrigger,
   Spinner,
   TextView,
+  Tree,
 } from "nsh-glyph";
+import type { TreeEntry, TreeFile, TreeItem } from "nsh-glyph";
 import type { AppModel, FilePreviewTarget } from "./app-model";
 import { tr } from "./i18n";
 import {
@@ -234,149 +236,275 @@ function rowMenuContent(
   );
 }
 
+interface FolderListing {
+  items: FileEntryRow[];
+  error: string | null;
+}
+
 function FileBrowser(props: { model: AppModel; tick: () => number }) {
   const model = props.model;
   const root = signal<FileRoot>("work");
-  const folder = signal(".");
+  const expanded = signal<string[]>([]);
+  const selected = signal<string | null>(null);
   const order = signal<SortOrder>("name");
   const mode = signal<FileMode>("all");
   const query = signal("");
-  const listing = signal<FileBrowseRow | null>(null);
+  const listings = signal<Record<string, FolderListing>>({});
+  const entries = signal<Record<string, FileEntryRow>>({});
+  const rootPath = signal("");
   const loading = signal(false);
   const error = signal<string | null>(null);
   const optionsOpen = signal(false);
   const rowMenuKey = signal<string | null>(null);
+  const treeWidth = signal(0);
+  const refreshSeq = signal(0);
+  let lastSession: string | null | undefined = undefined;
   let lastKey = "";
-  let lastSession: string | null = null;
+  let lastChangedKey = "";
 
   const snapshot = () => model.state();
+  const changedRows = () => {
+    const checkpoint = snapshot().checkpoints.find((item) => item.current) ?? null;
+    return checkpoint?.files ?? [];
+  };
+  const changedInfo = (id: string) => {
+    const target = normalizeRelative(id);
+    return (
+      changedRows().find((file) => normalizeRelative(file.path) === target) ?? null
+    );
+  };
 
-  const browse = (targetRoot: FileRoot, targetFolder: string) => {
+  const resetTree = () => {
+    lastChangedKey = "";
+    listings.set({});
+    entries.set({});
+    expanded.set([]);
+    selected.set(null);
+    rowMenuKey.set(null);
+    rootPath.set("");
+    error.set(null);
+    loading.set(false);
+  };
+
+  const storeListing = (
+    path: string,
+    items: FileEntryRow[],
+    listingError: string | null,
+  ) => {
+    listings.update((current) => ({
+      ...current,
+      [path]: { items, error: listingError },
+    }));
+    if (items.length > 0) {
+      entries.update((current) => {
+        const next = { ...current };
+        for (const item of items) {
+          next[item.path] = item;
+        }
+        return next;
+      });
+    }
+  };
+
+  const loadFolder = (path: string, isRoot = false) => {
     if (!model.client.browseFiles) {
-      error.set("File browsing is not available in this host build.");
-      listing.set(null);
+      const message = "File browsing is not available in this host build.";
+      if (isRoot) {
+        loading.set(false);
+        error.set(message);
+        rootPath.set("");
+      }
+      storeListing(path, [], message);
       return;
     }
-    loading.set(true);
-    error.set(null);
-    const raw = model.client.browseFiles(targetRoot, targetFolder);
+    const raw = model.client.browseFiles(root(), path);
     const parsed = parseJson<FileBrowseRow | null>(raw, null);
-    loading.set(false);
     if (!parsed || !parsed.ok) {
-      listing.set(null);
-      error.set(
+      const message =
         parsed && "error" in parsed && parsed.error
           ? parsed.error
-          : "Could not read this folder.",
-      );
+          : "Could not read this folder.";
+      if (isRoot) {
+        loading.set(false);
+        error.set(message);
+        rootPath.set("");
+      }
+      storeListing(path, [], message);
       return;
     }
-    listing.set(parsed);
+    if (isRoot) {
+      rootPath.set(parsed.rootPath ?? "");
+      error.set(null);
+      loading.set(false);
+    }
+    storeListing(path, parsed.items, null);
   };
 
   effect(() => {
     const sessionId = model.activeId();
     const tick = props.tick();
+    const currentRoot = root();
+    const seq = refreshSeq();
     if (sessionId !== lastSession) {
       lastSession = sessionId;
-      if (sessionId === null) {
-        lastKey = "";
-        listing.set(null);
-        return;
-      }
-      folder.set(".");
-      root.set("work");
       lastKey = "";
+      resetTree();
     }
-    const key = `${sessionId ?? ""}:${tick}:${root()}:${folder()}`;
-    if (sessionId === null || key === lastKey) {
+    if (sessionId === null) {
+      return;
+    }
+    const key = `${sessionId}:${currentRoot}:${tick}:${seq}`;
+    if (key === lastKey) {
       return;
     }
     lastKey = key;
-    browse(root(), folder());
+    loading.set(true);
+    error.set(null);
+    const paths = [
+      ".",
+      ...Object.keys(untracked(() => listings())).filter((path) => path !== "."),
+    ];
+    for (const path of paths) {
+      loadFolder(path, path === ".");
+    }
   });
 
-  const rootPath = () => listing()?.rootPath ?? "";
+  effect(() => {
+    const sessionId = model.activeId();
+    const currentRoot = root();
+    const currentMode = mode();
+    if (sessionId === null || currentMode !== "changed" || currentRoot !== "work") {
+      return;
+    }
+    const paths = changedRows()
+      .map((file) => normalizeRelative(file.path))
+      .filter((path) => path.length > 0)
+      .sort();
+    const key = `${sessionId}:${currentRoot}:${paths.join("|")}`;
+    if (key === lastChangedKey) {
+      return;
+    }
+    lastChangedKey = key;
+    if (untracked(() => listings())["."] === undefined) {
+      loading.set(true);
+      loadFolder(".", true);
+    }
+    const dirs = new Set<string>();
+    for (const path of paths) {
+      const parts = path.split("/").filter((part) => part.length > 0);
+      for (let index = 1; index < parts.length; index += 1) {
+        dirs.add(parts.slice(0, index).join("/"));
+      }
+    }
+    const ordered = Array.from(dirs).sort(
+      (left, right) => left.split("/").length - right.split("/").length,
+    );
+    for (const dir of ordered) {
+      const listing = untracked(() => listings())[dir];
+      if (!listing || listing.error) {
+        loadFolder(dir, false);
+      }
+    }
+    if (ordered.length > 0) {
+      expanded.update((current) => {
+        const next = [...current];
+        for (const dir of ordered) {
+          if (!next.includes(dir)) {
+            next.push(dir);
+          }
+        }
+        return next;
+      });
+    }
+  });
+
   const rootLabel = () =>
     root() === "session"
       ? "Conversation data"
-      : baseName(listing()?.rootPath ?? snapshot().currentProject.name ?? "Project");
-  const folderSteps = () => {
-    const rel = normalizeRelative(folder());
-    if (!rel || rel === ".") {
-      return [] as string[];
-    }
-    return rel.split("/").filter((part) => part.length > 0);
+      : baseName(rootPath() || snapshot().currentProject.name || "Project");
+
+  const resetRootView = () => {
+    expanded.set([]);
+    selected.set(null);
+    rowMenuKey.set(null);
   };
-  const changedPaths = () => {
-    const cp = snapshot().checkpoints.find((item) => item.current) ?? null;
-    if (!cp) {
-      return new Set<string>();
-    }
-    return new Set(cp.files.map((file) => normalizeRelative(file.path)));
+
+  const selectRootMode = (nextRoot: FileRoot, nextMode: FileMode) => {
+    optionsOpen.set(false);
+    resetTree();
+    root.set(nextRoot);
+    mode.set(nextMode);
+    refreshSeq.update((value) => value + 1);
   };
-  const visibleItems = () => {
-    const data = listing();
-    if (!data) {
-      return [];
-    }
-    const q = query().trim().toLowerCase();
-    const changed = mode() === "changed" ? changedPaths() : null;
-    const items = data.items.filter((item) => {
-      if (q && !item.name.toLowerCase().includes(q)) {
-        return false;
-      }
-      if (changed && !item.directory) {
-        const rel = normalizeRelative(item.path);
-        if (!changed.has(rel)) {
-          return false;
-        }
-      }
-      return true;
-    });
+
+  const sortEntries = (items: FileEntryRow[]) => {
+    const currentOrder = order();
     return [...items].sort((left, right) => {
       if (left.directory !== right.directory) {
         return left.directory ? -1 : 1;
       }
-      if (order() === "modified") {
+      if (currentOrder === "modified") {
         return (right.modified ?? "").localeCompare(left.modified ?? "");
       }
       return left.name.localeCompare(right.name);
     });
   };
 
-  const goTo = (next: string) => {
-    folder.set(next || ".");
-    rowMenuKey.set(null);
-  };
-
-  const stepTo = (index: number) => {
-    const parts = folderSteps().slice(0, index);
-    goTo(parts.length > 0 ? parts.join("/") : ".");
-  };
-
-  const openAction = (action: string, editor: string | null = null) => {
-    optionsOpen.set(false);
-    if (!model.client.fileAction) {
-      model.toast("File actions are not available in this host build.", undefined, "danger");
-      return;
+  const buildItems = (folderPath: string, seen: Set<string>): TreeItem[] => {
+    const listing = listings()[folderPath];
+    if (!listing || listing.error) {
+      return [];
     }
-    const result = parseActionResult(model.client.fileAction("work", ".", action, editor));
-    if (!result.ok) {
-      model.toast(result.error ?? "The file action failed.", undefined, "danger");
+    return sortEntries(listing.items).map((item) => {
+      if (!item.directory) {
+        return { id: item.path, label: item.name };
+      }
+      const loaded = listings()[item.path];
+      const children =
+        loaded && !loaded.error && !seen.has(item.path)
+          ? buildItems(item.path, new Set([...seen, item.path]))
+          : [];
+      return {
+        id: item.path,
+        label: item.name,
+        expandable: true,
+        children,
+      };
+    });
+  };
+  const treeItems = () => buildItems(".", new Set(["."]));
+
+  const fileMeta = () => {
+    const meta: TreeFile[] = [];
+    for (const file of changedRows()) {
+      meta.push({
+        id: normalizeRelative(file.path),
+        status: file.status,
+        added: file.added,
+        removed: file.removed,
+      });
     }
+    for (const [id, listing] of Object.entries(listings())) {
+      if (listing.error) {
+        meta.push({ id, error: listing.error });
+      }
+    }
+    return meta;
   };
 
-  const openFolderEditor = () => {
-    optionsOpen.set(false);
-    Promise.resolve(Storage.getItem("dotcode.editor"))
-      .catch(() => null)
-      .then((stored) => openAction("editor", stored || "code"));
-  };
+  const statusLetter = (status: string | null) =>
+    status === "added"
+      ? "A"
+      : status === "deleted"
+        ? "D"
+        : status === "modified"
+          ? "M"
+          : "";
+  const statusClass = (status: string | null) =>
+    status === "deleted" ? "text-destructive" : "text-primary";
 
   const openFile = (item: FileEntryRow) => {
     if (item.directory) {
-      goTo(item.path);
       return;
     }
     if (isImagePath(item.name) && model.client.readFile) {
@@ -401,8 +529,147 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     });
   };
 
+  const activate = (id: string) => {
+    const item = entries()[id];
+    if (item && !item.directory) {
+      openFile(item);
+    }
+  };
+
+  const loadChildren = (id: string) => {
+    const listing = listings()[id];
+    if (listing && !listing.error) {
+      return;
+    }
+    loadFolder(id, false);
+  };
+
+  const openAction = (action: string, editor: string | null = null) => {
+    optionsOpen.set(false);
+    if (!model.client.fileAction) {
+      model.toast("File actions are not available in this host build.", undefined, "danger");
+      return;
+    }
+    const result = parseActionResult(model.client.fileAction("work", ".", action, editor));
+    if (!result.ok) {
+      model.toast(result.error ?? "The file action failed.", undefined, "danger");
+    }
+  };
+
+  const openFolderEditor = () => {
+    optionsOpen.set(false);
+    Promise.resolve(Storage.getItem("dotcode.editor"))
+      .catch(() => null)
+      .then((stored) => openAction("editor", stored || "code"));
+  };
+
+  const rowMenu = (entry: TreeEntry) => {
+    const item = () => entries()[entry.id];
+    return (
+      <Popover
+        placement="bottom"
+        align="end"
+        open={rowMenuKey() === entry.id}
+        onOpenChange={({ open }) => rowMenuKey.set(open ? entry.id : null)}
+      >
+        <WithTooltip
+          label={`More for ${entry.label}`}
+          placement="bottom"
+          align="end"
+        >
+          <PopoverTrigger
+            label={null}
+            accessibilityLabel={`More for ${entry.label}`}
+            class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary"
+          >
+            <If when={platform.idiom === "terminal"}>
+              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </If>
+          </PopoverTrigger>
+        </WithTooltip>
+        {item()
+          ? rowMenuContent(model, root(), rootPath(), item()!, () => rowMenuKey.set(null))
+          : null}
+      </Popover>
+    );
+  };
+
+  const rowWidth = () =>
+    treeWidth() > 0 ? Math.max(120, treeWidth() - 60) : undefined;
+
+  const renderRow = (entry: TreeEntry) => {
+    const item = () => entries()[entry.id];
+    const listing = () => listings()[entry.id];
+    const change = () => changedInfo(entry.id);
+    if (entry.folder) {
+      return (
+        <View
+          class="flex min-w-0 flex-row items-center gap-1.5"
+          style={{ width: rowWidth(), paddingLeft: entry.depth * 14 }}
+          onContextMenu={() => rowMenuKey.set(entry.id)}
+          onLongPress={() => rowMenuKey.set(entry.id)}
+        >
+          <View class="flex w-3 shrink-0 items-center justify-center">
+            <PixelIcon
+              name={expanded().includes(entry.id) ? "chevron-down" : "chevron-right"}
+              size="xs"
+              tone="muted"
+            />
+          </View>
+          <PixelIcon name="folder" size="sm" tone="muted" />
+          <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
+          <If when={(listing()?.error ?? null) !== null}>
+            <Text class="min-w-0 max-w-[45%] truncate font-mono text-[10px] font-bold text-destructive">
+              {listing()?.error ?? ""}
+            </Text>
+          </If>
+          {rowMenu(entry)}
+        </View>
+      );
+    }
+    return (
+      <View
+        class="flex min-w-0 flex-row items-center gap-1.5"
+        style={{ width: rowWidth(), paddingLeft: entry.depth * 14 }}
+        onContextMenu={() => rowMenuKey.set(entry.id)}
+        onLongPress={() => rowMenuKey.set(entry.id)}
+      >
+        <If when={change() !== null}>
+          <Text
+            class={`w-3 shrink-0 font-mono text-[11px] font-bold ${statusClass(change()!.status)}`}
+          >
+            {statusLetter(change()!.status)}
+          </Text>
+        </If>
+        <PixelIcon name={fileIconName(entry.id)} size="sm" tone="muted" />
+        <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
+        <If when={change() !== null}>
+          <If when={(change()?.added ?? 0) > 0}>
+            <Text class="shrink-0 font-mono text-[10px] text-primary">
+              {`+${change()!.added}`}
+            </Text>
+          </If>
+          <If when={(change()?.removed ?? 0) > 0}>
+            <Text class="shrink-0 font-mono text-[10px] text-destructive">
+              {`-${change()!.removed}`}
+            </Text>
+          </If>
+        </If>
+        <If when={item() !== undefined}>
+          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+            {formatBytes(item()?.size ?? 0)}
+          </Text>
+        </If>
+        {rowMenu(entry)}
+      </View>
+    );
+  };
+
   return (
-    <View class="flex w-full min-w-0 flex-col">
+    <View class="flex min-h-0 min-w-0 flex-1 flex-col">
       <If when={!model.activeId()}>
         <EmptyState
           icon="folder"
@@ -418,208 +685,149 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
         </EmptyState>
       </If>
       <If when={model.activeId() !== null}>
-    <View testID="files-panel" class="flex w-full min-w-0 flex-col gap-2">
-      <View class="flex w-full min-w-0 flex-row items-center gap-1">
-        <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
-          <Button
-            label={rootLabel()}
-            variant="ghost"
-            size="xs"
-            onPress={() => goTo(".")}
-          />
-          {folderSteps().map((part, index) => (
-            <View class="flex flex-row items-center gap-0.5">
-              <Text class="font-mono text-[11px] text-muted-foreground">/</Text>
+        <View testID="files-panel" class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+          <View class="flex w-full min-w-0 flex-row items-center gap-1">
+            <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
               <Button
-                label={part}
+                label={rootLabel()}
                 variant="ghost"
                 size="xs"
-                disabled={index === folderSteps().length - 1}
-                onPress={() => stepTo(index + 1)}
+                onPress={resetRootView}
               />
             </View>
-          ))}
-        </View>
-        <Popover
-          placement="bottom"
-          align="end"
-          open={optionsOpen()}
-          onOpenChange={({ open }) => optionsOpen.set(open)}
-        >
-          <WithTooltip label="Folder actions" placement="bottom" align="end">
-            <PopoverTrigger
-              label={null}
-              accessibilityLabel="Folder actions"
-              class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
+            <Popover
+              placement="bottom"
+              align="end"
+              open={optionsOpen()}
+              onOpenChange={({ open }) => optionsOpen.set(open)}
             >
-              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-            </PopoverTrigger>
-          </WithTooltip>
-          <PopoverContent contentClass="min-w-[220px] p-0">
-            <MenuPanel>
-              <MenuHeading text="SHOW" />
-              <MenuRow
-                label="All files"
-                icon="file"
-                selected={root() === "work" && mode() === "all"}
-                onPress={() => {
-                  optionsOpen.set(false);
-                  root.set("work");
-                  mode.set("all");
-                  folder.set(".");
-                }}
-              />
-              <MenuRow
-                label="Changed files"
-                icon="pencil"
-                selected={root() === "work" && mode() === "changed"}
-                onPress={() => {
-                  optionsOpen.set(false);
-                  root.set("work");
-                  mode.set("changed");
-                  folder.set(".");
-                }}
-              />
-              <MenuRow
-                label="Conversation data"
-                icon="archive"
-                selected={root() === "session"}
-                onPress={() => {
-                  optionsOpen.set(false);
-                  root.set("session");
-                  mode.set("all");
-                  folder.set(".");
-                }}
-              />
-              <Divider />
-              <MenuHeading text="SORT BY" />
-              <MenuRow
-                label="Name"
-                selected={order() === "name"}
-                onPress={() => {
-                  order.set("name");
-                  optionsOpen.set(false);
-                }}
-              />
-              <MenuRow
-                label="Recently modified"
-                selected={order() === "modified"}
-                onPress={() => {
-                  order.set("modified");
-                  optionsOpen.set(false);
-                }}
-              />
-              <Divider />
-              <MenuRow
-                label="Open working folder"
-                icon="folder"
-                onPress={() => openAction("open")}
-              />
-              <MenuRow
-                label="Open in editor"
-                icon="code"
-                onPress={openFolderEditor}
-              />
-            </MenuPanel>
-          </PopoverContent>
-        </Popover>
-      </View>
-
-      <Input
-        value={query()}
-        placeholder="Filter this folder"
-        accessibilityLabel="Filter this folder"
-        autoCorrect={false}
-        class="h-8 w-full"
-        onChange={(event) => query.set(event.value)}
-      />
-
-      <If when={loading() && listing() === null}>
-        <View class="flex flex-row items-center gap-2">
-          <Spinner variant="matrix" size="sm" accessibilityLabel="Loading files" />
-          <Text class="font-mono text-xs text-muted-foreground">Loading files…</Text>
-        </View>
-      </If>
-      <If when={error() !== null}>
-        <View class="flex w-full flex-col gap-1 border border-destructive bg-background p-2">
-          <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
-          <Button
-            label="Try again"
-            variant="outline"
-            size="xs"
-            onPress={() => browse(root(), folder())}
-          />
-        </View>
-      </If>
-
-      <If when={listing() !== null}>
-        <View class="flex w-full min-w-0 flex-col border border-border bg-background">
-          {visibleItems().map((item) => {
-            const key = `${root()}:${item.path}`;
-            return (
-              <View class="flex w-full min-w-0 flex-row items-center gap-1 border-b border-border last:border-b-0">
-                <View
-                  role="button"
-                  focusable
-                  accessibilityLabel={item.directory ? `Open folder ${item.name}` : `Preview ${item.name}`}
-                  onPress={() => openFile(item)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === " ") {
-                      openFile(item);
-                    }
-                  }}
-                  class="flex min-h-8 min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 hover:bg-secondary"
+              <WithTooltip label="Folder actions" placement="bottom" align="end">
+                <PopoverTrigger
+                  label={null}
+                  accessibilityLabel="Folder actions"
+                  class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
                 >
-                  <PixelIcon
-                    name={item.directory ? "folder" : fileIconName(item.path)}
-                    size="sm"
-                    tone="muted"
+                  <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+                </PopoverTrigger>
+              </WithTooltip>
+              <PopoverContent contentClass="min-w-[220px] p-0">
+                <MenuPanel>
+                  <MenuHeading text="SHOW" />
+                  <MenuRow
+                    label="All files"
+                    icon="file"
+                    selected={root() === "work" && mode() === "all"}
+                    onPress={() => selectRootMode("work", "all")}
                   />
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    {item.name}
-                  </Text>
-                  <If when={!item.directory}>
-                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {formatBytes(item.size)}
-                    </Text>
-                  </If>
-                </View>
-                <Popover
-                  placement="bottom"
-                  align="end"
-                  open={rowMenuKey() === key}
-                  onOpenChange={({ open }) => rowMenuKey.set(open ? key : null)}
-                >
-                  <WithTooltip
-                    label={`More for ${item.name}`}
-                    placement="bottom"
-                    align="end"
-                  >
-                    <PopoverTrigger
-                      label={null}
-                      accessibilityLabel={`More for ${item.name}`}
-                      class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
-                    >
-                      <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-                    </PopoverTrigger>
-                  </WithTooltip>
-                  {rowMenuContent(model, root(), rootPath(), item, () => rowMenuKey.set(null))}
-                </Popover>
-              </View>
-            );
-          })}
-          <If when={visibleItems().length === 0}>
-            <Text class="px-2.5 py-3 font-mono text-[11px] text-muted-foreground">
-              {query().trim().length > 0
-                ? "Nothing here matches."
-                : mode() === "changed"
-                  ? "No files in this folder changed."
-                  : "This folder is empty."}
-            </Text>
+                  <MenuRow
+                    label="Changed files"
+                    icon="pencil"
+                    selected={root() === "work" && mode() === "changed"}
+                    onPress={() => selectRootMode("work", "changed")}
+                  />
+                  <MenuRow
+                    label="Conversation data"
+                    icon="archive"
+                    selected={root() === "session"}
+                    onPress={() => selectRootMode("session", "all")}
+                  />
+                  <Divider />
+                  <MenuHeading text="SORT BY" />
+                  <MenuRow
+                    label="Name"
+                    selected={order() === "name"}
+                    onPress={() => {
+                      order.set("name");
+                      optionsOpen.set(false);
+                    }}
+                  />
+                  <MenuRow
+                    label="Recently modified"
+                    selected={order() === "modified"}
+                    onPress={() => {
+                      order.set("modified");
+                      optionsOpen.set(false);
+                    }}
+                  />
+                  <Divider />
+                  <MenuRow
+                    label="Open working folder"
+                    icon="folder"
+                    onPress={() => openAction("open")}
+                  />
+                  <MenuRow
+                    label="Open in editor"
+                    icon="code"
+                    onPress={openFolderEditor}
+                  />
+                </MenuPanel>
+              </PopoverContent>
+            </Popover>
+          </View>
+
+          <Input
+            value={query()}
+            placeholder="Filter files"
+            accessibilityLabel="Filter files"
+            autoCorrect={false}
+            class="h-8 w-full"
+            onChange={(event) => query.set(event.value)}
+          />
+
+          <If when={loading() && listings()["."] === undefined}>
+            <View class="flex flex-row items-center gap-2">
+              <Spinner variant="matrix" size="sm" accessibilityLabel="Loading files" />
+              <Text class="font-mono text-xs text-muted-foreground">Loading files…</Text>
+            </View>
+          </If>
+          <If when={error() !== null}>
+            <View class="flex w-full flex-col gap-1 border border-destructive bg-background p-2">
+              <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
+              <Button
+                label="Try again"
+                variant="outline"
+                size="xs"
+                onPress={() => {
+                  loading.set(true);
+                  error.set(null);
+                  loadFolder(".", true);
+                }}
+              />
+            </View>
+          </If>
+
+          <If when={listings()["."] !== undefined && error() === null}>
+            <Tree
+              testID="files-tree"
+              class="min-h-0 w-full flex-1"
+              style={{ minHeight: 0 }}
+              onLayout={(event) => treeWidth.set(event.bounds.size.width)}
+              accessibilityLabel="Files"
+              items={treeItems()}
+              expanded={expanded()}
+              selected={selected()}
+              fileMode
+              fileMeta={fileMeta()}
+              fileFilter={mode() === "changed" ? "modified" : "all"}
+              fileQuery={query().trim().length > 0 ? query().trim() : null}
+              showReviewed={false}
+              renderItem={renderRow}
+              onExpandedChange={({ expanded: next }) => expanded.set(next)}
+              onSelectedChange={({ selected: id }) => {
+                const item = entries()[id];
+                if (item && !item.directory) {
+                  selected.set(null);
+                  openFile(item);
+                  return;
+                }
+                selected.set(id);
+              }}
+              onAction={({ id }) => activate(id)}
+              onLoadChildren={({ id }) => loadChildren(id)}
+              onContextMenu={({ id }) => rowMenuKey.set(id)}
+            />
           </If>
         </View>
-      </If>
-    </View>
       </If>
     </View>
   );
@@ -1215,22 +1423,30 @@ export function FilesPanel(props: { model: AppModel; tick: () => number }) {
   const sameTarget = (left: FilePreviewTarget, right: FilePreviewTarget) =>
     left.root === right.root && left.path === right.path;
   return (
-    <View class="flex w-full min-w-0 flex-col">
+    <View class="flex min-h-0 min-w-0 flex-1 flex-col">
       <View
-        class={model.filePreview() === null ? "flex w-full min-w-0 flex-col" : "hidden"}
+        class={
+          model.filePreview() === null
+            ? "flex min-h-0 min-w-0 flex-1 flex-col"
+            : "hidden"
+        }
       >
         <FileBrowser model={model} tick={props.tick} />
       </View>
-      {model.fileTabs().map((tab) => (
-        <FilePreviewPanel
-          model={model}
-          target={tab}
-          active={
-            model.filePreview() !== null && sameTarget(model.filePreview()!, tab)
-          }
-          tick={props.tick}
-        />
-      ))}
+      {model.fileTabs().map((tab) => {
+        const active =
+          model.filePreview() !== null && sameTarget(model.filePreview()!, tab);
+        return (
+          <Scroll class={active ? "min-h-0 min-w-0 flex-1" : "hidden"}>
+            <FilePreviewPanel
+              model={model}
+              target={tab}
+              active={active}
+              tick={props.tick}
+            />
+          </Scroll>
+        );
+      })}
     </View>
   );
 }
