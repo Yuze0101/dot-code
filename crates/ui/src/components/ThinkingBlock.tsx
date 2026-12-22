@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Collapsible,
   CollapsibleContent,
@@ -41,12 +42,12 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
 
   const summary = () => {
     if (running()) {
-      return "Thinking";
+      return t("components.thinking_block.summary.running");
     }
     if (interrupted()) {
-      return "Thought stopped";
+      return t("components.thinking_block.summary.stopped");
     }
-    return "Thought";
+    return t("components.thinking_block.summary.done");
   };
 
   const duration = () => {
@@ -57,7 +58,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           running={running()}
           paused={paused()}
           compact
-          accessibilityLabel="Thinking duration"
+          accessibilityLabel={t("components.thinking_block.duration_accessibility")}
         />
       );
     }
@@ -68,7 +69,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           running={running()}
           paused={paused()}
           compact
-          accessibilityLabel="Thinking duration"
+          accessibilityLabel={t("components.thinking_block.duration_accessibility")}
         />
       );
     }
@@ -87,7 +88,12 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
       >
         <CollapsibleTrigger
           label={summary()}
-          accessibilityLabel={`${summary()}; ${collapsed() ? "collapsed" : "expanded"}`}
+          accessibilityLabel={t("components.thinking_block.accessibility", {
+            summary: summary(),
+            state: collapsed()
+              ? t("components.thinking_block.collapsed")
+              : t("components.thinking_block.expanded"),
+          })}
         >
           <View class="flex min-w-0 flex-row items-center gap-2">
             <If when={running()}>
@@ -99,7 +105,9 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
         <CollapsibleContent contentClass="px-3">
           <If when={windowed().hidden > 0}>
             <Text class="pb-1 font-mono text-[11px] text-muted-foreground">
-              {`… earlier ${windowed().hidden} lines`}
+              {t("components.thinking_block.earlier_lines", {
+                count: windowed().hidden,
+              })}
             </Text>
           </If>
           <Text
@@ -110,7 +118,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           </Text>
           <If when={interrupted()}>
             <Text class="pt-1 font-mono text-[11px] font-bold text-muted-foreground">
-              [stopped]
+              {t("components.thinking_block.stopped_marker")}
             </Text>
           </If>
         </CollapsibleContent>

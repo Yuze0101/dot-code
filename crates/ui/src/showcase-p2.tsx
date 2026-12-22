@@ -1,4 +1,5 @@
 import type { JSX } from "nsh";
+import { t } from "nsh/i18n";
 import { cleanup, signal, Text, View } from "nsh";
 import { Badge, Button } from "nsh-glyph";
 import {
@@ -126,48 +127,66 @@ function HighlightsDialogDemo() {
   const open = signal(false);
   const index = signal(0);
   const hideVersion = signal(false);
-  const log = signal("HIGHLIGHTS / closed · 0.5.0");
+  const log = signal(
+    t("showcase.p2.highlights.log_initial", { version: "0.5.0" }),
+  );
   const openAt = (page: number) => {
     index.set(page);
     open.set(true);
-    log.set(`OPEN / v0.5.0 · ${page + 1}/4`);
+    log.set(
+      t("showcase.p2.highlights.log_open", {
+        version: "0.5.0",
+        page: page + 1,
+        total: 4,
+      }),
+    );
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="打开：第 1 页"
+          label={t("showcase.p2.highlights.open_page", { page: 1 })}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开新版本亮点第 1 页"
+          accessibilityLabel={t("showcase.p2.highlights.open_page_accessibility", {
+            page: 1,
+          })}
           onPress={() => openAt(0)}
         />
         <Button
-          label="打开：第 2 页"
+          label={t("showcase.p2.highlights.open_page", { page: 2 })}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开新版本亮点第 2 页"
+          accessibilityLabel={t("showcase.p2.highlights.open_page_accessibility", {
+            page: 2,
+          })}
           onPress={() => openAt(1)}
         />
         <Button
-          label="打开：最后一页"
+          label={t("showcase.p2.highlights.open_last")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开新版本亮点最后一页"
+          accessibilityLabel={t("showcase.p2.highlights.open_last_accessibility")}
           onPress={() => openAt(3)}
         />
         <Button
-          label="重置不再显示"
+          label={t("showcase.p2.highlights.reset_hidden")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="重置不再显示这一版"
+          accessibilityLabel={t(
+            "showcase.p2.highlights.reset_hidden_accessibility",
+          )}
           onPress={() => {
             hideVersion.set(false);
-            log.set("RESET / 不再显示已清除");
+            log.set(t("showcase.p2.highlights.log_reset"));
           }}
         />
         <Badge
-          label={hideVersion() ? "[!] 已勾选不再显示" : "未勾选不再显示"}
+          label={
+            hideVersion()
+              ? t("showcase.p2.highlights.badge_hidden_checked")
+              : t("showcase.p2.highlights.badge_hidden_unchecked")
+          }
           variant="outline"
         />
       </Bar>
@@ -179,27 +198,36 @@ function HighlightsDialogDemo() {
         hideVersion={hideVersion}
         onIndexChange={(next) => {
           index.set(next);
-          log.set(`PAGE / ${next + 1}/4`);
+          log.set(
+            t("showcase.p2.highlights.log_page", {
+              page: next + 1,
+              total: 4,
+            }),
+          );
         }}
         onHideVersion={(version) => {
           hideVersion.set(true);
-          log.set(`HIDE VERSION / ${version} · 已记录，关闭弹窗`);
+          log.set(
+            t("showcase.p2.highlights.log_hide_version", { version }),
+          );
         }}
-        onDismiss={(version) => log.set(`DISMISS / v${version}`)}
+        onDismiss={(version) =>
+          log.set(t("showcase.p2.highlights.log_dismiss", { version }))
+        }
         onOpenChange={(next) => {
           open.set(next);
           if (!next) {
-            log.set("CLOSED / 已关闭，可再次打开");
+            log.set(t("showcase.p2.highlights.log_closed"));
           }
         }}
       />
       <Case
-        label="空（无 release → 不渲染）"
-        note="没有亮点内容时组件不挂载弹窗，不占位"
+        label={t("showcase.p2.highlights.case_empty_label")}
+        note={t("showcase.p2.highlights.case_empty_note")}
       >
         <HighlightsDialog open={true} releases={[]} />
         <Text class="font-mono text-[11px] text-muted-foreground">
-          releases=[] → 无弹窗、无占位。
+          {t("showcase.p2.highlights.case_empty_text")}
         </Text>
       </Case>
     </View>
@@ -232,7 +260,7 @@ const corruptView: RecoveryView = {
 
 function RecoveryCardDemo() {
   const live = signal<RecoveryView | null>(crashView);
-  const log = signal("RECOVERY / idle");
+  const log = signal(t("showcase.p2.recovery.log_initial"));
   let timer: number | null = null;
   cleanup(() => {
     if (timer !== null) {
@@ -242,50 +270,61 @@ function RecoveryCardDemo() {
   const current = () => live() ?? crashView;
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
-      <Case label="交互状态机" note="恢复/重置二次确认/导出/打开目录都是真实回调">
+      <Case
+        label={t("showcase.p2.recovery.case_interactive_label")}
+        note={t("showcase.p2.recovery.case_interactive_note")}
+      >
         <Bar>
           <Button
-            label="无异常（不渲染）"
+            label={t("showcase.p2.recovery.btn_empty")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="恢复卡：无异常"
+            accessibilityLabel={t(
+              "showcase.p2.recovery.btn_empty_accessibility",
+            )}
             onPress={() => {
               live.set(null);
-              log.set("EMPTY / 无异常 → 高度 0");
+              log.set(t("showcase.p2.recovery.log_empty"));
             }}
           />
           <Button
-            label="崩溃残留"
+            label={t("showcase.p2.recovery.btn_crash")}
             variant="outline"
             size="xs"
-            accessibilityLabel="恢复卡：崩溃残留"
+            accessibilityLabel={t(
+              "showcase.p2.recovery.btn_crash_accessibility",
+            )}
             onPress={() => {
               live.set(crashView);
-              log.set("CRASH / 草稿 2 条仍在");
+              log.set(t("showcase.p2.recovery.log_crash"));
             }}
           />
           <Button
-            label="配置损坏"
+            label={t("showcase.p2.recovery.btn_corrupt")}
             variant="outline"
             size="xs"
-            accessibilityLabel="恢复卡：配置损坏"
+            accessibilityLabel={t(
+              "showcase.p2.recovery.btn_corrupt_accessibility",
+            )}
             onPress={() => {
               live.set(corruptView);
-              log.set("CORRUPT / config.json 195 行");
+              log.set(t("showcase.p2.recovery.log_corrupt"));
             }}
           />
           <Button
-            label="无备份"
+            label={t("showcase.p2.recovery.btn_no_backup")}
             variant="outline"
             size="xs"
-            accessibilityLabel="恢复卡：无备份"
+            accessibilityLabel={t(
+              "showcase.p2.recovery.btn_no_backup_accessibility",
+            )}
             onPress={() => {
               live.set({
                 ...corruptView,
                 backupAvailable: false,
                 backupReason: "没有可用备份，无法从备份恢复",
               });
-              log.set("NO BACKUP / 从备份恢复置灰");
+              log.set(t("showcase.p2.recovery.log_no_backup"));
             }}
           />
         </Bar>
@@ -294,7 +333,7 @@ function RecoveryCardDemo() {
           onRecover={() => {
             const base = current();
             live.set({ ...base, state: "recovering", error: null });
-            log.set("RECOVER / 从备份恢复中…");
+            log.set(t("showcase.p2.recovery.log_recover"));
             if (timer !== null) {
               clearTimeout(timer);
             }
@@ -304,7 +343,7 @@ function RecoveryCardDemo() {
                 state: "recovered",
                 recoveredLabel: "来自备份 14:02",
               });
-              log.set("RECOVERED / 来自备份 14:02");
+              log.set(t("showcase.p2.recovery.log_recovered"));
             }, 500);
           }}
           onReset={() => {
@@ -314,35 +353,44 @@ function RecoveryCardDemo() {
               state: "recovered",
               recoveredLabel: "已重置为默认",
             });
-            log.set("RESET / 已重置为默认");
+            log.set(t("showcase.p2.recovery.log_reset"));
           }}
           onExport={() => {
             const base = current();
             live.set({ ...base, state: "exporting" });
-            log.set("EXPORT / 导出诊断中…");
+            log.set(t("showcase.p2.recovery.log_export"));
             if (timer !== null) {
               clearTimeout(timer);
             }
             timer = setTimeout(() => {
               live.set({ ...base, state: "idle" });
-              log.set("EXPORTED / 诊断已导出到本机");
+              log.set(t("showcase.p2.recovery.log_exported"));
             }, 500);
           }}
-          onOpenDataDir={() => log.set("OPEN DIR / 打开数据目录")}
-          onViewDiagnostics={() => log.set("DIAGNOSTICS / 查看恢复诊断")}
+          onOpenDataDir={() => log.set(t("showcase.p2.recovery.log_open_data_dir"))}
+          onViewDiagnostics={() => log.set(t("showcase.p2.recovery.log_diagnostics"))}
         />
         <Log>{log()}</Log>
       </Case>
       <Grid>
-        <Case label="崩溃残留（草稿仍在）" note="warning 左线 + [~]">
+        <Case
+          label={t("showcase.p2.recovery.case_crash_label")}
+          note={t("showcase.p2.recovery.case_crash_note")}
+        >
           <RecoveryCard view={crashView} />
         </Case>
-        <Case label="配置损坏（有备份）" note="danger 左线 + [!]">
+        <Case
+          label={t("showcase.p2.recovery.case_corrupt_label")}
+          note={t("showcase.p2.recovery.case_corrupt_note")}
+        >
           <RecoveryCard view={corruptView} />
         </Case>
       </Grid>
       <Grid>
-        <Case label="恢复成功（折叠一行）" note="[OK] 已恢复 · 来自备份 14:02">
+        <Case
+          label={t("showcase.p2.recovery.case_recovered_label")}
+          note={t("showcase.p2.recovery.case_recovered_note")}
+        >
           <RecoveryCard
             view={{
               ...crashView,
@@ -352,7 +400,10 @@ function RecoveryCardDemo() {
             onViewDiagnostics={() => {}}
           />
         </Case>
-        <Case label="恢复失败" note="[ERR] + 原因，诊断不丢">
+        <Case
+          label={t("showcase.p2.recovery.case_failed_label")}
+          note={t("showcase.p2.recovery.case_failed_note")}
+        >
           <RecoveryCard
             view={{
               ...corruptView,
@@ -362,10 +413,13 @@ function RecoveryCardDemo() {
           />
         </Case>
       </Grid>
-      <Case label="空（无异常 → 不渲染）" note="view=null 时高度为 0">
+      <Case
+        label={t("showcase.p2.recovery.case_empty_label")}
+        note={t("showcase.p2.recovery.case_empty_note")}
+      >
         <RecoveryCard view={null} />
         <Text class="font-mono text-[11px] text-muted-foreground">
-          无恢复数据 → 不占位。
+          {t("showcase.p2.recovery.case_empty_text")}
         </Text>
       </Case>
     </View>
@@ -381,58 +435,69 @@ function IncomingMessageRowDemo() {
     unread: true,
   });
   const expanded = signal(false);
-  const log = signal("INCOMING / 未读 · 折叠 · 不打断当前轮");
+  const log = signal(t("showcase.p2.incoming.log_initial"));
   const longBody =
     "PR #128 的 review 已更新：word_count 的边界用例补好了，请查看 diff。\n\n另外 checks 里 cargo clippy 已经通过；可以合并前再看一眼分支与 base。";
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
-      <Case label="交互：展开 / 未读 / 跳转" note="Enter/↓ 展开，↑ 收起；绝不自动成为命令或输入内容">
+      <Case
+        label={t("showcase.p2.incoming.case_interactive_label")}
+        note={t("showcase.p2.incoming.case_interactive_note")}
+      >
         <Bar>
           <Button
-            label="长正文"
+            label={t("showcase.p2.incoming.btn_long_body")}
             variant="outline"
             size="xs"
-            accessibilityLabel="消息：长正文"
+            accessibilityLabel={t(
+              "showcase.p2.incoming.btn_long_body_accessibility",
+            )}
             onPress={() => {
               message.set({ ...(message() ?? { sender: "alice", body: "" }), body: longBody });
-              log.set("BODY / 长正文（单行截断 + 展开全文）");
+              log.set(t("showcase.p2.incoming.log_body"));
             }}
           />
           <Button
-            label="未读"
+            label={t("showcase.p2.incoming.btn_unread")}
             variant="outline"
             size="xs"
-            accessibilityLabel="消息：标记未读"
+            accessibilityLabel={t(
+              "showcase.p2.incoming.btn_unread_accessibility",
+            )}
             onPress={() => {
               message.set({ ...(message() ?? { sender: "alice", body: longBody }), unread: true });
-              log.set("STATE / 未读 · primary 左线 + [i]");
+              log.set(t("showcase.p2.incoming.log_state_unread"));
             }}
           />
           <Button
-            label="已读"
+            label={t("showcase.p2.incoming.btn_read")}
             variant="outline"
             size="xs"
-            accessibilityLabel="消息：标记已读"
+            accessibilityLabel={t("showcase.p2.incoming.btn_read_accessibility")}
             onPress={() => {
               message.set({ ...(message() ?? { sender: "alice", body: longBody }), unread: false });
-              log.set("STATE / 已读");
+              log.set(t("showcase.p2.incoming.log_state_read"));
             }}
           />
           <Button
-            label="空正文（隐藏）"
+            label={t("showcase.p2.incoming.btn_empty_body")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="消息：空正文隐藏"
+            accessibilityLabel={t(
+              "showcase.p2.incoming.btn_empty_body_accessibility",
+            )}
             onPress={() => {
               message.set({ sender: "alice", body: "", time: "14:02" });
-              log.set("EMPTY / 空正文 → 隐藏");
+              log.set(t("showcase.p2.incoming.log_empty"));
             }}
           />
           <Button
-            label="恢复消息"
+            label={t("showcase.p2.incoming.btn_restore")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="消息：恢复"
+            accessibilityLabel={t(
+              "showcase.p2.incoming.btn_restore_accessibility",
+            )}
             onPress={() => {
               message.set({
                 sender: "alice",
@@ -441,7 +506,7 @@ function IncomingMessageRowDemo() {
                 unread: true,
               });
               expanded.set(false);
-              log.set("RESTORE / 未读 · 折叠");
+              log.set(t("showcase.p2.incoming.log_restore"));
             }}
           />
         </Bar>
@@ -450,21 +515,28 @@ function IncomingMessageRowDemo() {
           expanded={expanded}
           onExpandedChange={(next) => {
             expanded.set(next);
-            log.set(next ? "EXPAND / 全文展开" : "COLLAPSE / 收起");
+            log.set(
+              next
+                ? t("showcase.p2.incoming.log_expand")
+                : t("showcase.p2.incoming.log_collapse"),
+            );
           }}
           onMarkRead={() => {
             const current = message();
             if (current) {
               message.set({ ...current, unread: false });
-              log.set("MARK READ / 展开时标记已读");
+              log.set(t("showcase.p2.incoming.log_mark_read"));
             }
           }}
-          onOpen={() => log.set("OPEN / 跳转到 @alice 的会话")}
+          onOpen={() => log.set(t("showcase.p2.incoming.log_open"))}
         />
         <Log>{log()}</Log>
       </Case>
       <Grid>
-        <Case label="折叠（单行）" note="已读 · 无左线">
+        <Case
+          label={t("showcase.p2.incoming.case_collapsed_label")}
+          note={t("showcase.p2.incoming.case_collapsed_note")}
+        >
           <IncomingMessageRow
             message={{
               sender: "bob",
@@ -474,7 +546,10 @@ function IncomingMessageRowDemo() {
             }}
           />
         </Case>
-        <Case label="展开（全文）" note="bg-secondary 无框正文">
+        <Case
+          label={t("showcase.p2.incoming.case_expanded_label")}
+          note={t("showcase.p2.incoming.case_expanded_note")}
+        >
           <IncomingMessageRow
             message={{
               sender: "alice",
@@ -487,13 +562,19 @@ function IncomingMessageRowDemo() {
         </Case>
       </Grid>
       <Grid>
-        <Case label="空正文（隐藏）" note="sender 或正文为空 → 高度 0">
+        <Case
+          label={t("showcase.p2.incoming.case_empty_label")}
+          note={t("showcase.p2.incoming.case_empty_note")}
+        >
           <IncomingMessageRow message={{ sender: "alice", body: "" }} />
           <Text class="font-mono text-[11px] text-muted-foreground">
-            空正文 → 隐藏，不占位。
+            {t("showcase.p2.incoming.case_empty_text")}
           </Text>
         </Case>
-        <Case label="不可跳转（无 onOpen）" note="不显示跳转按钮">
+        <Case
+          label={t("showcase.p2.incoming.case_no_open_label")}
+          note={t("showcase.p2.incoming.case_no_open_note")}
+        >
           <IncomingMessageRow
             message={{ sender: "bob", body: "只显示，不自动执行。", time: "12:00" }}
             expanded={true}
@@ -531,74 +612,83 @@ const reviewRunning: ReviewHeaderView = {
 
 function ReviewHeaderDemo() {
   const view = signal<ReviewHeaderView | null>(reviewMergeable);
-  const log = signal("REVIEW / mergeable · 3/3 通过");
+  const log = signal(t("showcase.p2.review.log_initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
-      <Case label="交互：复制 / 打开 / 只读" note="复制成功短暂显示 [OK] 已复制（2s）">
+      <Case
+        label={t("showcase.p2.review.case_interactive_label")}
+        note={t("showcase.p2.review.case_interactive_note")}
+      >
         <Bar>
           <Button
-            label="可合并"
+            label={t("showcase.p2.review.btn_mergeable")}
             variant="outline"
             size="xs"
-            accessibilityLabel="PR 头：可合并"
+            accessibilityLabel={t("showcase.p2.review.btn_mergeable_accessibility")}
             onPress={() => {
               view.set(reviewMergeable);
-              log.set("VIEW / mergeable · 3/3 通过");
+              log.set(t("showcase.p2.review.log_view_mergeable"));
             }}
           />
           <Button
-            label="冲突 + checks 失败"
+            label={t("showcase.p2.review.btn_conflict")}
             variant="outline"
             size="xs"
-            accessibilityLabel="PR 头：冲突"
+            accessibilityLabel={t("showcase.p2.review.btn_conflict_accessibility")}
             onPress={() => {
               view.set(reviewConflict);
-              log.set("VIEW / 冲突 · cargo test 失败");
+              log.set(t("showcase.p2.review.log_view_conflict"));
             }}
           />
           <Button
-            label="checks 运行中"
+            label={t("showcase.p2.review.btn_running")}
             variant="outline"
             size="xs"
-            accessibilityLabel="PR 头：checks 运行中"
+            accessibilityLabel={t("showcase.p2.review.btn_running_accessibility")}
             onPress={() => {
               view.set(reviewRunning);
-              log.set("VIEW / checks 2/3 运行中");
+              log.set(t("showcase.p2.review.log_view_running"));
             }}
           />
           <Button
-            label="只读"
+            label={t("showcase.p2.review.btn_readonly")}
             variant="outline"
             size="xs"
-            accessibilityLabel="PR 头：只读"
+            accessibilityLabel={t("showcase.p2.review.btn_readonly_accessibility")}
             onPress={() => {
               view.set({ ...reviewMergeable, readOnly: true });
-              log.set("VIEW / 只读 · 无操作");
+              log.set(t("showcase.p2.review.log_view_readonly"));
             }}
           />
           <Button
-            label="未关联 PR"
+            label={t("showcase.p2.review.btn_unlinked")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="PR 头：未关联"
+            accessibilityLabel={t("showcase.p2.review.btn_unlinked_accessibility")}
             onPress={() => {
               view.set(null);
-              log.set("VIEW / 未关联 PR");
+              log.set(t("showcase.p2.review.log_view_unlinked"));
             }}
           />
         </Bar>
         <ReviewHeader
           view={view}
-          onOpen={() => log.set("OPEN / 打开 PR #128")}
-          onCopyLink={() => log.set("COPY / 复制 PR #128 链接")}
+          onOpen={() => log.set(t("showcase.p2.review.log_open"))}
+          onCopyLink={() => log.set(t("showcase.p2.review.log_copy"))}
         />
         <Log>{log()}</Log>
       </Case>
       <Grid>
-        <Case label="冲突 + checks 失败" note="[!] 失败项 + 数量不只靠色">
+        <Case
+          label={t("showcase.p2.review.case_conflict_label")}
+          note={t("showcase.p2.review.case_conflict_note")}
+        >
           <ReviewHeader view={reviewConflict} onOpen={() => {}} onCopyLink={() => {}} />
         </Case>
-        <Case label="长标题与长分支" note="折行不截断">
+        <Case
+          label={t("showcase.p2.review.case_long_label")}
+          note={t("showcase.p2.review.case_long_note")}
+        >
           <ReviewHeader
             view={{
               ...reviewMergeable,
@@ -614,10 +704,16 @@ function ReviewHeaderDemo() {
         </Case>
       </Grid>
       <Grid>
-        <Case label="未关联 PR" note="一行说明，不放假数据">
+        <Case
+          label={t("showcase.p2.review.case_unlinked_label")}
+          note={t("showcase.p2.review.case_unlinked_note")}
+        >
           <ReviewHeader view={null} />
         </Case>
-        <Case label="只读" note="无操作">
+        <Case
+          label={t("showcase.p2.review.case_readonly_label")}
+          note={t("showcase.p2.review.case_readonly_note")}
+        >
           <ReviewHeader view={{ ...reviewMergeable, readOnly: true }} />
         </Case>
       </Grid>
@@ -635,7 +731,7 @@ function SessionForkDialogDemo() {
   const submitting = signal(false);
   const error = signal<string | null>(null);
   const failNext = signal(false);
-  const log = signal("FORK / closed");
+  const log = signal(t("showcase.p2.session_fork.log_initial"));
   let timer: number | null = null;
   cleanup(() => {
     if (timer !== null) {
@@ -663,58 +759,84 @@ function SessionForkDialogDemo() {
     open.set(true);
     log.set(
       options.empty
-        ? "NO CONTEXT / 无可分叉上下文 → 不打开"
-        : `OPEN / ${
-            options.failed ? "失败态" : options.busy ? "提交中" : options.git === false ? "无 Git" : "默认"
-          }`,
+        ? t("showcase.p2.session_fork.log_no_context")
+        : options.failed
+          ? t("showcase.p2.session_fork.log_open_failed")
+          : options.busy
+            ? t("showcase.p2.session_fork.log_open_busy")
+            : options.git === false
+              ? t("showcase.p2.session_fork.log_open_no_git")
+              : t("showcase.p2.session_fork.log_open_default"),
     );
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="打开：默认"
+          label={t("showcase.p2.session_fork.btn_default")}
           variant="outline"
           size="xs"
-          accessibilityLabel="分叉弹窗：默认"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_default_accessibility",
+          )}
           onPress={() => openWith({})}
         />
         <Button
-          label="打开：无 Git"
+          label={t("showcase.p2.session_fork.btn_no_git")}
           variant="outline"
           size="xs"
-          accessibilityLabel="分叉弹窗：无 Git"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_no_git_accessibility",
+          )}
           onPress={() => openWith({ git: false })}
         />
         <Button
-          label="打开：提交中"
+          label={t("showcase.p2.session_fork.btn_busy")}
           variant="outline"
           size="xs"
-          accessibilityLabel="分叉弹窗：提交中"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_busy_accessibility",
+          )}
           onPress={() => openWith({ busy: true })}
         />
         <Button
-          label="打开：失败"
+          label={t("showcase.p2.session_fork.btn_failed")}
           variant="outline"
           size="xs"
-          accessibilityLabel="分叉弹窗：失败"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_failed_accessibility",
+          )}
           onPress={() => openWith({ failed: true })}
         />
         <Button
-          label="打开：无上下文"
+          label={t("showcase.p2.session_fork.btn_empty")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="分叉弹窗：无上下文"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_empty_accessibility",
+          )}
           onPress={() => openWith({ empty: true })}
         />
         <Button
-          label={failNext() ? "提交结果：失败" : "提交结果：成功"}
+          label={t("showcase.p2.session_fork.btn_outcome", {
+            result: failNext()
+              ? t("showcase.p2.common.failed")
+              : t("showcase.p2.common.succeeded"),
+          })}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换分叉提交结果"
+          accessibilityLabel={t(
+            "showcase.p2.session_fork.btn_outcome_accessibility",
+          )}
           onPress={() => {
             failNext.set(!failNext());
-            log.set(`OUTCOME / ${failNext() ? "失败" : "成功"}`);
+            log.set(
+              t("showcase.p2.session_fork.log_outcome", {
+                result: failNext()
+                  ? t("showcase.p2.common.failed")
+                  : t("showcase.p2.common.succeeded"),
+              }),
+            );
           }}
         />
       </Bar>
@@ -730,12 +852,16 @@ function SessionForkDialogDemo() {
           open.set(next);
           if (!next) {
             submitting.set(false);
-            log.set("CLOSED / 取消或 Esc");
+            log.set(t("showcase.p2.session_fork.log_closed"));
           }
         }}
         onSubmit={(request: ForkRequest) => {
           log.set(
-            `SUBMIT / ${request.scope} · ${request.name} · ${request.destination}`,
+            t("showcase.p2.session_fork.log_submit", {
+              scope: request.scope,
+              name: request.name,
+              destination: request.destination,
+            }),
           );
           if (failNext()) {
             submitting.set(true);
@@ -746,18 +872,26 @@ function SessionForkDialogDemo() {
             timer = setTimeout(() => {
               submitting.set(false);
               error.set("创建分叉失败：目标已存在；输入已保留，可重试。");
-              log.set("FAILED / 保留输入供重试");
+              log.set(t("showcase.p2.session_fork.log_failed"));
             }, 400);
             return;
           }
           open.set(false);
-          log.set(`CREATED / ${request.name} · ${request.destination}`);
+          log.set(
+            t("showcase.p2.session_fork.log_created", {
+              name: request.name,
+              destination: request.destination,
+            }),
+          );
         }}
       />
-      <Case label="无可分叉上下文" note="message 为空 → 不打开，不占位">
+      <Case
+        label={t("showcase.p2.session_fork.case_empty_label")}
+        note={t("showcase.p2.session_fork.case_empty_note")}
+      >
         <SessionForkDialog open={true} message={null} />
         <Text class="font-mono text-[11px] text-muted-foreground">
-          没有消息上下文 → 弹窗不打开。
+          {t("showcase.p2.session_fork.case_empty_text")}
         </Text>
       </Case>
     </View>
@@ -774,7 +908,7 @@ const cleanWorktree: WorktreeView = {
 function WorktreeBadgeDemo() {
   const worktree = signal<WorktreeView | null>(cleanWorktree);
   const mergeFails = signal(false);
-  const log = signal("WORKTREE / clean");
+  const log = signal(t("showcase.p2.worktree.log_initial"));
   let timer: number | null = null;
   cleanup(() => {
     if (timer !== null) {
@@ -783,93 +917,118 @@ function WorktreeBadgeDemo() {
   });
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
-      <Case label="交互：打开弹层 / 合并 / 移除确认 / 复制" note="点击徽标打开 Popover；库件自带 1px 框，不套第二层">
+      <Case
+        label={t("showcase.p2.worktree.case_interactive_label")}
+        note={t("showcase.p2.worktree.case_interactive_note")}
+      >
         <Bar>
           <Button
-            label="干净"
+            label={t("showcase.p2.worktree.btn_clean")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：干净"
+            accessibilityLabel={t("showcase.p2.worktree.btn_clean_accessibility")}
             onPress={() => {
               worktree.set(cleanWorktree);
-              log.set("STATE / clean");
+              log.set(t("showcase.p2.worktree.log_state_clean"));
             }}
           />
           <Button
-            label="脏"
+            label={t("showcase.p2.worktree.btn_dirty")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：脏"
+            accessibilityLabel={t("showcase.p2.worktree.btn_dirty_accessibility")}
             onPress={() => {
               worktree.set({
                 ...cleanWorktree,
                 dirty: true,
                 dirtyLabel: "有未提交改动",
               });
-              log.set("STATE / dirty · 合并置灰，移除需确认");
+              log.set(t("showcase.p2.worktree.log_state_dirty"));
             }}
           />
           <Button
-            label="运行中会话"
+            label={t("showcase.p2.worktree.btn_running_sessions")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：运行中会话"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_running_sessions_accessibility",
+            )}
             onPress={() => {
               worktree.set({ ...cleanWorktree, runningSessions: 2 });
-              log.set("STATE / 2 个会话运行中 → 移除置灰");
+              log.set(t("showcase.p2.worktree.log_state_sessions"));
             }}
           />
           <Button
-            label="合并中"
+            label={t("showcase.p2.worktree.btn_merging")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：合并中"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_merging_accessibility",
+            )}
             onPress={() => {
               worktree.set({ ...cleanWorktree, merging: true });
-              log.set("STATE / merging");
+              log.set(t("showcase.p2.worktree.log_state_merging"));
             }}
           />
           <Button
-            label="移除中"
+            label={t("showcase.p2.worktree.btn_removing")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：移除中"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_removing_accessibility",
+            )}
             onPress={() => {
               worktree.set({ ...cleanWorktree, removing: true });
-              log.set("STATE / removing");
+              log.set(t("showcase.p2.worktree.log_state_removing"));
             }}
           />
           <Button
-            label="合并失败"
+            label={t("showcase.p2.worktree.btn_merge_failed")}
             variant="outline"
             size="xs"
-            accessibilityLabel="工作树：合并失败"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_merge_failed_accessibility",
+            )}
             onPress={() => {
               worktree.set({
                 ...cleanWorktree,
                 error: "合并失败：main 已前进，需先 rebase",
               });
-              log.set("STATE / error 保留在弹层");
+              log.set(t("showcase.p2.worktree.log_state_error"));
             }}
           />
           <Button
-            label="主工作区"
+            label={t("showcase.p2.worktree.btn_main_workspace")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="工作树：主工作区"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_main_workspace_accessibility",
+            )}
             onPress={() => {
               worktree.set(null);
-              log.set("STATE / 主工作区 → 隐藏徽标");
+              log.set(t("showcase.p2.worktree.log_state_main"));
             }}
           />
           <Button
-            label={mergeFails() ? "合并结果：失败" : "合并结果：成功"}
+            label={t("showcase.p2.worktree.btn_outcome", {
+              result: mergeFails()
+                ? t("showcase.p2.common.failed")
+                : t("showcase.p2.common.succeeded"),
+            })}
             variant="ghost"
             size="xs"
-            accessibilityLabel="切换工作树合并结果"
+            accessibilityLabel={t(
+              "showcase.p2.worktree.btn_outcome_accessibility",
+            )}
             onPress={() => {
               mergeFails.set(!mergeFails());
-              log.set(`OUTCOME / ${mergeFails() ? "失败" : "成功"}`);
+              log.set(
+                t("showcase.p2.worktree.log_outcome", {
+                  result: mergeFails()
+                    ? t("showcase.p2.common.failed")
+                    : t("showcase.p2.common.succeeded"),
+                }),
+              );
             }}
           />
         </Bar>
@@ -878,7 +1037,7 @@ function WorktreeBadgeDemo() {
           onMerge={() => {
             const current = worktree() ?? cleanWorktree;
             worktree.set({ ...current, merging: true, error: null, notice: null });
-            log.set("MERGE / 合并回主分支…");
+            log.set(t("showcase.p2.worktree.log_merge"));
             if (timer !== null) {
               clearTimeout(timer);
             }
@@ -889,21 +1048,21 @@ function WorktreeBadgeDemo() {
                   merging: false,
                   error: "合并失败：main 已前进，需先 rebase",
                 });
-                log.set("MERGE FAILED / 保留原因可重试");
+                log.set(t("showcase.p2.worktree.log_merge_failed"));
               } else {
                 worktree.set({
                   ...current,
                   merging: false,
                   notice: "已合并到 main",
                 });
-                log.set("MERGED / 已合并到 main");
+                log.set(t("showcase.p2.worktree.log_merged"));
               }
             }, 500);
           }}
           onRemove={() => {
             const current = worktree() ?? cleanWorktree;
             worktree.set({ ...current, removing: true, error: null, notice: null });
-            log.set("REMOVE / 移除工作树…");
+            log.set(t("showcase.p2.worktree.log_remove"));
             if (timer !== null) {
               clearTimeout(timer);
             }
@@ -913,15 +1072,20 @@ function WorktreeBadgeDemo() {
                 removing: false,
                 notice: "已移除工作树",
               });
-              log.set("REMOVED / 已移除工作树");
+              log.set(t("showcase.p2.worktree.log_removed"));
             }, 500);
           }}
-          onCopyPath={(path) => log.set(`COPY / ${path} · [OK] 已复制`)}
+          onCopyPath={(path) =>
+            log.set(t("showcase.p2.worktree.log_copy_path", { path }))
+          }
         />
         <Log>{log()}</Log>
       </Case>
       <Grid>
-        <Case label="脏工作树" note="[!] 未提交；合并置灰写原因">
+        <Case
+          label={t("showcase.p2.worktree.case_dirty_label")}
+          note={t("showcase.p2.worktree.case_dirty_note")}
+        >
           <WorktreeBadge
             worktree={{
               ...cleanWorktree,
@@ -930,7 +1094,10 @@ function WorktreeBadgeDemo() {
             }}
           />
         </Case>
-        <Case label="长路径中部省略" note="chip 中部省略；弹层显示全路径">
+        <Case
+          label={t("showcase.p2.worktree.case_long_path_label")}
+          note={t("showcase.p2.worktree.case_long_path_note")}
+        >
           <WorktreeBadge
             worktree={{
               branch: "feat/very-long-worktree-branch-name",
@@ -940,10 +1107,13 @@ function WorktreeBadgeDemo() {
           />
         </Case>
       </Grid>
-      <Case label="主工作区（隐藏）" note="worktree=null → 不显示假徽标">
+      <Case
+        label={t("showcase.p2.worktree.case_main_label")}
+        note={t("showcase.p2.worktree.case_main_note")}
+      >
         <WorktreeBadge worktree={null} />
         <Text class="font-mono text-[11px] text-muted-foreground">
-          不在工作树 → 隐藏。
+          {t("showcase.p2.worktree.case_main_text")}
         </Text>
       </Case>
     </View>
@@ -965,41 +1135,57 @@ const gitDefault: GitMenuView = {
 function GitActionMenuDemo() {
   const view = signal<GitMenuView>(gitDefault);
   const failNext = signal(false);
-  const log = signal("GIT / 默认 · ↑2 ↓1");
+  const log = signal(t("showcase.p2.git_action_menu.log_initial"));
   const finish = (label: string) => {
     const base = view();
     if (failNext()) {
-      view.set({ ...base, running: null, notice: null, error: `${label} 失败：远程拒绝更新` });
-      log.set(`FAILED / ${label} 给原因可重试`);
+      view.set({
+        ...base,
+        running: null,
+        notice: null,
+        error: t("showcase.p2.git_action_menu.error", { action: label }),
+      });
+      log.set(t("showcase.p2.git_action_menu.log_failed", { action: label }));
     } else {
-      view.set({ ...base, running: null, error: null, notice: `${label} 完成` });
-      log.set(`OK / ${label} 完成`);
+      view.set({
+        ...base,
+        running: null,
+        error: null,
+        notice: t("showcase.p2.git_action_menu.success", { action: label }),
+      });
+      log.set(t("showcase.p2.git_action_menu.log_ok", { action: label }));
     }
   };
   const run = (action: "fetch" | "pull" | "push" | "stash", label: string) => {
     view.set({ ...view(), running: action, notice: null, error: null });
-    log.set(`RUN / ${label}`);
+    log.set(t("showcase.p2.git_action_menu.log_run", { action: label }));
     finish(label);
   };
   const preset = (next: GitMenuView, note: string) => {
     view.set(next);
-    log.set(`PRESET / ${note}`);
+    log.set(t("showcase.p2.git_action_menu.log_preset", { note }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="默认"
+          label={t("showcase.p2.git_action_menu.btn_default")}
           variant="outline"
           size="xs"
-          accessibilityLabel="Git 菜单：默认"
-          onPress={() => preset(gitDefault, "默认 · ↑2 ↓1")}
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_default_accessibility",
+          )}
+          onPress={() =>
+            preset(gitDefault, t("showcase.p2.git_action_menu.note_default"))
+          }
         />
         <Button
-          label="非 ff"
+          label={t("showcase.p2.git_action_menu.btn_non_ff")}
           variant="outline"
           size="xs"
-          accessibilityLabel="Git 菜单：非 ff"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_non_ff_accessibility",
+          )}
           onPress={() =>
             preset(
               {
@@ -1007,71 +1193,123 @@ function GitActionMenuDemo() {
                 canFastForwardPull: false,
                 pullReason: "当前分支需 rebase/merge",
               },
-              "非 ff · Pull 置灰写原因",
+              t("showcase.p2.git_action_menu.note_non_ff"),
             )
           }
         />
         <Button
-          label="无远程"
+          label={t("showcase.p2.git_action_menu.btn_no_remote")}
           variant="outline"
           size="xs"
-          accessibilityLabel="Git 菜单：无远程"
-          onPress={() => preset({ ...gitDefault, hasRemote: false }, "无远程 · Fetch/Push 置灰")}
-        />
-        <Button
-          label="无 Git"
-          variant="outline"
-          size="xs"
-          accessibilityLabel="Git 菜单：无 Git"
-          onPress={() => preset({ ...gitDefault, isRepo: false }, "无 Git · 置灰写原因")}
-        />
-        <Button
-          label="执行中"
-          variant="outline"
-          size="xs"
-          accessibilityLabel="Git 菜单：执行中"
-          onPress={() => preset({ ...gitDefault, running: "push" }, "执行中 · 防重入")}
-        />
-        <Button
-          label="成功"
-          variant="outline"
-          size="xs"
-          accessibilityLabel="Git 菜单：成功"
-          onPress={() => preset({ ...gitDefault, notice: "Push 完成" }, "成功 [OK]")}
-        />
-        <Button
-          label="失败"
-          variant="outline"
-          size="xs"
-          accessibilityLabel="Git 菜单：失败"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_no_remote_accessibility",
+          )}
           onPress={() =>
-            preset({ ...gitDefault, error: "rejected: non-fast-forward" }, "失败 [ERR] + 原因")
+            preset(
+              { ...gitDefault, hasRemote: false },
+              t("showcase.p2.git_action_menu.note_no_remote"),
+            )
           }
         />
         <Button
-          label="只读"
+          label={t("showcase.p2.git_action_menu.btn_no_git")}
           variant="outline"
           size="xs"
-          accessibilityLabel="Git 菜单：只读"
-          onPress={() => preset({ ...gitDefault, readOnly: true }, "只读 · 全部置灰写原因")}
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_no_git_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              { ...gitDefault, isRepo: false },
+              t("showcase.p2.git_action_menu.note_no_git"),
+            )
+          }
         />
         <Button
-          label={failNext() ? "结果：失败" : "结果：成功"}
+          label={t("showcase.p2.git_action_menu.btn_running")}
+          variant="outline"
+          size="xs"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_running_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              { ...gitDefault, running: "push" },
+              t("showcase.p2.git_action_menu.note_running"),
+            )
+          }
+        />
+        <Button
+          label={t("showcase.p2.git_action_menu.btn_success")}
+          variant="outline"
+          size="xs"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_success_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              { ...gitDefault, notice: "Push 完成" },
+              t("showcase.p2.git_action_menu.note_success"),
+            )
+          }
+        />
+        <Button
+          label={t("showcase.p2.git_action_menu.btn_failed")}
+          variant="outline"
+          size="xs"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_failed_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              { ...gitDefault, error: "rejected: non-fast-forward" },
+              t("showcase.p2.git_action_menu.note_failed"),
+            )
+          }
+        />
+        <Button
+          label={t("showcase.p2.git_action_menu.btn_readonly")}
+          variant="outline"
+          size="xs"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_readonly_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              { ...gitDefault, readOnly: true },
+              t("showcase.p2.git_action_menu.note_readonly"),
+            )
+          }
+        />
+        <Button
+          label={t("showcase.p2.git_action_menu.btn_outcome", {
+            result: failNext()
+              ? t("showcase.p2.common.failed")
+              : t("showcase.p2.common.succeeded"),
+          })}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换 Git 动作结果"
+          accessibilityLabel={t(
+            "showcase.p2.git_action_menu.btn_outcome_accessibility",
+          )}
           onPress={() => {
             failNext.set(!failNext());
-            log.set(`OUTCOME / ${failNext() ? "失败" : "成功"}`);
+            log.set(
+              t("showcase.p2.git_action_menu.log_outcome", {
+                result: failNext()
+                  ? t("showcase.p2.common.failed")
+                  : t("showcase.p2.common.succeeded"),
+              }),
+            );
           }}
         />
       </Bar>
       <GitActionMenu
         view={view}
-        onFetch={() => run("fetch", "Fetch")}
-        onPull={() => run("pull", "Pull")}
-        onPush={() => run("push", "Push")}
-        onStash={() => run("stash", "Stash")}
+        onFetch={() => run("fetch", t("showcase.p2.git_action_menu.action.fetch"))}
+        onPull={() => run("pull", t("showcase.p2.git_action_menu.action.pull"))}
+        onPush={() => run("push", t("showcase.p2.git_action_menu.action.push"))}
+        onStash={() => run("stash", t("showcase.p2.git_action_menu.action.stash"))}
       />
       <Log>{log()}</Log>
     </View>
@@ -1087,7 +1325,7 @@ function CommitBoxDemo() {
   });
   const message = signal("fix(ui): add P2 project components");
   const outcome = signal<"ok" | "fail">("ok");
-  const log = signal("COMMIT / 3 个文件已暂存 · 可提交");
+  const log = signal(t("showcase.p2.commit_box.log_initial"));
   let timer: number | null = null;
   cleanup(() => {
     if (timer !== null) {
@@ -1101,67 +1339,105 @@ function CommitBoxDemo() {
       deletions: 12,
       ...next,
     });
-    log.set(`PRESET / ${note}`);
+    log.set(t("showcase.p2.commit_box.log_preset", { note }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="可提交"
+          label={t("showcase.p2.commit_box.btn_ready")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：可提交"
+          accessibilityLabel={t("showcase.p2.commit_box.btn_ready_accessibility")}
           onPress={() => {
             message.set("fix(ui): add P2 project components");
-            setView({ unstagedCount: 2 }, "可提交 · 2 个未暂存提示");
+            setView(
+              { unstagedCount: 2 },
+              t("showcase.p2.commit_box.note_ready"),
+            );
           }}
         />
         <Button
-          label="空暂存"
+          label={t("showcase.p2.commit_box.btn_empty_staged")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：空暂存"
-          onPress={() => setView({ stagedCount: 0, additions: 0, deletions: 0 }, "空暂存 · 置灰写原因")}
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_empty_staged_accessibility",
+          )}
+          onPress={() =>
+            setView(
+              { stagedCount: 0, additions: 0, deletions: 0 },
+              t("showcase.p2.commit_box.note_empty_staged"),
+            )
+          }
         />
         <Button
-          label="空信息"
+          label={t("showcase.p2.commit_box.btn_empty_message")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：空信息"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_empty_message_accessibility",
+          )}
           onPress={() => {
             message.set("");
-            log.set("PRESET / 空信息 · 提交禁用写原因");
+            log.set(
+              t("showcase.p2.commit_box.log_preset", {
+                note: t("showcase.p2.commit_box.note_empty_message"),
+              }),
+            );
           }}
         />
         <Button
-          label="首行过长"
+          label={t("showcase.p2.commit_box.btn_long_first_line")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：首行过长"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_long_first_line_accessibility",
+          )}
           onPress={() => {
             message.set(`feat(ui): ${"a".repeat(70)}`);
-            log.set("PRESET / 首行 80/72 · 不硬截断");
+            log.set(
+              t("showcase.p2.commit_box.log_preset", {
+                note: t("showcase.p2.commit_box.note_long_line"),
+              }),
+            );
           }}
         />
         <Button
-          label="冲突"
+          label={t("showcase.p2.commit_box.btn_conflict")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：冲突"
-          onPress={() => setView({ conflict: true }, "冲突 · 禁用写原因")}
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_conflict_accessibility",
+          )}
+          onPress={() =>
+            setView(
+              { conflict: true },
+              t("showcase.p2.commit_box.note_conflict"),
+            )
+          }
         />
         <Button
-          label="提交中"
+          label={t("showcase.p2.commit_box.btn_submitting")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：提交中"
-          onPress={() => setView({ submitting: true }, "提交中 · 防重入")}
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_submitting_accessibility",
+          )}
+          onPress={() =>
+            setView(
+              { submitting: true },
+              t("showcase.p2.commit_box.note_submitting"),
+            )
+          }
         />
         <Button
-          label="成功 + 撤销"
+          label={t("showcase.p2.commit_box.btn_success_undo")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：成功可撤销"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_success_undo_accessibility",
+          )}
           onPress={() =>
             setView(
               {
@@ -1172,15 +1448,17 @@ function CommitBoxDemo() {
                 notice: "已提交 abc1234",
                 canUndo: true,
               },
-              "成功 + 撤销可用",
+              t("showcase.p2.commit_box.note_success_undo"),
             )
           }
         />
         <Button
-          label="撤销过期"
+          label={t("showcase.p2.commit_box.btn_undo_expired")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：撤销过期"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_undo_expired_accessibility",
+          )}
           onPress={() =>
             setView(
               {
@@ -1192,37 +1470,60 @@ function CommitBoxDemo() {
                 canUndo: false,
                 undoExpired: true,
               },
-              "撤销过期 · 不给假按钮",
+              t("showcase.p2.commit_box.note_undo_expired"),
             )
           }
         />
         <Button
-          label="失败"
+          label={t("showcase.p2.commit_box.btn_failed")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：失败"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_failed_accessibility",
+          )}
           onPress={() =>
             setView(
               { error: "pre-commit hook 失败：cargo fmt --check" },
-              "失败 · 保留输入 + 原因",
+              t("showcase.p2.commit_box.note_failed"),
             )
           }
         />
         <Button
-          label="无 Git"
+          label={t("showcase.p2.commit_box.btn_no_git")}
           variant="outline"
           size="xs"
-          accessibilityLabel="提交框：无 Git"
-          onPress={() => setView({ isRepo: false }, "无 Git · 置灰写原因")}
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_no_git_accessibility",
+          )}
+          onPress={() =>
+            setView(
+              { isRepo: false },
+              t("showcase.p2.commit_box.note_no_git"),
+            )
+          }
         />
         <Button
-          label={outcome() === "ok" ? "结果：成功" : "结果：失败"}
+          label={t("showcase.p2.commit_box.btn_outcome", {
+            result:
+              outcome() === "ok"
+                ? t("showcase.p2.common.succeeded")
+                : t("showcase.p2.common.failed"),
+          })}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换提交结果"
+          accessibilityLabel={t(
+            "showcase.p2.commit_box.btn_outcome_accessibility",
+          )}
           onPress={() => {
             outcome.set(outcome() === "ok" ? "fail" : "ok");
-            log.set(`OUTCOME / ${outcome() === "ok" ? "成功" : "失败"}`);
+            log.set(
+              t("showcase.p2.commit_box.log_outcome", {
+                result:
+                  outcome() === "ok"
+                    ? t("showcase.p2.common.succeeded")
+                    : t("showcase.p2.common.failed"),
+              }),
+            );
           }}
         />
       </Bar>
@@ -1231,12 +1532,20 @@ function CommitBoxDemo() {
         message={message}
         onMessageChange={(value) => {
           message.set(value);
-          log.set(`EDIT / 首行 ${value.split("\n")[0]?.length ?? 0}/72`);
+          log.set(
+            t("showcase.p2.commit_box.log_edit", {
+              count: value.split("\n")[0]?.length ?? 0,
+            }),
+          );
         }}
         onSubmit={(value) => {
           const base = view();
           view.set({ ...base, submitting: true, error: null, notice: null });
-          log.set(`SUBMIT / ${value.slice(0, 32)}`);
+          log.set(
+            t("showcase.p2.commit_box.log_submit", {
+              message: value.slice(0, 32),
+            }),
+          );
           if (timer !== null) {
             clearTimeout(timer);
           }
@@ -1247,7 +1556,7 @@ function CommitBoxDemo() {
                 submitting: false,
                 error: "pre-commit hook 失败：cargo fmt --check",
               });
-              log.set("FAILED / 保留输入供重试");
+              log.set(t("showcase.p2.commit_box.log_failed"));
             } else {
               view.set({
                 ...base,
@@ -1259,7 +1568,7 @@ function CommitBoxDemo() {
                 notice: "已提交 abc1234",
                 canUndo: true,
               });
-              log.set("COMMITTED / 已提交 abc1234 · 撤销可用");
+              log.set(t("showcase.p2.commit_box.log_committed"));
             }
           }, 400);
         }}
@@ -1270,9 +1579,9 @@ function CommitBoxDemo() {
             canUndo: false,
             undoExpired: true,
           });
-          log.set("UNDO / 已撤销 abc1234 · 撤销入口已过期");
+          log.set(t("showcase.p2.commit_box.log_undo"));
         }}
-        onViewUnstaged={() => log.set("VIEW / 查看未暂存改动")}
+        onViewUnstaged={() => log.set(t("showcase.p2.commit_box.log_view_unstaged"))}
       />
       <Log>{log()}</Log>
     </View>
@@ -1289,7 +1598,7 @@ const basePermissionRows: ToolPermissionRow[] = [
 function ToolPermissionsTableDemo() {
   const rows = signal<ToolPermissionRow[]>(basePermissionRows);
   const failWeb = signal(false);
-  const log = signal("PERMS / 4 个工具域 · 默认 ask");
+  const log = signal(t("showcase.p2.tool_permissions_table.log_initial"));
   let timer: number | null = null;
   cleanup(() => {
     if (timer !== null) {
@@ -1298,7 +1607,7 @@ function ToolPermissionsTableDemo() {
   });
   const preset = (next: ToolPermissionRow[], note: string) => {
     rows.set(next);
-    log.set(`PRESET / ${note}`);
+    log.set(t("showcase.p2.tool_permissions_table.log_preset", { note }));
   };
   const change = (tool: string, effect: PermissionEffect) => {
     const before = rows();
@@ -1313,7 +1622,9 @@ function ToolPermissionsTableDemo() {
           : row,
       ),
     );
-    log.set(`CHANGE / ${tool} → ${effect}`);
+    log.set(
+      t("showcase.p2.tool_permissions_table.log_change", { tool, effect }),
+    );
     if (timer !== null) {
       clearTimeout(timer);
     }
@@ -1331,7 +1642,7 @@ function ToolPermissionsTableDemo() {
               : row,
           ),
         );
-        log.set("FAILED / web 保存失败 → 回滚并给原因");
+        log.set(t("showcase.p2.tool_permissions_table.log_failed"));
       } else {
         rows.set(
           before.map((row) =>
@@ -1340,7 +1651,9 @@ function ToolPermissionsTableDemo() {
               : row,
           ),
         );
-        log.set(`SAVED / ${tool} = ${effect}`);
+        log.set(
+          t("showcase.p2.tool_permissions_table.log_saved", { tool, effect }),
+        );
       }
     }, 400);
   };
@@ -1348,17 +1661,26 @@ function ToolPermissionsTableDemo() {
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="默认"
+          label={t("showcase.p2.tool_permissions_table.btn_default")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：默认"
-          onPress={() => preset(basePermissionRows, "默认全部 ask")}
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_default_accessibility",
+          )}
+          onPress={() =>
+            preset(
+              basePermissionRows,
+              t("showcase.p2.tool_permissions_table.note_default"),
+            )
+          }
         />
         <Button
-          label="只读锁定"
+          label={t("showcase.p2.tool_permissions_table.btn_readonly_lock")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：只读锁定"
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_readonly_lock_accessibility",
+          )}
           onPress={() =>
             preset(
               basePermissionRows.map((row) =>
@@ -1370,29 +1692,33 @@ function ToolPermissionsTableDemo() {
                     }
                   : row,
               ),
-              "只读锁定 · shell 置灰写原因",
+              t("showcase.p2.tool_permissions_table.note_readonly_lock"),
             )
           }
         />
         <Button
-          label="保存中"
+          label={t("showcase.p2.tool_permissions_table.btn_saving")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：保存中"
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_saving_accessibility",
+          )}
           onPress={() =>
             preset(
               basePermissionRows.map((row) =>
                 row.tool === "write" ? { ...row, saving: true } : row,
               ),
-              "保存中 · [~]",
+              t("showcase.p2.tool_permissions_table.note_saving"),
             )
           }
         />
         <Button
-          label="保存失败"
+          label={t("showcase.p2.tool_permissions_table.btn_save_failed")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：保存失败"
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_save_failed_accessibility",
+          )}
           onPress={() =>
             preset(
               basePermissionRows.map((row) =>
@@ -1404,39 +1730,57 @@ function ToolPermissionsTableDemo() {
                     }
                   : row,
               ),
-              "保存失败 · [ERR] + 回滚",
+              t("showcase.p2.tool_permissions_table.note_save_failed"),
             )
           }
         />
         <Button
-          label="危险域 allow"
+          label={t("showcase.p2.tool_permissions_table.btn_dangerous_allow")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：危险域允许"
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_dangerous_allow_accessibility",
+          )}
           onPress={() =>
             preset(
               basePermissionRows.map((row) =>
                 row.tool === "shell" ? { ...row, effect: "allow" } : row,
               ),
-              "危险域 allow · 高亮提示",
+              t("showcase.p2.tool_permissions_table.note_dangerous_allow"),
             )
           }
         />
         <Button
-          label="空"
+          label={t("showcase.p2.tool_permissions_table.btn_empty")}
           variant="outline"
           size="xs"
-          accessibilityLabel="权限表：空"
-          onPress={() => preset([], "无工具 · 空态说明")}
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_empty_accessibility",
+          )}
+          onPress={() =>
+            preset([], t("showcase.p2.tool_permissions_table.note_empty"))
+          }
         />
         <Button
-          label={failWeb() ? "web 保存：失败" : "web 保存：成功"}
+          label={t("showcase.p2.tool_permissions_table.btn_web_outcome", {
+            result: failWeb()
+              ? t("showcase.p2.common.failed")
+              : t("showcase.p2.common.succeeded"),
+          })}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换 web 保存结果"
+          accessibilityLabel={t(
+            "showcase.p2.tool_permissions_table.btn_web_outcome_accessibility",
+          )}
           onPress={() => {
             failWeb.set(!failWeb());
-            log.set(`OUTCOME / web ${failWeb() ? "失败" : "成功"}`);
+            log.set(
+              t("showcase.p2.tool_permissions_table.log_outcome", {
+                result: failWeb()
+                  ? t("showcase.p2.common.failed")
+                  : t("showcase.p2.common.succeeded"),
+              }),
+            );
           }}
         />
       </Bar>
@@ -1452,81 +1796,79 @@ export function ShowcaseP2() {
       <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card p-3 pt-4">
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
           <Text class="font-mono text-[13px] font-bold text-foreground">
-            P2 · 9 PROJECT COMPONENTS
+            {t("showcase.p2.header.heading")}
           </Text>
-          <Badge label="nsh-glyph 0.5.0 · crates.io" variant="accent" />
-          <Badge label="三主题 / light-dark" variant="outline" />
+          <Badge label={t("showcase.p2.header.badge_glyph")} variant="accent" />
+          <Badge label={t("showcase.p2.header.badge_themes")} variant="outline" />
         </View>
         <Text class="font-mono text-[13px] leading-relaxed text-foreground">
-          每件含状态矩阵与本地交互；页面顶部切换 ASCII / Amber / Mono 与
-          Light / Dark / System，同态跨主题一致。组件只使用 role token，无裸 hex、无
-          is_terminal 平台分支。
+          {t("showcase.p2.header.summary")}
         </Text>
         <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-          :: 不可用能力一律置灰并写明原因；失败给原因不静默；状态不只靠颜色。
+          {t("showcase.p2.header.policy")}
         </Text>
       </View>
 
       <Section
         id="highlights-dialog"
-        title="HighlightsDialog"
-        note="分页亮点弹窗：←→ / 页码点 / 最后一页 / 不再显示 / Esc 关闭 / 空不渲染"
+        title={t("showcase.p2.sections.highlights_dialog.title")}
+        note={t("showcase.p2.sections.highlights_dialog.note")}
       >
         <HighlightsDialogDemo />
       </Section>
       <Section
         id="recovery-card"
-        title="RecoveryCard"
-        note="崩溃残留 / 配置损坏 / 无备份 / 重置二次确认 / 恢复成功折叠 / 失败保留诊断 / 空不占位"
+        title={t("showcase.p2.sections.recovery_card.title")}
+        note={t("showcase.p2.sections.recovery_card.note")}
       >
         <RecoveryCardDemo />
       </Section>
       <Section
         id="incoming-message-row"
-        title="IncomingMessageRow"
-        note="单行预览 + 展开全文；未读左线 + [i]；不打断当前轮；空隐藏；无 onOpen 无假跳转"
+        title={t("showcase.p2.sections.incoming_message_row.title")}
+        note={t("showcase.p2.sections.incoming_message_row.note")}
       >
         <IncomingMessageRowDemo />
       </Section>
       <Section
         id="review-header"
-        title="ReviewHeader"
-        note="PR 头：标题/作者/分支→base/mergeable/checks/打开/复制 [OK]；冲突与失败不只靠色"
+        title={t("showcase.p2.sections.review_header.title")}
+        note={t("showcase.p2.sections.review_header.note")}
       >
         <ReviewHeaderDemo />
       </Section>
       <Section
         id="session-fork-dialog"
-        title="SessionForkDialog"
-        note="范围与落点互斥；自动名可改；无 Git 置灰写原因；提交中防重入；失败保留输入"
+        title={t("showcase.p2.sections.session_fork_dialog.title")}
+        note={t("showcase.p2.sections.session_fork_dialog.note")}
       >
         <SessionForkDialogDemo />
       </Section>
       <Section
         id="worktree-badge"
-        title="WorktreeBadge"
-        note="[WT] 分支 + 短路径；脏/运行中置灰写原因；弹层不套框；复制 [OK]；主工作区隐藏"
+        title={t("showcase.p2.sections.worktree_badge.title")}
+        note={t("showcase.p2.sections.worktree_badge.note")}
       >
         <WorktreeBadgeDemo />
       </Section>
       <Section
         id="git-action-menu"
-        title="GitActionMenu"
-        note="Fetch / Pull 仅 fast-forward / Push / Stash；危险二次确认；远程只手动触发；失败可重试"
+        title={t("showcase.p2.sections.git_action_menu.title")}
+        note={t("showcase.p2.sections.git_action_menu.note")}
       >
         <GitActionMenuDemo />
       </Section>
       <Section
         id="commit-box"
-        title="CommitBox"
-        note="暂存摘要 / 首行 ≤ 72 不截断 / 未暂存提示 / 冲突禁用 / 提交中防重入 / 成功撤销 / 失败保留输入"
+        title={t("showcase.p2.sections.commit_box.title")}
+        note={t("showcase.p2.sections.commit_box.note")}
       >
         <CommitBoxDemo />
       </Section>
       <Section
         id="tool-permissions-table"
-        title="ToolPermissionsTable"
-        note="工具域 × allow/ask/deny 单选；危险域 allow 提示；保存失败回滚；只读锁定；空态说明"
+        title={t("showcase.p2.sections.tool_permissions_table.title")}
+        note={t("showcase.p2.sections.tool_permissions_table.note")}
       >
         <ToolPermissionsTableDemo />
       </Section>

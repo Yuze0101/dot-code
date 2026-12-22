@@ -1,4 +1,5 @@
 import { linkedSignal, platform, Scroll, Text, View, type Signal } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Alert,
   AlertAction,
@@ -27,9 +28,17 @@ import {
   formatCost,
   formatExpiry,
   formatTokens,
+  localizedModelName,
+  localizedSessionTitle,
+  localizedStatus,
   parseActionResult,
   parseOutputChunk,
 } from "./workspace-state";
+import {
+  localizeCredential,
+  localizeGuidance,
+  localizeHostMessage,
+} from "./host-messages";
 import type {
   ContextView,
   DirInfo,
@@ -112,22 +121,26 @@ export function ModelDialog(props: {
   const oauthStatus = () => {
     const account = oauthProfile();
     if (!account) {
-      return "Not signed in. Sign in with ChatGPT to connect an OpenAI account.";
+      return t("dialogs.model.oauth_not_signed_in");
     }
     if (account.oauthAccount) {
       const expiry = formatExpiry(account.oauthExpiresAt);
       return expiry
-        ? `Signed in as ${account.oauthAccount} (expires ${expiry}).`
-        : `Signed in as ${account.oauthAccount}.`;
+        ? t("dialogs.model.oauth_signed_in_expires", {
+            account: account.oauthAccount,
+            expiry,
+          })
+        : t("dialogs.model.oauth_signed_in", { account: account.oauthAccount });
     }
-    return account.guidance ?? "ChatGPT OAuth is configured.";
+    return localizeGuidance(account.guidance) ??
+      t("dialogs.model.oauth_configured_fallback");
   };
 
   const oauthAccountLabel = () => {
     const account = oauthProfile();
     return account?.oauthAccount
-      ? `ACCOUNT ${account.oauthAccount} · SIGNED IN`
-      : "ACCOUNT NONE · NOT SIGNED IN";
+      ? t("dialogs.model.oauth_account_signed_in", { account: account.oauthAccount })
+      : t("dialogs.model.oauth_account_none");
   };
 
   const sessionModelCurrent = (modelId: string) =>
@@ -160,12 +173,16 @@ export function ModelDialog(props: {
     const result = parseActionResult(props.client.saveApiKey(current.name, key));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not save API key for ${current.name}.`);
+      error.set(
+        result.error ?? t("dialogs.model.api_key_save_failed", { name: current.name }),
+      );
       return;
     }
     apiKey.set("");
     error.set(null);
-    message.set(result.message ?? `Saved API key for ${current.name}.`);
+    message.set(
+      result.message ?? t("dialogs.model.api_key_saved", { name: current.name }),
+    );
     props.client.loadModels(current.name);
   };
 
@@ -173,11 +190,17 @@ export function ModelDialog(props: {
     const result = parseActionResult(props.client.selectModel(connection, modelId));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not switch to ${modelId}.`);
+      error.set(result.error ?? t("dialogs.model.model_switch_failed", { model: modelId }));
       return;
     }
     error.set(null);
-    message.set(result.message ?? `Model set to ${modelId} for this session on ${connection}.`);
+    message.set(
+      result.message ??
+        t("dialogs.model.model_selected", {
+          model: modelId,
+          connection,
+        }),
+    );
   };
 
   const connectionNeedsDefaultModel = () => {
@@ -189,22 +212,31 @@ export function ModelDialog(props: {
     const result = parseActionResult(props.client.setDefaultModel(connection, modelId));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not set the default model for ${connection}.`);
+      error.set(
+        result.error ??
+          t("dialogs.model.default_model_set_failed", { connection }),
+      );
       return;
     }
     error.set(null);
-    message.set(result.message ?? `Default model set to ${modelId} for ${connection}.`);
+    message.set(
+      result.message ??
+        t("dialogs.model.default_model_set", {
+          model: modelId,
+          connection,
+        }),
+    );
   };
 
   const setDefault = (connection: string) => {
     const result = parseActionResult(props.client.setDefaultConnection(connection));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not set ${connection} as the default.`);
+      error.set(result.error ?? t("dialogs.model.default_set_failed", { connection }));
       return;
     }
     error.set(null);
-    message.set(result.message ?? `Default connection set to ${connection}.`);
+    message.set(result.message ?? t("dialogs.model.default_set", { connection }));
   };
 
   const createCustom = () => {
@@ -213,13 +245,13 @@ export function ModelDialog(props: {
     const env = customEnv().trim();
     if (!name || !base || !env) {
       message.set(null);
-      error.set("Connection name, base URL, and API key environment variable are required.");
+      error.set(t("dialogs.model.custom_required_error"));
       return;
     }
     const result = parseActionResult(props.client.saveCustomConnection(name, base, env));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not add connection ${name}.`);
+      error.set(result.error ?? t("dialogs.model.custom_add_failed", { name }));
       return;
     }
     customName.set("");
@@ -229,7 +261,7 @@ export function ModelDialog(props: {
     chosen.set(name);
     apiKey.set("");
     error.set(null);
-    message.set(result.message ?? `Added custom connection ${name}.`);
+    message.set(result.message ?? t("dialogs.model.custom_added", { name }));
     props.client.loadModels(name);
   };
 
@@ -239,7 +271,7 @@ export function ModelDialog(props: {
     const started = props.client.startOauth(terminal);
     if (!started && !props.snapshot().oauth.pending) {
       const failure = props.snapshot().oauth.error;
-      error.set(failure ?? "Could not start ChatGPT sign-in.");
+      error.set(failure ?? t("dialogs.model.oauth_start_failed"));
     }
   };
 
@@ -249,13 +281,13 @@ export function ModelDialog(props: {
     const result = parseActionResult(props.client.signOut(service));
     if (!result.ok) {
       message.set(null);
-      error.set(result.error ?? `Could not sign out of ${service}.`);
+      error.set(result.error ?? t("dialogs.model.oauth_sign_out_failed", { service }));
       return;
     }
     chosen.set("");
     apiKey.set("");
     error.set(null);
-    message.set(result.message ?? `Signed out of ${service}.`);
+    message.set(result.message ?? t("dialogs.model.oauth_signed_out", { service }));
   };
 
   const setOpen = (open: boolean) => {
@@ -266,13 +298,13 @@ export function ModelDialog(props: {
     <Dialog open={props.open()} onOpenChange={({ open }) => setOpen(open)}>
       <DialogContent showCloseButton={false} class="max-w-[760px]">
         <DialogHeader>
-          <DialogTitle text="Model and connections" />
-          <DialogDescription text="Choose this session's model and manage connections, credentials, and defaults." />
+          <DialogTitle text={t("dialogs.model.title")} />
+          <DialogDescription text={t("dialogs.model.description")} />
         </DialogHeader>
         <DialogBody
           testID="model-panel"
           size="lg"
-          accessibilityLabel="Model and connection settings"
+          accessibilityLabel={t("dialogs.model.accessibility")}
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <Item
@@ -283,13 +315,18 @@ export function ModelDialog(props: {
             >
               <ItemTitle
                 testID="session-model-summary"
-                text={`SESSION ${props.snapshot().connection || "none"} · ${props.snapshot().model}`}
+                text={t("dialogs.model.session_summary", {
+                  connection: props.snapshot().connection || t("dialogs.common.none"),
+                  model: localizedModelName(props.snapshot().model),
+                })}
                 truncate
                 class="text-[11px] text-muted-foreground"
               />
               <ItemDescription
                 testID="default-connection-summary"
-                text={`DEFAULT ${defaultName() || "none"} · NEW SESSIONS ONLY`}
+                text={t("dialogs.model.default_summary", {
+                  connection: defaultName() || t("dialogs.common.none"),
+                })}
                 truncate
                 class="text-[11px]"
               />
@@ -300,7 +337,7 @@ export function ModelDialog(props: {
               class="flex w-full min-w-0 flex-col gap-1"
             >
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                APPROVAL POLICY
+                {t("dialogs.model.approval_policy_heading")}
               </Text>
               <ToggleGroup
                 type="single"
@@ -317,57 +354,55 @@ export function ModelDialog(props: {
                   if (!result.ok) {
                     message.set(null);
                     error.set(
-                      result.error ?? "Could not change the approval policy.",
+                      result.error ?? t("dialogs.model.approval_policy_change_failed"),
                     );
                     return;
                   }
                   error.set(null);
                   message.set(
-                    result.message ?? `Approval policy set to ${policy}.`,
+                    result.message ?? t("dialogs.model.approval_policy_set", { policy }),
                   );
                   props.onRefresh();
                 }}
               >
                 <ToggleGroupItem
                   value="allow_all"
-                  label="Allow all"
-                  description="Run Bash without asking. This is the default."
+                  label={t("dialogs.model.approval_policy_allow_all")}
+                  description={t("dialogs.model.approval_policy_allow_all_desc")}
                 />
                 <ToggleGroupItem
                   value="dangerous"
-                  label="Ask on dangerous"
-                  description="Ask before commands classified as high risk."
+                  label={t("dialogs.model.approval_policy_dangerous")}
+                  description={t("dialogs.model.approval_policy_dangerous_desc")}
                 />
                 <ToggleGroupItem
                   value="ask"
-                  label="Ask always"
-                  description="Ask before every Bash command."
+                  label={t("dialogs.model.approval_policy_ask")}
+                  description={t("dialogs.model.approval_policy_ask_desc")}
                 />
               </ToggleGroup>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Approvals appear only after a run emits a request and waits for
-                your answer. Default is Allow all.
+                {t("dialogs.model.approval_policy_note")}
               </Text>
             </View>
 
             <If when={props.snapshot().activeId === null}>
-              <Alert title="NO ACTIVE SESSION" tone="warning" class="w-full">
+              <Alert title={t("dialogs.model.no_active_session_title")} tone="warning" class="w-full">
                 <Text class="w-full font-mono text-[11px] text-foreground">
-                  Create or select a session before choosing its model. SET DEFAULT changes only the
-                  connection for new sessions.
+                  {t("dialogs.model.no_active_session_body")}
                 </Text>
               </Alert>
             </If>
 
             <If when={message() !== null}>
-              <Alert title="CONNECTION UPDATED" tone="success" class="w-full">
+              <Alert title={t("dialogs.model.connection_updated_title")} tone="success" class="w-full">
                 <Text testID="model-message" class="w-full font-mono text-[11px] text-foreground">
                   {message() ?? ""}
                 </Text>
               </Alert>
             </If>
             <If when={error() !== null}>
-              <Alert title="ACTION FAILED" tone="danger" class="w-full">
+              <Alert title={t("dialogs.model.action_failed_title")} tone="danger" class="w-full">
                 <Text testID="model-error" class="w-full font-mono text-[11px] text-foreground">
                   {error() ?? ""}
                 </Text>
@@ -381,7 +416,7 @@ export function ModelDialog(props: {
               class="w-full min-w-0 flex-col items-stretch gap-2 p-3"
             >
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                CHATGPT OAUTH
+                {t("dialogs.model.oauth_heading")}
               </Text>
               <Text testID="oauth-account" class="w-full font-mono text-[11px] font-bold text-foreground">
                 {oauthAccountLabel()}
@@ -391,10 +426,14 @@ export function ModelDialog(props: {
               </Text>
               <View class="flex w-full flex-row flex-wrap items-center gap-2">
                 <Button
-                  label={props.snapshot().oauth.pending ? "SIGNING IN..." : "SIGN IN WITH CHATGPT"}
+                  label={
+                    props.snapshot().oauth.pending
+                      ? t("dialogs.model.oauth_signing_in")
+                      : t("dialogs.model.oauth_sign_in_button")
+                  }
                   variant="outline"
                   size="sm"
-                  accessibilityLabel="Sign in with ChatGPT"
+                  accessibilityLabel={t("dialogs.model.oauth_sign_in_accessibility")}
                   disabled={props.snapshot().oauth.pending}
                   onPress={startOAuth}
                 />
@@ -402,15 +441,15 @@ export function ModelDialog(props: {
                   <Spinner
                     variant="matrix"
                     size="sm"
-                    accessibilityLabel="Signing in with ChatGPT"
+                    accessibilityLabel={t("dialogs.model.oauth_signing_in_accessibility")}
                   />
                 </If>
                 <If when={signedInOAuth() !== null}>
                   <Button
-                    label="SIGN OUT"
+                    label={t("dialogs.model.oauth_sign_out")}
                     variant="outline"
                     size="sm"
-                    accessibilityLabel="Sign out of ChatGPT"
+                    accessibilityLabel={t("dialogs.model.oauth_sign_out_accessibility")}
                     disabled={props.snapshot().oauth.pending}
                     onPress={signOut}
                   />
@@ -421,19 +460,19 @@ export function ModelDialog(props: {
                   testID="oauth-url"
                   text={props.snapshot().oauth.url ?? ""}
                   selectable
-                  accessibilityLabel="ChatGPT sign-in URL"
+                  accessibilityLabel={t("dialogs.model.oauth_url_accessibility")}
                   class="w-full text-[11px]"
                 />
               </If>
               <If when={props.snapshot().oauth.message !== null}>
                 <Text testID="oauth-message" class="w-full font-mono text-[11px] text-muted-foreground">
-                  {props.snapshot().oauth.message ?? ""}
+                  {localizeHostMessage(props.snapshot().oauth.message)}
                 </Text>
               </If>
               <If when={props.snapshot().oauth.error !== null}>
-                <Alert title="SIGN-IN FAILED" tone="danger" class="w-full">
+                <Alert title={t("dialogs.model.oauth_sign_in_failed_title")} tone="danger" class="w-full">
                   <Text testID="oauth-error" class="w-full font-mono text-[11px] text-foreground">
-                    {props.snapshot().oauth.error ?? ""}
+                    {localizeHostMessage(props.snapshot().oauth.error)}
                   </Text>
                 </Alert>
               </If>
@@ -452,44 +491,48 @@ export function ModelDialog(props: {
                     : `${profile()?.label ?? ""} · ${profile()?.name ?? ""}`}
                 </Text>
                 <Text class="w-full truncate font-mono text-[11px] text-muted-foreground">
-                  {`API ${profile()?.apiBase ?? ""}`}
+                  {t("dialogs.model.profile_api", { url: profile()?.apiBase ?? "" })}
                 </Text>
                 <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  {`CONNECTION MODEL ${profile()?.model || "(none)"}`}
+                  {t("dialogs.model.profile_model", {
+                    model: profile()?.model || t("dialogs.model.profile_model_none"),
+                  })}
                 </Text>
                 <If when={connectionNeedsDefaultModel()}>
                   <Text
                     testID="connection-no-default-model"
                     class="w-full font-mono text-[11px] text-muted-foreground"
                   >
-                    NO DEFAULT MODEL FOR NEW SESSIONS
+                    {t("dialogs.model.profile_no_default_model")}
                   </Text>
                 </If>
                 <Text testID="profile-credential" class="w-full font-mono text-[11px] font-bold text-foreground">
-                  {`CREDENTIAL ${profile()?.credential ?? ""}`}
+                  {t("dialogs.model.profile_credential", {
+                    credential: localizeCredential(profile()?.credential ?? ""),
+                  })}
                 </Text>
                 <If when={(profile()?.guidance ?? "") !== ""}>
-                  <Alert title="CREDENTIAL REQUIRED" tone="warning" class="w-full">
+                  <Alert title={t("dialogs.model.credential_required_title")} tone="warning" class="w-full">
                     <Text testID="credential-guidance" class="w-full font-mono text-[11px] text-foreground">
-                      {profile()?.guidance ?? ""}
+                      {localizeGuidance(profile()?.guidance) ?? ""}
                     </Text>
-                    <AlertAction accessibilityLabel="Credential actions">
+                    <AlertAction accessibilityLabel={t("dialogs.model.credential_actions_accessibility")}>
                       <If when={profile()?.oauth === true}>
                         <Button
-                          label="SIGN IN"
+                          label={t("dialogs.common.sign_in")}
                           variant="outline"
                           size="xs"
-                          accessibilityLabel="Sign in from credential alert"
+                          accessibilityLabel={t("dialogs.model.credential_sign_in_accessibility")}
                           disabled={props.snapshot().oauth.pending}
                           onPress={startOAuth}
                         />
                       </If>
                       <If when={profile()?.oauth !== true}>
                         <Button
-                          label="REFRESH"
+                          label={t("dialogs.common.refresh")}
                           variant="outline"
                           size="xs"
-                          accessibilityLabel="Refresh credential status"
+                          accessibilityLabel={t("dialogs.model.credential_refresh_accessibility")}
                           onPress={() => {
                             props.onRefresh();
                             reloadModels();
@@ -506,9 +549,13 @@ export function ModelDialog(props: {
                       value={apiKey()}
                       masked
                       placeholder={
-                        profile()?.apiKeyEnv ? `Save ${profile()?.apiKeyEnv}` : "Save API key"
+                        profile()?.apiKeyEnv
+                          ? t("dialogs.model.api_key_placeholder_env", {
+                              env: profile()?.apiKeyEnv ?? "",
+                            })
+                          : t("dialogs.model.api_key_placeholder")
                       }
-                      accessibilityLabel="API key"
+                      accessibilityLabel={t("dialogs.model.api_key_accessibility")}
                       autoCorrect={false}
                       autoCapitalize="none"
                       submitBehavior="submit"
@@ -517,9 +564,9 @@ export function ModelDialog(props: {
                       onSubmit={() => saveKey()}
                     />
                     <Button
-                      label="SAVE KEY"
+                      label={t("dialogs.model.save_key_button")}
                       size="sm"
-                      accessibilityLabel="Save API key"
+                      accessibilityLabel={t("dialogs.model.save_key_accessibility")}
                       disabled={apiKey().trim().length === 0}
                       onPress={saveKey}
                     />
@@ -527,7 +574,9 @@ export function ModelDialog(props: {
                 </If>
                 <If when={profile()?.oauth === true}>
                   <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                    {`OAUTH ${profile()?.oauthAccount ?? "not signed in"}`}
+                    {t("dialogs.model.oauth_account_label", {
+                      account: profile()?.oauthAccount ?? t("dialogs.model.oauth_not_signed_in_short"),
+                    })}
                   </Text>
                 </If>
               </Item>
@@ -536,13 +585,15 @@ export function ModelDialog(props: {
             <View testID="model-catalog" class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-muted-foreground">
-                  {`MODELS · ${selectedName() || "none"}`}
+                  {t("dialogs.model.models_heading", {
+                    connection: selectedName() || t("dialogs.common.none"),
+                  })}
                 </Text>
                 <Button
-                  label="REFRESH"
+                  label={t("dialogs.common.refresh")}
                   variant="ghost"
                   size="xs"
-                  accessibilityLabel="Refresh models"
+                  accessibilityLabel={t("dialogs.model.models_refresh_accessibility")}
                   disabled={!selectedName()}
                   onPress={reloadModels}
                 />
@@ -557,9 +608,11 @@ export function ModelDialog(props: {
                   <Spinner
                     variant="matrix"
                     size="sm"
-                    accessibilityLabel="Loading models"
+                    accessibilityLabel={t("dialogs.model.models_loading_accessibility")}
                   />
-                  <Text class="font-mono text-[11px] text-muted-foreground">LOADING MODELS...</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {t("dialogs.model.models_loading")}
+                  </Text>
                 </View>
               </If>
               <If
@@ -568,9 +621,9 @@ export function ModelDialog(props: {
                   props.snapshot().models.connection === selectedName()
                 }
               >
-                <Alert title="MODEL CATALOG UNAVAILABLE" tone="danger" class="w-full">
+                <Alert title={t("dialogs.model.models_unavailable_title")} tone="danger" class="w-full">
                   <Text testID="model-catalog-error" class="w-full font-mono text-[11px] text-foreground">
-                    {props.snapshot().models.error ?? ""}
+                    {localizeHostMessage(props.snapshot().models.error)}
                   </Text>
                 </Alert>
               </If>
@@ -581,7 +634,9 @@ export function ModelDialog(props: {
                   density="compact"
                   pressable
                   selected={sessionModelCurrent(model.id)}
-                  accessibilityLabel={`Select model ${model.id}`}
+                  accessibilityLabel={t("dialogs.model.model_select_accessibility", {
+                    model: model.id,
+                  })}
                   onPress={() => chooseModel(selectedName(), model.id)}
                 >
                   <ItemContent>
@@ -591,14 +646,17 @@ export function ModelDialog(props: {
                     />
                   </ItemContent>
                   <If when={sessionModelCurrent(model.id)}>
-                    <Badge label="CURRENT" variant="accent" />
+                    <Badge label={t("dialogs.model.model_current_badge")} variant="accent" />
                   </If>
                   <If when={connectionNeedsDefaultModel()}>
                     <Button
-                      label="SET DEFAULT MODEL"
+                      label={t("dialogs.model.model_set_default_button")}
                       variant="outline"
                       size="xs"
-                      accessibilityLabel={`Set ${model.id} as default model for ${selectedName()}`}
+                      accessibilityLabel={t("dialogs.model.model_set_default_accessibility", {
+                        model: model.id,
+                        connection: selectedName(),
+                      })}
                       onPress={() => setConnectionDefaultModel(selectedName(), model.id)}
                     />
                   </If>
@@ -613,7 +671,7 @@ export function ModelDialog(props: {
                 }
               >
                 <Text class="p-2 font-mono text-[11px] text-muted-foreground">
-                  NO MODELS REPORTED
+                  {t("dialogs.model.models_empty")}
                 </Text>
               </If>
             </View>
@@ -621,14 +679,20 @@ export function ModelDialog(props: {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
                 <Text class="min-w-0 flex-1 font-mono text-[11px] font-bold text-muted-foreground">
-                  CONNECTIONS
+                  {t("dialogs.model.connections_heading")}
                 </Text>
                 <Button
-                  label={customOpen() ? "CANCEL" : "ADD CUSTOM"}
+                  label={
+                    customOpen()
+                      ? t("dialogs.common.cancel")
+                      : t("dialogs.model.connections_add_custom")
+                  }
                   variant="ghost"
                   size="xs"
                   accessibilityLabel={
-                    customOpen() ? "Cancel custom connection" : "Add custom connection"
+                    customOpen()
+                      ? t("dialogs.model.connections_cancel_custom_accessibility")
+                      : t("dialogs.model.connections_add_custom_accessibility")
                   }
                   onPress={() => customOpen.set(!customOpen())}
                 />
@@ -639,13 +703,13 @@ export function ModelDialog(props: {
                   class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-2"
                 >
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    CUSTOM CONNECTION · OPENAI-CHAT · HOST STORE
+                    {t("dialogs.model.custom_heading")}
                   </Text>
                   <Input
                     testID="custom-connection-name"
                     value={customName()}
-                    placeholder="Connection name"
-                    accessibilityLabel="Connection name"
+                    placeholder={t("dialogs.model.custom_name_placeholder")}
+                    accessibilityLabel={t("dialogs.model.custom_name_accessibility")}
                     autoCorrect={false}
                     autoCapitalize="none"
                     submitBehavior="submit"
@@ -656,8 +720,8 @@ export function ModelDialog(props: {
                   <Input
                     testID="custom-connection-base"
                     value={customBase()}
-                    placeholder="https://gateway.example.com/v1"
-                    accessibilityLabel="Base URL"
+                    placeholder={t("dialogs.model.custom_base_placeholder")}
+                    accessibilityLabel={t("dialogs.model.custom_base_accessibility")}
                     autoCorrect={false}
                     autoCapitalize="none"
                     submitBehavior="submit"
@@ -668,8 +732,8 @@ export function ModelDialog(props: {
                   <Input
                     testID="custom-connection-env"
                     value={customEnv()}
-                    placeholder="GATEWAY_API_KEY"
-                    accessibilityLabel="API key environment variable"
+                    placeholder={t("dialogs.model.custom_env_placeholder")}
+                    accessibilityLabel={t("dialogs.model.custom_env_accessibility")}
                     autoCorrect={false}
                     autoCapitalize="none"
                     submitBehavior="submit"
@@ -679,12 +743,12 @@ export function ModelDialog(props: {
                   />
                   <View class="flex w-full flex-row items-center gap-2">
                     <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                      KEY VALUE: EXPORT THE VARIABLE OR SAVE IT ON THE CONNECTION CARD
+                      {t("dialogs.model.custom_key_note")}
                     </Text>
                     <Button
-                      label="CREATE CONNECTION"
+                      label={t("dialogs.model.custom_create_button")}
                       size="sm"
-                      accessibilityLabel="Create connection"
+                      accessibilityLabel={t("dialogs.model.custom_create_accessibility")}
                       disabled={
                         customName().trim().length === 0 ||
                         customBase().trim().length === 0 ||
@@ -702,40 +766,63 @@ export function ModelDialog(props: {
                   density="compact"
                   pressable
                   selected={item.name === selectedName()}
-                  accessibilityLabel={`Select connection ${item.label}`}
+                  accessibilityLabel={t("dialogs.model.connection_select_accessibility", {
+                    label: item.label,
+                  })}
                   onPress={() => chooseProfile(item.name)}
                   class="w-full min-w-0 flex-col items-stretch gap-1"
                 >
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
                     <ItemTitle text={item.label} truncate class="min-w-0 flex-1" />
-                    {item.default ? <Badge label="DEFAULT" variant="accent" /> : null}
-                    <Badge label={item.builtIn ? "BUILT-IN" : "SAVED"} variant="outline" />
-                    {item.oauth ? <Badge label="OAUTH" variant="outline" /> : null}
+                    {item.default ? <Badge label={t("dialogs.model.badge_default")} variant="accent" /> : null}
+                    <Badge
+                      label={
+                        item.builtIn
+                          ? t("dialogs.model.badge_built_in")
+                          : t("dialogs.model.badge_saved")
+                      }
+                      variant="outline"
+                    />
+                    {item.oauth ? <Badge label={t("dialogs.model.badge_oauth")} variant="outline" /> : null}
                     <Badge
                       testID={`profile-credential-badge-${item.name}`}
-                      label={item.credentialReady ? "READY" : "MISSING"}
+                      label={
+                        item.credentialReady
+                          ? t("dialogs.model.badge_ready")
+                          : t("dialogs.model.badge_missing")
+                      }
                       variant={item.credentialReady ? "accent" : "outline"}
                       dot={!item.credentialReady}
                     />
                   </View>
                   <ItemDescription
-                    text={`${item.name} · ${item.provider} · ${item.model || "(no default model)"}`}
+                    text={t("dialogs.model.connection_detail", {
+                      name: item.name,
+                      provider: item.provider,
+                      model: item.model || t("dialogs.model.connection_no_default_model"),
+                    })}
                     truncate
                     class="text-[11px]"
                   />
-                  <ItemDescription text={item.credential} truncate class="text-[11px]" />
+                  <ItemDescription
+                    text={localizeCredential(item.credential)}
+                    truncate
+                    class="text-[11px]"
+                  />
                   <View class="flex w-full flex-row items-center gap-2 border-t border-border pt-1">
                     <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                       {item.default
-                        ? "DEFAULT FOR NEW SESSIONS"
-                        : "NOT THE DEFAULT FOR NEW SESSIONS"}
+                        ? t("dialogs.model.connection_default_for_new")
+                        : t("dialogs.model.connection_not_default")}
                     </Text>
                     <If when={!item.default}>
                       <Button
-                        label="SET DEFAULT"
+                        label={t("dialogs.model.connection_set_default_button")}
                         variant="ghost"
                         size="xs"
-                        accessibilityLabel={`Set ${item.label} as default connection`}
+                        accessibilityLabel={t("dialogs.model.connection_set_default_accessibility", {
+                          label: item.label,
+                        })}
                         onPress={() => setDefault(item.name)}
                       />
                     </If>
@@ -747,10 +834,10 @@ export function ModelDialog(props: {
         </DialogBody>
         <DialogFooter>
           <Button
-            label="CLOSE"
+            label={t("dialogs.common.close")}
             variant="ghost"
             size="sm"
-            accessibilityLabel="Close model settings"
+            accessibilityLabel={t("dialogs.model.close_accessibility")}
             onPress={() => setOpen(false)}
           />
         </DialogFooter>
@@ -779,7 +866,7 @@ export function SessionInfoDialog(props: {
     if (!sessionId) {
       context.set({
         ...emptyContextView(),
-        error: "Select a session to view its context file.",
+        error: t("dialogs.session_info.select_session_error"),
       });
       return;
     }
@@ -791,7 +878,7 @@ export function SessionInfoDialog(props: {
       context.update((current) => ({
         ...current,
         loading: false,
-        error: chunk.error ?? "context file unavailable",
+        error: chunk.error ?? t("dialogs.session_info.context_unavailable"),
       }));
       return;
     }
@@ -845,19 +932,25 @@ export function SessionInfoDialog(props: {
     >
       <DialogContent showCloseButton={false} class="max-w-[860px]">
         <DialogHeader>
-          <DialogTitle text={viewingContext() ? "Context file" : "Session info"} />
+          <DialogTitle
+            text={
+              viewingContext()
+                ? t("dialogs.session_info.title_context")
+                : t("dialogs.session_info.title_session")
+            }
+          />
           <DialogDescription
             text={
               viewingContext()
-                ? "Read-only canonical context maintained by the model."
-                : "Inspect this session and its model-maintained context file."
+                ? t("dialogs.session_info.description_context")
+                : t("dialogs.session_info.description_session")
             }
           />
         </DialogHeader>
         <DialogBody
           testID="session-info-panel"
           size="lg"
-          accessibilityLabel="Session information"
+          accessibilityLabel={t("dialogs.session_info.accessibility")}
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <If when={!viewingContext()}>
@@ -866,27 +959,42 @@ export function SessionInfoDialog(props: {
                 class="flex w-full min-w-0 flex-col gap-1 border border-border bg-card p-3"
               >
                 <Text class="font-mono text-xs font-bold text-foreground">
-                  {props.snapshot().title}
+                  {localizedSessionTitle(props.snapshot().title)}
                 </Text>
                 <Text testID="session-info-id" class="w-full truncate font-mono text-[11px] text-muted-foreground">
-                  {`ID ${props.snapshot().activeId ?? "none"}`}
+                  {t("dialogs.session_info.id", {
+                    id: props.snapshot().activeId ?? t("dialogs.common.none"),
+                  })}
                 </Text>
                 <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  {`STATUS ${props.snapshot().status.toUpperCase()} · MODEL ${
-                    props.snapshot().connection || "none"
-                  } · ${props.snapshot().model}`}
+                  {t("dialogs.session_info.status", {
+                    status: localizedStatus(props.snapshot().status),
+                    connection: props.snapshot().connection || t("dialogs.common.none"),
+                    model: localizedModelName(props.snapshot().model),
+                  })}
                 </Text>
                 <Text class="w-full truncate font-mono text-[11px] text-muted-foreground">
-                  {`CWD ${props.snapshot().cwd || "none"}`}
+                  {t("dialogs.session_info.cwd", {
+                    cwd: props.snapshot().cwd || t("dialogs.common.none"),
+                  })}
                 </Text>
                 <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                  {`PROJECT ${props.snapshot().trusted ? "TRUSTED" : "UNTRUSTED"} · CTX ${formatTokens(
-                    props.snapshot().contextTokens,
-                  )}${
-                    props.snapshot().contextWindow
-                      ? ` / ${formatTokens(props.snapshot().contextWindow!)}`
-                      : ""
-                  } · COST ${formatCost(props.snapshot().costUsd)}`}
+                  {props.snapshot().contextWindow
+                    ? t("dialogs.session_info.summary_with_window", {
+                        trust: props.snapshot().trusted
+                          ? t("dialogs.session_info.project_trusted")
+                          : t("dialogs.session_info.project_untrusted"),
+                        tokens: formatTokens(props.snapshot().contextTokens),
+                        window: formatTokens(props.snapshot().contextWindow!),
+                        cost: formatCost(props.snapshot().costUsd),
+                      })
+                    : t("dialogs.session_info.summary_without_window", {
+                        trust: props.snapshot().trusted
+                          ? t("dialogs.session_info.project_trusted")
+                          : t("dialogs.session_info.project_untrusted"),
+                        tokens: formatTokens(props.snapshot().contextTokens),
+                        cost: formatCost(props.snapshot().costUsd),
+                      })}
                 </Text>
               </View>
 
@@ -896,24 +1004,23 @@ export function SessionInfoDialog(props: {
               >
                 <View class="flex w-full flex-row flex-wrap items-center gap-2">
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    CONTEXT FILE
+                    {t("dialogs.session_info.context_file_heading")}
                   </Text>
-                  <Badge label="MODEL-MAINTAINED" variant="outline" />
-                  <Badge label="READ ONLY" variant="outline" />
+                  <Badge label={t("dialogs.session_info.badge_model_maintained")} variant="outline" />
+                  <Badge label={t("dialogs.session_info.badge_read_only")} variant="outline" />
                 </View>
                 <Text class="w-full font-mono text-[11px] text-foreground">
-                  Each session has one canonical Responses-format context file. The model reads and
-                  edits it directly; this viewer never writes.
+                  {t("dialogs.session_info.context_file_description")}
                 </Text>
                 <Text class="w-full font-mono text-[11px] text-muted-foreground">
                   context.json
                 </Text>
                 <View class="flex w-full flex-row items-center gap-2">
                   <Button
-                    label="VIEW CONTEXT"
+                    label={t("dialogs.session_info.view_context_button")}
                     variant="outline"
                     size="sm"
-                    accessibilityLabel="View context file"
+                    accessibilityLabel={t("dialogs.session_info.view_context_accessibility")}
                     disabled={props.snapshot().activeId === null}
                     onPress={openContext}
                   />
@@ -927,18 +1034,22 @@ export function SessionInfoDialog(props: {
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3"
               >
                 <View class="flex w-full flex-row flex-wrap items-center gap-2">
-                  <Badge label="MODEL-MAINTAINED" variant="outline" />
-                  <Badge label="READ ONLY" variant="outline" />
+                  <Badge label={t("dialogs.session_info.badge_model_maintained")} variant="outline" />
+                  <Badge label={t("dialogs.session_info.badge_read_only")} variant="outline" />
                   <View class="flex-1" />
                   <Text
                     testID="context-size"
                     class="font-mono text-[11px] text-muted-foreground"
                   >
                     {context().loaded
-                      ? `${context().eof ? "FULL" : "PREVIEW"} · ${context().nextOffset} / ${
-                          context().size
-                        } BYTES`
-                      : "ON DEMAND"}
+                      ? t("dialogs.session_info.context_size_loaded", {
+                          state: context().eof
+                            ? t("dialogs.session_info.context_size_full")
+                            : t("dialogs.session_info.context_size_preview"),
+                          offset: context().nextOffset,
+                          size: context().size,
+                        })
+                      : t("dialogs.session_info.context_size_on_demand")}
                   </Text>
                 </View>
                 <Text
@@ -952,15 +1063,15 @@ export function SessionInfoDialog(props: {
                     <Spinner
                       variant="matrix"
                       size="sm"
-                      accessibilityLabel="Loading context"
+                      accessibilityLabel={t("dialogs.session_info.context_loading_accessibility")}
                     />
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      LOADING CONTEXT...
+                      {t("dialogs.session_info.context_loading")}
                     </Text>
                   </View>
                 </If>
                 <If when={context().error !== null}>
-                  <Alert title="CONTEXT FILE UNAVAILABLE" tone="danger" class="w-full">
+                  <Alert title={t("dialogs.session_info.context_unavailable_title")} tone="danger" class="w-full">
                     <Text
                       testID="context-error"
                       class="w-full font-mono text-[11px] text-foreground"
@@ -969,10 +1080,10 @@ export function SessionInfoDialog(props: {
                     </Text>
                     <View class="flex w-full flex-row gap-2 pt-1">
                       <Button
-                        label="RETRY"
+                        label={t("dialogs.common.retry")}
                         variant="outline"
                         size="xs"
-                        accessibilityLabel="Retry context load"
+                        accessibilityLabel={t("dialogs.session_info.context_retry_accessibility")}
                         disabled={context().loading}
                         onPress={() => loadContextChunk(0, false)}
                       />
@@ -995,13 +1106,16 @@ export function SessionInfoDialog(props: {
                 <If when={context().loaded && !context().eof}>
                   <View class="flex w-full flex-row items-center gap-2">
                     <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                      {`${context().nextOffset} / ${context().size} BYTES`}
+                      {t("dialogs.session_info.context_bytes", {
+                        offset: context().nextOffset,
+                        size: context().size,
+                      })}
                     </Text>
                     <Button
-                      label="LOAD MORE"
+                      label={t("dialogs.session_info.context_load_more_button")}
                       variant="outline"
                       size="xs"
-                      accessibilityLabel="Load more context"
+                      accessibilityLabel={t("dialogs.session_info.context_load_more_accessibility")}
                       disabled={context().loading}
                       onPress={loadMoreContext}
                     />
@@ -1014,18 +1128,18 @@ export function SessionInfoDialog(props: {
         <DialogFooter>
           <If when={viewingContext()}>
             <Button
-              label="BACK"
+              label={t("dialogs.session_info.back_button")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="Back to session info"
+              accessibilityLabel={t("dialogs.session_info.back_accessibility")}
               onPress={back}
             />
           </If>
           <Button
-            label="CLOSE"
+            label={t("dialogs.common.close")}
             variant="ghost"
             size="sm"
-            accessibilityLabel="Close session info"
+            accessibilityLabel={t("dialogs.session_info.close_accessibility")}
             onPress={close}
           />
         </DialogFooter>
@@ -1066,25 +1180,25 @@ export function ProjectDialog(props: {
     <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
       <DialogContent showCloseButton={false} class="max-w-[720px]">
         <DialogHeader>
-          <DialogTitle text="Add or switch project" />
-          <DialogDescription text="Choose a directory to add to the project list and make current." />
+          <DialogTitle text={t("dialogs.project.title")} />
+          <DialogDescription text={t("dialogs.project.description")} />
         </DialogHeader>
         <DialogBody
           testID="project-panel"
           size="md"
-          accessibilityLabel="Add or switch project"
+          accessibilityLabel={t("dialogs.project.accessibility")}
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                PROJECT DIRECTORY
+                {t("dialogs.project.directory_heading")}
               </Text>
               <View class="flex w-full flex-row items-center gap-2">
                 <Input
                   testID="project-path"
                   value={props.path()}
-                  placeholder="/path/to/project"
-                  accessibilityLabel="Project directory"
+                  placeholder={t("dialogs.project.path_placeholder")}
+                  accessibilityLabel={t("dialogs.project.directory_accessibility")}
                   autoCorrect={false}
                   autoCapitalize="none"
                   submitBehavior="submit"
@@ -1093,19 +1207,19 @@ export function ProjectDialog(props: {
                   onSubmit={() => props.onInspect(props.path())}
                 />
                 <Button
-                  label="CHECK"
+                  label={t("dialogs.project.check_button")}
                   variant="outline"
                   size="sm"
-                  accessibilityLabel="Check directory"
+                  accessibilityLabel={t("dialogs.project.check_accessibility")}
                   disabled={props.path().trim().length === 0}
                   onPress={() => props.onInspect(props.path())}
                 />
                 <If when={!terminal}>
                   <Button
-                    label="CHOOSE FOLDER"
+                    label={t("dialogs.project.choose_folder_button")}
                     variant="outline"
                     size="sm"
-                    accessibilityLabel="Choose folder with system picker"
+                    accessibilityLabel={t("dialogs.project.choose_folder_accessibility")}
                     disabled={props.snapshot().busy}
                     onPress={props.onChooseFolder}
                   />
@@ -1116,7 +1230,7 @@ export function ProjectDialog(props: {
             <If when={props.snapshot().recentDirs.length > 0}>
               <View class="flex w-full min-w-0 flex-col gap-1">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  RECENT DIRECTORIES
+                  {t("dialogs.project.recent_heading")}
                 </Text>
                 {props.snapshot().recentDirs.map((dir, index) => (
                   <Item
@@ -1124,7 +1238,7 @@ export function ProjectDialog(props: {
                     variant="row"
                     density="compact"
                     pressable
-                    accessibilityLabel={`Use recent directory ${dir}`}
+                    accessibilityLabel={t("dialogs.project.recent_accessibility", { dir })}
                     onPress={() => chooseRecent(dir)}
                   >
                     <ItemContent>
@@ -1141,34 +1255,41 @@ export function ProjectDialog(props: {
                 class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3"
               >
                 <Text testID="project-cwd" class="w-full font-mono text-[11px] text-foreground">
-                  {`DIR ${props.info()?.cwd ?? ""}`}
+                  {t("dialogs.project.dir", { path: props.info()?.cwd ?? "" })}
                 </Text>
                 <If when={(props.info()?.root ?? "") !== (props.info()?.cwd ?? "")}>
                   <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                    {`ROOT ${props.info()?.root ?? ""}`}
+                    {t("dialogs.project.root", { path: props.info()?.root ?? "" })}
                   </Text>
                 </If>
                 <If when={(props.info()?.branch ?? "").length > 0}>
                   <Text class="w-full font-mono text-[11px] text-muted-foreground">
-                    {`BRANCH ${props.info()?.branch ?? ""}`}
+                    {t("dialogs.project.branch", {
+                      branch: props.info()?.branch ?? "",
+                    })}
                   </Text>
                 </If>
                 <If when={props.info()?.exists === false}>
-                  <Alert title="DIRECTORY NOT FOUND" tone="danger" class="w-full">
+                  <Alert title={t("dialogs.project.not_found_title")} tone="danger" class="w-full">
                     <Text testID="project-missing" class="w-full font-mono text-[11px] text-foreground">
-                      {`No directory exists at ${props.info()?.cwd ?? ""}.`}
+                      {t("dialogs.project.not_found_message", {
+                        path: props.info()?.cwd ?? "",
+                      })}
                     </Text>
                   </Alert>
                 </If>
                 <If when={props.info()?.exists === true}>
                   <If when={props.info()?.trusted === true}>
-                    <Badge testID="project-trusted" label="TRUSTED PROJECT" variant="accent" />
+                    <Badge
+                      testID="project-trusted"
+                      label={t("dialogs.project.trusted_badge")}
+                      variant="accent"
+                    />
                   </If>
                   <If when={props.info()?.trusted === false}>
-                    <Alert title="PROJECT NOT TRUSTED" tone="warning" class="w-full">
+                    <Alert title={t("dialogs.project.not_trusted_title")} tone="warning" class="w-full">
                       <Text class="w-full font-mono text-[11px] text-foreground">
-                        Trust this project from its header after adding it; instructions and skills
-                        stay disabled until then.
+                        {t("dialogs.project.not_trusted_message")}
                       </Text>
                     </Alert>
                   </If>
@@ -1177,7 +1298,7 @@ export function ProjectDialog(props: {
             </If>
 
             <If when={props.error() !== null}>
-              <Alert title="PROJECT ERROR" tone="danger" class="w-full">
+              <Alert title={t("dialogs.project.error_title")} tone="danger" class="w-full">
                 <Text testID="project-error" class="w-full font-mono text-[11px] text-foreground">
                   {props.error() ?? ""}
                 </Text>
@@ -1187,16 +1308,16 @@ export function ProjectDialog(props: {
         </DialogBody>
         <DialogFooter>
           <Button
-            label="CANCEL"
+            label={t("dialogs.common.cancel")}
             variant="ghost"
             size="sm"
-            accessibilityLabel="Cancel project dialog"
+            accessibilityLabel={t("dialogs.project.cancel_accessibility")}
             onPress={() => props.onOpenChange(false)}
           />
           <Button
-            label="ADD PROJECT"
+            label={t("dialogs.project.add_button")}
             size="sm"
-            accessibilityLabel="Add or switch to project"
+            accessibilityLabel={t("dialogs.project.add_accessibility")}
             disabled={!canAdd()}
             onPress={() => props.onAdd(props.info()?.cwd ?? props.path().trim())}
           />
@@ -1223,25 +1344,25 @@ export function AttachDialog(props: {
     <Dialog open={props.open()} onOpenChange={({ open }) => props.onOpenChange(open)}>
       <DialogContent showCloseButton={false} class="max-w-[640px]">
         <DialogHeader>
-          <DialogTitle text="Attach images" />
-          <DialogDescription text="PNG, JPEG, GIF, or WEBP. Up to 8 images per session, 20 MB each; larger images are resized locally before sending." />
+          <DialogTitle text={t("dialogs.attach.title")} />
+          <DialogDescription text={t("dialogs.attach.description")} />
         </DialogHeader>
         <DialogBody
           testID="attach-panel"
           size="sm"
-          accessibilityLabel="Attach images"
+          accessibilityLabel={t("dialogs.attach.accessibility")}
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <View class="flex w-full min-w-0 flex-col gap-1">
               <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                IMAGE FILE
+                {t("dialogs.attach.image_file_heading")}
               </Text>
               <View class="flex w-full flex-row items-center gap-2">
                 <Input
                   testID="attach-path"
                   value={props.path()}
-                  placeholder="/path/to/image.png"
-                  accessibilityLabel="Image path"
+                  placeholder={t("dialogs.attach.path_placeholder")}
+                  accessibilityLabel={t("dialogs.attach.image_path_accessibility")}
                   autoCorrect={false}
                   autoCapitalize="none"
                   submitBehavior="submit"
@@ -1250,19 +1371,19 @@ export function AttachDialog(props: {
                   onSubmit={() => props.onAdd(props.path())}
                 />
                 <Button
-                  label="ADD"
+                  label={t("dialogs.attach.add_button")}
                   variant="outline"
                   size="sm"
-                  accessibilityLabel="Add image path"
+                  accessibilityLabel={t("dialogs.attach.add_accessibility")}
                   disabled={!canAdd()}
                   onPress={() => props.onAdd(props.path())}
                 />
                 <If when={!terminal}>
                   <Button
-                    label="CHOOSE FILES"
+                    label={t("dialogs.attach.choose_files_button")}
                     variant="outline"
                     size="sm"
-                    accessibilityLabel="Choose images with system picker"
+                    accessibilityLabel={t("dialogs.attach.choose_files_accessibility")}
                     disabled={props.images().length >= 8}
                     onPress={props.onChoose}
                   />
@@ -1273,10 +1394,10 @@ export function AttachDialog(props: {
               testID="attach-count"
               class="w-full font-mono text-[11px] text-muted-foreground"
             >
-              {`${props.images().length} / 8 ATTACHED`}
+              {t("dialogs.attach.attached_count", { count: props.images().length })}
             </Text>
             <If when={props.error() !== null}>
-              <Alert title="IMAGE ERROR" tone="danger" class="w-full">
+              <Alert title={t("dialogs.attach.error_title")} tone="danger" class="w-full">
                 <Text
                   testID="attach-error"
                   class="w-full font-mono text-[11px] text-foreground"
@@ -1289,10 +1410,10 @@ export function AttachDialog(props: {
         </DialogBody>
         <DialogFooter>
           <Button
-            label="DONE"
+            label={t("dialogs.attach.done_button")}
             variant="ghost"
             size="sm"
-            accessibilityLabel="Done attaching images"
+            accessibilityLabel={t("dialogs.attach.done_accessibility")}
             onPress={() => props.onOpenChange(false)}
           />
         </DialogFooter>

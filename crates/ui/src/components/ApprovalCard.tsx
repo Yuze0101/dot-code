@@ -1,5 +1,7 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { DecisionCard } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export interface ApprovalCardOption {
@@ -78,34 +80,34 @@ export interface ApprovalCardProps {
 function kindLabel(kind: ApprovalCardRequest["kind"]): string {
   switch (kind) {
     case "command":
-      return "COMMAND";
+      return t("components.approval_card.kind.command");
     case "file_write":
-      return "FILE WRITE";
+      return t("components.approval_card.kind.file_write");
     case "external_read":
-      return "EXTERNAL READ";
+      return t("components.approval_card.kind.external_read");
     case "network":
-      return "NETWORK";
+      return t("components.approval_card.kind.network");
     case "mcp":
-      return "MCP";
+      return t("components.approval_card.kind.mcp");
     case "other":
-      return "REQUEST";
+      return t("components.approval_card.kind.other");
   }
 }
 
 function outcomeLabel(outcome: ApprovalCardResolution["outcome"]): string {
   switch (outcome) {
     case "allowed_once":
-      return "Allowed once";
+      return t("components.approval_card.outcome.allowed_once");
     case "allowed_session":
-      return "Allowed for session";
+      return t("components.approval_card.outcome.allowed_session");
     case "allowed_always":
-      return "Allowed";
+      return t("components.approval_card.outcome.allowed_always");
     case "denied":
-      return "Denied";
+      return t("components.approval_card.outcome.denied");
     case "expired":
-      return "Expired";
+      return t("components.approval_card.outcome.expired");
     case "cancelled":
-      return "Cancelled";
+      return t("components.approval_card.outcome.cancelled");
   }
 }
 
@@ -182,11 +184,16 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const decisionOptions = () => {
     const dangerous =
       request().risk === "high" || request().risk === "critical";
-    return visibleOptions().map((option) => ({
-      id: option.id,
-      label: option.disabled
-        ? `${option.label} (${option.reason ?? "unavailable"})`
-        : option.label,
+    return visibleOptions().map((option) => {
+      const label = localizeHostMessage(option.label);
+      return {
+        id: option.id,
+        label: option.disabled
+          ? t("components.approval_card.option_unavailable", {
+              label,
+              reason: option.reason ?? t("components.approval_card.unavailable"),
+            })
+          : label,
       kind:
         option.action === "deny"
           ? ("destructive" as const)
@@ -194,7 +201,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
             ? ("primary" as const)
             : ("outline" as const),
       safe: option.action === "deny",
-    }));
+      };
+    });
   };
 
   const denyOptionId = () =>
@@ -235,10 +243,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
 
   const body = () => {
     const paths = request().paths ?? [];
+    const message = localizeHostMessage(request().body);
     if (paths.length === 0) {
-      return request().body;
+      return message;
     }
-    return `${request().body}\nPATHS ${paths.join(", ")}`;
+    return t("components.approval_card.body_with_paths", {
+      body: message,
+      paths: paths.join(", "),
+    });
   };
 
   return (
@@ -273,7 +285,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
             {outcomeLabel(resolvedState()!.outcome)}
           </Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            {request().command ?? request().title}
+            {request().command ?? localizeHostMessage(request().title)}
           </Text>
           <If when={(resolvedState()?.note ?? "").length > 0}>
             <Text class="max-w-[50%] truncate font-mono text-[11px] text-muted-foreground">
@@ -287,13 +299,15 @@ export function ApprovalCard(props: ApprovalCardProps) {
         <DecisionCard
           testID="approval-decision"
           tone={tone()}
-          title={request().title}
+          title={localizeHostMessage(request().title)}
           toneLabel={
             request().riskLabel
-              ? `${request().risk === "critical" || request().risk === "high" ? "!" : "~"} ${request().riskLabel}`
+              ? `${request().risk === "critical" || request().risk === "high" ? "!" : "~"} ${localizeHostMessage(request().riskLabel)}`
               : tone() === "danger"
-                ? "[!] High risk"
-                : `[i] ${kindLabel(request().kind)}`
+                ? t("components.approval_card.high_risk")
+                : t("components.approval_card.kind_badge", {
+                    kind: kindLabel(request().kind),
+                  })
           }
           status={status()}
           body={body()}
@@ -302,12 +316,19 @@ export function ApprovalCard(props: ApprovalCardProps) {
           defaultSelected={defaultSelected()}
           decided={decidedOption()}
           showNote={true}
-          noteLabel={request().note?.label ?? "Reason or note"}
-          notePlaceholder={
-            request().note?.placeholder ?? "Optional note for the agent"
+          noteLabel={
+            localizeHostMessage(request().note?.label ?? "") ||
+            t("components.approval_card.reason_or_note")
           }
-          expiredLabel="Approval window closed; no action was applied."
-          accessibilityLabel={`${kindLabel(request().kind)} approval: ${request().title}`}
+          notePlaceholder={
+            localizeHostMessage(request().note?.placeholder ?? "") ||
+            t("components.approval_card.note_placeholder")
+          }
+          expiredLabel={t("components.approval_card.expired_label")}
+          accessibilityLabel={t("components.approval_card.accessibility", {
+            kind: kindLabel(request().kind),
+            title: localizeHostMessage(request().title),
+          })}
           onDecide={(event) => {
             const option = visibleOptions().find(
               (candidate) => candidate.id === event.option,

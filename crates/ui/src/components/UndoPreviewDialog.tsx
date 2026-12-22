@@ -1,4 +1,5 @@
 import { effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -49,13 +50,13 @@ export interface UndoPreviewDialogProps {
 function statusLabel(status: UndoFileStatus): string {
   switch (status) {
     case "restore":
-      return "[RESTORE]";
+      return t("components.undo_preview_dialog.status.restore");
     case "delete":
-      return "[DELETE]";
+      return t("components.undo_preview_dialog.status.delete");
     case "preserve":
-      return "[KEEP]";
+      return t("components.undo_preview_dialog.status.preserve");
     case "overwrite":
-      return "[OVERWRITE!]";
+      return t("components.undo_preview_dialog.status.overwrite");
   }
 }
 
@@ -118,16 +119,22 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
           <AlertDialogTitle
             text={
               preview()
-                ? `Undo step ${preview()!.step}?`
-                : "Undo recent changes?"
+                ? t("components.undo_preview_dialog.title.step", {
+                    step: preview()!.step,
+                  })
+                : t("components.undo_preview_dialog.title.generic")
             }
           />
-          <AlertDialogDescription text="This is a dry run. No project files have been written yet." />
+          <AlertDialogDescription
+            text={t("components.undo_preview_dialog.description")}
+          />
         </AlertDialogHeader>
         <DialogBody
           testID="undo-preview-body"
           size="md"
-          accessibilityLabel="Undo preview"
+          accessibilityLabel={t(
+            "components.undo_preview_dialog.body.accessibility",
+          )}
         >
           <View class="flex w-full min-w-0 flex-col gap-3">
             <If when={loading()}>
@@ -135,10 +142,12 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                 <Spinner
                   variant="matrix"
                   size="sm"
-                  accessibilityLabel="Checking revert preview"
+                  accessibilityLabel={t(
+                    "components.undo_preview_dialog.loading.accessibility",
+                  )}
                 />
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  CHECKING STEP· DRY RUN ONLY
+                  {t("components.undo_preview_dialog.loading.text")}
                 </Text>
               </View>
             </If>
@@ -146,28 +155,38 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
             <If when={error() !== null}>
               <NoticeBanner
                 tone="danger"
-                title="PREVIEW FAILED"
+                title={t("components.undo_preview_dialog.error.title")}
                 body={error() ?? ""}
-                accessibilityLabel="Revert preview failed"
+                accessibilityLabel={t(
+                  "components.undo_preview_dialog.error.accessibility",
+                )}
               />
             </If>
 
             <If when={!loading() && preview() !== null}>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Badge
-                  label={`${preview()!.files.length} FILES`}
+                  label={t("components.undo_preview_dialog.badge.files", {
+                    count: preview()!.files.length,
+                  })}
                   variant="outline"
                 />
                 <Badge
-                  label={`${restoreCount()} RESTORE`}
+                  label={t("components.undo_preview_dialog.badge.restore", {
+                    count: restoreCount(),
+                  })}
                   variant={restoreCount() > 0 ? "accent" : "outline"}
                 />
                 <Badge
-                  label={`${preserveCount()} KEEP`}
+                  label={t("components.undo_preview_dialog.badge.keep", {
+                    count: preserveCount(),
+                  })}
                   variant="outline"
                 />
                 <Badge
-                  label={`${overwriteCount()} OVERWRITE`}
+                  label={t("components.undo_preview_dialog.badge.overwrite", {
+                    count: overwriteCount(),
+                  })}
                   variant={overwriteCount() > 0 ? "destructive" : "outline"}
                 />
               </View>
@@ -176,16 +195,18 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
             <If when={isOverwriteRisk()}>
               <NoticeBanner
                 tone="danger"
-                title="OVERWRITE RISK"
-                body="Some files changed after this step. Confirming a whole-step revert may overwrite your newer edits, or the host may refuse the conflicting patch."
-                accessibilityLabel="Overwrite risk"
+                title={t("components.undo_preview_dialog.overwrite_risk.title")}
+                body={t("components.undo_preview_dialog.overwrite_risk.body")}
+                accessibilityLabel={t(
+                  "components.undo_preview_dialog.overwrite_risk.accessibility",
+                )}
               />
             </If>
 
             <If when={(preview()?.reason ?? "").length > 0}>
               <NoticeBanner
                 tone={isOverwriteRisk() ? "warning" : "info"}
-                title="NO SAFE FILE LEFT TO APPLY"
+                title={t("components.undo_preview_dialog.no_safe.title")}
                 body={preview()?.reason ?? ""}
               />
             </If>
@@ -210,7 +231,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                       </Text>
                       <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                         {file.binary
-                          ? "BINARY"
+                          ? t("components.undo_preview_dialog.file.binary")
                           : `+${file.added ?? 0} −${file.removed ?? 0}`}
                       </Text>
                     </View>
@@ -223,38 +244,51 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
             </If>
 
             <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-              Revert applies this whole step. Newer changes outside the step stay
-              where possible; overlapping changes can be preserved or refused by
-              the host.
+              {t("components.undo_preview_dialog.note")}
             </Text>
           </View>
         </DialogBody>
         <AlertDialogFooter>
           <If when={props.onCancelTurn !== undefined}>
             <Button
-              label={props.cancelTurnLabel ?? "CANCEL TURN"}
+              label={
+                props.cancelTurnLabel ??
+                t("components.undo_preview_dialog.action.cancel_turn")
+              }
               variant="outline"
               size="sm"
               disabled={confirming()}
-              accessibilityLabel={props.cancelTurnLabel ?? "Cancel this turn"}
+              accessibilityLabel={
+                props.cancelTurnLabel ??
+                t(
+                  "components.undo_preview_dialog.action.cancel_turn_accessibility",
+                )
+              }
               onPress={() => props.onCancelTurn?.()}
             />
           </If>
           <Button
-            label="CANCEL"
+            label={t("components.undo_preview_dialog.action.cancel")}
             variant="ghost"
             size="sm"
             disabled={confirming()}
-            accessibilityLabel="Cancel undo"
+            accessibilityLabel={t(
+              "components.undo_preview_dialog.action.cancel_accessibility",
+            )}
             onPress={() => props.onOpenChange(false)}
           />
           <If when={isOverwriteRisk() && !overwriteArmed()}>
             <Button
-              label={`REVIEW OVERWRITE (${overwriteCount()})`}
+              label={t(
+                "components.undo_preview_dialog.action.review_overwrite",
+                { count: overwriteCount() },
+              )}
               variant="destructive"
               size="sm"
               disabled={!canProceed()}
-              accessibilityLabel="Review overwrite before undo"
+              accessibilityLabel={t(
+                "components.undo_preview_dialog.action.review_overwrite_accessibility",
+              )}
               onPress={() => overwriteArmed.set(true)}
             />
           </If>
@@ -262,10 +296,12 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
             <Button
               label={
                 confirming()
-                  ? "REVERTING..."
+                  ? t("components.undo_preview_dialog.action.reverting")
                   : overwriteArmed()
-                    ? "OVERWRITE AND REVERT"
-                    : "REVERT STEP"
+                    ? t(
+                        "components.undo_preview_dialog.action.overwrite_and_revert",
+                      )
+                    : t("components.undo_preview_dialog.action.revert_step")
               }
               variant={overwriteArmed() ? "destructive" : "default"}
               size="sm"
@@ -273,8 +309,12 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
               disabled={!canProceed()}
               accessibilityLabel={
                 overwriteArmed()
-                  ? "Confirm overwrite and revert step"
-                  : "Revert step"
+                  ? t(
+                      "components.undo_preview_dialog.action.overwrite_and_revert_accessibility",
+                    )
+                  : t(
+                      "components.undo_preview_dialog.action.revert_step_accessibility",
+                    )
               }
               onPress={() => {
                 const value = preview();

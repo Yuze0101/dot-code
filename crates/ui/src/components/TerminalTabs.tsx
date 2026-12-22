@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { signal, Text, View } from "nsh";
 import {
   Badge,
@@ -75,6 +76,30 @@ export function TerminalTabs(props: TerminalTabsProps) {
     (tab.cwdLabel ?? "").length > 0
       ? `${tab.title} · ${tab.cwdLabel ?? ""}`
       : tab.title;
+  const tabAccessibleLabel = (tab: TerminalTabView) => {
+    const label = labelFor(tab);
+    const exitCode = tab.exitCode;
+    if (
+      tab.running === true &&
+      exitCode !== null &&
+      exitCode !== undefined
+    ) {
+      return t("components.terminal_tabs.tab_accessible_running_exit", {
+        label,
+        code: exitCode,
+      });
+    }
+    if (tab.running === true) {
+      return t("components.terminal_tabs.tab_accessible_running", { label });
+    }
+    if (exitCode !== null && exitCode !== undefined) {
+      return t("components.terminal_tabs.tab_accessible_exit", {
+        label,
+        code: exitCode,
+      });
+    }
+    return label;
+  };
 
   return (
     <View
@@ -93,7 +118,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
               <TabsList
                 variant="line"
                 maxVisible={props.maxVisible ?? 6}
-                accessibilityLabel="终端标签"
+                accessibilityLabel={t("components.terminal_tabs.tabs_accessible")}
               >
                 {tabs().map((tab) => (
                   <TabsTrigger
@@ -103,13 +128,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
                     running={tab.id === pulseId()}
                     unread={tab.unread === true}
                     badge={badgeFor(tab)}
-                    accessibilityLabel={`${labelFor(tab)}${
-                      tab.running === true ? " · 运行中" : ""
-                    }${
-                      tab.exitCode !== null && tab.exitCode !== undefined
-                        ? ` · 退出码 ${tab.exitCode}`
-                        : ""
-                    }`}
+                    accessibilityLabel={tabAccessibleLabel(tab)}
                   />
                 ))}
               </TabsList>
@@ -117,15 +136,17 @@ export function TerminalTabs(props: TerminalTabsProps) {
           </View>
           <View class="flex shrink-0 flex-row flex-wrap items-center gap-1.5">
             <Button
-              label="新建终端"
+              label={t("components.terminal_tabs.new_terminal")}
               variant="ghost"
               size="icon-xs"
               icon="plus"
               disabled={props.onNewTab === undefined}
-              accessibilityLabel="新建终端标签"
+              accessibilityLabel={t(
+                "components.terminal_tabs.new_terminal_accessible",
+              )}
               accessibilityHint={
                 props.onNewTab === undefined
-                  ? "新建终端不可用：宿主未提供终端回调"
+                  ? t("components.terminal_tabs.new_terminal_unavailable")
                   : undefined
               }
               onPress={props.onNewTab}
@@ -135,22 +156,27 @@ export function TerminalTabs(props: TerminalTabsProps) {
             </If>
             <If when={props.onNewTab === undefined}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                新建终端不可用：宿主未提供终端回调
+                {t("components.terminal_tabs.new_terminal_unavailable")}
               </Text>
             </If>
             <If when={reopened()}>
-              <Badge label="[OK] 已重开" variant="accent" />
+              <Badge
+                label={t("components.terminal_tabs.reopened_badge")}
+                variant="accent"
+              />
               <Button
-                label="重开"
+                label={t("components.terminal_tabs.reopen")}
                 variant="ghost"
                 size="xs"
                 disabled={props.onReopen === undefined}
-                accessibilityLabel="重新打开终端"
+                accessibilityLabel={t(
+                  "components.terminal_tabs.reopen_accessible",
+                )}
                 onPress={props.onReopen}
               />
               <If when={props.onReopen === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  重开不可用：宿主未提供终端回调
+                  {t("components.terminal_tabs.reopen_unavailable")}
                 </Text>
               </If>
             </If>
@@ -164,13 +190,17 @@ export function TerminalTabs(props: TerminalTabsProps) {
             [!]
           </Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`关闭运行中的终端 ${pendingTab()?.title ?? ""}？会终止进程并丢弃未保存输出。`}
+            {t("components.terminal_tabs.close_running_confirm", {
+              title: pendingTab()?.title ?? "",
+            })}
           </Text>
           <Button
-            label="确认关闭"
+            label={t("components.terminal_tabs.confirm_close")}
             variant="destructive"
             size="xs"
-            accessibilityLabel="确认关闭运行中的终端"
+            accessibilityLabel={t(
+              "components.terminal_tabs.confirm_close_accessible",
+            )}
             onPress={() => {
               const id = pendingClose();
               pendingClose.set(null);
@@ -180,10 +210,12 @@ export function TerminalTabs(props: TerminalTabsProps) {
             }}
           />
           <Button
-            label="取消"
+            label={t("components.terminal_tabs.cancel")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="取消关闭终端"
+            accessibilityLabel={t(
+              "components.terminal_tabs.cancel_close_accessible",
+            )}
             onPress={() => pendingClose.set(null)}
           />
         </View>
@@ -196,7 +228,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
       </If>
 
       <Text class="px-3 py-1 font-mono text-[11px] text-muted-foreground">
-        :: 终端输出仅留在本机抽屉，永不自动写入模型上下文
+        {t("components.terminal_tabs.footer_hint")}
       </Text>
     </View>
   );

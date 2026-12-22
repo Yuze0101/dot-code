@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -31,6 +32,29 @@ export interface CheckpointTimelineProps {
   onRevert?: (id: string) => void;
   onCancelRevert?: () => void;
   hideWhenEmpty?: boolean;
+}
+
+function checkpointAccessibility(item: CheckpointTimelineItem): string {
+  const params = { turn: item.turn, title: item.title, count: item.fileCount };
+  if (item.current && item.reverted) {
+    return t(
+      "components.checkpoint_timeline.item_accessibility_current_reverted",
+      params,
+    );
+  }
+  if (item.current) {
+    return t(
+      "components.checkpoint_timeline.item_accessibility_current",
+      params,
+    );
+  }
+  if (item.reverted) {
+    return t(
+      "components.checkpoint_timeline.item_accessibility_reverted",
+      params,
+    );
+  }
+  return t("components.checkpoint_timeline.item_accessibility", params);
 }
 
 export function CheckpointTimeline(props: CheckpointTimelineProps) {
@@ -118,20 +142,23 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
     <View testID="checkpoint-timeline" class="w-full min-w-0">
       <If when={checkpoints().length === 0 && props.hideWhenEmpty !== true}>
         <Text class="py-2 font-mono text-[11px] text-muted-foreground">
-          尚无检查点 · 完成一轮后可从这里回到该轮。
+          {t("components.checkpoint_timeline.empty")}
         </Text>
       </If>
       <If when={checkpoints().length > 0}>
         <View class="flex w-full min-w-0 flex-col">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-1.5">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: 检查点时间线
+              {t("components.checkpoint_timeline.header")}
             </Text>
             <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-              ↑↓ 选择 · Enter 预览 · 回滚会撤销此后的所有轮次
+              {t("components.checkpoint_timeline.header_hint")}
             </Text>
             <If when={previewAvailable() === false}>
-              <Badge label="仅整步回退" variant="outline" />
+              <Badge
+                label={t("components.checkpoint_timeline.whole_step_only_badge")}
+                variant="outline"
+              />
             </If>
           </View>
           <View
@@ -154,9 +181,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                   testID={`checkpoint-${item.id}`}
                   role="button"
                   focusable
-                  accessibilityLabel={`第 ${item.turn} 轮 · ${item.title} · ${item.fileCount} 文件${
-                    item.current ? " · 当前" : ""
-                  }${item.reverted ? " · 已撤销" : ""}`}
+                  accessibilityLabel={checkpointAccessibility(item)}
                   accessibilityState={{ selected: active }}
                   captureKeys="all"
                   onPress={() => select(item.id)}
@@ -188,16 +213,27 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                         : "text-foreground"
                     }`}
                   >
-                    {`第 ${item.turn} 轮 · ${item.title}`}
+                    {t("components.checkpoint_timeline.item_label", {
+                      turn: item.turn,
+                      title: item.title,
+                    })}
                   </Text>
                   <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-                    {`${item.fileCount} 文件`}
+                    {t("components.checkpoint_timeline.file_count", {
+                      count: item.fileCount,
+                    })}
                   </Text>
                   <If when={item.current === true}>
-                    <Badge label="当前" variant="accent" />
+                    <Badge
+                      label={t("components.checkpoint_timeline.current_badge")}
+                      variant="accent"
+                    />
                   </If>
                   <If when={item.reverted === true}>
-                    <Badge label="/ 已撤销" variant="outline" />
+                    <Badge
+                      label={t("components.checkpoint_timeline.reverted_badge_slash")}
+                      variant="outline"
+                    />
                   </If>
                 </View>
               );
@@ -208,24 +244,35 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
             <View class="flex w-full min-w-0 flex-col gap-2 bg-card px-3 py-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Text class="font-mono text-[11px] font-bold text-foreground">
-                  {`第 ${selected()!.turn} 轮 · ${selected()!.title}`}
+                  {t("components.checkpoint_timeline.item_label", {
+                    turn: selected()!.turn,
+                    title: selected()!.title,
+                  })}
                 </Text>
                 <Badge
-                  label={`${selected()!.fileCount} 文件`}
+                  label={t("components.checkpoint_timeline.file_count", {
+                    count: selected()!.fileCount,
+                  })}
                   variant="outline"
                 />
                 <If when={selected()!.reverted === true}>
-                  <Badge label="已撤销" variant="outline" />
+                  <Badge
+                    label={t("components.checkpoint_timeline.reverted_badge")}
+                    variant="outline"
+                  />
                 </If>
                 <View class="flex-1" />
                 <If when={selected()!.reverted !== true}>
                   <Button
-                    label="回滚到这一轮"
+                    label={t("components.checkpoint_timeline.revert_button")}
                     variant="destructive"
                     size="xs"
                     icon="undo"
                     disabled={props.onRevert === undefined}
-                    accessibilityLabel={`回滚到第 ${selected()!.turn} 轮`}
+                    accessibilityLabel={t(
+                      "components.checkpoint_timeline.revert_accessibility",
+                      { turn: selected()!.turn },
+                    )}
                     onPress={askRevert}
                   />
                 </If>
@@ -233,42 +280,52 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
 
               <If when={props.onRevert === undefined}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  回滚不可用：宿主未提供回滚回调。
+                  {t("components.checkpoint_timeline.revert_unavailable")}
                 </Text>
               </If>
 
               <If when={confirming() === selected()!.id}>
                 <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-destructive bg-background px-3 py-2">
                   <Text class="font-mono text-[13px] leading-relaxed text-foreground">
-                    {`从这里继续？第 ${selected()!.turn} 轮${
-                      chainCount() > 0
-                        ? `及其后的 ${chainCount()} 轮`
-                        : ""
-                    }将标记为已撤销。`}
+                    {chainCount() > 0
+                      ? t("components.checkpoint_timeline.confirm_chain", {
+                          turn: selected()!.turn,
+                          count: chainCount(),
+                        })
+                      : t("components.checkpoint_timeline.confirm_single", {
+                          turn: selected()!.turn,
+                        })}
                   </Text>
                   <If when={chainCount() > 0}>
                     <Text class="font-mono text-[11px] text-primary">
-                      {`[!] 链式回滚：会把后面的 ${chainCount()} 轮一起撤销`}
+                      {t("components.checkpoint_timeline.chain_warning", {
+                        count: chainCount(),
+                      })}
                     </Text>
                   </If>
                   <If when={previewAvailable() === false}>
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      当前宿主不提供逐文件预览，将按整步执行回退。
+                      {t("components.checkpoint_timeline.preview_unavailable_note")}
                     </Text>
                   </If>
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                     <Button
-                      label="确认回滚"
+                      label={t("components.checkpoint_timeline.confirm_revert")}
                       variant="destructive"
                       size="xs"
-                      accessibilityLabel={`确认回滚到第 ${selected()!.turn} 轮`}
+                      accessibilityLabel={t(
+                        "components.checkpoint_timeline.confirm_revert_accessibility",
+                        { turn: selected()!.turn },
+                      )}
                       onPress={confirmRevert}
                     />
                     <Button
-                      label="取消"
+                      label={t("components.checkpoint_timeline.cancel")}
                       variant="ghost"
                       size="xs"
-                      accessibilityLabel="取消回滚"
+                      accessibilityLabel={t(
+                        "components.checkpoint_timeline.cancel_revert_accessibility",
+                      )}
                       onPress={cancelRevert}
                     />
                   </View>
@@ -279,13 +336,13 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                 <If when={previewError() !== null}>
                   <NoticeBanner
                     tone="danger"
-                    title="预览失败"
+                    title={t("components.checkpoint_timeline.preview_failed")}
                     body={previewError() ?? ""}
                   />
                 </If>
                 <If when={previewLoading()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    [~] 正在加载该轮 diff 预览...
+                    {t("components.checkpoint_timeline.preview_loading")}
                   </Text>
                 </If>
                 <If
@@ -310,15 +367,15 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                   }
                 >
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    该轮没有可显示的 diff 预览。
+                    {t("components.checkpoint_timeline.preview_empty")}
                   </Text>
                 </If>
               </If>
               <If when={previewAvailable() === false}>
                 <NoticeBanner
                   tone="warning"
-                  title="无逐文件预览"
-                  body="宿主未提供 preview_revert；回滚仍按整步执行，后续轮次一并撤销。"
+                  title={t("components.checkpoint_timeline.no_file_preview_title")}
+                  body={t("components.checkpoint_timeline.no_file_preview_body")}
                 />
               </If>
             </View>

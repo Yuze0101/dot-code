@@ -1,4 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -62,28 +63,37 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
     worktree()?.merging === true || worktree()?.removing === true;
   const mergeReason = () => {
     if (worktree()?.dirty === true) {
-      return "有未提交改动，先提交或暂存后再合并";
+      return t("components.worktree_badge.merge_dirty_reason");
     }
     if (busy()) {
-      return "工作树操作执行中";
+      return t("components.worktree_badge.operation_in_progress");
     }
     if (props.onMerge === undefined) {
-      return "宿主未提供合并回调";
+      return t("components.worktree_badge.no_merge_callback");
     }
     return null;
   };
   const removeReason = () => {
-    if ((worktree()?.runningSessions ?? 0) > 0) {
-      return `${worktree()?.runningSessions ?? 0} 个会话运行中，先停止再移除`;
+    const runningCount = worktree()?.runningSessions ?? 0;
+    if (runningCount > 0) {
+      return t(
+        runningCount === 1
+          ? "components.worktree_badge.running_sessions_one"
+          : "components.worktree_badge.running_sessions_other",
+        { count: runningCount },
+      );
     }
     if (busy()) {
-      return "工作树操作执行中";
+      return t("components.worktree_badge.operation_in_progress");
     }
     if (worktree()?.canRemove === false) {
-      return worktree()?.removeReason ?? "当前不可移除工作树";
+      return (
+        worktree()?.removeReason ??
+        t("components.worktree_badge.cannot_remove")
+      );
     }
     if (props.onRemove === undefined) {
-      return "宿主未提供移除回调";
+      return t("components.worktree_badge.no_remove_callback");
     }
     return null;
   };
@@ -106,9 +116,13 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
         <Popover placement="bottom" align="start">
           <PopoverTrigger
             label={null}
-            accessibilityLabel={`工作树 ${worktree()?.branch ?? ""} · ${
-              worktree()?.path ?? ""
-            }。打开工作树菜单。`}
+            accessibilityLabel={t(
+              "components.worktree_badge.trigger_accessible",
+              {
+                branch: worktree()?.branch ?? "",
+                path: worktree()?.path ?? "",
+              },
+            )}
             class="min-w-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <View class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-foreground">
@@ -124,7 +138,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               </Text>
               <If when={worktree()?.dirty === true}>
                 <Text class="shrink-0 font-mono text-[10px] font-bold text-destructive">
-                  [!] 未提交
+                  {t("components.worktree_badge.dirty_badge")}
                 </Text>
               </If>
             </View>
@@ -133,11 +147,14 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
             <View class="flex w-full min-w-0 flex-col gap-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: 工作树
+                  {t("components.worktree_badge.popover_heading")}
                 </Text>
                 <If when={worktree()?.dirty === true}>
                   <Text class="font-mono text-[11px] font-bold text-destructive">
-                    {`[!] ${worktree()?.dirtyLabel ?? "有未提交改动"}`}
+                    {`[!] ${
+                      worktree()?.dirtyLabel ??
+                      t("components.worktree_badge.dirty_fallback")
+                    }`}
                   </Text>
                 </If>
               </View>
@@ -146,15 +163,21 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
                   {worktree()?.path ?? ""}
                 </Text>
                 <Button
-                  label={copied() ? "已复制" : "复制"}
+                  label={
+                    copied()
+                      ? t("components.worktree_badge.copied")
+                      : t("components.worktree_badge.copy")
+                  }
                   variant="ghost"
                   size="xs"
                   icon="copy"
                   disabled={props.onCopyPath === undefined}
-                  accessibilityLabel="复制工作树路径"
+                  accessibilityLabel={t(
+                    "components.worktree_badge.copy_path_accessible",
+                  )}
                   accessibilityHint={
                     props.onCopyPath === undefined
-                      ? "宿主未提供复制回调"
+                      ? t("components.worktree_badge.no_copy_callback")
                       : undefined
                   }
                   onPress={copyPath}
@@ -162,17 +185,17 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               </View>
               <If when={copied()}>
                 <Text class="font-mono text-[11px] font-bold text-primary">
-                  [OK] 已复制路径
+                  {t("components.worktree_badge.copied_path")}
                 </Text>
               </If>
               <If when={worktree()?.merging === true}>
                 <Text class="font-mono text-[11px] text-primary">
-                  [~] 合并中…
+                  {t("components.worktree_badge.merging")}
                 </Text>
               </If>
               <If when={worktree()?.removing === true}>
                 <Text class="font-mono text-[11px] text-primary">
-                  [~] 移除中…
+                  {t("components.worktree_badge.removing")}
                 </Text>
               </If>
               <If when={(worktree()?.notice ?? "").length > 0}>
@@ -187,22 +210,26 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               </If>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
                 <Button
-                  label="合并回主分支"
+                  label={t("components.worktree_badge.merge_into_main")}
                   variant="default"
                   size="xs"
                   icon="git-merge"
                   disabled={mergeReason() !== null}
-                  accessibilityLabel="合并回主分支"
+                  accessibilityLabel={t(
+                    "components.worktree_badge.merge_into_main",
+                  )}
                   accessibilityHint={mergeReason() ?? undefined}
                   onPress={props.onMerge}
                 />
                 <Button
-                  label="移除工作树"
+                  label={t("components.worktree_badge.remove_worktree")}
                   variant="destructive"
                   size="xs"
                   icon="trash"
                   disabled={removeReason() !== null}
-                  accessibilityLabel="移除工作树"
+                  accessibilityLabel={t(
+                    "components.worktree_badge.remove_worktree",
+                  )}
                   accessibilityHint={removeReason() ?? undefined}
                   onPress={() => confirmRemove.set(true)}
                 />
@@ -210,8 +237,19 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               <If when={mergeReason() !== null || removeReason() !== null}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
                   {[
-                    mergeReason() !== null ? `合并不可用：${mergeReason()}` : null,
-                    removeReason() !== null ? `移除不可用：${removeReason()}` : null,
+                    mergeReason() !== null
+                      ? t("components.worktree_badge.merge_unavailable_reason", {
+                          reason: mergeReason() ?? "",
+                        })
+                      : null,
+                    removeReason() !== null
+                      ? t(
+                          "components.worktree_badge.remove_unavailable_reason",
+                          {
+                            reason: removeReason() ?? "",
+                          },
+                        )
+                      : null,
                   ]
                     .filter((part) => part !== null)
                     .join(" · ")}
@@ -228,28 +266,39 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle text="移除工作树？" />
+            <AlertDialogTitle
+              text={t("components.worktree_badge.remove_title")}
+            />
             <AlertDialogDescription
-              text={`将删除 ${worktree()?.path ?? "工作树目录"}；${
+              text={t(
                 worktree()?.dirty === true
-                  ? "其中有未提交改动，移除后不会保留。"
-                  : "该工作树会被清理，主分支不受影响。"
-              }`}
+                  ? "components.worktree_badge.remove_description_dirty"
+                  : "components.worktree_badge.remove_description_clean",
+                {
+                  path:
+                    worktree()?.path ??
+                    t("components.worktree_badge.worktree_directory"),
+                },
+              )}
             />
           </AlertDialogHeader>
           <AlertDialogFooter>
             <Button
-              label="取消"
+              label={t("components.worktree_badge.cancel")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="取消移除工作树"
+              accessibilityLabel={t(
+                "components.worktree_badge.cancel_remove_accessible",
+              )}
               onPress={() => confirmRemove.set(false)}
             />
             <Button
-              label="确认移除"
+              label={t("components.worktree_badge.confirm_remove")}
               variant="destructive"
               size="sm"
-              accessibilityLabel="确认移除工作树"
+              accessibilityLabel={t(
+                "components.worktree_badge.confirm_remove_accessible",
+              )}
               onPress={() => {
                 confirmRemove.set(false);
                 props.onRemove?.();

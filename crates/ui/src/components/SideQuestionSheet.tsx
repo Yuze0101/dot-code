@@ -1,4 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -69,11 +70,11 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
   const stateLabel = () => {
     switch (state()) {
       case "asking":
-        return "SIDE QUESTION · 进行中";
+        return t("components.side_question_sheet.state.asking");
       case "answered":
-        return "SIDE QUESTION · 已回答";
+        return t("components.side_question_sheet.state.answered");
       case "failed":
-        return "SIDE QUESTION · 失败";
+        return t("components.side_question_sheet.state.failed");
     }
   };
 
@@ -98,20 +99,30 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
           <DialogHeader>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               <DialogTitle text={stateLabel()} />
-              <Badge label=":: btw" variant="outline" />
-              <Badge label="不写入会话历史" variant="secondary" />
+              <Badge
+                label={t("components.side_question_sheet.badge_btw")}
+                variant="outline"
+              />
+              <Badge
+                label={t("components.side_question_sheet.badge_no_history")}
+                variant="secondary"
+              />
             </View>
-            <DialogDescription text="侧问在当前会话之外读取上下文并作答，不会中断主轮次，也不会写回会话历史。" />
+            <DialogDescription
+              text={t("components.side_question_sheet.description")}
+            />
           </DialogHeader>
           <DialogBody
             testID="side-question-body"
             size="md"
-            accessibilityLabel="侧问内容"
+            accessibilityLabel={t(
+              "components.side_question_sheet.body_accessibility",
+            )}
           >
             <View class="flex w-full min-w-0 flex-col gap-3">
               <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-primary bg-secondary px-3 py-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: QUESTION
+                  {t("components.side_question_sheet.question_marker")}
                 </Text>
                 <Text class="font-mono text-[13px] leading-relaxed text-foreground">
                   {question()}
@@ -123,11 +134,13 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                   <Spinner
                     variant="matrix"
                     size="sm"
-                    label="正在读取上下文"
-                    accessibilityLabel="正在读取上下文"
+                    label={t("components.side_question_sheet.reading_context")}
+                    accessibilityLabel={t(
+                      "components.side_question_sheet.reading_context",
+                    )}
                   />
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    :: 主线程继续运行 · 回答不会写入会话历史
+                    {t("components.side_question_sheet.asking_note")}
                   </Text>
                 </View>
               </If>
@@ -141,27 +154,31 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                     text={answer()}
                     selectable
                     wrap
-                    accessibilityLabel="侧问回答"
+                    accessibilityLabel={t(
+                      "components.side_question_sheet.answer_accessibility",
+                    )}
                     class="w-full text-[13px]"
                   />
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
                     <Kbd label="C" />
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      复制全文
+                      {t("components.side_question_sheet.copy_full_text")}
                     </Text>
                     <If when={copied()}>
                       <Text class="font-mono text-[11px] font-bold text-primary">
-                        [OK] 已复制
+                        {t("components.side_question_sheet.copied")}
                       </Text>
                     </If>
                     <View class="flex-1" />
                     <Button
-                      label="复制全文"
+                      label={t("components.side_question_sheet.copy_full_text")}
                       variant="outline"
                       size="xs"
                       icon="copy"
                       disabled={answer().length === 0}
-                      accessibilityLabel="复制回答全文"
+                      accessibilityLabel={t(
+                        "components.side_question_sheet.copy_answer_accessibility",
+                      )}
                       onPress={copyAnswer}
                     />
                   </View>
@@ -171,23 +188,30 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
               <If when={state() === "failed"}>
                 <NoticeBanner
                   tone="danger"
-                  title="SIDE QUESTION FAILED"
-                  body={error() ?? "侧问失败，主轮次未受影响。"}
-                  accessibilityLabel="侧问失败"
+                  title={t("components.side_question_sheet.failed_title")}
+                  body={
+                    error() ??
+                    t("components.side_question_sheet.failed_body_fallback")
+                  }
+                  accessibilityLabel={t(
+                    "components.side_question_sheet.failed_accessibility",
+                  )}
                 />
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
                   <Button
-                    label="重试"
+                    label={t("components.side_question_sheet.retry")}
                     variant="outline"
                     size="sm"
                     icon="refresh"
                     disabled={props.onRetry === undefined}
-                    accessibilityLabel="重试侧问"
+                    accessibilityLabel={t(
+                      "components.side_question_sheet.retry_accessibility",
+                    )}
                     onPress={props.onRetry}
                   />
                   <If when={props.onRetry === undefined}>
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      宿主未提供重试回调。
+                      {t("components.side_question_sheet.retry_unavailable")}
                     </Text>
                   </If>
                 </View>
@@ -200,8 +224,12 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                 <Input
                   testID="side-question-input"
                   value={draft()}
-                  placeholder="再问一个侧问..."
-                  accessibilityLabel="侧问输入"
+                  placeholder={t(
+                    "components.side_question_sheet.input_placeholder",
+                  )}
+                  accessibilityLabel={t(
+                    "components.side_question_sheet.input_accessibility",
+                  )}
                   autoCorrect={false}
                   submitBehavior="submit"
                   class="min-w-0 flex-1"
@@ -209,7 +237,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                   onSubmit={submit}
                 />
                 <Button
-                  label="提问"
+                  label={t("components.side_question_sheet.submit")}
                   variant="outline"
                   size="sm"
                   icon="send"
@@ -218,27 +246,31 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                     draft().trim().length === 0 ||
                     state() === "asking"
                   }
-                  accessibilityLabel="提交侧问"
+                  accessibilityLabel={t(
+                    "components.side_question_sheet.submit_accessibility",
+                  )}
                   onPress={submit}
                 />
                 <Button
-                  label="关闭"
+                  label={t("components.side_question_sheet.close")}
                   variant="ghost"
                   size="sm"
-                  accessibilityLabel="关闭侧问"
+                  accessibilityLabel={t(
+                    "components.side_question_sheet.close_accessibility",
+                  )}
                   onPress={() => props.onOpenChange?.(false)}
                 />
               </View>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  :: btw
+                  {t("components.side_question_sheet.badge_btw")}
                 </Text>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  Esc 关闭不打断主轮次 · 不写入会话历史
+                  {t("components.side_question_sheet.footer_note")}
                 </Text>
                 <If when={props.onAsk === undefined}>
                   <Text class="font-mono text-[11px] text-destructive">
-                    [ERR] 宿主未提供侧问回调，输入已禁用。
+                    {t("components.side_question_sheet.no_callback_error")}
                   </Text>
                 </If>
               </View>

@@ -777,7 +777,8 @@ impl Workbench {
 
     pub async fn choose_folder(this: Instance<Self>, initial: String) -> String {
         let _ = &this;
-        let mut dialog = OpenDialog::folders().button_label("Choose Folder");
+        let mut dialog =
+            OpenDialog::folders().button_label(nsh_core::t!("host.adapter.choose_folder"));
         let initial = initial.trim();
         if !initial.is_empty() && Path::new(initial).is_dir() {
             dialog = dialog.directory(initial);
@@ -796,10 +797,10 @@ impl Workbench {
         let _ = &this;
         let mut dialog = OpenDialog::files()
             .multiple(true)
-            .button_label("Attach")
-            .title("Attach images")
+            .button_label(nsh_core::t!("host.adapter.attach"))
+            .title(nsh_core::t!("host.adapter.attach_images"))
             .filter(FileFilter::new(
-                "Images",
+                nsh_core::t!("host.adapter.images_filter"),
                 ["png", "jpg", "jpeg", "gif", "webp"],
             ));
         let initial = initial.trim();

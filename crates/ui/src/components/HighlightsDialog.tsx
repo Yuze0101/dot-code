@@ -1,5 +1,6 @@
 import { Image, linkedSignal, signal, Text, View } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -71,9 +72,12 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
     props.onDismiss?.(version());
     props.onOpenChange?.(false);
   };
-  const previousReason = () => (index() <= 0 ? "上一页不可用：已是第一页" : null);
+  const previousReason = () =>
+    index() <= 0 ? t("components.highlights_dialog.previous_reason") : null;
   const nextReason = () =>
-    index() >= pages().length - 1 ? "下一页不可用：已是最后一页" : null;
+    index() >= pages().length - 1
+      ? t("components.highlights_dialog.next_reason")
+      : null;
 
   return (
     <If when={pages().length > 0}>
@@ -81,8 +85,10 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
         open={open()}
         animation="fade"
         role="dialog"
-        accessibilityLabel={`新版本亮点 · v${version()}`}
-        accessibilityDescription="查看本版本亮点；可关闭或选择不再显示这一版。"
+        accessibilityLabel={t("components.highlights_dialog.title", {
+          version: version(),
+        })}
+        accessibilityDescription={t("components.highlights_dialog.description")}
         class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
         backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
         onOpenChange={(event) => {
@@ -116,25 +122,36 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
             <DialogHeader>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
-                  {`新版本亮点 · v${version()}`}
+                  {t("components.highlights_dialog.title", {
+                    version: version(),
+                  })}
                 </Text>
-                <Badge label="What's new" variant="outline" />
+                <Badge
+                  label={t("components.highlights_dialog.badge")}
+                  variant="outline"
+                />
               </View>
               <Text class="text-sm leading-relaxed text-muted-foreground">
-                查看本版本亮点；可关闭或选择不再显示这一版。
+                {t("components.highlights_dialog.description")}
               </Text>
             </DialogHeader>
-            <DialogBody size="md" accessibilityLabel="新版本亮点分页">
+            <DialogBody
+              size="md"
+              accessibilityLabel={t("components.highlights_dialog.pages_accessible")}
+            >
               <Carousel
                 index={index()}
                 looping={false}
-                accessibilityLabel="新版本亮点"
+                accessibilityLabel={t("components.highlights_dialog.carousel_accessible")}
                 onChange={(event) => setIndex(event.index)}
               >
                 <CarouselContent>
                   {pages().map((entry, page) => (
                     <CarouselItem
-                      accessibilityLabel={`第 ${page + 1} 页：${entry.title}`}
+                      accessibilityLabel={t(
+                        "components.highlights_dialog.page_item_accessible",
+                        { page: page + 1, title: entry.title },
+                      )}
                     >
                       <View class="flex w-full min-w-0 flex-col gap-2 bg-card p-3">
                         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
@@ -143,7 +160,10 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                               name={entry.icon ?? "info-box"}
                               size="sm"
                               tone="primary"
-                              accessibilityLabel={`${entry.title} 图标`}
+                              accessibilityLabel={t(
+                                "components.highlights_dialog.icon_accessible",
+                                { title: entry.title },
+                              )}
                             />
                           </If>
                           <If when={(entry.icon ?? "").length === 0}>
@@ -175,12 +195,12 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Button
-                  label="上一页"
+                  label={t("components.highlights_dialog.previous")}
                   icon="chevron-left"
                   variant="outline"
                   size="xs"
                   disabled={index() <= 0}
-                  accessibilityLabel="上一页"
+                  accessibilityLabel={t("components.highlights_dialog.previous")}
                   accessibilityHint={previousReason() ?? undefined}
                   onPress={() => setIndex(index() - 1)}
                 />
@@ -192,8 +212,14 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                       size="xs"
                       accessibilityLabel={
                         page === index()
-                          ? `第 ${page + 1} 页，当前页`
-                          : `跳转到第 ${page + 1} 页`
+                          ? t(
+                              "components.highlights_dialog.page_current_accessible",
+                              { page: page + 1 },
+                            )
+                          : t(
+                              "components.highlights_dialog.page_go_accessible",
+                              { page: page + 1 },
+                            )
                       }
                       onPress={() => setIndex(page)}
                     />
@@ -206,19 +232,21 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                   {`${index() + 1}/${pages().length}`}
                 </Text>
                 <Button
-                  label="下一页"
+                  label={t("components.highlights_dialog.next")}
                   icon="chevron-right"
                   variant="outline"
                   size="xs"
                   disabled={index() >= pages().length - 1}
-                  accessibilityLabel="下一页"
+                  accessibilityLabel={t("components.highlights_dialog.next")}
                   accessibilityHint={nextReason() ?? undefined}
                   onPress={() => setIndex(index() + 1)}
                 />
               </View>
               <If when={previousReason() !== null || nextReason() !== null}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {[previousReason(), nextReason()].filter((part) => part !== null).join(" · ")}
+                  {[previousReason(), nextReason()]
+                    .filter((part) => part !== null)
+                    .join(" · ")}
                 </Text>
               </If>
             </View>
@@ -226,8 +254,11 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
               <View class="flex min-w-0 flex-1 flex-row items-center">
                 <Checkbox
                   checked={hideChecked()}
-                  label="不再显示这一版"
-                  accessibilityLabel={`不再显示 v${version()}`}
+                  label={t("components.highlights_dialog.hide_checkbox")}
+                  accessibilityLabel={t(
+                    "components.highlights_dialog.hide_checkbox_accessible",
+                    { version: version() },
+                  )}
                   onCheckedChange={(event) => {
                     if (!event.checked) {
                       hideChecked.set(false);
@@ -240,9 +271,11 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                 />
               </View>
               <Button
-                label="知道了"
+                label={t("components.highlights_dialog.dismiss")}
                 size="sm"
-                accessibilityLabel="知道了，关闭新版本亮点"
+                accessibilityLabel={t(
+                  "components.highlights_dialog.dismiss_accessible",
+                )}
                 onPress={dismiss}
               />
             </DialogFooter>

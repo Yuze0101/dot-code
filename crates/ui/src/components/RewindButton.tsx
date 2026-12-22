@@ -1,4 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -51,9 +52,9 @@ export function RewindButton(props: RewindButtonProps) {
   const disabledReason = () =>
     read(props.reason ?? null) ??
     (readonly()
-      ? "只读会话不可回退"
+      ? t("components.rewind_button.readonly_reason")
       : !canRewind()
-        ? "首轮之前不可回退"
+        ? t("components.rewind_button.before_first_turn_reason")
         : null);
   const setOpen = (next: boolean) => {
     if (props.open === undefined) {
@@ -84,27 +85,35 @@ export function RewindButton(props: RewindButtonProps) {
     <View testID="rewind-button" class="flex w-full min-w-0 flex-col gap-1">
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-          {`YOU：${previewMessageText(messageText())}`}
+          {t("components.rewind_button.you_prefix", {
+            text: previewMessageText(messageText()),
+          })}
         </Text>
         <Button
-          label="回到这里"
+          label={t("components.rewind_button.rewind_button")}
           variant="outline"
           size="xs"
           icon="undo"
           disabled={disabled()}
-          accessibilityLabel={`回到这条消息：${previewMessageText(messageText())}`}
+          accessibilityLabel={t("components.rewind_button.rewind_accessibility", {
+            text: previewMessageText(messageText()),
+          })}
           accessibilityHint={disabledReason() ?? undefined}
           onPress={openPreview}
         />
       </View>
       <If when={disabled()}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {`回退不可用 · ${disabledReason() ?? "当前不可回退"}`}
+          {t("components.rewind_button.unavailable_note", {
+            reason:
+              disabledReason() ??
+              t("components.rewind_button.unavailable_default_reason"),
+          })}
         </Text>
       </If>
       <If when={!disabled() && props.onOpenPreview === undefined && props.open === undefined}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          预览由组件内本地状态驱动；宿主确认后会把原消息放回输入框。
+          {t("components.rewind_button.local_preview_hint")}
         </Text>
       </If>
 
@@ -115,7 +124,7 @@ export function RewindButton(props: RewindButtonProps) {
           loading={props.loading ?? false}
           error={props.error ?? null}
           confirming={props.confirming ?? false}
-          cancelTurnLabel="只取消这一轮"
+          cancelTurnLabel={t("components.rewind_button.cancel_turn")}
           onCancelTurn={
             props.onCancelTurn
               ? () => {
@@ -133,28 +142,39 @@ export function RewindButton(props: RewindButtonProps) {
         <AlertDialog open={open()} onOpenChange={(event) => setOpen(event.open)}>
           <AlertDialogContent class="max-w-[560px]">
             <AlertDialogHeader>
-              <AlertDialogTitle text="回到这条消息？" />
-              <AlertDialogDescription text="当前宿主不提供逐文件回退预览，将按整步撤销处理。" />
+              <AlertDialogTitle
+                text={t("components.rewind_button.confirm_title")}
+              />
+              <AlertDialogDescription
+                text={t("components.rewind_button.confirm_description")}
+              />
             </AlertDialogHeader>
-            <DialogBody size="sm" accessibilityLabel="整步回退说明">
+            <DialogBody
+              size="sm"
+              accessibilityLabel={t(
+                "components.rewind_button.whole_step_description_accessibility",
+              )}
+            >
               <View class="flex w-full min-w-0 flex-col gap-2">
                 <NoticeBanner
                   tone="warning"
-                  title="仅整步回退"
-                  body="此轮及之后的所有改动会一起撤销；确认后原消息回到输入框，可再次改写。"
+                  title={t("components.rewind_button.whole_step_only_title")}
+                  body={t("components.rewind_button.whole_step_only_body")}
                 />
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  {`YOU：${previewMessageText(messageText())}`}
+                  {t("components.rewind_button.you_prefix", {
+                    text: previewMessageText(messageText()),
+                  })}
                 </Text>
               </View>
             </DialogBody>
             <AlertDialogFooter>
               <If when={props.onCancelTurn !== undefined}>
                 <Button
-                  label="只取消这一轮"
+                  label={t("components.rewind_button.cancel_turn")}
                   variant="outline"
                   size="sm"
-                  accessibilityLabel="只取消这一轮"
+                  accessibilityLabel={t("components.rewind_button.cancel_turn")}
                   onPress={() => {
                     props.onCancelTurn?.();
                     setOpen(false);
@@ -162,17 +182,21 @@ export function RewindButton(props: RewindButtonProps) {
                 />
               </If>
               <Button
-                label="取消"
+                label={t("components.rewind_button.cancel")}
                 variant="ghost"
                 size="sm"
-                accessibilityLabel="取消回退"
+                accessibilityLabel={t(
+                  "components.rewind_button.cancel_rewind_accessibility",
+                )}
                 onPress={() => setOpen(false)}
               />
               <Button
-                label="确认整步回退"
+                label={t("components.rewind_button.confirm_whole_step")}
                 variant="destructive"
                 size="sm"
-                accessibilityLabel="确认整步回退"
+                accessibilityLabel={t(
+                  "components.rewind_button.confirm_whole_step",
+                )}
                 onPress={() => finishRestore(null, false)}
               />
             </AlertDialogFooter>

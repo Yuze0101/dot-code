@@ -1,4 +1,6 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import { Badge } from "nsh-glyph";
 import {
   ApprovalCard,
@@ -18,17 +20,17 @@ export interface ApprovalQueueProps {
 function kindLabel(kind: ApprovalCardView["request"]["kind"]): string {
   switch (kind) {
     case "command":
-      return "命令";
+      return t("components.approval_queue.kind.command");
     case "file_write":
-      return "文件";
+      return t("components.approval_queue.kind.file_write");
     case "external_read":
-      return "读取";
+      return t("components.approval_queue.kind.external_read");
     case "network":
-      return "网络";
+      return t("components.approval_queue.kind.network");
     case "mcp":
-      return "MCP";
+      return t("components.approval_queue.kind.mcp");
     case "other":
-      return "请求";
+      return t("components.approval_queue.kind.other");
   }
 }
 
@@ -57,13 +59,19 @@ function resolutionSummary(approvals: ApprovalCardView[]): string {
   }
   const parts: string[] = [];
   if (allowed > 0) {
-    parts.push(`允许 ${allowed}`);
+    parts.push(
+      t("components.approval_queue.resolution_allowed", { count: allowed }),
+    );
   }
   if (denied > 0) {
-    parts.push(`拒绝 ${denied}`);
+    parts.push(
+      t("components.approval_queue.resolution_denied", { count: denied }),
+    );
   }
   if (expired > 0) {
-    parts.push(`过期 ${expired}`);
+    parts.push(
+      t("components.approval_queue.resolution_expired", { count: expired }),
+    );
   }
   return parts.join(" · ");
 }
@@ -86,6 +94,20 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
 
   const current = () => pending()[0] ?? null;
 
+  const collapsedText = () => {
+    const all = approvals();
+    const summary = resolutionSummary(all);
+    if (summary.length > 0) {
+      return t("components.approval_queue.collapsed_with_summary", {
+        count: all.length,
+        summary,
+      });
+    }
+    return t("components.approval_queue.collapsed_without_summary", {
+      count: all.length,
+    });
+  };
+
   return (
     <View testID="approval-queue" class="flex w-full min-w-0 flex-col gap-2">
       <If when={pending().length === 0 && approvals().length > 0}>
@@ -103,11 +125,7 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
             {expiredPending().length > 0 && resolved().length === 0 ? "[~]" : "[OK]"}
           </Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {`审批已收起 · ${approvals().length} 条${
-              resolutionSummary(approvals()).length > 0
-                ? ` · ${resolutionSummary(approvals())}`
-                : "已过期 · 已拒绝"
-            }`}
+            {collapsedText()}
           </Text>
         </View>
       </If>
@@ -115,11 +133,18 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
       <If when={pending().length > 1}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-2">
           <Text class="font-mono text-[11px] font-bold text-foreground">
-            {`待你处理 · 1 of ${pending().length}`}
+            {t("components.approval_queue.pending_heading", {
+              count: pending().length,
+            })}
           </Text>
-          <Badge label={`${pending().length - 1} 等待`} variant="outline" />
+          <Badge
+            label={t("components.approval_queue.pending_badge", {
+              count: pending().length - 1,
+            })}
+            variant="outline"
+          />
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            一次只让当前条可操作；处理后自动推进。
+            {t("components.approval_queue.pending_note")}
           </Text>
         </View>
       </If>
@@ -144,7 +169,10 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
                   {index + 2}
                 </Text>
                 <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-                  {`${approval.request.title} · ${kindLabel(approval.request.kind)}`}
+                  {t("components.approval_queue.request_row", {
+                    title: localizeHostMessage(approval.request.title),
+                    kind: kindLabel(approval.request.kind),
+                  })}
                 </Text>
                 <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
                   {approval.request.tool}
@@ -160,10 +188,10 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
             <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-1.5 last:border-b-0">
               <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">/</Text>
               <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground line-through">
-                {approval.request.title}
+                {localizeHostMessage(approval.request.title)}
               </Text>
               <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                已过期 · 已拒绝
+                {t("components.approval_queue.expired_denied")}
               </Text>
             </View>
           ))}

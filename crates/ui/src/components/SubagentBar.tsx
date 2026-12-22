@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -42,6 +43,19 @@ function statusMark(status: SubagentStatus): string {
   }
 }
 
+function statusLabel(status: SubagentStatus): string {
+  switch (status) {
+    case "running":
+      return t("components.subagent_bar.status.running");
+    case "completed":
+      return t("components.subagent_bar.status.completed");
+    case "failed":
+      return t("components.subagent_bar.status.failed");
+    case "stopped":
+      return t("components.subagent_bar.status.stopped");
+  }
+}
+
 export function SubagentBar(props: SubagentBarProps) {
   const tabs = () => {
     const list = read(props.tabs);
@@ -51,7 +65,7 @@ export function SubagentBar(props: SubagentBarProps) {
     return [
       {
         id: "main",
-        label: "主会话",
+        label: t("components.subagent_bar.main_session"),
         kind: "main" as const,
         status: "completed" as const,
       },
@@ -116,13 +130,19 @@ export function SubagentBar(props: SubagentBarProps) {
                 <TabsList
                   variant="line"
                   maxVisible={6}
-                  accessibilityLabel="主会话与子代理"
+                  accessibilityLabel={t(
+                    "components.subagent_bar.tabs_accessibility",
+                  )}
                 >
                   {tabs().map((tab) => (
                     <TabsTrigger
                       value={tab.id}
                       label={`${statusMark(tab.status)} ${
-                        tab.kind === "job" ? `Job: ${tab.label}` : tab.label
+                        tab.kind === "job"
+                          ? t("components.subagent_bar.job_label", {
+                              label: tab.label,
+                            })
+                          : tab.label
                       }`}
                       running={tab.id === pulseId()}
                       unread={tab.unread === true}
@@ -130,7 +150,13 @@ export function SubagentBar(props: SubagentBarProps) {
                         tab.badge ??
                         (tab.kind === "job" ? "[BG]" : undefined)
                       }
-                      accessibilityLabel={`${tab.label} · ${tab.status}`}
+                      accessibilityLabel={t(
+                        "components.subagent_bar.tab_accessibility",
+                        {
+                          label: tab.label,
+                          status: statusLabel(tab.status),
+                        },
+                      )}
                     />
                   ))}
                 </TabsList>
@@ -140,17 +166,19 @@ export function SubagentBar(props: SubagentBarProps) {
                 <Kbd label="←" />
                 <If when={activeId() !== "main" && props.onBack !== undefined}>
                   <Button
-                    label="主会话"
+                    label={t("components.subagent_bar.main_session")}
                     variant="ghost"
                     size="xs"
                     icon="chevron-left"
-                    accessibilityLabel="返回主会话"
+                    accessibilityLabel={t(
+                      "components.subagent_bar.back_accessibility",
+                    )}
                     onPress={props.onBack}
                   />
                 </If>
                 <If when={activeId() !== "main" && props.onBack === undefined}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    返回主会话不可用（宿主未提供回调）
+                    {t("components.subagent_bar.back_unavailable")}
                   </Text>
                 </If>
               </View>
@@ -164,7 +192,10 @@ export function SubagentBar(props: SubagentBarProps) {
                     [!]
                   </Text>
                   <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-destructive">
-                    {`${tab.label} 失败 · ${tab.reason ?? ""}`}
+                    {t("components.subagent_bar.failed_reason", {
+                      label: tab.label,
+                      reason: tab.reason ?? "",
+                    })}
                   </Text>
                 </View>
               ))}

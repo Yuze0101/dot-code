@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -71,7 +72,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
     if (list.length === 0) {
       return (
         <Text class="px-3 py-4 font-mono text-[11px] text-muted-foreground">
-          NO ACTIVITY
+          {t("components.activity_inbox.empty")}
         </Text>
       );
     }
@@ -84,7 +85,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 <Spinner
                   variant="matrix"
                   size="sm"
-                  accessibilityLabel="Running session"
+                  accessibilityLabel={t("components.activity_inbox.accessibility.running")}
                 />
               ) : (
                 <Text
@@ -108,13 +109,25 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 </Text>
               </If>
               <If when={isFailed(item)}>
-                <Badge label="FAILED" variant="destructive" dot />
+                <Badge
+                  label={t("components.activity_inbox.badge.failed")}
+                  variant="destructive"
+                  dot
+                />
               </If>
               <If when={isRunning(item)}>
-                <Badge label="RUNNING" variant="accent" dot />
+                <Badge
+                  label={t("components.activity_inbox.badge.running")}
+                  variant="accent"
+                  dot
+                />
               </If>
               <If when={isUnread(item) && !isRunning(item) && !isFailed(item)}>
-                <Badge label="UNREAD" variant="outline" dot />
+                <Badge
+                  label={t("components.activity_inbox.badge.unread")}
+                  variant="outline"
+                  dot
+                />
               </If>
             </View>
             <Text class="truncate font-mono text-[11px] text-muted-foreground">
@@ -128,21 +141,25 @@ export function ActivityInbox(props: ActivityInboxProps) {
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-2">
               <If when={props.onOpen !== undefined && item.canOpen !== false}>
                 <Button
-                  label="OPEN"
+                  label={t("components.activity_inbox.action.open")}
                   variant="outline"
                   size="xs"
                   disabled={!canAct()}
-                  accessibilityLabel={`Open activity ${item.title}`}
+                  accessibilityLabel={t("components.activity_inbox.action.open_accessibility", {
+                    title: item.title,
+                  })}
                   onPress={() => props.onOpen?.(item)}
                 />
               </If>
               <If when={isRunning(item) && props.onStop !== undefined}>
                 <Button
-                  label="STOP"
+                  label={t("components.activity_inbox.action.stop")}
                   variant="outline"
                   size="xs"
                   disabled={!canAct() || item.canStop === false}
-                  accessibilityLabel={`Stop session ${item.title}`}
+                  accessibilityLabel={t("components.activity_inbox.action.stop_accessibility", {
+                    title: item.title,
+                  })}
                   accessibilityHint={item.reason ?? undefined}
                   onPress={() => props.onStop?.(item)}
                 />
@@ -155,11 +172,14 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 }
               >
                 <Button
-                  label="MARK READ"
+                  label={t("components.activity_inbox.action.mark_read")}
                   variant="ghost"
                   size="xs"
                   disabled={!canAct()}
-                  accessibilityLabel={`Mark ${item.title} as read`}
+                  accessibilityLabel={t(
+                    "components.activity_inbox.action.mark_read_accessibility",
+                    { title: item.title },
+                  )}
                   onPress={() => props.onMarkRead?.(item)}
                 />
               </If>
@@ -171,11 +191,14 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 }
               >
                 <Button
-                  label="ERROR OUTPUT"
+                  label={t("components.activity_inbox.action.error_output")}
                   variant="ghost"
                   size="xs"
                   disabled={!canAct()}
-                  accessibilityLabel={`Open error for ${item.title}`}
+                  accessibilityLabel={t(
+                    "components.activity_inbox.action.error_output_accessibility",
+                    { title: item.title },
+                  )}
                   onPress={() => props.onOpenError?.(item)}
                 />
               </If>
@@ -190,42 +213,76 @@ export function ActivityInbox(props: ActivityInboxProps) {
     <View testID="activity-inbox" class="flex w-full min-w-0 flex-col gap-2">
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          :: ACTIVITY
+          {t("components.activity_inbox.title")}
         </Text>
         <View class="flex-1" />
         <If when={items().length > 0}>
-          <Badge label={`${items().length} SESSIONS`} variant="outline" />
+          <Badge
+            label={t("components.activity_inbox.sessions_count", {
+              count: items().length,
+            })}
+            variant="outline"
+          />
         </If>
       </View>
       <If when={!canAct()}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          READ ONLY · this host view cannot act on background sessions
+          {t("components.activity_inbox.read_only")}
         </Text>
       </If>
       <Tabs defaultValue="all">
-        <TabsList variant="line" accessibilityLabel="Activity filters">
-          <TabsTrigger value="all" label={`ALL ${items().length}`} />
-          <TabsTrigger value="running" label={`RUNNING ${running().length}`} />
-          <TabsTrigger value="unread" label={`UNREAD ${unread().length}`} />
-          <TabsTrigger value="failed" label={`FAILED ${failed().length}`} />
+        <TabsList
+          variant="line"
+          accessibilityLabel={t("components.activity_inbox.filters_accessibility")}
+        >
+          <TabsTrigger
+            value="all"
+            label={t("components.activity_inbox.tab.all", {
+              count: items().length,
+            })}
+          />
+          <TabsTrigger
+            value="running"
+            label={t("components.activity_inbox.tab.running", {
+              count: running().length,
+            })}
+          />
+          <TabsTrigger
+            value="unread"
+            label={t("components.activity_inbox.tab.unread", {
+              count: unread().length,
+            })}
+          />
+          <TabsTrigger
+            value="failed"
+            label={t("components.activity_inbox.tab.failed", {
+              count: failed().length,
+            })}
+          />
         </TabsList>
         <TabsContent value="all">
           <View class="flex w-full min-w-0 flex-col gap-1 pt-2">
             <If when={running().length > 0}>
               <Text class="px-3 font-mono text-[10px] font-bold text-muted-foreground">
-                {`:: RUNNING ${running().length}`}
+                {t("components.activity_inbox.section.running", {
+                  count: running().length,
+                })}
               </Text>
               {renderItems("running")}
             </If>
             <If when={unread().length > 0}>
               <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
-                {`:: UNREAD ${unread().length}`}
+                {t("components.activity_inbox.section.unread", {
+                  count: unread().length,
+                })}
               </Text>
               {renderItems("unread")}
             </If>
             <If when={failed().length > 0}>
               <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
-                {`:: FAILED ${failed().length}`}
+                {t("components.activity_inbox.section.failed", {
+                  count: failed().length,
+                })}
               </Text>
               {renderItems("failed")}
             </If>

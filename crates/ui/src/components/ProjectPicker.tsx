@@ -1,4 +1,5 @@
 import { effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Button, Input, ListPicker, NoticeBanner } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -85,10 +86,21 @@ export function ProjectPicker(props: ProjectPickerProps) {
       id: project.cwd,
       label: project.name || project.cwd,
       description: project.cwd,
-      meta: project.branch ? `git ${project.branch}` : project.exists ? "not git" : "missing",
-      badge: project.cwd === currentCwd() ? "current" : project.trusted ? "trusted" : "untrusted",
+      meta: project.branch
+        ? t("components.project_picker.item.meta.git", { branch: project.branch })
+        : project.exists
+          ? t("components.project_picker.item.meta.not_git")
+          : t("components.project_picker.item.meta.missing"),
+      badge:
+        project.cwd === currentCwd()
+          ? t("components.project_picker.item.badge.current")
+          : project.trusted
+            ? t("components.project_picker.item.badge.trusted")
+            : t("components.project_picker.item.badge.untrusted"),
       disabled: !project.exists,
-      disabledReason: project.exists ? null : "directory does not exist",
+      disabledReason: project.exists
+        ? null
+        : t("components.project_picker.item.disabled.missing"),
     }));
 
   const inspectionLabel = () => {
@@ -97,23 +109,29 @@ export function ProjectPicker(props: ProjectPickerProps) {
       return "";
     }
     if (!info.exists) {
-      return "[ERR] directory does not exist";
+      return t("components.project_picker.inspection.missing");
     }
     if (info.isGit === false || (!info.branch && info.isGit !== true)) {
-      return "[—] non-git directory";
+      return t("components.project_picker.inspection.non_git");
     }
-    return `[OK] git · ${info.branch || "detached"}`;
+    return t("components.project_picker.inspection.git", {
+      branch: info.branch || t("components.project_picker.inspection.detached"),
+    });
   };
 
   return (
     <View testID="project-picker" class="flex w-full min-w-0 flex-col gap-3">
       <View class="flex w-full min-w-0 flex-col gap-1">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">:: PROJECT</Text>
+        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          {t("components.project_picker.header")}
+        </Text>
         <Input
           testID="project-picker-path"
           value={query()}
-          placeholder={props.placeholder ?? "/path/to/project"}
-          accessibilityLabel="Project directory"
+          placeholder={
+            props.placeholder ?? t("components.project_picker.input.placeholder")
+          }
+          accessibilityLabel={t("components.project_picker.input.accessibility")}
           autoCorrect={false}
           autoCapitalize="none"
           submitBehavior="submit"
@@ -128,30 +146,40 @@ export function ProjectPicker(props: ProjectPickerProps) {
         />
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
           <Button
-            label={inspecting() ? "CHECKING" : "CHECK"}
+            label={
+              inspecting()
+                ? t("components.project_picker.action.checking")
+                : t("components.project_picker.action.check")
+            }
             variant="outline"
             size="sm"
             loading={inspecting()}
             disabled={query().trim().length === 0}
-            accessibilityLabel="Check directory"
+            accessibilityLabel={t(
+              "components.project_picker.action.check_accessibility",
+            )}
             onPress={() => props.onInspect?.(query().trim())}
           />
           <If when={props.onChooseFolder !== undefined}>
             <Button
-              label="CHOOSE FOLDER"
+              label={t("components.project_picker.action.choose_folder")}
               variant="outline"
               size="sm"
               icon="folder"
-              accessibilityLabel="Choose folder"
+              accessibilityLabel={t(
+                "components.project_picker.action.choose_folder_accessibility",
+              )}
               onPress={props.onChooseFolder}
             />
           </If>
           <View class="flex-1" />
           <Button
-            label="ADD PROJECT"
+            label={t("components.project_picker.action.add")}
             size="sm"
             disabled={!inspection()?.exists || inspecting()}
-            accessibilityLabel="Add project"
+            accessibilityLabel={t(
+              "components.project_picker.action.add_accessibility",
+            )}
             onPress={() => {
               const path = inspection()?.cwd || query().trim();
               if (path) {
@@ -166,7 +194,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
         <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-primary bg-card px-3 py-2">
           <If when={inspecting()}>
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              ⠋ CHECKING DIRECTORY
+              {t("components.project_picker.status.checking")}
             </Text>
           </If>
           <If when={!inspecting() && inspection() !== null}>
@@ -185,23 +213,31 @@ export function ProjectPicker(props: ProjectPickerProps) {
             </Text>
             <View class="flex flex-row flex-wrap items-center gap-2 pt-1">
               <Badge
-                label={inspection()?.trusted ? "TRUSTED" : "UNTRUSTED"}
+                label={
+                  inspection()?.trusted
+                    ? t("components.project_picker.status.trusted")
+                    : t("components.project_picker.status.untrusted")
+                }
                 variant={inspection()?.trusted ? "accent" : "outline"}
                 dot={inspection()?.trusted === false}
               />
               <If when={inspection()?.trusted === false}>
                 <Button
-                  label="TRUST PROJECT"
+                  label={t("components.project_picker.action.trust")}
                   variant="outline"
                   size="xs"
-                  accessibilityLabel="Trust selected project"
+                  accessibilityLabel={t(
+                    "components.project_picker.action.trust_accessibility",
+                  )}
                   onPress={() => {
                     const info = inspection();
                     const project =
                       projects().find((item) => item.cwd === info?.cwd) ??
                       ({
                         cwd: info?.cwd ?? query().trim(),
-                        name: info?.cwd?.split("/").filter(Boolean).pop() ?? "project",
+                        name:
+                          info?.cwd?.split("/").filter(Boolean).pop() ??
+                          t("components.project_picker.project.fallback_name"),
                         root: info?.root,
                         branch: info?.branch,
                         trusted: false,
@@ -219,24 +255,24 @@ export function ProjectPicker(props: ProjectPickerProps) {
       <If when={error() !== null}>
         <NoticeBanner
           tone="danger"
-          title="PROJECT CHECK FAILED"
+          title={t("components.project_picker.error.title")}
           body={error() ?? ""}
-          accessibilityLabel="Project check failed"
+          accessibilityLabel={t("components.project_picker.error.accessibility")}
         />
       </If>
 
       <View class="flex w-full min-w-0 flex-col gap-1">
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          RECENT PROJECTS
+          {t("components.project_picker.recent.title")}
         </Text>
         <ListPicker
           items={pickerItems()}
           value={currentCwd()}
           loading={inspecting()}
-          placeholder="Filter projects..."
-          emptyLabel="NO RECENT PROJECTS"
-          noResultsLabel="NO PROJECT MATCHES {query}"
-          accessibilityLabel="Projects"
+          placeholder={t("components.project_picker.recent.placeholder")}
+          emptyLabel={t("components.project_picker.recent.empty")}
+          noResultsLabel={t("components.project_picker.recent.no_results")}
+          accessibilityLabel={t("components.project_picker.recent.accessibility")}
           onSelect={(event) => {
             const project = projects().find((item) => item.cwd === event.id);
             if (project) {

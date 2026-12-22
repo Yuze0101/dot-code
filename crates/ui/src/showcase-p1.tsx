@@ -1,4 +1,5 @@
 import type { JSX } from "nsh";
+import { t } from "nsh/i18n";
 import {
   colorScheme,
   effect,
@@ -144,7 +145,7 @@ function HomeStartDemo() {
     trusted: true,
   });
   const sample = signal<string | null>(null);
-  const log = signal("HOME / idle");
+  const log = signal(t("showcase.p1.home_start.log.idle"));
   const samples: HomeSample[] = [
     { id: "tests", label: "为 word_count 补测试并运行 cargo test", hint: "推荐" },
     { id: "review", label: "检查当前 diff 的边界情况" },
@@ -163,8 +164,8 @@ function HomeStartDemo() {
   return (
     <Grid>
       <Case
-        label="已选项目 / 示例填入"
-        note="示例只填入输入框不自动发送；过时示例隐藏"
+        label={t("showcase.p1.home_start.case.selected.label")}
+        note={t("showcase.p1.home_start.case.selected.note")}
       >
         <HomeStart
           project={project}
@@ -173,24 +174,37 @@ function HomeStartDemo() {
           activeSample={sample}
           onSampleFill={(entry) => {
             sample.set(entry.id);
-            log.set(`FILLED / ${entry.label} · 未发送`);
+            log.set(
+              t("showcase.p1.home_start.log.filled", { label: entry.label }),
+            );
           }}
-          onNewChat={() => log.set("NEW CHAT / dot-code · main")}
+          onNewChat={() => log.set(t("showcase.p1.home_start.log.new_chat_dot_code"))}
           onSelectProject={(entry) => {
             project.set(entry);
-            log.set(`PROJECT / ${entry.name} · ${entry.branch ?? "no branch"}`);
+            log.set(
+              t("showcase.p1.home_start.log.project", {
+                name: entry.name,
+                branch: entry.branch ?? t("showcase.p1.home_start.no_branch"),
+              }),
+            );
           }}
         />
         <Log>{log()}</Log>
       </Case>
-      <Case label="无项目" note="只给打开文件夹；无项目时不能开始对话">
+      <Case
+        label={t("showcase.p1.home_start.case.no_project.label")}
+        note={t("showcase.p1.home_start.case.no_project.note")}
+      >
         <HomeStart
           project={null}
           samples={() => samples}
-          onOpenFolder={() => log.set("OPEN FOLDER / requested")}
+          onOpenFolder={() => log.set(t("showcase.p1.home_start.log.open_folder"))}
         />
       </Case>
-      <Case label="首次无会话 / 未信任" note="项目已选但尚未授予信任">
+      <Case
+        label={t("showcase.p1.home_start.case.untrusted.label")}
+        note={t("showcase.p1.home_start.case.untrusted.note")}
+      >
         <HomeStart
           project={{
             cwd: "/work/notes",
@@ -199,8 +213,10 @@ function HomeStartDemo() {
             trusted: false,
           }}
           samples={() => [samples[1]]}
-          onSampleFill={(entry) => log.set(`FILLED / ${entry.label}`)}
-          onNewChat={() => log.set("NEW CHAT / notes")}
+          onSampleFill={(entry) =>
+            log.set(t("showcase.p1.home_start.log.filled_short", { label: entry.label }))
+          }
+          onNewChat={() => log.set(t("showcase.p1.home_start.log.new_chat_notes"))}
         />
       </Case>
     </Grid>
@@ -215,41 +231,47 @@ function SideQuestionSheetDemo() {
     "因为排序键改成了 updatedAt 降序，归档会话仍排在末尾；主轮次不会受影响。",
   );
   const error = signal<string | null>(null);
-  const log = signal("SIDE QUESTION / 主轮次继续运行 · 写入历史 0 条");
+  const log = signal(t("showcase.p1.side_question.log.idle"));
   const openWith = (next: SideQuestionState) => {
     state.set(next);
     error.set(
       next === "failed" ? "上下文读取超时（未写入会话历史）" : null,
     );
     open.set(true);
-    log.set(`OPEN / ${next} · 主线程继续`);
+    log.set(t("showcase.p1.side_question.log.open", { state: next }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="打开：进行中"
+          label={t("showcase.p1.side_question.button.open_asking")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开进行中的侧问弹层"
+          accessibilityLabel={t("showcase.p1.side_question.accessibility.open_asking")}
           onPress={() => openWith("asking")}
         />
         <Button
-          label="打开：有答案"
+          label={t("showcase.p1.side_question.button.open_answered")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开有答案的侧问弹层"
+          accessibilityLabel={t("showcase.p1.side_question.accessibility.open_answered")}
           onPress={() => openWith("answered")}
         />
         <Button
-          label="打开：失败"
+          label={t("showcase.p1.side_question.button.open_failed")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开失败的侧问弹层"
+          accessibilityLabel={t("showcase.p1.side_question.accessibility.open_failed")}
           onPress={() => openWith("failed")}
         />
-        <Badge label="数据面：0 条写入会话历史" variant="outline" />
-        <Badge label="Esc 不打断主轮次" variant="outline" />
+        <Badge
+          label={t("showcase.p1.side_question.badge.data_plane")}
+          variant="outline"
+        />
+        <Badge
+          label={t("showcase.p1.side_question.badge.esc_note")}
+          variant="outline"
+        />
       </Bar>
       <Log>{log()}</Log>
       <SideQuestionSheet
@@ -260,19 +282,27 @@ function SideQuestionSheetDemo() {
         error={error}
         onOpenChange={(next) => {
           open.set(next);
-          log.set(next ? "OPEN / 侧问弹层打开" : "CLOSED / Esc · 主轮次未被中断");
+          log.set(
+            next
+              ? t("showcase.p1.side_question.log.opened")
+              : t("showcase.p1.side_question.log.closed"),
+          );
         }}
         onAsk={(text) => {
           question.set(text);
           state.set("answered");
-          log.set(`ASKED / ${text} · 未写入历史`);
+          log.set(t("showcase.p1.side_question.log.asked", { text }));
         }}
         onRetry={() => {
           state.set("asking");
           error.set(null);
-          log.set("RETRY / 重新读取上下文");
+          log.set(t("showcase.p1.side_question.log.retry"));
         }}
-        onCopy={(text) => log.set(`COPY / ${text.length} 字 · [OK]`)}
+        onCopy={(text) =>
+          log.set(
+            t("showcase.p1.side_question.log.copied", { count: text.length }),
+          )
+        }
       />
     </View>
   );
@@ -317,61 +347,61 @@ function ApprovalQueueDemo() {
     approvalView("q1", "运行 cargo test --workspace", "command"),
     approvalView("q2", "写 tests/test_word_count.py", "file_write"),
   ]);
-  const log = signal("APPROVAL QUEUE / 1 of 2");
+  const log = signal(t("showcase.p1.approval_queue.log.initial"));
   const reset = () => {
     approvals.set([
       approvalView("q1", "运行 cargo test --workspace", "command"),
       approvalView("q2", "写 tests/test_word_count.py", "file_write"),
     ]);
-    log.set("RESET / 2 条待审批");
+    log.set(t("showcase.p1.approval_queue.log.reset"));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="重置双条"
+          label={t("showcase.p1.approval_queue.button.reset_pair")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置双条审批队列"
+          accessibilityLabel={t("showcase.p1.approval_queue.accessibility.reset_pair")}
           onPress={reset}
         />
         <Button
-          label="单条"
+          label={t("showcase.p1.approval_queue.button.single")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="只留一条审批"
+          accessibilityLabel={t("showcase.p1.approval_queue.accessibility.single")}
           onPress={() => {
             approvals.set([
               approvalView("s1", "写 tests/test_word_count.py", "file_write"),
             ]);
-            log.set("SINGLE / 直接渲染 ApprovalCard");
+            log.set(t("showcase.p1.approval_queue.log.single"));
           }}
         />
         <Button
-          label="含过期"
+          label={t("showcase.p1.approval_queue.button.expired")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="加入过期审批"
+          accessibilityLabel={t("showcase.p1.approval_queue.accessibility.expired")}
           onPress={() => {
             approvals.set([
               approvalView("q1", "运行 cargo test --workspace", "command"),
               approvalView("e1", "读取项目外文件", "external_read", true),
             ]);
-            log.set("EXPIRED / 第二条已过期 · 已拒绝");
+            log.set(t("showcase.p1.approval_queue.log.expired"));
           }}
         />
         <Button
-          label="清空"
+          label={t("showcase.p1.common.clear")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="清空审批队列"
+          accessibilityLabel={t("showcase.p1.approval_queue.accessibility.clear")}
           onPress={() => approvals.set([])}
         />
       </Bar>
       <Grid>
         <Case
-          label="多条堆叠 + 自动推进"
-          note="1–9 只作用于当前条；全部处理完收成一行记录"
+          label={t("showcase.p1.approval_queue.case.stacked.label")}
+          note={t("showcase.p1.approval_queue.case.stacked.note")}
         >
           <ApprovalQueue
             approvals={approvals}
@@ -391,15 +421,18 @@ function ApprovalQueueDemo() {
                 ),
               );
               log.set(
-                `DECIDED / ${decision.requestId} = ${decision.outcome} · 自动推进`,
+                t("showcase.p1.approval_queue.log.decided", {
+                  requestId: decision.requestId,
+                  outcome: decision.outcome,
+                }),
               );
             }}
           />
           <Log>{log()}</Log>
         </Case>
         <Case
-          label="全部处理完"
-          note="收起成转录中的一行记录"
+          label={t("showcase.p1.approval_queue.case.done.label")}
+          note={t("showcase.p1.approval_queue.case.done.note")}
         >
           <ApprovalQueue
             approvals={() => [
@@ -453,27 +486,27 @@ function PermissionRuleRowDemo() {
   ];
   const rules = signal<PermissionRule[]>(initial);
   const listError = signal<string | null>(null);
-  const log = signal("RULES / 3 条 · 最后命中生效");
+  const log = signal(t("showcase.p1.permission_rules.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置权限规则"
+          accessibilityLabel={t("showcase.p1.permission_rules.accessibility.reset")}
           onPress={() => {
             rules.set(initial);
             listError.set(null);
-            log.set("RESET / 3 条规则");
+            log.set(t("showcase.p1.permission_rules.log.reset"));
           }}
         />
         <Button
-          label="添加"
+          label={t("showcase.p1.common.add")}
           variant="ghost"
           size="xs"
           icon="plus"
-          accessibilityLabel="添加权限规则"
+          accessibilityLabel={t("showcase.p1.permission_rules.accessibility.add")}
           onPress={() => {
             const next = `r${rules().length + 1}`;
             rules.set([
@@ -485,24 +518,24 @@ function PermissionRuleRowDemo() {
                 effect: "ask",
               },
             ]);
-            log.set(`ADD / ${next}`);
+            log.set(t("showcase.p1.permission_rules.log.add", { id: next }));
           }}
         />
         <Button
-          label="模拟保存失败"
+          label={t("showcase.p1.common.simulate_save_failure")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟规则保存失败"
+          accessibilityLabel={t("showcase.p1.permission_rules.accessibility.simulate_save_failure")}
           onPress={() => {
             listError.set("保存失败：配置写入被拒绝，已回滚");
-            log.set("SAVE FAILED / 已回滚");
+            log.set(t("showcase.p1.permission_rules.log.save_failed"));
           }}
         />
         <Button
-          label="模拟非法规则"
+          label={t("showcase.p1.permission_rules.button.simulate_invalid")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟非法规则"
+          accessibilityLabel={t("showcase.p1.permission_rules.accessibility.simulate_invalid")}
           onPress={() => {
             rules.set([
               ...rules(),
@@ -514,17 +547,17 @@ function PermissionRuleRowDemo() {
                 invalidReason: "规则文本不能为空",
               },
             ]);
-            log.set("INVALID / 空规则文本");
+            log.set(t("showcase.p1.permission_rules.log.invalid"));
           }}
         />
         <Button
-          label="空规则"
+          label={t("showcase.p1.permission_rules.button.empty")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="显示空规则状态"
+          accessibilityLabel={t("showcase.p1.permission_rules.accessibility.empty")}
           onPress={() => {
             rules.set([]);
-            log.set("EMPTY / 默认策略说明");
+            log.set(t("showcase.p1.permission_rules.log.empty"));
           }}
         />
       </Bar>
@@ -534,7 +567,9 @@ function PermissionRuleRowDemo() {
         error={listError}
         onChange={(next) => {
           rules.set(next);
-          log.set(`CHANGED / ${next.length} 条 · 最后命中生效`);
+          log.set(
+            t("showcase.p1.permission_rules.log.changed", { count: next.length }),
+          );
         }}
         onSaveRules={(next) => {
           const invalid = next.find(
@@ -558,7 +593,7 @@ function PermissionRuleRowDemo() {
         }}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 拖拽行时源行变虚并跟随预览；落到目标行上/下半区显示 2px 橙线，松手立即改顺序与冲突提示。
+        {t("showcase.p1.permission_rules.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -599,15 +634,15 @@ function AutoApproveRowDemo() {
       enabled: false,
     },
   ]);
-  const log = signal("AUTO APPROVE / 默认全部先问");
+  const log = signal(t("showcase.p1.auto_approve.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="模拟保存失败"
+          label={t("showcase.p1.common.simulate_save_failure")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟自动批准保存失败"
+          accessibilityLabel={t("showcase.p1.auto_approve.accessibility.simulate_save_failure")}
           onPress={() => {
             items.set(
               items().map((item) =>
@@ -616,14 +651,14 @@ function AutoApproveRowDemo() {
                   : item,
               ),
             );
-            log.set("ROLLBACK / write 保持关闭 · [ERR] 写入配置失败");
+            log.set(t("showcase.p1.auto_approve.log.rollback"));
           }}
         />
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置自动批准"
+          accessibilityLabel={t("showcase.p1.auto_approve.accessibility.reset")}
           onPress={() => {
             items.set(
               items().map((item) => ({
@@ -634,7 +669,7 @@ function AutoApproveRowDemo() {
                 conflict: null,
               })),
             );
-            log.set("RESET / 仅保留读取文件");
+            log.set(t("showcase.p1.auto_approve.log.reset"));
           }}
         />
       </Bar>
@@ -655,10 +690,15 @@ function AutoApproveRowDemo() {
               ),
             );
           }, 350);
-          log.set(`TOGGLE / ${id} = ${enabled} · 即时保存`);
+          log.set(
+            t("showcase.p1.auto_approve.log.toggle", {
+              id,
+              enabled: enabled ? "true" : "false",
+            }),
+          );
         }}
         onRejectDangerous={(id, reason) => {
-          log.set(`REJECTED / ${id} · ${reason}`);
+          log.set(t("showcase.p1.auto_approve.log.rejected", { id, reason }));
         }}
       />
       <Log>{log()}</Log>
@@ -678,7 +718,10 @@ function CompactionDividerDemo() {
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Grid>
-        <Case label="压缩中" note="ShimmerLabel · 不伪造手动压缩按钮">
+        <Case
+          label={t("showcase.p1.compaction.case.compacting.label")}
+          note={t("showcase.p1.compaction.case.compacting.note")}
+        >
           <CompactionDivider
             beforeTokens={112000}
             afterTokens={null}
@@ -687,7 +730,10 @@ function CompactionDividerDemo() {
             manualCompactionAvailable={false}
           />
         </Case>
-        <Case label="完成 / 折叠摘要" note="自动与手动同形；manual_compaction_available=false">
+        <Case
+          label={t("showcase.p1.compaction.case.collapsed.label")}
+          note={t("showcase.p1.compaction.case.collapsed.note")}
+        >
           <CompactionDivider
             beforeTokens={112000}
             afterTokens={38000}
@@ -701,7 +747,10 @@ function CompactionDividerDemo() {
         </Case>
       </Grid>
       <Grid>
-        <Case label="展开摘要" note="摘要仅显示，不修改上下文">
+        <Case
+          label={t("showcase.p1.compaction.case.expanded.label")}
+          note={t("showcase.p1.compaction.case.expanded.note")}
+        >
           <CompactionDivider
             beforeTokens={112000}
             afterTokens={38000}
@@ -712,7 +761,10 @@ function CompactionDividerDemo() {
             manualCompactionAvailable={false}
           />
         </Case>
-        <Case label="摘要已删" note="本机移除，不改上下文数据">
+        <Case
+          label={t("showcase.p1.compaction.case.deleted.label")}
+          note={t("showcase.p1.compaction.case.deleted.note")}
+        >
           <CompactionDivider
             beforeTokens={90000}
             afterTokens={31000}
@@ -759,25 +811,25 @@ function SubagentBarDemo() {
     tests: 64,
     dev: 18,
   });
-  const log = signal("SUBAGENT / main · scroll 420");
+  const log = signal(t("showcase.p1.subagent_bar.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置子代理条"
+          accessibilityLabel={t("showcase.p1.subagent_bar.accessibility.reset")}
           onPress={() => {
             active.set("main");
-            log.set("RESET / main · scroll 420");
+            log.set(t("showcase.p1.subagent_bar.log.reset"));
           }}
         />
         <Button
-          label="停止 review"
+          label={t("showcase.p1.subagent_bar.button.stop_review")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="将 review 置为被停止"
+          accessibilityLabel={t("showcase.p1.subagent_bar.accessibility.stop_review")}
           onPress={() =>
             tabs.set(
               tabs().map((tab) =>
@@ -789,10 +841,10 @@ function SubagentBarDemo() {
           }
         />
         <Button
-          label="完成 review"
+          label={t("showcase.p1.subagent_bar.button.complete_review")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="将 review 置为完成"
+          accessibilityLabel={t("showcase.p1.subagent_bar.accessibility.complete_review")}
           onPress={() =>
             tabs.set(
               tabs().map((tab) =>
@@ -804,16 +856,16 @@ function SubagentBarDemo() {
           }
         />
         <Button
-          label="无子代理"
+          label={t("showcase.p1.subagent_bar.button.no_subagents")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="隐藏子代理条"
+          accessibilityLabel={t("showcase.p1.subagent_bar.accessibility.no_subagents")}
           onPress={() => {
             tabs.set([
               { id: "main", label: "主会话", kind: "main", status: "completed" },
             ]);
             active.set("main");
-            log.set("HIDDEN / 无子代理时整条不出现");
+            log.set(t("showcase.p1.subagent_bar.log.hidden"));
           }}
         />
       </Bar>
@@ -822,53 +874,62 @@ function SubagentBarDemo() {
         activeId={active}
         onSelect={(id) => {
           active.set(id);
-          log.set(`SELECT / ${id} · 保留 scroll ${scrolls()[id] ?? 0}`);
+          log.set(
+            t("showcase.p1.subagent_bar.log.select", {
+              id,
+              scroll: scrolls()[id] ?? 0,
+            }),
+          );
         }}
         onBack={() => {
           active.set("main");
-          log.set(`BACK / main · 保留 scroll ${scrolls().main}`);
+          log.set(
+            t("showcase.p1.subagent_bar.log.back", {
+              scroll: scrolls().main,
+            }),
+          );
         }}
       />
       <Log>{log()}</Log>
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 每个子代理的工具与滚动位置独立；主转录不被混入。
+        {t("showcase.p1.subagent_bar.footnote")}
       </Text>
     </View>
   );
 }
 
 function SubagentChipDemo() {
-  const log = signal("CHIP / idle");
+  const log = signal(t("showcase.p1.subagent_chip.log.idle"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <SubagentChip
           name="review"
           status="running"
-          onOpen={() => log.set("OPEN / review · SubagentBar 同步高亮")}
+          onOpen={() => log.set(t("showcase.p1.subagent_chip.log.open_running"))}
         />
         <SubagentChip
           name="review"
           status="completed"
-          onOpen={() => log.set("OPEN / review · completed")}
+          onOpen={() => log.set(t("showcase.p1.subagent_chip.log.open_completed"))}
         />
         <SubagentChip
           name="tests"
           status="failed"
           reason="fixture missing"
-          onOpen={() => log.set("OPEN / tests · failed")}
+          onOpen={() => log.set(t("showcase.p1.subagent_chip.log.open_failed"))}
         />
         <SubagentChip
           name="lint"
           status="stopped"
-          onOpen={() => log.set("OPEN / lint · stopped")}
+          onOpen={() => log.set(t("showcase.p1.subagent_chip.log.open_stopped"))}
         />
         <SubagentChip name="review" status="completed" collapsed />
         <SubagentChip name="review" status="completed" readonly />
       </Bar>
       <Log>{log()}</Log>
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 状态同时由符号与词表达（● running / [OK] done / [!] failed / stopped），不依赖颜色。
+        {t("showcase.p1.subagent_chip.footnote")}
       </Text>
     </View>
   );
@@ -907,45 +968,45 @@ function jobView(
 
 function JobRowDemo() {
   const job = signal<JobView>(jobView("demo", "running"));
-  const log = signal("JOB / running");
+  const log = signal(t("showcase.p1.job_row.log.running"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="运行中"
+          label={t("showcase.p1.job_row.button.running")}
           variant="outline"
           size="xs"
-          accessibilityLabel="运行中任务"
+          accessibilityLabel={t("showcase.p1.job_row.accessibility.running")}
           onPress={() => {
             job.set(jobView("demo", "running"));
-            log.set("JOB / running");
+            log.set(t("showcase.p1.job_row.log.running"));
           }}
         />
         <Button
-          label="移入后台"
+          label={t("showcase.p1.job_row.button.background")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="移入后台任务"
+          accessibilityLabel={t("showcase.p1.job_row.accessibility.background")}
           onPress={() => {
             job.set(jobView("demo", "backgrounded"));
-            log.set("JOB / backgrounded");
+            log.set(t("showcase.p1.job_row.log.backgrounded"));
           }}
         />
         <Button
-          label="完成 exit 0"
+          label={t("showcase.p1.job_row.button.completed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="完成 exit 0"
+          accessibilityLabel={t("showcase.p1.job_row.accessibility.completed")}
           onPress={() => {
             job.set(jobView("demo", "completed", { duration: "4m 02s" }));
-            log.set("JOB / completed exit 0");
+            log.set(t("showcase.p1.job_row.log.completed"));
           }}
         />
         <Button
-          label="失败 exit 101"
+          label={t("showcase.p1.job_row.button.failed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="失败 exit 101"
+          accessibilityLabel={t("showcase.p1.job_row.accessibility.failed")}
           onPress={() => {
             job.set(
               jobView("demo", "failed", {
@@ -959,17 +1020,17 @@ function JobRowDemo() {
                 ],
               }),
             );
-            log.set("JOB / failed exit 101 · 最后 5 行");
+            log.set(t("showcase.p1.job_row.log.failed"));
           }}
         />
         <Button
-          label="超时"
+          label={t("showcase.p1.job_row.button.timed_out")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="超时任务"
+          accessibilityLabel={t("showcase.p1.job_row.accessibility.timed_out")}
           onPress={() => {
             job.set(jobView("demo", "timed_out"));
-            log.set("JOB / timed out");
+            log.set(t("showcase.p1.job_row.log.timed_out"));
           }}
         />
       </Bar>
@@ -977,14 +1038,18 @@ function JobRowDemo() {
         job={job}
         onBackground={() => {
           job.set(jobView("demo", "backgrounded"));
-          log.set("BACKGROUND / 已后台化 · [BG]");
+          log.set(t("showcase.p1.job_row.log.backgrounded_action"));
         }}
         onKill={() => {
           job.set(jobView("demo", "cancelled", { duration: "2m 31s" }));
-          log.set("KILL / 二次确认后终止 · 输出已丢弃");
+          log.set(t("showcase.p1.job_row.log.kill"));
         }}
         onViewOutput={() =>
-          log.set(`OUTPUT / ${job().outputPath ?? "本地输出视图"} · 不写入模型上下文`)
+          log.set(
+            t("showcase.p1.job_row.log.output", {
+              path: job().outputPath ?? t("showcase.p1.job_row.local_output_view"),
+            }),
+          )
         }
       />
       <Log>{log()}</Log>
@@ -1002,7 +1067,7 @@ function UsageLimitBannerDemo() {
     canSwitchModel: true,
     modelLabel: "gpt-6.2-sol",
   });
-  const log = signal("LIMIT / exhausted · 14:20 重置");
+  const log = signal(t("showcase.p1.usage_limit.log.exhausted_reset"));
   const reset = () => {
     limit.set({
       state: "exhausted",
@@ -1013,16 +1078,16 @@ function UsageLimitBannerDemo() {
       canSwitchModel: true,
       modelLabel: "gpt-6.2-sol",
     });
-    log.set("LIMIT / exhausted");
+    log.set(t("showcase.p1.usage_limit.log.exhausted"));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="将尽"
+          label={t("showcase.p1.usage_limit.button.near")}
           variant="outline"
           size="xs"
-          accessibilityLabel="额度将尽"
+          accessibilityLabel={t("showcase.p1.usage_limit.accessibility.near")}
           onPress={() => {
             limit.set({
               state: "near",
@@ -1032,21 +1097,21 @@ function UsageLimitBannerDemo() {
               canSwitchModel: true,
               modelLabel: "gpt-6.2-sol",
             });
-            log.set("LIMIT / near");
+            log.set(t("showcase.p1.usage_limit.log.near"));
           }}
         />
         <Button
-          label="已用完"
+          label={t("showcase.p1.usage_limit.button.exhausted")}
           variant="outline"
           size="xs"
-          accessibilityLabel="额度已用完"
+          accessibilityLabel={t("showcase.p1.usage_limit.accessibility.exhausted")}
           onPress={reset}
         />
         <Button
-          label="不支持自动续跑"
+          label={t("showcase.p1.usage_limit.button.no_auto_resume")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="不支持自动续跑的额度状态"
+          accessibilityLabel={t("showcase.p1.usage_limit.accessibility.no_auto_resume")}
           onPress={() => {
             limit.set({
               state: "exhausted",
@@ -1057,17 +1122,17 @@ function UsageLimitBannerDemo() {
               canSwitchModel: true,
               modelLabel: "gpt-6.2-sol",
             });
-            log.set("LIMIT / exhausted · 不给「等它重置」按钮");
+            log.set(t("showcase.p1.usage_limit.log.unsupported"));
           }}
         />
         <Button
-          label="可用（隐藏）"
+          label={t("showcase.p1.usage_limit.button.available_hidden")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="额度可用时隐藏"
+          accessibilityLabel={t("showcase.p1.usage_limit.accessibility.available_hidden")}
           onPress={() => {
             limit.set({ state: "available" });
-            log.set("LIMIT / available · 横幅高度 0");
+            log.set(t("showcase.p1.usage_limit.log.available"));
           }}
         />
       </Bar>
@@ -1084,16 +1149,19 @@ function UsageLimitBannerDemo() {
             canSwitchModel: true,
             modelLabel: "gpt-6.2-sol",
           });
-          log.set("WAIT / 等待重置 · 02:13");
+          log.set(t("showcase.p1.usage_limit.log.wait"));
         }}
         onCancelWait={() => {
           reset();
-          log.set("CANCEL WAIT / 取消等待");
+          log.set(t("showcase.p1.usage_limit.log.cancel_wait"));
         }}
-        onSwitchModel={() => log.set("SWITCH MODEL / 打开 ModelEffortPicker")}
+        onSwitchModel={() => log.set(t("showcase.p1.usage_limit.log.switch_model"))}
       />
       <Grid>
-        <Case label="等待重置" note="倒计时 + 方块进度 + 取消">
+        <Case
+          label={t("showcase.p1.usage_limit.case.waiting.label")}
+          note={t("showcase.p1.usage_limit.case.waiting.note")}
+        >
           <UsageLimitBanner
             limit={{
               state: "waiting",
@@ -1104,10 +1172,13 @@ function UsageLimitBannerDemo() {
               autoResumeSupported: true,
               modelLabel: "gpt-6.2-sol",
             }}
-            onCancelWait={() => log.set("CANCEL WAIT / 来自静态矩阵")}
+            onCancelWait={() => log.set(t("showcase.p1.usage_limit.log.cancel_wait_static"))}
           />
         </Case>
-        <Case label="到点续跑" note="自动续跑写入会话">
+        <Case
+          label={t("showcase.p1.usage_limit.case.resumed.label")}
+          note={t("showcase.p1.usage_limit.case.resumed.note")}
+        >
           <UsageLimitBanner
             limit={{
               state: "resumed",
@@ -1116,7 +1187,10 @@ function UsageLimitBannerDemo() {
             }}
           />
         </Case>
-        <Case label="无自动续跑能力" note="绝不显示等待按钮">
+        <Case
+          label={t("showcase.p1.usage_limit.case.unsupported.label")}
+          note={t("showcase.p1.usage_limit.case.unsupported.note")}
+        >
           <UsageLimitBanner
             limit={{
               state: "unsupported",
@@ -1142,15 +1216,15 @@ function SessionRecapCardDemo() {
     detail:
       "下一步是接入 SettingsWindow 的真实回调、冻结 showcase 状态矩阵并开 PR。",
   });
-  const log = signal("RECAP / collapsed");
+  const log = signal(t("showcase.p1.recap_card.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="可展开"
+          label={t("showcase.p1.recap_card.button.expandable")}
           variant="outline"
           size="xs"
-          accessibilityLabel="可展开的回顾"
+          accessibilityLabel={t("showcase.p1.recap_card.accessibility.expandable")}
           onPress={() => {
             recap.set({
               eligible: true,
@@ -1161,14 +1235,14 @@ function SessionRecapCardDemo() {
               detail:
                 "下一步是接入 SettingsWindow 的真实回调、冻结 showcase 状态矩阵并开 PR。",
             });
-            log.set("RECAP / ready");
+            log.set(t("showcase.p1.recap_card.log.ready"));
           }}
         />
         <Button
-          label="生成中"
+          label={t("showcase.p1.recap_card.button.generating")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="正在生成回顾"
+          accessibilityLabel={t("showcase.p1.recap_card.accessibility.generating")}
           onPress={() => {
             recap.set({
               eligible: true,
@@ -1176,14 +1250,14 @@ function SessionRecapCardDemo() {
               agoLabel: "刚刚",
               summary: "",
             });
-            log.set("RECAP / generating");
+            log.set(t("showcase.p1.recap_card.log.generating"));
           }}
         />
         <Button
-          label="已读"
+          label={t("showcase.p1.recap_card.button.read")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="已读回顾"
+          accessibilityLabel={t("showcase.p1.recap_card.accessibility.read")}
           onPress={() => {
             recap.set({
               eligible: true,
@@ -1192,14 +1266,14 @@ function SessionRecapCardDemo() {
               summary:
                 "你不在时完成了 21 个项目件的初版落盘，并停在全量 nsh check；没有改动默认模型。",
             });
-            log.set("RECAP / read · 折叠为一行");
+            log.set(t("showcase.p1.recap_card.log.read"));
           }}
         />
         <Button
-          label="通知唤起"
+          label={t("showcase.p1.recap_card.button.notification_wake")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="通知唤起的回顾"
+          accessibilityLabel={t("showcase.p1.recap_card.accessibility.notification_wake")}
           onPress={() => {
             recap.set({
               eligible: true,
@@ -1208,14 +1282,14 @@ function SessionRecapCardDemo() {
               notificationWake: true,
               summary: "后台轮次已完成，点开即可查看摘要。",
             });
-            log.set("RECAP / notificationWake · 降级一行");
+            log.set(t("showcase.p1.recap_card.log.notification_wake"));
           }}
         />
         <Button
-          label="不满足门槛（隐藏）"
+          label={t("showcase.p1.recap_card.button.ineligible")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="不满足门槛的回顾"
+          accessibilityLabel={t("showcase.p1.recap_card.accessibility.ineligible")}
           onPress={() => {
             recap.set({
               eligible: false,
@@ -1223,7 +1297,7 @@ function SessionRecapCardDemo() {
               agoLabel: "刚刚",
               summary: "",
             });
-            log.set("RECAP / ineligible · 高度 0");
+            log.set(t("showcase.p1.recap_card.log.ineligible"));
           }}
         />
       </Bar>
@@ -1236,7 +1310,7 @@ function SessionRecapCardDemo() {
             state: "generating",
             regenerating: true,
           });
-          log.set("REGENERATE / /recap 手动触发");
+          log.set(t("showcase.p1.recap_card.log.regenerate"));
           setTimeout(() => {
             recap.set({
               ...recap(),
@@ -1248,11 +1322,14 @@ function SessionRecapCardDemo() {
         }}
         onMarkRead={() => {
           recap.set({ ...recap(), state: "read" });
-          log.set("READ / 已读折叠");
+          log.set(t("showcase.p1.recap_card.log.mark_read"));
         }}
       />
       <Grid>
-        <Case label="已读" note="折叠成一行">
+        <Case
+          label={t("showcase.p1.recap_card.case.read.label")}
+          note={t("showcase.p1.recap_card.case.read.note")}
+        >
           <SessionRecapCard
             recap={{
               eligible: true,
@@ -1262,7 +1339,10 @@ function SessionRecapCardDemo() {
             }}
           />
         </Case>
-        <Case label="通知唤起" note="降级一行且可展开">
+        <Case
+          label={t("showcase.p1.recap_card.case.wake.label")}
+          note={t("showcase.p1.recap_card.case.wake.note")}
+        >
           <SessionRecapCard
             recap={{
               eligible: true,
@@ -1294,15 +1374,15 @@ function TurnStatsRowDemo() {
     testsFailed: 0,
     toolCalls: 6,
   });
-  const log = signal("STATS / done · 42s");
+  const log = signal(t("showcase.p1.turn_stats.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="完成"
+          label={t("showcase.p1.common.done")}
           variant="outline"
           size="xs"
-          accessibilityLabel="完成轮次统计"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.done")}
           onPress={() => {
             stats.set({
               state: "done",
@@ -1317,34 +1397,34 @@ function TurnStatsRowDemo() {
               testsFailed: 0,
               toolCalls: 6,
             });
-            log.set("STATS / done");
+            log.set(t("showcase.p1.turn_stats.log.done"));
           }}
         />
         <Button
-          label="进行中（无耗时）"
+          label={t("showcase.p1.turn_stats.button.running_no_elapsed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="进行中无假耗时"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.running_no_elapsed")}
           onPress={() => {
             stats.set({ state: "running", steps: 2 });
-            log.set("STATS / running · 只显 Running for…");
+            log.set(t("showcase.p1.turn_stats.log.running_no_elapsed"));
           }}
         />
         <Button
-          label="进行中（真实耗时）"
+          label={t("showcase.p1.turn_stats.button.running_elapsed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="进行中有真实耗时"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.running_elapsed")}
           onPress={() => {
             stats.set({ state: "running", elapsedMs: 7400, steps: 2 });
-            log.set("STATS / running · 7.4s");
+            log.set(t("showcase.p1.turn_stats.log.running_elapsed"));
           }}
         />
         <Button
-          label="取消"
+          label={t("showcase.p1.common.cancel")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="取消轮次统计"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.cancel")}
           onPress={() => {
             stats.set({
               state: "cancelled",
@@ -1354,14 +1434,14 @@ function TurnStatsRowDemo() {
               outputTokens: 400,
               costUsd: 0.04,
             });
-            log.set("STATS / cancelled after 12s");
+            log.set(t("showcase.p1.turn_stats.log.cancelled"));
           }}
         />
         <Button
-          label="失败"
+          label={t("showcase.p1.common.failed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="失败轮次统计"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.failed")}
           onPress={() => {
             stats.set({
               state: "failed",
@@ -1375,23 +1455,23 @@ function TurnStatsRowDemo() {
               testsFailed: 2,
               toolCalls: 3,
             });
-            log.set("STATS / failed · 2 failed");
+            log.set(t("showcase.p1.turn_stats.log.failed"));
           }}
         />
         <Button
-          label="无数据（隐藏）"
+          label={t("showcase.p1.turn_stats.button.hidden")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="无数据轮次统计"
+          accessibilityLabel={t("showcase.p1.turn_stats.accessibility.hidden")}
           onPress={() => {
             stats.set({ state: "done", hasData: false });
-            log.set("STATS / hidden");
+            log.set(t("showcase.p1.turn_stats.log.hidden"));
           }}
         />
       </Bar>
       <TurnStatsRow stats={stats} />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 所有读数来自轮次/用量事件；进行中无 elapsedMs 时不显示假耗时。
+        {t("showcase.p1.turn_stats.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -1440,54 +1520,54 @@ function CheckpointTimelineDemo() {
   const checkpoints = signal<CheckpointTimelineItem[]>(initial);
   const previewAvailable = signal(true);
   const previewError = signal<string | null>(null);
-  const log = signal("CHECKPOINT / c2 selected");
+  const log = signal(t("showcase.p1.checkpoints.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置检查点时间线"
+          accessibilityLabel={t("showcase.p1.checkpoints.accessibility.reset")}
           onPress={() => {
             checkpoints.set(initial);
             previewAvailable.set(true);
             previewError.set(null);
-            log.set("RESET / 3 轮");
+            log.set(t("showcase.p1.checkpoints.log.reset"));
           }}
         />
         <Button
-          label="无 preview_revert"
+          label={t("showcase.p1.checkpoints.button.no_preview")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换为无逐文件预览"
+          accessibilityLabel={t("showcase.p1.checkpoints.accessibility.no_preview")}
           onPress={() => {
             previewAvailable.set(!previewAvailable());
             log.set(
               previewAvailable()
-                ? "PREVIEW / 可用"
-                : "PREVIEW / 不可用 · 仅整步回退",
+                ? t("showcase.p1.checkpoints.log.preview_available")
+                : t("showcase.p1.checkpoints.log.preview_unavailable"),
             );
           }}
         />
         <Button
-          label="预览失败"
+          label={t("showcase.p1.checkpoints.button.preview_failed")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟预览失败"
+          accessibilityLabel={t("showcase.p1.checkpoints.accessibility.preview_failed")}
           onPress={() => {
             previewError.set("该轮 patch 已被清理，无法生成预览");
-            log.set("PREVIEW ERROR / patch 缺失");
+            log.set(t("showcase.p1.checkpoints.log.preview_error"));
           }}
         />
         <Button
-          label="空（尚无轮次）"
+          label={t("showcase.p1.checkpoints.button.empty")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="显示空检查点时间线"
+          accessibilityLabel={t("showcase.p1.checkpoints.accessibility.empty")}
           onPress={() => {
             checkpoints.set([]);
-            log.set("EMPTY / 尚无检查点");
+            log.set(t("showcase.p1.checkpoints.log.empty"));
           }}
         />
       </Bar>
@@ -1495,7 +1575,7 @@ function CheckpointTimelineDemo() {
         checkpoints={checkpoints}
         previewRevertAvailable={previewAvailable}
         previewError={previewError}
-        onSelect={(id) => log.set(`SELECT / ${id} · 预览`)}
+        onSelect={(id) => log.set(t("showcase.p1.checkpoints.log.select", { id }))}
         onRevert={(id) => {
           const index = checkpoints().findIndex((item) => item.id === id);
           if (index < 0) {
@@ -1506,11 +1586,11 @@ function CheckpointTimelineDemo() {
               position >= index ? { ...item, reverted: true, current: false } : item,
             ),
           );
-          log.set(`REVERTED / ${id} 及其后的轮次一并撤销`);
+          log.set(t("showcase.p1.checkpoints.log.reverted", { id }));
         }}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 回滚是链式的：选中第 1 轮会同时撤销第 2、3 轮；无快照时整块不显示。
+        {t("showcase.p1.checkpoints.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -1554,52 +1634,52 @@ function RewindButtonDemo() {
   const previewAvailable = signal(true);
   const canRewind = signal(true);
   const readonly = signal(false);
-  const log = signal("REWIND / ready");
+  const log = signal(t("showcase.p1.rewind.log.ready"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="可回退"
+          label={t("showcase.p1.rewind.button.can_rewind")}
           variant="outline"
           size="xs"
-          accessibilityLabel="可回退状态"
+          accessibilityLabel={t("showcase.p1.rewind.accessibility.can_rewind")}
           onPress={() => {
             canRewind.set(true);
             readonly.set(false);
-            log.set("REWIND / 可回退");
+            log.set(t("showcase.p1.rewind.log.can_rewind"));
           }}
         />
         <Button
-          label="不可回退（首轮之前）"
+          label={t("showcase.p1.rewind.button.cannot_rewind")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="不可回退状态"
+          accessibilityLabel={t("showcase.p1.rewind.accessibility.cannot_rewind")}
           onPress={() => {
             canRewind.set(false);
-            log.set("REWIND / 置灰 + 原因");
+            log.set(t("showcase.p1.rewind.log.cannot_rewind"));
           }}
         />
         <Button
-          label="只读会话"
+          label={t("showcase.p1.rewind.button.readonly")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="只读会话回退"
+          accessibilityLabel={t("showcase.p1.rewind.accessibility.readonly")}
           onPress={() => {
             readonly.set(true);
-            log.set("REWIND / 只读会话");
+            log.set(t("showcase.p1.rewind.log.readonly"));
           }}
         />
         <Button
-          label="无逐文件预览"
+          label={t("showcase.p1.rewind.button.no_preview")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换无逐文件预览"
+          accessibilityLabel={t("showcase.p1.rewind.accessibility.no_preview")}
           onPress={() => {
             previewAvailable.set(!previewAvailable());
             log.set(
               previewAvailable()
-                ? "PREVIEW / 逐文件预览可用"
-                : "PREVIEW / 仅整步回退",
+                ? t("showcase.p1.rewind.log.preview_available")
+                : t("showcase.p1.rewind.log.preview_unavailable"),
             );
           }}
         />
@@ -1612,17 +1692,21 @@ function RewindButtonDemo() {
           previewAvailable={previewAvailable}
           preview={() => UndoPreviewDemoView()}
           onConfirmRestore={(_preview, overwrite) =>
-            log.set(`CONFIRMED / overwrite=${overwrite} · 文本回到输入框`)
+            log.set(
+              t("showcase.p1.rewind.log.confirmed", {
+                overwrite: overwrite ? "true" : "false",
+              }),
+            )
           }
-          onCancelTurn={() => log.set("CANCEL TURN / 只取消这一轮")}
+          onCancelTurn={() => log.set(t("showcase.p1.rewind.log.cancel_turn"))}
           onReturnToComposer={(text) =>
-            log.set(`COMPOSER / 已放回输入框：${text}`)
+            log.set(t("showcase.p1.rewind.log.composer", { text }))
           }
         />
         <Log>{log()}</Log>
       </View>
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 可用 UndoPreviewDialog 预览改动；无预览能力时仅提供整步回退并说明原因。
+        {t("showcase.p1.rewind.footnote")}
       </Text>
     </View>
   );
@@ -1631,7 +1715,7 @@ function RewindButtonDemo() {
 function SessionInfoPanelDemo() {
   const open = signal(false);
   const mode = signal<"normal" | "archived" | "no_context" | "readonly">("normal");
-  const log = signal("SESSION INFO / ready");
+  const log = signal(t("showcase.p1.session_info.log.initial"));
   const view = (): SessionInfoView => ({
     sessionId: "7c2a91",
     title: "完善 P1 组件与设置窗",
@@ -1658,7 +1742,7 @@ function SessionInfoPanelDemo() {
   const openWith = (next: typeof mode extends () => infer T ? T : never) => {
     mode.set(next);
     open.set(true);
-    log.set(`OPEN / ${next}`);
+    log.set(t("showcase.p1.session_info.log.open_state", { state: next }));
   };
   effect(() =>
     keymap.bind(
@@ -1666,7 +1750,7 @@ function SessionInfoPanelDemo() {
       () => {
         if (!open()) {
           open.set(true);
-          log.set("OPEN / Ctrl+I · 会话信息");
+          log.set(t("showcase.p1.session_info.log.open_shortcut"));
         }
       },
       { when: "always" },
@@ -1676,34 +1760,37 @@ function SessionInfoPanelDemo() {
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="打开：正常"
+          label={t("showcase.p1.session_info.button.open_normal")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开正常的会话信息"
+          accessibilityLabel={t("showcase.p1.session_info.accessibility.open_normal")}
           onPress={() => openWith("normal")}
         />
         <Button
-          label="打开：归档"
+          label={t("showcase.p1.session_info.button.open_archived")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开归档会话信息"
+          accessibilityLabel={t("showcase.p1.session_info.accessibility.open_archived")}
           onPress={() => openWith("archived")}
         />
         <Button
-          label="打开：无 context 文件"
+          label={t("showcase.p1.session_info.button.open_no_context")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开无上下文文件的会话信息"
+          accessibilityLabel={t("showcase.p1.session_info.accessibility.open_no_context")}
           onPress={() => openWith("no_context")}
         />
         <Button
-          label="打开：只读"
+          label={t("showcase.p1.session_info.button.open_readonly")}
           variant="outline"
           size="xs"
-          accessibilityLabel="打开只读会话信息"
+          accessibilityLabel={t("showcase.p1.session_info.accessibility.open_readonly")}
           onPress={() => openWith("readonly")}
         />
-        <Badge label="Ctrl+I 打开 · Esc 关闭" variant="outline" />
+        <Badge
+          label={t("showcase.p1.session_info.badge.shortcut")}
+          variant="outline"
+        />
       </Bar>
       <Log>{log()}</Log>
       <SessionInfoPanel
@@ -1711,17 +1798,23 @@ function SessionInfoPanelDemo() {
         info={view}
         onOpenChange={(next) => {
           open.set(next);
-          log.set(next ? "OPEN / 会话信息" : "CLOSED / Esc");
+          log.set(
+            next
+              ? t("showcase.p1.session_info.log.opened")
+              : t("showcase.p1.session_info.log.closed"),
+          );
         }}
-        onCopy={(value) => log.set(`COPY / ${value} · [OK] 已复制`)}
-        onViewContext={() => log.set("VIEW CONTEXT / 打开 context 文件")}
+        onCopy={(value) =>
+          log.set(t("showcase.p1.session_info.log.copied", { value }))
+        }
+        onViewContext={() => log.set(t("showcase.p1.session_info.log.view_context"))}
         onArchive={() => {
           mode.set("archived");
-          log.set("ARCHIVED / 会话已归档 · 信息保留");
+          log.set(t("showcase.p1.session_info.log.archived"));
         }}
         onRestore={() => {
           mode.set("normal");
-          log.set("RESTORED / 会话已恢复");
+          log.set(t("showcase.p1.session_info.log.restored"));
         }}
       />
     </View>
@@ -1733,7 +1826,7 @@ function BranchSelectorDemo() {
   const dirty = signal(false);
   const error = signal<string | null>(null);
   const switching = signal(false);
-  const log = signal("BRANCH / main");
+  const log = signal(t("showcase.p1.branch_selector.log.initial"));
   const branches: BranchInfo[] = [
     { name: "main", current: true },
     { name: "feat/word-count", ahead: 2, behind: 0 },
@@ -1744,56 +1837,60 @@ function BranchSelectorDemo() {
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="干净"
+          label={t("showcase.p1.branch_selector.button.clean")}
           variant="outline"
           size="xs"
-          accessibilityLabel="干净工作区"
+          accessibilityLabel={t("showcase.p1.branch_selector.accessibility.clean")}
           onPress={() => {
             dirty.set(false);
             error.set(null);
             branch.set("main");
-            log.set("BRANCH / clean · main");
+            log.set(t("showcase.p1.branch_selector.log.clean"));
           }}
         />
         <Button
-          label="脏工作区"
+          label={t("showcase.p1.branch_selector.button.dirty")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="脏工作区"
+          accessibilityLabel={t("showcase.p1.branch_selector.accessibility.dirty")}
           onPress={() => {
             dirty.set(true);
             error.set(null);
-            log.set("BRANCH / dirty · 其余分支需先提交");
+            log.set(t("showcase.p1.branch_selector.log.dirty"));
           }}
         />
         <Button
-          label="模拟切换失败"
+          label={t("showcase.p1.branch_selector.button.simulate_failure")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟分支切换失败"
+          accessibilityLabel={t("showcase.p1.branch_selector.accessibility.simulate_failure")}
           onPress={() => {
             error.set("无法切换到 fix/e2e-desktop：工作树存在未跟踪文件");
-            log.set(`BRANCH FAILED / 仍留在 ${branch()}`);
+            log.set(
+              t("showcase.p1.branch_selector.log.failed", {
+                branch: branch() ?? t("showcase.p1.home_start.no_branch"),
+              }),
+            );
           }}
         />
         <Button
-          label="无 Git（隐藏）"
+          label={t("showcase.p1.branch_selector.button.no_git")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="隐藏分支选择器"
+          accessibilityLabel={t("showcase.p1.branch_selector.accessibility.no_git")}
           onPress={() => {
             branch.set(null);
-            log.set("NO GIT / chip 隐藏");
+            log.set(t("showcase.p1.branch_selector.log.no_git"));
           }}
         />
         <Button
-          label="恢复 Git"
+          label={t("showcase.p1.branch_selector.button.restore_git")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="恢复分支选择器"
+          accessibilityLabel={t("showcase.p1.branch_selector.accessibility.restore_git")}
           onPress={() => {
             branch.set("main");
-            log.set("BRANCH / main");
+            log.set(t("showcase.p1.branch_selector.log.initial"));
           }}
         />
       </Bar>
@@ -1808,18 +1905,22 @@ function BranchSelectorDemo() {
         onSwitch={(next) => {
           if (next === "fix/e2e-desktop") {
             error.set("无法切换到 fix/e2e-desktop：远端已拒绝");
-            log.set(`BRANCH FAILED / 仍留在 ${branch()}`);
+            log.set(
+              t("showcase.p1.branch_selector.log.failed", {
+                branch: branch() ?? t("showcase.p1.home_start.no_branch"),
+              }),
+            );
             return;
           }
           branch.set(next);
           error.set(null);
-          log.set(`SWITCHED / ${next}`);
+          log.set(t("showcase.p1.branch_selector.log.switched", { branch: next }));
         }}
-        onCreateBranch={() => log.set("NEW BRANCH / 从 main 创建")}
-        onCreateWorktree={() => log.set("NEW WORKTREE / [WT] 隔离文件")}
+        onCreateBranch={() => log.set(t("showcase.p1.branch_selector.log.new_branch"))}
+        onCreateWorktree={() => log.set(t("showcase.p1.branch_selector.log.new_worktree"))}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 弹层使用 ListPicker（自带 1px 框），不再套第二层框；无 Git 时整个 chip 隐藏。
+        {t("showcase.p1.branch_selector.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -1955,51 +2056,53 @@ function FilePreviewPaneDemo() {
   const views = fileViews();
   const file = signal<FilePreviewView>(views.code);
   const loading = signal(false);
-  const log = signal("PREVIEW / code · workspace.tsx");
+  const log = signal(t("showcase.p1.file_preview.log.initial"));
   const pick = (key: keyof typeof views) => {
     file.set(views[key]);
     loading.set(false);
-    log.set(`PREVIEW / ${key}`);
+    log.set(t("showcase.p1.file_preview.log.preview", { key }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         {(
           [
-            ["code", "代码"],
+            ["code", t("showcase.p1.file_preview.category.code")],
             ["markdown", "Markdown"],
             ["csv", "CSV"],
-            ["image", "图片"],
+            ["image", t("showcase.p1.file_preview.category.image")],
             ["pdf", "PDF"],
             ["html", "HTML"],
             ["svg", "SVG"],
-            ["too_large", "过大"],
-            ["loading", "加载中"],
-            ["out_of_bounds", "越界"],
-            ["empty", "空文件"],
-            ["unsupported", "不支持"],
+            ["too_large", t("showcase.p1.file_preview.category.too_large")],
+            ["loading", t("showcase.p1.file_preview.category.loading")],
+            ["out_of_bounds", t("showcase.p1.file_preview.category.out_of_bounds")],
+            ["empty", t("showcase.p1.file_preview.category.empty")],
+            ["unsupported", t("showcase.p1.file_preview.category.unsupported")],
           ] as [keyof typeof views, string][]
         ).map(([key, label]) => (
           <Button
             label={label}
             variant={file() === views[key] ? "default" : "outline"}
             size="xs"
-            accessibilityLabel={`预览 ${label}`}
+            accessibilityLabel={t("showcase.p1.file_preview.accessibility.preview", {
+              label,
+            })}
             onPress={() => pick(key)}
           />
         ))}
         <Button
-          label="刷新（保留滚动）"
+          label={t("showcase.p1.file_preview.button.refresh")}
           variant="ghost"
           size="xs"
           icon="refresh"
-          accessibilityLabel="刷新文件预览"
+          accessibilityLabel={t("showcase.p1.file_preview.accessibility.refresh")}
           onPress={() => {
             loading.set(true);
-            log.set("REFRESH / 正在刷新，保留滚动位置");
+            log.set(t("showcase.p1.file_preview.log.refreshing"));
             setTimeout(() => {
               loading.set(false);
-              log.set("REFRESH / 完成 · 滚动位置未跳");
+              log.set(t("showcase.p1.file_preview.log.refreshed"));
             }, 450);
           }}
         />
@@ -2011,14 +2114,14 @@ function FilePreviewPaneDemo() {
           loading.set(true);
           setTimeout(() => {
             loading.set(false);
-            log.set("REFRESH / 完成 · 滚动位置未跳");
+            log.set(t("showcase.p1.file_preview.log.refreshed"));
           }, 450);
         }}
-        onOpenExternal={() => log.set("OPEN EXTERNAL / 系统打开")}
-        onDownload={() => log.set("DOWNLOAD / 下载文件")}
+        onOpenExternal={() => log.set(t("showcase.p1.file_preview.log.open_external"))}
+        onDownload={() => log.set(t("showcase.p1.file_preview.log.download"))}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: HTML/SVG 只显示源码、永不执行；路径越界拒绝并说明；超过 2 MB 放弃预览；3,570 行按 200 行窗口懒加载。
+        {t("showcase.p1.file_preview.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -2028,7 +2131,7 @@ function FilePreviewPaneDemo() {
 function TurnDoneToastDemo() {
   const notices = signal<TurnDoneNotice[]>([]);
   const foreground = signal(false);
-  const log = signal("TOAST / 空 · 点击按钮弹出");
+  const log = signal(t("showcase.p1.turn_toast.log.initial"));
   let seq = 1;
   const push = (sessionId: string, sessionName: string, kind: TurnDoneNotice["kind"]) => {
     const id = `n${seq++}`;
@@ -2053,65 +2156,70 @@ function TurnDoneToastDemo() {
               : "12 通过",
       },
     ]);
-    log.set(`PUSH / ${sessionName} · ${kind} · 最多 3 条`);
+    log.set(
+      t("showcase.p1.turn_toast.log.push", {
+        name: sessionName,
+        kind,
+      }),
+    );
   };
   const remove = (notice: TurnDoneNotice) => {
     notices.set(notices().filter((entry) => entry.id !== notice.id));
-    log.set(`REMOVE / ${notice.sessionName}`);
+    log.set(t("showcase.p1.turn_toast.log.remove", { name: notice.sessionName }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="完成"
+          label={t("showcase.p1.common.done")}
           variant="outline"
           size="xs"
-          accessibilityLabel="添加完成通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.completed")}
           onPress={() => push("sess-1", "textkit", "completed")}
         />
         <Button
-          label="失败"
+          label={t("showcase.p1.common.failed")}
           variant="outline"
           size="xs"
-          accessibilityLabel="添加失败通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.failed")}
           onPress={() => push("sess-2", "dot-code", "failed")}
         />
         <Button
-          label="需要你"
+          label={t("showcase.p1.turn_toast.button.needs_you")}
           variant="outline"
           size="xs"
-          accessibilityLabel="添加需要你通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.needs_you")}
           onPress={() => push("sess-3", "review", "needs_you")}
         />
         <Button
-          label="同会话替换"
+          label={t("showcase.p1.turn_toast.button.replace")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="同会话替换通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.replace")}
           onPress={() => push("sess-1", "textkit", "completed")}
         />
         <Button
-          label="超过 3 条"
+          label={t("showcase.p1.turn_toast.button.over_three")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="添加超过三条通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.over_three")}
           onPress={() => {
             push("sess-4", "notes", "failed");
             push("sess-5", "archive", "completed");
           }}
         />
         <Button
-          label="前台（不弹）"
+          label={t("showcase.p1.turn_toast.button.foreground")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="切换前台不弹"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.foreground")}
           onPress={() => foreground.set(!foreground())}
         />
         <Button
-          label="清空"
+          label={t("showcase.p1.common.clear")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="清空通知"
+          accessibilityLabel={t("showcase.p1.turn_toast.accessibility.clear")}
           onPress={() => notices.set([])}
         />
       </Bar>
@@ -2122,21 +2230,21 @@ function TurnDoneToastDemo() {
         maxVisible={3}
         onOpen={(notice) => {
           remove(notice);
-          log.set(`OPEN / ${notice.sessionName} · 已标为已读`);
+          log.set(t("showcase.p1.turn_toast.log.open", { name: notice.sessionName }));
         }}
         onMarkRead={(notice) => {
           remove(notice);
-          log.set(`MARK READ / ${notice.sessionName}`);
+          log.set(t("showcase.p1.turn_toast.log.mark_read", { name: notice.sessionName }));
         }}
         onGoApprove={(notice) => {
           remove(notice);
-          log.set(`GO APPROVE / ${notice.sessionName}`);
+          log.set(t("showcase.p1.turn_toast.log.go_approve", { name: notice.sessionName }));
         }}
         onDismiss={remove}
       />
       <Log>{log()}</Log>
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 同一会话只留最新一条；堆叠最多 3 条；10 秒自动收起，hover/focus 暂停；前台不弹。
+        {t("showcase.p1.turn_toast.footnote")}
       </Text>
     </View>
   );
@@ -2150,15 +2258,15 @@ function ProviderNoticeDemo() {
     reason: "主模型返回 503 BAD_GATEWAY。",
   });
   const primaryRecovered = signal(false);
-  const log = signal("FALLBACK / 本轮切到 claude-opus-5.5");
+  const log = signal(t("showcase.p1.provider_notice.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置模型回退提示"
+          accessibilityLabel={t("showcase.p1.provider_notice.accessibility.reset")}
           onPress={() => {
             primaryRecovered.set(false);
             notice.set({
@@ -2167,14 +2275,14 @@ function ProviderNoticeDemo() {
               fallbackModel: "claude-opus-5.5",
               reason: "主模型返回 503 BAD_GATEWAY。",
             });
-            log.set("FALLBACK / 初始");
+            log.set(t("showcase.p1.provider_notice.log.reset"));
           }}
         />
         <Button
-          label="主模型恢复"
+          label={t("showcase.p1.provider_notice.button.primary_recovered")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="标记主模型恢复"
+          accessibilityLabel={t("showcase.p1.provider_notice.accessibility.primary_recovered")}
           onPress={() => {
             primaryRecovered.set(true);
             notice.set({
@@ -2182,14 +2290,14 @@ function ProviderNoticeDemo() {
               primaryModel: "gpt-6.2-sol",
               fallbackModel: "claude-opus-5.5",
             });
-            log.set("PRIMARY / 已恢复 · 可切回");
+            log.set(t("showcase.p1.provider_notice.log.primary_recovered"));
           }}
         />
         <Button
-          label="已处理历史"
+          label={t("showcase.p1.provider_notice.button.settled_history")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="折叠为已处理历史"
+          accessibilityLabel={t("showcase.p1.provider_notice.accessibility.settled_history")}
           onPress={() => {
             notice.set({
               state: "settled",
@@ -2198,7 +2306,7 @@ function ProviderNoticeDemo() {
               persisted: false,
               handledAt: "13:02",
             });
-            log.set("SETTLED / 本轮继续用 fallback · 已折叠一行");
+            log.set(t("showcase.p1.provider_notice.log.settled_history"));
           }}
         />
       </Bar>
@@ -2212,7 +2320,7 @@ function ProviderNoticeDemo() {
             persisted: false,
             handledAt: "13:02",
           });
-          log.set("CONTINUE / 仅本轮 · 不改默认模型");
+          log.set(t("showcase.p1.provider_notice.log.continue"));
         }}
         onSwitchBack={() => {
           if (primaryRecovered()) {
@@ -2223,7 +2331,7 @@ function ProviderNoticeDemo() {
               persisted: false,
               handledAt: "13:03",
             });
-            log.set("SWITCH BACK / 回到 gpt-6.2-sol");
+            log.set(t("showcase.p1.provider_notice.log.switch_back"));
           } else {
             notice.set({
               state: "failed",
@@ -2231,12 +2339,15 @@ function ProviderNoticeDemo() {
               fallbackModel: "claude-opus-5.5",
               error: "主模型仍不可用：503 BAD_GATEWAY。",
             });
-            log.set("SWITCH BACK FAILED / 保留现状 · 不悄悄再切");
+            log.set(t("showcase.p1.provider_notice.log.switch_back_failed"));
           }
         }}
       />
       <Grid>
-        <Case label="已处理历史" note="折叠一行，不改默认模型">
+        <Case
+          label={t("showcase.p1.provider_notice.case.settled.label")}
+          note={t("showcase.p1.provider_notice.case.settled.note")}
+        >
           <ProviderNotice
             notice={{
               state: "settled",
@@ -2247,7 +2358,10 @@ function ProviderNoticeDemo() {
             }}
           />
         </Case>
-        <Case label="切回不可用" note="禁用并写明原因，不提供假按钮">
+        <Case
+          label={t("showcase.p1.provider_notice.case.switch_unavailable.label")}
+          note={t("showcase.p1.provider_notice.case.switch_unavailable.note")}
+        >
           <ProviderNotice
             notice={{
               state: "failed",
@@ -2274,39 +2388,39 @@ function TerminalTabsDemo() {
   const tabs = signal<TerminalTabView[]>(initial);
   const active = signal<string | null>("zsh");
   const reopened = signal(false);
-  const log = signal("TERMINAL / zsh running");
+  const log = signal(t("showcase.p1.terminal_tabs.log.initial"));
   let seq = 1;
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置终端标签"
+          accessibilityLabel={t("showcase.p1.terminal_tabs.accessibility.reset")}
           onPress={() => {
             tabs.set(initial);
             active.set("zsh");
             reopened.set(false);
-            log.set("TERMINAL / 3 tabs");
+            log.set(t("showcase.p1.terminal_tabs.log.reset"));
           }}
         />
         <Button
-          label="仅 1 个（隐藏）"
+          label={t("showcase.p1.terminal_tabs.button.one_hidden")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="只留一个终端标签"
+          accessibilityLabel={t("showcase.p1.terminal_tabs.accessibility.one_hidden")}
           onPress={() => {
             tabs.set([initial[0]]);
             active.set("zsh");
-            log.set("TERMINAL / 1 tab · 标签条隐藏");
+            log.set(t("showcase.p1.terminal_tabs.log.one_hidden"));
           }}
         />
         <Button
-          label="多标签（溢出）"
+          label={t("showcase.p1.terminal_tabs.button.overflow")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="填充多个终端标签"
+          accessibilityLabel={t("showcase.p1.terminal_tabs.accessibility.overflow")}
           onPress={() => {
             const extra: TerminalTabView[] = Array.from(
               { length: 7 },
@@ -2318,17 +2432,17 @@ function TerminalTabsDemo() {
               }),
             );
             tabs.set([...initial, ...extra]);
-            log.set("TERMINAL / 10 tabs · 折叠 +N");
+            log.set(t("showcase.p1.terminal_tabs.log.overflow"));
           }}
         />
         <Button
-          label="重开"
+          label={t("showcase.p1.terminal_tabs.button.reopen")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="重开终端"
+          accessibilityLabel={t("showcase.p1.terminal_tabs.accessibility.reopen")}
           onPress={() => {
             reopened.set(true);
-            log.set("REOPEN / [OK] 已重开");
+            log.set(t("showcase.p1.terminal_tabs.log.reopened"));
           }}
         />
       </Bar>
@@ -2340,7 +2454,7 @@ function TerminalTabsDemo() {
         reopened={reopened}
         onSelect={(id) => {
           active.set(id);
-          log.set(`SELECT / ${id}`);
+          log.set(t("showcase.p1.terminal_tabs.log.select", { id }));
         }}
         onClose={(id) => {
           const tab = tabs().find((entry) => entry.id === id);
@@ -2349,7 +2463,12 @@ function TerminalTabsDemo() {
             active.set(tabs()[0]?.id ?? null);
           }
           log.set(
-            `CLOSE / ${id}${tab?.running ? " · 二次确认后关闭" : ""}`,
+            t("showcase.p1.terminal_tabs.log.close", {
+              id,
+              suffix: tab?.running
+                ? t("showcase.p1.terminal_tabs.log.close_confirmed_suffix")
+                : "",
+            }),
           );
         }}
         onNewTab={() => {
@@ -2359,12 +2478,12 @@ function TerminalTabsDemo() {
             { id, title: "zsh", cwdLabel: "dot-code/", running: true },
           ]);
           active.set(id);
-          log.set(`NEW / ${id}`);
+          log.set(t("showcase.p1.terminal_tabs.log.new", { id }));
         }}
-        onReopen={() => log.set("REOPEN / 重新打开终端")}
+        onReopen={() => log.set(t("showcase.p1.terminal_tabs.log.reopen"))}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 退出码徽标保留到关闭；关闭活进程先在条内二次确认；输出永不自动写入模型上下文。
+        {t("showcase.p1.terminal_tabs.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -2413,38 +2532,41 @@ function IntegrationListDemo() {
     },
   ];
   const items = signal<IntegrationItem[]>(initial);
-  const log = signal("INTEGRATIONS / 4 items");
+  const log = signal(t("showcase.p1.integrations.log.initial"));
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
       <Bar>
         <Button
-          label="重置"
+          label={t("showcase.p1.common.reset")}
           variant="outline"
           size="xs"
-          accessibilityLabel="重置集成清单"
+          accessibilityLabel={t("showcase.p1.integrations.accessibility.reset")}
           onPress={() => {
             items.set(initial);
-            log.set("RESET / 4 items");
+            log.set(t("showcase.p1.integrations.log.reset"));
           }}
         />
         <Button
-          label="清空（空状态）"
+          label={t("showcase.p1.integrations.button.clear_empty")}
           variant="ghost"
           size="xs"
-          accessibilityLabel="清空集成清单"
+          accessibilityLabel={t("showcase.p1.integrations.accessibility.clear")}
           onPress={() => {
             items.set([]);
-            log.set("EMPTY / 添加入口");
+            log.set(t("showcase.p1.integrations.log.empty"));
           }}
         />
-        <Badge label="skill 与 MCP 区分" variant="outline" />
+        <Badge
+          label={t("showcase.p1.integrations.badge.skill_mcp")}
+          variant="outline"
+        />
       </Bar>
       <IntegrationList
         items={items}
         canAdd={true}
         onToggle={(id, enabled) => {
           if (id === "frontend-design") {
-            log.set("TOGGLE FAILED / frontend-design 已回滚");
+            log.set(t("showcase.p1.integrations.log.toggle_failed"));
             return "无法写入配置：permission denied (api_key=sk-live-{{SECRET_c60d4a4b}})";
           }
           items.set(
@@ -2460,10 +2582,12 @@ function IntegrationListDemo() {
                 : item,
             ),
           );
-          log.set(`TOGGLE / ${id} = ${enabled} · 即时生效`);
+          log.set(t("showcase.p1.integrations.log.toggle", { id, enabled: enabled ? "true" : "false" }));
           return null;
         }}
-        onConnect={(id) => log.set(`CONNECT / ${id} · 去认证`)}
+        onConnect={(id) =>
+          log.set(t("showcase.p1.integrations.log.connect", { id }))
+        }
         onRetry={(id) => {
           items.set(
             items().map((item) =>
@@ -2479,12 +2603,12 @@ function IntegrationListDemo() {
                 : item,
             ),
           );
-          log.set(`RETRY / ${id} · 已恢复`);
+          log.set(t("showcase.p1.integrations.log.retry", { id }));
         }}
-        onAdd={() => log.set("ADD / 添加 MCP 或技能")}
+        onAdd={() => log.set(t("showcase.p1.integrations.log.add"))}
       />
       <Text class="font-mono text-[11px] text-muted-foreground">
-        :: 错误原因保留关键诊断并脱敏凭据；开关失败自动回滚并给 [ERR]。
+        {t("showcase.p1.integrations.footnote")}
       </Text>
       <Log>{log()}</Log>
     </View>
@@ -2496,7 +2620,7 @@ function SettingsWindowDemo() {
   const page = signal<SettingsPage>("general");
   const schemeChoice = signal<SettingsColorScheme>("light");
   const failNext = signal(false);
-  const log = signal("SETTINGS / closed");
+  const log = signal(t("showcase.p1.settings.log.initial"));
   const profiles: SettingsProfileView[] = [
     {
       name: "openai",
@@ -2722,84 +2846,90 @@ function SettingsWindowDemo() {
       return false;
     }
     failNext.set(false);
-    log.set(`SAVE FAILED / ${id} · 已回滚并显示 [ERR]`);
+    log.set(t("showcase.p1.settings.log.save_failed", { id }));
     return true;
   };
   const openAt = (next: SettingsPage) => {
     page.set(next);
     open.set(true);
-    log.set(`OPEN / ${next}`);
+    log.set(t("showcase.p1.settings.log.open", { page: next }));
   };
   return (
     <View class="flex w-full min-w-0 flex-col gap-3">
       <Bar>
         <Button
-          label="打开设置"
+          label={t("showcase.p1.settings.button.open")}
           variant="default"
           size="sm"
           icon="settings-2"
-          accessibilityLabel="打开设置窗口"
+          accessibilityLabel={t("showcase.p1.settings.accessibility.open")}
           onPress={() => openAt("general")}
         />
         {(
           [
-            ["general", "通用"],
-            ["appearance", "外观"],
-            ["models", "模型"],
-            ["context", "上下文"],
-            ["shortcuts", "快捷键"],
-            ["tools", "工具"],
-            ["data", "数据"],
-            ["about", "关于"],
+            ["general", t("showcase.p1.settings.page.general")],
+            ["appearance", t("showcase.p1.settings.page.appearance")],
+            ["models", t("showcase.p1.settings.page.models")],
+            ["context", t("showcase.p1.settings.page.context")],
+            ["shortcuts", t("showcase.p1.settings.page.shortcuts")],
+            ["tools", t("showcase.p1.settings.page.tools")],
+            ["data", t("showcase.p1.settings.page.data")],
+            ["about", t("showcase.p1.settings.page.about")],
           ] as [SettingsPage, string][]
         ).map(([id, label]) => (
           <Button
             label={label}
             variant="outline"
             size="xs"
-            accessibilityLabel={`打开设置页：${label}`}
+            accessibilityLabel={t("showcase.p1.settings.accessibility.open_page", {
+              page: label,
+            })}
             onPress={() => openAt(id)}
           />
         ))}
         <Button
-          label={failNext() ? "下次保存将失败" : "模拟保存失败"}
+          label={
+            failNext()
+              ? t("showcase.p1.settings.button.fail_next")
+              : t("showcase.p1.common.simulate_save_failure")
+          }
           variant="ghost"
           size="xs"
-          accessibilityLabel="模拟设置保存失败"
+          accessibilityLabel={t("showcase.p1.settings.accessibility.simulate_save_failure")}
           onPress={() => {
             failNext.set(!failNext());
             log.set(
               failNext()
-                ? "ARM FAIL / 下一次可用修改返回 [ERR] 并回滚"
-                : "DISARM FAIL",
+                ? t("showcase.p1.settings.log.arm_fail")
+                : t("showcase.p1.settings.log.disarm_fail"),
             );
           }}
         />
       </Bar>
       <Grid>
         <Case
-          label="组装件"
-          note="左 168px 8 页 · 右标题/用途/分组行 · 即时生效"
+          label={t("showcase.p1.settings.case.assembly.label")}
+          note={t("showcase.p1.settings.case.assembly.note")}
         >
           <View class="flex w-full min-w-0 flex-col gap-1">
             <Text class="font-mono text-[11px] text-foreground">
-              库件：SettingsList · ThemeSwatches · Switch · ToggleGroup · Input ·
-              ListPicker · Kbd · KeyValueList · NoticeBanner
+              {t("showcase.p1.settings.case.assembly.library_parts")}
             </Text>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              真实数据：snapshot 的模型/连接/上下文/审批/归档视图；真实回调：主题、明暗、模型、
-              默认模型、API Key、OAuth、审批策略、归档/恢复、全部会话、归档视图。
+              {t("showcase.p1.settings.case.assembly.real_data_callbacks")}
             </Text>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              不可用项：手动压缩（manual_compaction_available=false）、按类别自动批准、
-              未接 MCP/技能、PTY 终端、清除/导出、检查更新、剪贴板、密度/动效/本地化。
+              {t("showcase.p1.settings.case.assembly.unavailable")}
             </Text>
           </View>
         </Case>
-        <Case label="交互" note="Ctrl+, 或命令面板「设置」打开；Esc 回原栏目">
+        <Case
+          label={t("showcase.p1.settings.case.interaction.label")}
+          note={t("showcase.p1.settings.case.interaction.note")}
+        >
           <Log>{log()}</Log>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            :: 快捷键页顶部搜索实时过滤；窄窗（对话宽度不足）左导航自动换成横排可换行。
+            {t("showcase.p1.settings.case.interaction.footnote")}
           </Text>
         </Case>
       </Grid>
@@ -2811,11 +2941,15 @@ function SettingsWindowDemo() {
         about={() => about}
         onOpenChange={(next) => {
           open.set(next);
-          log.set(next ? "OPEN / SettingsWindow" : "CLOSED / Esc 返回原栏目");
+          log.set(
+            next
+              ? t("showcase.p1.settings.log.opened")
+              : t("showcase.p1.settings.log.closed_esc"),
+          );
         }}
         onPageChange={(next) => {
           page.set(next);
-          log.set(`PAGE / ${next}`);
+          log.set(t("showcase.p1.settings.log.page", { page: next }));
         }}
         onThemeSelect={(id) => {
           if (fail("appearance.theme")) {
@@ -2840,7 +2974,7 @@ function SettingsWindowDemo() {
             setColorScheme(id.endsWith("dark") ? "dark" : "light");
             schemeChoice.set(id.endsWith("dark") ? "dark" : "light");
           }
-          log.set(`THEME / ${id} · 即时生效`);
+          log.set(t("showcase.p1.settings.log.theme", { id }));
           return { ok: true };
         }}
         onColorSchemeChange={(next) => {
@@ -2849,7 +2983,7 @@ function SettingsWindowDemo() {
           }
           setColorScheme(next);
           schemeChoice.set(next);
-          log.set(`SCHEME / ${next} · 即时生效`);
+          log.set(t("showcase.p1.settings.log.scheme", { scheme: next }));
           return { ok: true };
         }}
         onApprovalPolicyChange={(policy) => {
@@ -2857,7 +2991,7 @@ function SettingsWindowDemo() {
             return { ok: false, error: "保存失败：审批策略写入被拒绝（已回滚）" };
           }
           base.set({ ...base(), approvalPolicy: policy });
-          log.set(`APPROVAL / ${policy}`);
+          log.set(t("showcase.p1.settings.log.approval", { policy }));
           return { ok: true };
         }}
         onSelectConnection={(connection) => {
@@ -2866,7 +3000,7 @@ function SettingsWindowDemo() {
             ...base(),
             models: { connection, loading: false, models, error: null },
           });
-          log.set(`CONNECTION / ${connection} · 加载模型`);
+          log.set(t("showcase.p1.settings.log.connection", { connection }));
         }}
         onModelSelect={(connection, model) => {
           if (fail("models.model")) {
@@ -2882,7 +3016,7 @@ function SettingsWindowDemo() {
             model,
             models: { connection, loading: false, models, error: null },
           });
-          log.set(`MODEL / ${connection} · ${model}`);
+          log.set(t("showcase.p1.settings.log.model", { connection, model }));
           return { ok: true };
         }}
         onDefaultModel={(connection, model) => {
@@ -2896,7 +3030,7 @@ function SettingsWindowDemo() {
               entry.name === connection ? { ...entry, defaultModel: model } : entry,
             ),
           });
-          log.set(`DEFAULT MODEL / ${connection} · ${model}`);
+          log.set(t("showcase.p1.settings.log.default_model", { connection, model }));
           return { ok: true };
         }}
         onDefaultConnection={(connection) => {
@@ -2911,7 +3045,7 @@ function SettingsWindowDemo() {
               default: entry.name === connection,
             })),
           });
-          log.set(`DEFAULT CONNECTION / ${connection}`);
+          log.set(t("showcase.p1.settings.log.default_connection", { connection }));
           return { ok: true };
         }}
         onSaveApiKey={(connection, key) => {
@@ -2926,12 +3060,12 @@ function SettingsWindowDemo() {
                 : entry,
             ),
           });
-          log.set(`API KEY / ${connection} · 已保存（不显示明文）`);
+          log.set(t("showcase.p1.settings.log.api_key", { connection }));
           return { ok: true };
         }}
         onOAuthSignIn={() => {
           base.set({ ...base(), oauthAccount: "dev@example.com" });
-          log.set("OAUTH / 已登录 ChatGPT");
+          log.set(t("showcase.p1.settings.log.oauth"));
           return { ok: true };
         }}
         onSignOut={(connection) => {
@@ -2944,17 +3078,17 @@ function SettingsWindowDemo() {
                 : entry,
             ),
           });
-          log.set(`SIGN OUT / ${connection}`);
+          log.set(t("showcase.p1.settings.log.sign_out", { connection }));
           return { ok: true };
         }}
         onAllSessionsChange={(enabled) => {
           base.set({ ...base(), allSessions: enabled });
-          log.set(`ALL SESSIONS / ${enabled}`);
+          log.set(t("showcase.p1.settings.log.all_sessions", { enabled: enabled ? "true" : "false" }));
           return { ok: true };
         }}
         onArchivedViewChange={(enabled) => {
           base.set({ ...base(), archivedView: enabled });
-          log.set(`ARCHIVED VIEW / ${enabled}`);
+          log.set(t("showcase.p1.settings.log.archived_view", { enabled: enabled ? "true" : "false" }));
           return { ok: true };
         }}
         onArchiveSession={() => {
@@ -2963,19 +3097,21 @@ function SettingsWindowDemo() {
             archived: true,
             archivedAt: "2026-12-20 13:05",
           });
-          log.set("ARCHIVE / 当前会话已归档");
+          log.set(t("showcase.p1.settings.log.archive"));
           return { ok: true };
         }}
         onRestoreSession={() => {
           base.set({ ...base(), archived: false, archivedAt: null });
-          log.set("RESTORE / 当前会话已恢复");
+          log.set(t("showcase.p1.settings.log.restore"));
           return { ok: true };
         }}
-        onNewChat={() => log.set("NEW CHAT / dot-code")}
-        onOpenProject={() => log.set("OPEN PROJECT / dialog")}
-        onOpenConnections={() => log.set("OPEN CONNECTIONS / ModelDialog")}
+        onNewChat={() => log.set(t("showcase.p1.settings.log.new_chat"))}
+        onOpenProject={() => log.set(t("showcase.p1.settings.log.open_project"))}
+        onOpenConnections={() =>
+          log.set(t("showcase.p1.settings.log.open_connections"))
+        }
         onCopy={(text) => {
-          log.set(`COPY / ${text} · [OK]`);
+          log.set(t("showcase.p1.settings.log.copy", { text }));
           return { ok: true };
         }}
       />
@@ -2992,172 +3128,170 @@ export function ShowcaseP1() {
       <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card p-3 pt-4">
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
           <Text class="font-mono text-[13px] font-bold text-foreground">
-            P1 · 21 PROJECT COMPONENTS + SETTINGSWINDOW
+            {t("showcase.p1.header.title")}
           </Text>
-          <Badge label="nsh-glyph 0.4.0 · crates.io" variant="accent" />
-          <Badge label="三主题 / light-dark" variant="outline" />
+          <Badge label={t("showcase.p1.header.glyph_badge")} variant="accent" />
+          <Badge label={t("showcase.p1.header.badge_themes")} variant="outline" />
         </View>
         <Text class="font-mono text-[13px] leading-relaxed text-foreground">
-          每个区块含状态矩阵与真实交互；页面顶部切换 ASCII / Amber / Mono 与
-          Light / Dark / System，同态跨主题一致。组件只使用 role token，无裸 hex、无
-          is_terminal 平台分支。
+          {t("showcase.p1.header.intro")}
         </Text>
         <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-          :: 左侧为项目件，右侧为库件底座；不可用能力一律置灰并写明原因。
+          {t("showcase.p1.header.note")}
         </Text>
       </View>
 
       <Section
         id="home-start"
-        title="HomeStart"
-        note="空舞台开始页；示例只填入输入框不自动发送；无项目只给打开文件夹"
+        title={t("showcase.p1.section.home_start.title")}
+        note={t("showcase.p1.section.home_start.note")}
       >
         <HomeStartDemo />
       </Section>
       <Section
         id="side-question-sheet"
-        title="SideQuestionSheet"
-        note="进行中 / 有答案 / 失败；:: btw 不写入会话历史，Esc 不打断主轮次"
+        title={t("showcase.p1.section.side_question_sheet.title")}
+        note={t("showcase.p1.section.side_question_sheet.note")}
       >
         <SideQuestionSheetDemo />
       </Section>
       <Section
         id="approval-queue"
-        title="ApprovalQueue"
-        note="多条堆叠 + 1 of N 自动推进；单条直出；全部处理完收成一行记录"
+        title={t("showcase.p1.section.approval_queue.title")}
+        note={t("showcase.p1.section.approval_queue.note")}
       >
         <ApprovalQueueDemo />
       </Section>
       <Section
         id="permission-rule"
-        title="PermissionRuleRow"
-        note="行内编辑 / 拖拽或 Alt+↑↓ 排序 / 冲突提示 / 停用 / 空态；最后命中生效"
+        title={t("showcase.p1.section.permission_rule.title")}
+        note={t("showcase.p1.section.permission_rule.note")}
       >
         <PermissionRuleRowDemo />
       </Section>
       <Section
         id="auto-approve"
-        title="AutoApproveRow"
-        note="按类别自动批准；危险项拒绝并解释；`::` 豁免脚注始终可见"
+        title={t("showcase.p1.section.auto_approve.title")}
+        note={t("showcase.p1.section.auto_approve.note")}
       >
         <AutoApproveRowDemo />
       </Section>
       <Section
         id="compaction-divider"
-        title="CompactionDivider"
-        note="压缩中 / 完成 / 展开摘要 / 摘要已删；manual_compaction_available=false 不给假按钮"
+        title={t("showcase.p1.section.compaction_divider.title")}
+        note={t("showcase.p1.section.compaction_divider.note")}
       >
         <CompactionDividerDemo />
       </Section>
       <Section
         id="subagent-bar"
-        title="SubagentBar"
-        note="主会话 + 子代理 / Job；↑↓← 切换；无子代理时整条隐藏"
+        title={t("showcase.p1.section.subagent_bar.title")}
+        note={t("showcase.p1.section.subagent_bar.note")}
       >
         <SubagentBarDemo />
       </Section>
       <Section
         id="subagent-chip"
-        title="SubagentChip"
-        note="via 子代理；运行 / 完成 / 失败 / 停止 / 父折叠 / 只读；状态不靠颜色"
+        title={t("showcase.p1.section.subagent_chip.title")}
+        note={t("showcase.p1.section.subagent_chip.note")}
       >
         <SubagentChipDemo />
       </Section>
       <Section
         id="job-row"
-        title="JobRow"
-        note="运行中 / 已后台化 / 完成 / 失败最后 5 行 / 超时；终止二次确认"
+        title={t("showcase.p1.section.job_row.title")}
+        note={t("showcase.p1.section.job_row.note")}
       >
         <JobRowDemo />
       </Section>
       <Section
         id="usage-limit-banner"
-        title="UsageLimitBanner"
-        note="将尽 / 已用完 / 等待重置 / 到点续跑 / 无自动续跑能力绝不给等待按钮"
+        title={t("showcase.p1.section.usage_limit_banner.title")}
+        note={t("showcase.p1.section.usage_limit_banner.note")}
       >
         <UsageLimitBannerDemo />
       </Section>
       <Section
         id="session-recap-card"
-        title="SessionRecapCard"
-        note="生成中 / 折叠 / 展开 / 已读 / 通知唤起一行 / 不满足门槛不渲染"
+        title={t("showcase.p1.section.session_recap_card.title")}
+        note={t("showcase.p1.section.session_recap_card.note")}
       >
         <SessionRecapCardDemo />
       </Section>
       <Section
         id="turn-stats-row"
-        title="TurnStatsRow"
-        note="折叠 / 展开 / 进行中无假耗时 / 取消 / 失败计数 / 无数据隐藏"
+        title={t("showcase.p1.section.turn_stats_row.title")}
+        note={t("showcase.p1.section.turn_stats_row.note")}
       >
         <TurnStatsRowDemo />
       </Section>
       <Section
         id="checkpoint-timeline"
-        title="CheckpointTimeline"
-        note="多轮时间线 / 当前 / 已撤销 / diff 预览 / 链式回滚确认 / 无 preview_revert"
+        title={t("showcase.p1.section.checkpoint_timeline.title")}
+        note={t("showcase.p1.section.checkpoint_timeline.note")}
       >
         <CheckpointTimelineDemo />
       </Section>
       <Section
         id="rewind-button"
-        title="RewindButton"
-        note="静止可见；不可回退 / 只读置灰写原因；预览确认后文本回输入框"
+        title={t("showcase.p1.section.rewind_button.title")}
+        note={t("showcase.p1.section.rewind_button.note")}
       >
         <RewindButtonDemo />
       </Section>
       <Section
         id="session-info-panel"
-        title="SessionInfoPanel"
-        note="KeyValueList + Dialog；正常 / 归档 / 无 context 文件 / 只读 / 复制 [OK]"
+        title={t("showcase.p1.section.session_info_panel.title")}
+        note={t("showcase.p1.section.session_info_panel.note")}
       >
         <SessionInfoPanelDemo />
       </Section>
       <Section
         id="branch-selector"
-        title="BranchSelector"
-        note="干净 / 脏 / 冲突 / 无 Git 隐藏 / 切换失败留在原分支 / 新建分支与工作树"
+        title={t("showcase.p1.section.branch_selector.title")}
+        note={t("showcase.p1.section.branch_selector.note")}
       >
         <BranchSelectorDemo />
       </Section>
       <Section
         id="file-preview-pane"
-        title="FilePreviewPane"
-        note="代码 / MD 源与渲染 / CSV / 图片 / PDF / HTML·SVG 仅源码 / 过大 / 越界 / 刷新保滚动"
+        title={t("showcase.p1.section.file_preview_pane.title")}
+        note={t("showcase.p1.section.file_preview_pane.note")}
       >
         <FilePreviewPaneDemo />
       </Section>
       <Section
         id="turn-done-toast"
-        title="TurnDoneToast"
-        note="完成 / 失败 / 需要你；同会话替换；最多 3 条；10s 自动收起 hover 暂停；前台不弹"
+        title={t("showcase.p1.section.turn_done_toast.title")}
+        note={t("showcase.p1.section.turn_done_toast.note")}
       >
         <TurnDoneToastDemo />
       </Section>
       <Section
         id="provider-notice"
-        title="ProviderNotice"
-        note="主模型回退 / 本轮继续 / 切回失败给原因不悄悄再切 / 折叠一行历史"
+        title={t("showcase.p1.section.provider_notice.title")}
+        note={t("showcase.p1.section.provider_notice.note")}
       >
         <ProviderNoticeDemo />
       </Section>
       <Section
         id="terminal-tabs"
-        title="TerminalTabs"
-        note="1 个隐藏 / 多个 / 运行中 / 退出码徽标 / 关闭活进程确认 / 溢出 +N / 重开"
+        title={t("showcase.p1.section.terminal_tabs.title")}
+        note={t("showcase.p1.section.terminal_tabs.note")}
       >
         <TerminalTabsDemo />
       </Section>
       <Section
         id="integration-list"
-        title="IntegrationList"
-        note="已启用 / 停用 / 待认证 / 错误原因 / 展开工具 / 保存中 / 失败回滚 / 空清单"
+        title={t("showcase.p1.section.integration_list.title")}
+        note={t("showcase.p1.section.integration_list.note")}
       >
         <IntegrationListDemo />
       </Section>
       <Section
         id="settings-window"
-        title="SettingsWindow"
-        note="8 页 + 左侧 168px 导航 + 右页标题/用途/分组行；Ctrl+, 或命令面板打开"
+        title={t("showcase.p1.section.settings_window.title")}
+        note={t("showcase.p1.section.settings_window.note")}
       >
         <SettingsWindowDemo />
       </Section>

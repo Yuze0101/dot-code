@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, PixelIcon } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -29,13 +30,13 @@ function statusSymbol(status: SubagentChipStatus): string {
 function statusWord(status: SubagentChipStatus): string {
   switch (status) {
     case "running":
-      return "running";
+      return t("components.subagent_chip.status.running");
     case "completed":
-      return "done";
+      return t("components.subagent_chip.status.completed");
     case "failed":
-      return "failed";
+      return t("components.subagent_chip.status.failed");
     case "stopped":
-      return "stopped";
+      return t("components.subagent_chip.status.stopped");
   }
 }
 
@@ -67,8 +68,14 @@ export function SubagentChip(props: SubagentChipProps) {
       focusable={interactive()}
       accessibilityLabel={
         interactive()
-          ? `查看 ${name()} 的转录 · ${statusWord(status())}`
-          : `via 子代理 ${name()} · ${statusWord(status())}`
+          ? t("components.subagent_chip.accessibility.open", {
+              name: name(),
+              status: statusWord(status()),
+            })
+          : t("components.subagent_chip.accessibility.via", {
+              name: name(),
+              status: statusWord(status()),
+            })
       }
       accessibilityHint={reason() ?? undefined}
       captureKeys="all"
@@ -88,7 +95,9 @@ export function SubagentChip(props: SubagentChipProps) {
       }`}
     >
       <If when={!collapsed()}>
-        <Text class="shrink-0 text-muted-foreground">via 子代理</Text>
+        <Text class="shrink-0 text-muted-foreground">
+          {t("components.subagent_chip.via_prefix")}
+        </Text>
       </If>
       <Text class="min-w-0 max-w-[180px] truncate font-bold text-foreground">
         {name()}
@@ -100,13 +109,21 @@ export function SubagentChip(props: SubagentChipProps) {
         <PixelIcon name="external-link" size="xs" tone="muted" />
       </If>
       <If when={interactive()}>
-        <Text class="shrink-0 text-[10px] text-muted-foreground">打开</Text>
+        <Text class="shrink-0 text-[10px] text-muted-foreground">
+          {t("components.subagent_chip.open")}
+        </Text>
       </If>
       <If when={!interactive() && !readonly() && props.onOpen === undefined}>
-        <Badge label="无跳转" variant="outline" />
+        <Badge
+          label={t("components.subagent_chip.badge.no_link")}
+          variant="outline"
+        />
       </If>
       <If when={readonly()}>
-        <Badge label="只读" variant="outline" />
+        <Badge
+          label={t("components.subagent_chip.badge.readonly")}
+          variant="outline"
+        />
       </If>
       <If when={(reason() ?? "").length > 0}>
         <Text class="min-w-0 max-w-[220px] truncate text-[11px] text-destructive">

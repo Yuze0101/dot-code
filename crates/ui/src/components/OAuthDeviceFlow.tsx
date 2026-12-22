@@ -1,4 +1,5 @@
 import { effect, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -78,18 +79,67 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
   const statusBadge = () => {
     switch (state()) {
       case "ready":
-        return { label: "READY", variant: "outline" as const, dot: false };
+        return {
+          label: t("components.oauth_device_flow.status.ready"),
+          variant: "outline" as const,
+          dot: false,
+        };
       case "waiting":
-        return { label: "WAITING", variant: "accent" as const, dot: true };
+        return {
+          label: t("components.oauth_device_flow.status.waiting"),
+          variant: "accent" as const,
+          dot: true,
+        };
       case "success":
-        return { label: "SIGNED IN", variant: "accent" as const, dot: false };
+        return {
+          label: t("components.oauth_device_flow.status.signed_in"),
+          variant: "accent" as const,
+          dot: false,
+        };
       case "expired":
-        return { label: "EXPIRED", variant: "outline" as const, dot: true };
+        return {
+          label: t("components.oauth_device_flow.status.expired"),
+          variant: "outline" as const,
+          dot: true,
+        };
       case "denied":
-        return { label: "DENIED", variant: "destructive" as const, dot: true };
+        return {
+          label: t("components.oauth_device_flow.status.denied"),
+          variant: "destructive" as const,
+          dot: true,
+        };
       case "browserUnavailable":
-        return { label: "MANUAL URL", variant: "outline" as const, dot: false };
+        return {
+          label: t("components.oauth_device_flow.status.manual_url"),
+          variant: "outline" as const,
+          dot: false,
+        };
     }
+  };
+
+  const successBody = () => {
+    const signedInAs = account();
+    const deadline = expiresAt();
+    if (signedInAs && deadline !== null) {
+      return t(
+        "components.oauth_device_flow.success.body_with_account_and_expiry",
+        {
+          account: signedInAs,
+          time: formatClock(new Date(deadline).toISOString()),
+        },
+      );
+    }
+    if (signedInAs) {
+      return t("components.oauth_device_flow.success.body_with_account", {
+        account: signedInAs,
+      });
+    }
+    if (deadline !== null) {
+      return t("components.oauth_device_flow.success.body_with_expiry", {
+        time: formatClock(new Date(deadline).toISOString()),
+      });
+    }
+    return t("components.oauth_device_flow.success.body");
   };
 
   const content = () => {
@@ -105,8 +155,10 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           <If when={remaining() !== null}>
             <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
               {remaining()! > 0
-                ? `expires in ${remaining()}s`
-                : "expired"}
+                ? t("components.oauth_device_flow.countdown.expires_in", {
+                    seconds: remaining() ?? 0,
+                  })
+                : t("components.oauth_device_flow.countdown.expired")}
             </Text>
           </If>
         </View>
@@ -120,7 +172,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
         >
           <View class="flex w-full min-w-0 flex-col gap-2">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              1 · OPEN THIS LINK
+              {t("components.oauth_device_flow.step.open_link")}
             </Text>
             <If when={(url() ?? "").length > 0}>
               <View class="w-full min-w-0 bg-background p-2">
@@ -128,14 +180,16 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                   text={url()}
                   selectable
                   wrap
-                  accessibilityLabel="Authorization URL"
+                  accessibilityLabel={t(
+                    "components.oauth_device_flow.accessibility.authorization_url",
+                  )}
                   class="w-full text-[11px]"
                 />
               </View>
             </If>
             <If when={(url() ?? "").length === 0}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                Waiting for the host to provide an authorization URL.
+                {t("components.oauth_device_flow.waiting_url")}
               </Text>
             </If>
             <If when={url() !== null && props.onOpenBrowser !== undefined}>
@@ -143,26 +197,28 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                 <Button
                   label={
                     state() === "browserUnavailable"
-                      ? "BROWSER UNAVAILABLE"
-                      : "OPEN BROWSER"
+                      ? t("components.oauth_device_flow.action.browser_unavailable")
+                      : t("components.oauth_device_flow.action.open_browser")
                   }
                   variant="outline"
                   size="sm"
                   icon="link"
                   disabled={state() === "browserUnavailable"}
-                  accessibilityLabel="Open browser for authorization"
+                  accessibilityLabel={t(
+                    "components.oauth_device_flow.action.open_browser_accessibility",
+                  )}
                   onPress={props.onOpenBrowser}
                 />
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                   {state() === "browserUnavailable"
-                    ? "The browser cannot be opened automatically; use the URL or code manually."
-                    : "The browser opens only when you press the button."}
+                    ? t("components.oauth_device_flow.browser_unavailable_note")
+                    : t("components.oauth_device_flow.browser_manual_note")}
                 </Text>
               </View>
             </If>
 
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              2 · ENTER THIS CODE
+              {t("components.oauth_device_flow.step.enter_code")}
             </Text>
             <If when={(code() ?? "").length > 0}>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 bg-card px-3 py-2">
@@ -174,11 +230,13 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                 </Text>
                 <If when={props.onCopyCode !== undefined}>
                   <Button
-                    label="COPY CODE"
+                    label={t("components.oauth_device_flow.action.copy_code")}
                     variant="outline"
                     size="xs"
                     icon="copy"
-                    accessibilityLabel="Copy verification code"
+                    accessibilityLabel={t(
+                      "components.oauth_device_flow.action.copy_code_accessibility",
+                    )}
                     onPress={props.onCopyCode}
                   />
                 </If>
@@ -186,15 +244,17 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
             </If>
             <If when={(code() ?? "").length === 0}>
               <Text class="font-mono text-[11px] text-muted-foreground">
-                No one-time code was issued for this flow.
+                {t("components.oauth_device_flow.no_code")}
               </Text>
             </If>
             <If when={state() === "waiting"}>
               <ShimmerLabel
-                label="Waiting for authorization"
+                label={t("components.oauth_device_flow.waiting_authorization")}
                 state="running"
                 slowed
-                accessibilityLabel="Waiting for authorization"
+                accessibilityLabel={t(
+                  "components.oauth_device_flow.waiting_authorization",
+                )}
               />
             </If>
           </View>
@@ -203,38 +263,44 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
         <If when={state() === "success"}>
           <NoticeBanner
             tone="success"
-            title="SIGN-IN COMPLETE"
-            body={`Signed in${account() ? ` as ${account()}` : ""}${
-              expiresAt() !== null ? ` · expires ${formatClock(new Date(expiresAt()!).toISOString())}` : ""
-            }`}
-            accessibilityLabel="Sign-in complete"
+            title={t("components.oauth_device_flow.success.title")}
+            body={successBody()}
+            accessibilityLabel={t(
+              "components.oauth_device_flow.success.accessibility",
+            )}
           />
         </If>
 
         <If when={state() === "expired"}>
           <NoticeBanner
             tone="warning"
-            title="CODE EXPIRED"
-            body="The verification window closed. Generate a fresh code to continue."
-            accessibilityLabel="Authorization code expired"
+            title={t("components.oauth_device_flow.expired.title")}
+            body={t("components.oauth_device_flow.expired.body")}
+            accessibilityLabel={t(
+              "components.oauth_device_flow.expired.accessibility",
+            )}
           />
         </If>
 
         <If when={state() === "denied"}>
           <NoticeBanner
             tone="danger"
-            title="AUTHORIZATION DENIED"
-            body="The provider rejected the sign-in. You can try again with a new request."
-            accessibilityLabel="Authorization denied"
+            title={t("components.oauth_device_flow.denied.title")}
+            body={t("components.oauth_device_flow.denied.body")}
+            accessibilityLabel={t(
+              "components.oauth_device_flow.denied.accessibility",
+            )}
           />
         </If>
 
         <If when={error() !== null}>
           <NoticeBanner
             tone="danger"
-            title="SIGN-IN ERROR"
+            title={t("components.oauth_device_flow.error.title")}
             body={error() ?? ""}
-            accessibilityLabel="OAuth sign-in error"
+            accessibilityLabel={t(
+              "components.oauth_device_flow.error.accessibility",
+            )}
           />
         </If>
 
@@ -248,10 +314,12 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
             }
           >
             <Button
-              label="CANCEL"
+              label={t("components.oauth_device_flow.action.cancel")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="Cancel OAuth sign-in"
+              accessibilityLabel={t(
+                "components.oauth_device_flow.action.cancel_accessibility",
+              )}
               onPress={props.onCancel}
             />
           </If>
@@ -264,19 +332,23 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
             }
           >
             <Button
-              label="NEW CODE"
+              label={t("components.oauth_device_flow.action.new_code")}
               variant="outline"
               size="sm"
               icon="refresh"
-              accessibilityLabel="Generate a new sign-in request"
+              accessibilityLabel={t(
+                "components.oauth_device_flow.action.new_code_accessibility",
+              )}
               onPress={props.onRestart}
             />
           </If>
           <If when={state() === "success" && props.onDone !== undefined}>
             <Button
-              label="DONE"
+              label={t("components.oauth_device_flow.action.done")}
               size="sm"
-              accessibilityLabel="Finish OAuth sign-in"
+              accessibilityLabel={t(
+                "components.oauth_device_flow.action.done_accessibility",
+              )}
               onPress={props.onDone}
             />
           </If>
@@ -295,22 +367,32 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
         >
           <DialogContent showCloseButton={false} class="max-w-[640px]">
             <DialogHeader>
-              <DialogTitle text={`Sign in to ${provider()}`} />
-              <DialogDescription text="Complete the one-time device authorization to connect this account." />
+              <DialogTitle
+                text={t("components.oauth_device_flow.dialog.title", {
+                  provider: provider(),
+                })}
+              />
+              <DialogDescription
+                text={t("components.oauth_device_flow.dialog.description")}
+              />
             </DialogHeader>
             <DialogBody
               testID="oauth-device-panel"
               size="md"
-              accessibilityLabel="OAuth device sign-in"
+              accessibilityLabel={t(
+                "components.oauth_device_flow.dialog.accessibility",
+              )}
             >
               {content()}
             </DialogBody>
             <DialogFooter>
               <Button
-                label="CLOSE"
+                label={t("components.oauth_device_flow.action.close")}
                 variant="ghost"
                 size="sm"
-                accessibilityLabel="Close OAuth sign-in"
+                accessibilityLabel={t(
+                  "components.oauth_device_flow.action.close_accessibility",
+                )}
                 onPress={() => props.onOpenChange?.(false)}
               />
             </DialogFooter>

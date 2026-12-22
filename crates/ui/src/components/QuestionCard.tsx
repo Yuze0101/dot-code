@@ -1,4 +1,5 @@
 import { linkedSignal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Input,
   NoticeBanner,
@@ -103,7 +104,8 @@ function toFormQuestions(questions: QuestionCardPrompt[]): QuestionItem[] {
     if (prompt.allowOther) {
       options.push({
         id: OTHER_ID,
-        label: prompt.otherLabel ?? "Other",
+        label:
+          prompt.otherLabel ?? t("components.question_card.other.default_label"),
         description: null,
       });
     }
@@ -232,34 +234,67 @@ export function QuestionCard(props: QuestionCardProps) {
     const required = prompt.required ?? true;
     if (prompt.kind === "text") {
       if (!answer.text) {
-        return required ? `Answer ${prompt.prompt}` : null;
+        return required
+          ? t("components.question_card.validation.answer_required", {
+              prompt: prompt.prompt,
+            })
+          : null;
       }
       return null;
     }
     if (prompt.kind === "boolean") {
       if (answer.boolean === null) {
-        return required ? `Answer ${prompt.prompt}` : null;
+        return required
+          ? t("components.question_card.validation.answer_required", {
+              prompt: prompt.prompt,
+            })
+          : null;
       }
       return null;
     }
     const count = answer.selected.length + (answer.other ? 1 : 0);
     if (tappedOther && !answer.other) {
-      return `Enter a value for ${prompt.otherLabel ?? "Other"}.`;
+      return t("components.question_card.validation.enter_other", {
+        label:
+          prompt.otherLabel ?? t("components.question_card.other.default_label"),
+      });
     }
     if (count === 0) {
-      return required ? `Answer ${prompt.prompt}` : null;
+      return required
+        ? t("components.question_card.validation.answer_required", {
+            prompt: prompt.prompt,
+          })
+        : null;
     }
     if (prompt.kind === "single_select" && count !== 1) {
-      return `Choose one option for ${prompt.prompt}.`;
+      return t("components.question_card.validation.choose_one", {
+        prompt: prompt.prompt,
+      });
     }
     if (prompt.kind === "multi_select") {
       const minimum = prompt.minSelections ?? 1;
       if (count < minimum) {
-        return `Choose at least ${minimum} option${minimum === 1 ? "" : "s"} for ${prompt.prompt}.`;
+        return minimum === 1
+          ? t("components.question_card.validation.min_one", {
+              count: minimum,
+              prompt: prompt.prompt,
+            })
+          : t("components.question_card.validation.min_many", {
+              count: minimum,
+              prompt: prompt.prompt,
+            });
       }
       if (prompt.maxSelections !== null && prompt.maxSelections !== undefined) {
         if (count > prompt.maxSelections) {
-          return `Choose at most ${prompt.maxSelections} option${prompt.maxSelections === 1 ? "" : "s"} for ${prompt.prompt}.`;
+          return prompt.maxSelections === 1
+            ? t("components.question_card.validation.max_one", {
+                count: prompt.maxSelections,
+                prompt: prompt.prompt,
+              })
+            : t("components.question_card.validation.max_many", {
+                count: prompt.maxSelections,
+                prompt: prompt.prompt,
+              });
         }
       }
     }
@@ -282,7 +317,9 @@ export function QuestionCard(props: QuestionCardProps) {
         if (prompt.required ?? true) {
           return {
             response: { outcome: "answered", answers: [] },
-            error: `Answer ${prompt.prompt}`,
+            error: t("components.question_card.validation.answer_required", {
+              prompt: prompt.prompt,
+            }),
           };
         }
         continue;
@@ -322,11 +359,11 @@ export function QuestionCard(props: QuestionCardProps) {
     }
     switch (responseNow.outcome) {
       case "answered":
-        return "Answered";
+        return t("components.question_card.status.answered");
       case "skipped":
-        return "Skipped";
+        return t("components.question_card.status.skipped");
       case "cancelled":
-        return "Cancelled";
+        return t("components.question_card.status.cancelled");
     }
   };
 
@@ -360,7 +397,13 @@ export function QuestionCard(props: QuestionCardProps) {
           </Text>
           <If when={response()?.outcome === "answered"}>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-              {`${response()?.answers.length ?? 0} ${response()?.answers.length === 1 ? "answer" : "answers"}`}
+              {(response()?.answers.length ?? 0) === 1
+                ? t("components.question_card.answer_count.one", {
+                    count: response()?.answers.length ?? 0,
+                  })
+                : t("components.question_card.answer_count.many", {
+                    count: response()?.answers.length ?? 0,
+                  })}
             </Text>
           </If>
         </View>
@@ -369,8 +412,8 @@ export function QuestionCard(props: QuestionCardProps) {
       <If when={response() === null && expiredByTime()}>
         <NoticeBanner
           tone="warning"
-          title="QUESTION EXPIRED"
-          body="The question window closed; no answer was sent."
+          title={t("components.question_card.expired.title")}
+          body={t("components.question_card.expired.body")}
         />
       </If>
 
@@ -385,12 +428,23 @@ export function QuestionCard(props: QuestionCardProps) {
           showProgress={true}
           allowSkip={request().allowSkip ?? false}
           allowCancel={true}
-          submitLabel={request().submitLabel ?? "Submit"}
-          skipLabel="Skip"
-          cancelLabel="Cancel"
-          accessibilityLabel={`${request().title}. ${questions().length} question${
-            questions().length === 1 ? "" : "s"
-          }.`}
+          submitLabel={
+            request().submitLabel ??
+            t("components.question_card.action.submit")
+          }
+          skipLabel={t("components.question_card.action.skip")}
+          cancelLabel={t("components.question_card.action.cancel")}
+          accessibilityLabel={
+            questions().length === 1
+              ? t("components.question_card.form.accessibility_one", {
+                  title: request().title,
+                  count: questions().length,
+                })
+              : t("components.question_card.form.accessibility_many", {
+                  title: request().title,
+                  count: questions().length,
+                })
+          }
           onChange={(event) => {
             answers.set(event.answers);
             localInvalid.set(null);
@@ -413,16 +467,31 @@ export function QuestionCard(props: QuestionCardProps) {
         <If when={currentPrompt() !== null && otherSelected()}>
           <View class="flex w-full min-w-0 flex-col gap-1 px-3 pb-2">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              {`:: ${currentPrompt()?.otherLabel ?? "Other"}`}
+              {t("components.question_card.other.section", {
+                label:
+                  currentPrompt()?.otherLabel ??
+                  t("components.question_card.other.default_label"),
+              })}
             </Text>
             <Input
               testID="question-other"
               value={otherText()[currentPrompt()?.id ?? ""] ?? ""}
               placeholder={
                 currentPrompt()?.placeholder ??
-                `Enter ${currentPrompt()?.otherLabel ?? "other"} answer`
+                t("components.question_card.other.placeholder", {
+                  label:
+                    currentPrompt()?.otherLabel ??
+                    t("components.question_card.other.default_label_lower"),
+                })
               }
-              accessibilityLabel={`${currentPrompt()?.otherLabel ?? "Other"} answer`}
+              accessibilityLabel={t(
+                "components.question_card.other.accessibility",
+                {
+                  label:
+                    currentPrompt()?.otherLabel ??
+                    t("components.question_card.other.default_label"),
+                },
+              )}
               autoCorrect={false}
               autoCapitalize="none"
               disabled={blocked()}
@@ -442,7 +511,12 @@ export function QuestionCard(props: QuestionCardProps) {
           <View class="flex w-full min-w-0 flex-col gap-0.5 px-3 pb-2">
             {disabledOptions().map((option) => (
               <Text class="font-mono text-[11px] text-muted-foreground">
-                {`[!] ${option.label} unavailable · ${option.disabledReason ?? "disabled"}`}
+                {t("components.question_card.option_unavailable", {
+                  label: option.label,
+                  reason:
+                    option.disabledReason ??
+                    t("components.question_card.disabled_reason_fallback"),
+                })}
               </Text>
             ))}
           </View>
@@ -450,7 +524,7 @@ export function QuestionCard(props: QuestionCardProps) {
 
         <If when={questions().length === 0}>
           <Text class="font-mono text-[11px] text-muted-foreground">
-            No questions to answer.
+            {t("components.question_card.empty")}
           </Text>
         </If>
       </If>

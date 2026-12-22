@@ -1,5 +1,6 @@
 import { linkedSignal, signal, Text, View } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
+import { t } from "nsh/i18n";
 import {
   Button,
   DialogBody,
@@ -39,7 +40,8 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
   const error = () => read(props.error ?? null);
   const isGitRepo = () => read(props.isGitRepo ?? true);
   const worktreeReason = () =>
-    read(props.worktreeReason ?? null) ?? "当前目录不是 Git 仓库";
+    read(props.worktreeReason ?? null) ??
+    t("components.session_fork_dialog.not_git_repo");
   const scope = linkedSignal<ForkScope>(() => {
     open();
     return "from_message";
@@ -72,8 +74,8 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
       open={open() && message().length > 0}
       animation="fade"
       role="dialog"
-      accessibilityLabel="从这条消息分叉"
-      accessibilityDescription="选择范围、名称与落点；创建成功后由宿主打开新标签。"
+      accessibilityLabel={t("components.session_fork_dialog.title")}
+      accessibilityDescription={t("components.session_fork_dialog.description")}
       class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => props.onOpenChange?.(event.open)}
@@ -85,13 +87,18 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
         <View class="flex w-full min-w-0 flex-col gap-3">
           <DialogHeader>
             <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
-              从这条消息分叉
+              {t("components.session_fork_dialog.title")}
             </Text>
             <Text class="text-sm leading-relaxed text-muted-foreground">
-              选择范围、名称与落点；创建成功后由宿主打开新标签。
+              {t("components.session_fork_dialog.description")}
             </Text>
           </DialogHeader>
-          <DialogBody size="md" accessibilityLabel="分叉对话选项">
+          <DialogBody
+            size="md"
+            accessibilityLabel={t(
+              "components.session_fork_dialog.options_accessible",
+            )}
+          >
             <View class="flex w-full min-w-0 flex-col gap-3">
               <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-border bg-secondary px-3 py-2">
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
@@ -99,10 +106,22 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                     {message().replace(/\s+/g, " ")}
                   </Text>
                   <Button
-                    label={showFull() ? "收起" : "查看全文"}
+                    label={
+                      showFull()
+                        ? t("components.session_fork_dialog.collapse")
+                        : t("components.session_fork_dialog.view_full")
+                    }
                     variant="ghost"
                     size="xs"
-                    accessibilityLabel={showFull() ? "收起源消息" : "查看源消息全文"}
+                    accessibilityLabel={
+                      showFull()
+                        ? t(
+                            "components.session_fork_dialog.collapse_source_accessible",
+                          )
+                        : t(
+                            "components.session_fork_dialog.view_full_source_accessible",
+                          )
+                    }
                     onPress={() => showFull.set(!showFull())}
                   />
                 </View>
@@ -115,31 +134,39 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
 
               <View class="flex w-full min-w-0 flex-col gap-1">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: 分叉范围
+                  {t("components.session_fork_dialog.scope_heading")}
                 </Text>
                 <RadioGroup
                   value={scope()}
-                  accessibilityLabel="分叉范围"
+                  accessibilityLabel={t(
+                    "components.session_fork_dialog.scope_accessible",
+                  )}
                   onValueChange={(event) =>
                     scope.set(event.value as ForkScope)
                   }
                 >
                   <RadioGroupItem
                     value="all"
-                    label="含此前全部轮次"
+                    label={t("components.session_fork_dialog.scope_all_label")}
                     disabled={submitting()}
                   >
                     <Text class="font-mono text-[11px] font-normal text-muted-foreground">
-                      保留此前全部对话历史后再分叉
+                      {t(
+                        "components.session_fork_dialog.scope_all_description",
+                      )}
                     </Text>
                   </RadioGroupItem>
                   <RadioGroupItem
                     value="from_message"
-                    label="从这条消息起"
+                    label={t(
+                      "components.session_fork_dialog.scope_from_message_label",
+                    )}
                     disabled={submitting()}
                   >
                     <Text class="font-mono text-[11px] font-normal text-muted-foreground">
-                      只带这条消息作为新会话起点
+                      {t(
+                        "components.session_fork_dialog.scope_from_message_description",
+                      )}
                     </Text>
                   </RadioGroupItem>
                 </RadioGroup>
@@ -147,48 +174,58 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
 
               <View class="flex w-full min-w-0 flex-col gap-1">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: 新会话名
+                  {t("components.session_fork_dialog.name_heading")}
                 </Text>
                 <Input
                   value={name()}
                   placeholder={read(props.defaultName ?? "new-session")}
                   disabled={submitting()}
                   invalid={nameEmpty()}
-                  accessibilityLabel="新会话名"
+                  accessibilityLabel={t(
+                    "components.session_fork_dialog.name_accessible",
+                  )}
                   onChange={(event) => name.set(event.value)}
                 />
                 <If when={nameEmpty()}>
                   <Text class="font-mono text-[11px] text-destructive">
-                    [!] 名称不能为空
+                    {t("components.session_fork_dialog.name_empty")}
                   </Text>
                 </If>
               </View>
 
               <View class="flex w-full min-w-0 flex-col gap-1">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  :: 落点
+                  {t("components.session_fork_dialog.destination_heading")}
                 </Text>
                 <RadioGroup
                   value={effectiveDestination()}
-                  accessibilityLabel="分叉落点"
+                  accessibilityLabel={t(
+                    "components.session_fork_dialog.destination_accessible",
+                  )}
                   onValueChange={(event) =>
                     destination.set(event.value as ForkDestination)
                   }
                 >
                   <RadioGroupItem
                     value="current"
-                    label="当前目录"
+                    label={t(
+                      "components.session_fork_dialog.destination_current",
+                    )}
                     disabled={submitting()}
                   />
                   <RadioGroupItem
                     value="worktree"
-                    label="新工作树"
+                    label={t(
+                      "components.session_fork_dialog.destination_worktree",
+                    )}
                     disabled={submitting() || !isGitRepo()}
                   />
                 </RadioGroup>
                 <If when={!isGitRepo()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {`新工作树不可用 · ${worktreeReason()}`}
+                    {t("components.session_fork_dialog.worktree_unavailable", {
+                      reason: worktreeReason(),
+                    })}
                   </Text>
                 </If>
               </View>
@@ -202,21 +239,29 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
           </DialogBody>
           <DialogFooter>
             <Button
-              label="取消"
+              label={t("components.session_fork_dialog.cancel")}
               variant="ghost"
               size="sm"
               disabled={submitting()}
-              accessibilityLabel="取消分叉"
+              accessibilityLabel={t(
+                "components.session_fork_dialog.cancel_accessible",
+              )}
               onPress={() => props.onOpenChange?.(false)}
             />
             <Button
-              label={submitting() ? "[~] 创建中…" : "创建分叉"}
+              label={
+                submitting()
+                  ? t("components.session_fork_dialog.creating")
+                  : t("components.session_fork_dialog.create")
+              }
               variant="default"
               size="sm"
               disabled={submitting() || nameEmpty()}
-              accessibilityLabel="创建分叉"
+              accessibilityLabel={t("components.session_fork_dialog.create")}
               accessibilityHint={
-                nameEmpty() ? "请输入新会话名" : undefined
+                nameEmpty()
+                  ? t("components.session_fork_dialog.name_required_hint")
+                  : undefined
               }
               onPress={submit}
             />

@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -53,7 +54,11 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
             <View
               role="button"
               focusable
-              accessibilityLabel={expanded() ? "收起会话回顾" : "展开会话回顾"}
+              accessibilityLabel={
+                expanded()
+                  ? t("components.session_recap_card.collapse_accessibility")
+                  : t("components.session_recap_card.expand_accessibility")
+              }
               accessibilityState={{ expanded: expanded() }}
               captureKeys="all"
               onPress={toggle}
@@ -68,22 +73,30 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
                 {expanded() ? "▾" : "▸"}
               </Text>
               <Text class="shrink-0 font-mono text-[11px] font-bold text-foreground">
-                你不在时
+                {t("components.session_recap_card.while_away")}
               </Text>
               <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                 {`· ${recap().agoLabel}`}
               </Text>
               <If when={recap().notificationWake === true && !expanded()}>
-                <Badge label="通知唤起 · 一行" variant="outline" />
+                <Badge
+                  label={t("components.session_recap_card.notification_wake_badge")}
+                  variant="outline"
+                />
               </If>
             </View>
             <If when={recap().state === "read"}>
-              <Badge label="[✓] 已读" variant="outline" />
+              <Badge
+                label={t("components.session_recap_card.read_badge")}
+                variant="outline"
+              />
             </If>
             <View
               role="button"
               focusable={!busy() && props.onRegenerate !== undefined}
-              accessibilityLabel="使用 /recap 重新生成回顾"
+              accessibilityLabel={t(
+                "components.session_recap_card.regenerate_accessibility",
+              )}
               captureKeys="all"
               onPress={regenerate}
               onKeyDown={(event) => {
@@ -99,7 +112,7 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
             >
               <Kbd label="/recap" />
               <Text class="font-mono text-[11px] text-muted-foreground">
-                重新生成
+                {t("components.session_recap_card.regenerate")}
               </Text>
             </View>
           </View>
@@ -107,9 +120,13 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
           <If when={recap().state === "generating"}>
             <View class="flex w-full min-w-0 flex-row items-center gap-2 border-t border-border px-3 py-2">
               <ShimmerLabel
-                label="正在生成回顾"
+                label={t("components.session_recap_card.generating_label")}
                 state="running"
-                count={recap().regenerating ? "手动" : "自动"}
+                count={
+                  recap().regenerating
+                    ? t("components.session_recap_card.count_manual")
+                    : t("components.session_recap_card.count_auto")
+                }
               />
             </View>
           </If>
@@ -130,21 +147,23 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <If when={recap().state !== "read" && props.onMarkRead !== undefined}>
                   <Button
-                    label="标为已读"
+                    label={t("components.session_recap_card.mark_read")}
                     variant="outline"
                     size="xs"
-                    accessibilityLabel="将会话回顾标为已读"
+                    accessibilityLabel={t(
+                      "components.session_recap_card.mark_read_accessibility",
+                    )}
                     onPress={props.onMarkRead}
                   />
                 </If>
                 <If when={props.onMarkRead === undefined && recap().state !== "read"}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    标为已读不可用：宿主未提供回调。
+                    {t("components.session_recap_card.mark_read_unavailable")}
                   </Text>
                 </If>
                 <View class="flex-1" />
                 <Text class="font-mono text-[11px] text-muted-foreground">
-                  :: 仅当离开超过 3 轮且非刚离开时显示
+                  {t("components.session_recap_card.eligibility_note")}
                 </Text>
               </View>
             </View>

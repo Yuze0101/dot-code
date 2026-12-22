@@ -11,6 +11,8 @@ import {
   View,
   type ViewRef,
 } from "nsh";
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "./host-messages";
 import {
   Alert,
   AlertDialog,
@@ -161,15 +163,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     switch (current.phase) {
       case "disconnected":
-        return "CONNECTION LOST";
+        return t("workspace.coordinator.reconnect.title.disconnected");
       case "reconnecting":
-        return `RECONNECTING ${Math.max(1, current.attempt)}/${Math.max(1, current.maxAttempts)}`;
+        return t("workspace.coordinator.reconnect.title.reconnecting", {
+          attempt: Math.max(1, current.attempt),
+          max: Math.max(1, current.maxAttempts),
+        });
       case "recovered":
-        return "CONNECTION RECOVERED";
+        return t("workspace.coordinator.reconnect.title.recovered");
       case "failed":
-        return "RECONNECT FAILED";
+        return t("workspace.coordinator.reconnect.title.failed");
       case "cancelled":
-        return "RECONNECT CANCELLED";
+        return t("workspace.coordinator.reconnect.title.cancelled");
     }
   };
   const reconnectMessage = () => {
@@ -177,16 +182,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!current) {
       return "";
     }
-    const parts = [current.message];
+    const parts = [localizeHostMessage(current.message)];
     if (current.resumesTurn) {
-      parts.push("The current turn continues after recovery.");
+      parts.push(t("workspace.coordinator.reconnect.turn_continues"));
     } else if (current.phase === "failed" || current.phase === "cancelled") {
-      parts.push("The turn is paused; send again after reconnecting.");
+      parts.push(t("workspace.coordinator.reconnect.turn_paused"));
     }
     if (!current.canRetryNow) {
-      parts.push(
-        "Manual retry is unavailable in this host build; reconnection follows the host retry budget.",
-      );
+      parts.push(t("workspace.coordinator.reconnect.manual_retry_unavailable"));
     }
     return parts.filter((part) => part.trim().length > 0).join(" ");
   };
@@ -226,7 +229,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const openUndoPreview = (step: number) => {
     const sessionId = state().activeId;
     if (!sessionId || step <= 0) {
-      actionError.set("There is no recorded step to undo.");
+      actionError.set(t("workspace.coordinator.error.no_undo_step"));
       return;
     }
     undoStep.set(step);
@@ -242,12 +245,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         error?: string;
       };
       if (!parsed.ok || !parsed.preview) {
-        undoError.set(parsed.error ?? "Could not preview this undo.");
+        undoError.set(
+          localizeHostMessage(
+            parsed.error,
+            t("workspace.coordinator.error.undo_preview_failed"),
+          ),
+        );
         return;
       }
       undoPreview.set(parsed.preview);
     } catch {
-      undoError.set("Invalid revert preview response.");
+      undoError.set(t("workspace.coordinator.error.invalid_revert_preview"));
     }
   };
   const confirmUndo = () => {
@@ -260,7 +268,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const result = parseActionResult(props.client.revertStep(sessionId, step));
     undoConfirming.set(false);
     if (!result.ok) {
-      undoError.set(result.error ?? "Could not revert this step.");
+      undoError.set(result.error ?? t("workspace.coordinator.error.revert_failed"));
       return;
     }
     const checkpoint = latestCheckpoint();
@@ -284,7 +292,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const checkpoint = latestCheckpoint();
     const step = checkpoint?.steps[checkpoint.steps.length - 1]?.step ?? 0;
     if (!checkpoint || step <= 0) {
-      actionError.set("This checkpoint has no recorded step to undo.");
+      actionError.set(t("workspace.coordinator.error.no_checkpoint_undo_step"));
       return;
     }
     openUndoPreview(step);
@@ -310,13 +318,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const target = raw.trim();
     if (!target) {
       projectInfo.set(null);
-      projectError.set("Project directory is required.");
+      projectError.set(t("workspace.coordinator.error.project_directory_required"));
       return;
     }
     const result = parseDirInfo(props.client.inspectDir(target));
     if (!result.ok) {
       projectInfo.set(null);
-      projectError.set(result.error ?? "Could not inspect directory.");
+      projectError.set(result.error ?? t("workspace.coordinator.error.inspect_directory_failed"));
       return;
     }
     projectError.set(null);
@@ -347,7 +355,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const result = parseActionResult(props.client.addProject(target));
     if (!result.ok) {
-      projectError.set(result.error ?? "Could not add project.");
+      projectError.set(result.error ?? t("workspace.coordinator.error.add_project_failed"));
       return;
     }
     projectError.set(null);
@@ -364,7 +372,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const result = parseActionResult(props.client.selectProject(target));
     if (!result.ok) {
-      actionError.set(result.error ?? `Could not switch to ${target}.`);
+      actionError.set(
+        result.error ?? t("workspace.coordinator.error.switch_project_failed", { target }),
+      );
       return;
     }
     actionError.set(null);
@@ -376,7 +386,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const result = parseActionResult(props.client.forgetProject(cwd));
     if (!result.ok) {
-      actionError.set(result.error ?? `Could not remove ${cwd}.`);
+      actionError.set(
+        result.error ?? t("workspace.coordinator.error.remove_project_failed", { cwd }),
+      );
       return;
     }
     actionError.set(null);
@@ -391,7 +403,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }
         const result = parseActionResult(raw);
         if (!result.ok) {
-          projectError.set(result.error ?? "Could not open folder picker.");
+          projectError.set(
+            result.error ?? t("workspace.coordinator.error.open_folder_picker_failed"),
+          );
           return;
         }
         if (result.cancelled || !result.cwd) {
@@ -419,7 +433,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       refresh();
       focusComposer();
     } else {
-      actionError.set(`Could not start a new chat in ${cwd}.`);
+      actionError.set(t("workspace.coordinator.error.new_chat_failed", { cwd }));
     }
   };
   const setAllSessions = (enabled: boolean) => {
@@ -440,7 +454,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const result = parseActionResult(props.client.trustProject(cwd));
     if (!result.ok) {
-      actionError.set(result.error ?? `Could not trust ${cwd}.`);
+      actionError.set(result.error ?? t("workspace.coordinator.error.trust_project_failed", { cwd }));
       return;
     }
     actionError.set(null);
@@ -510,7 +524,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         schemeChoice.set("dark");
         return { ok: true };
       default:
-        return { ok: false, error: `Unknown theme ${id}` };
+        return { ok: false, error: t("workspace.coordinator.error.unknown_theme", { id }) };
     }
   };
   const applySettingsScheme = (
@@ -589,7 +603,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!started && !state().oauth.pending) {
       return {
         ok: false,
-        error: state().oauth.error ?? "无法启动 ChatGPT 登录。",
+        error: localizeHostMessage(
+          state().oauth.error,
+          t("workspace.coordinator.error.oauth_sign_in_failed"),
+        ),
       };
     }
     return { ok: true };
@@ -610,14 +627,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   const settingsAllSessions = (enabled: boolean): SettingsApplyResult => {
     if (!props.client.setAllSessions(enabled)) {
-      return { ok: false, error: "无法切换全部会话视图。" };
+      return { ok: false, error: t("workspace.coordinator.error.all_sessions_toggle_failed") };
     }
     refresh();
     return { ok: true };
   };
   const settingsArchivedView = (enabled: boolean): SettingsApplyResult => {
     if (!props.client.setArchivedView(enabled)) {
-      return { ok: false, error: "无法切换归档视图。" };
+      return { ok: false, error: t("workspace.coordinator.error.archived_view_toggle_failed") };
     }
     refresh();
     return { ok: true };
@@ -625,10 +642,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const settingsArchiveSession = (): SettingsApplyResult => {
     const id = state().activeId;
     if (!id || state().busy) {
-      return { ok: false, error: "没有可归档的活动会话。" };
+      return { ok: false, error: t("workspace.coordinator.error.no_active_session_to_archive") };
     }
     if (!props.client.archiveSession(id)) {
-      return { ok: false, error: "无法归档当前会话。" };
+      return { ok: false, error: t("workspace.coordinator.error.archive_session_failed") };
     }
     draft.set("");
     refresh();
@@ -637,10 +654,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const settingsRestoreSession = (): SettingsApplyResult => {
     const id = state().activeId;
     if (!id || state().busy) {
-      return { ok: false, error: "没有可恢复的历史会话。" };
+      return { ok: false, error: t("workspace.coordinator.error.no_archived_session_to_restore") };
     }
     if (!props.client.restoreSession(id)) {
-      return { ok: false, error: "无法恢复当前会话。" };
+      return { ok: false, error: t("workspace.coordinator.error.restore_session_failed") };
     }
     refresh();
     return { ok: true };
@@ -706,9 +723,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             model.context_window !== null &&
             model.context_window !== undefined &&
             model.context_window > 0
-              ? `${formatTokens(model.context_window)} context`
+              ? t("workspace.coordinator.settings.model_context", {
+                  tokens: formatTokens(model.context_window),
+                })
               : null,
-          meta: model.id === current.model ? "当前" : null,
+          meta: model.id === current.model
+            ? t("workspace.coordinator.settings.model_current")
+            : null,
         })),
         error: current.models.error,
       },
@@ -734,66 +755,66 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const settingsShortcuts = computed<SettingsShortcut[]>(() => [
     {
       id: "new_chat",
-      label: "新建对话",
+      label: t("workspace.coordinator.shortcut.new_chat.label"),
       keys: keymap.label("mod+n"),
-      description: "在当前项目新建会话",
-      group: "会话",
+      description: t("workspace.coordinator.shortcut.new_chat.description"),
+      group: t("workspace.coordinator.group.sessions"),
     },
     {
       id: "search",
-      label: "搜索会话",
+      label: t("workspace.coordinator.shortcut.search.label"),
       keys: `${keymap.label("mod+f")} / /`,
-      description: "聚焦左侧会话搜索或过滤",
-      group: "导航",
+      description: t("workspace.coordinator.shortcut.search.description"),
+      group: t("workspace.coordinator.group.navigation"),
     },
     {
       id: "switch_project",
-      label: "切换项目",
+      label: t("workspace.coordinator.shortcut.switch_project.label"),
       keys: keymap.label("mod+1").replace(/1$/, "1–9"),
-      description: "按项目顺序切换",
-      group: "导航",
+      description: t("workspace.coordinator.shortcut.switch_project.description"),
+      group: t("workspace.coordinator.group.navigation"),
     },
     {
       id: "commands",
-      label: "命令面板",
+      label: t("workspace.coordinator.shortcut.commands.label"),
       keys: keymap.label("mod+k"),
-      description: "搜索并执行命令，包括「设置」",
-      group: "全局",
+      description: t("workspace.coordinator.shortcut.commands.description"),
+      group: t("workspace.coordinator.group.global"),
     },
     {
       id: "settings",
-      label: "打开设置",
+      label: t("workspace.coordinator.shortcut.settings.label"),
       keys: keymap.label("mod+,"),
-      description: "打开全局设置窗口",
-      group: "全局",
+      description: t("workspace.coordinator.shortcut.settings.description"),
+      group: t("workspace.coordinator.group.global"),
     },
     {
       id: "session_info",
-      label: "会话信息",
+      label: t("workspace.coordinator.shortcut.session_info.label"),
       keys: keymap.label("mod+i"),
-      description: "打开当前会话信息",
-      group: "全局",
+      description: t("workspace.coordinator.shortcut.session_info.description"),
+      group: t("workspace.coordinator.group.global"),
     },
     {
       id: "escape",
-      label: "取消 / 返回",
+      label: t("workspace.coordinator.shortcut.escape.label"),
       keys: keymap.label("escape"),
-      description: "关闭弹层、取消运行或回到输入框",
-      group: "全局",
+      description: t("workspace.coordinator.shortcut.escape.description"),
+      group: t("workspace.coordinator.group.global"),
     },
     {
       id: "send",
-      label: "发送消息",
+      label: t("workspace.coordinator.shortcut.send.label"),
       keys: keymap.label("enter"),
-      description: "发送当前输入",
-      group: "编辑",
+      description: t("workspace.coordinator.shortcut.send.description"),
+      group: t("workspace.coordinator.group.editing"),
     },
     {
       id: "newline",
-      label: "换行",
+      label: t("workspace.coordinator.shortcut.newline.label"),
       keys: keymap.label("shift+enter"),
-      description: "在输入框中插入换行",
-      group: "编辑",
+      description: t("workspace.coordinator.shortcut.newline.description"),
+      group: t("workspace.coordinator.group.editing"),
     },
   ]);
   const settingsAbout = computed(() => ({
@@ -807,55 +828,55 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const paletteItems = computed(() => [
     {
       id: "settings",
-      label: "设置",
+      label: t("workspace.coordinator.palette.label.settings"),
       keywords: ["settings", "preferences", "配置"],
-      group: "应用",
+      group: t("workspace.coordinator.group.app"),
       shortcut: "mod+,",
     },
     {
       id: "models",
-      label: "模型设置",
+      label: t("workspace.coordinator.palette.label.models"),
       keywords: ["model", "connection", "oauth", "api"],
-      group: "应用",
+      group: t("workspace.coordinator.group.app"),
     },
     {
       id: "appearance",
-      label: "外观设置",
+      label: t("workspace.coordinator.palette.label.appearance"),
       keywords: ["theme", "appearance", "主题", "明暗"],
-      group: "应用",
+      group: t("workspace.coordinator.group.app"),
     },
     {
       id: "shortcuts",
-      label: "快捷键设置",
+      label: t("workspace.coordinator.palette.label.shortcuts"),
       keywords: ["keyboard", "shortcut"],
-      group: "应用",
+      group: t("workspace.coordinator.group.app"),
     },
     {
       id: "new_chat",
-      label: "新建对话",
+      label: t("workspace.coordinator.palette.label.new_chat"),
       keywords: ["new", "chat", "conversation"],
-      group: "会话",
+      group: t("workspace.coordinator.group.sessions"),
       shortcut: "mod+n",
     },
     {
       id: "session_info",
-      label: "会话信息",
+      label: t("workspace.coordinator.palette.label.session_info"),
       keywords: ["info", "session", "context"],
-      group: "会话",
+      group: t("workspace.coordinator.group.sessions"),
       shortcut: "mod+i",
     },
     {
       id: "search",
-      label: "搜索会话",
+      label: t("workspace.coordinator.palette.label.search"),
       keywords: ["search", "find"],
-      group: "导航",
+      group: t("workspace.coordinator.group.navigation"),
       shortcut: "mod+f",
     },
     {
       id: "open_project",
-      label: "打开或切换项目",
+      label: t("workspace.coordinator.palette.label.open_project"),
       keywords: ["project", "folder", "workspace"],
-      group: "项目",
+      group: t("workspace.coordinator.group.project"),
     },
   ]);
   const runPaletteCommand = (id: string) => {
@@ -898,7 +919,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
   const openAttachDialog = () => {
     if (pendingImages().length >= 8) {
-      actionError.set("Eight images at most.");
+      actionError.set(t("workspace.coordinator.error.too_many_images"));
       return;
     }
     attachPath.set("");
@@ -908,25 +929,25 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const addImagePath = (raw: string) => {
     const target = raw.trim();
     if (!target) {
-      attachError.set("Image path is required.");
+      attachError.set(t("workspace.coordinator.error.image_path_required"));
       return;
     }
     if (pendingImages().length >= 8) {
-      attachError.set("Eight images at most.");
+      attachError.set(t("workspace.coordinator.error.too_many_images"));
       return;
     }
     const result = parseActionResult(props.client.inspectImage(target));
     const image = result.image;
     if (!result.ok || !image) {
-      attachError.set(result.error ?? "Could not attach this image.");
+      attachError.set(result.error ?? t("workspace.coordinator.error.attach_image_failed"));
       return;
     }
     if (pendingImages().some((existing) => existing.path === image.path)) {
-      attachError.set("This image is already attached.");
+      attachError.set(t("workspace.coordinator.error.image_already_attached"));
       return;
     }
     if (pendingImages().length >= 8) {
-      attachError.set("Eight images at most.");
+      attachError.set(t("workspace.coordinator.error.too_many_images"));
       return;
     }
     pendingImages.update((current) => [...current, image]);
@@ -945,7 +966,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         }
         const result = parseActionResult(raw);
         if (!result.ok) {
-          attachError.set(result.error ?? "Could not open the image picker.");
+          attachError.set(
+            result.error ?? t("workspace.coordinator.error.image_picker_failed"),
+          );
           return;
         }
         if (result.cancelled || !result.paths) {
@@ -1049,7 +1072,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if (!title) {
-      renameError.set("Session title is required.");
+      renameError.set(t("workspace.coordinator.error.session_title_required"));
       return;
     }
     if (props.client.renameSession(id, title)) {
@@ -1058,7 +1081,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       renameDraft.set("");
       focusComposer(true);
     } else {
-      renameError.set("Could not rename this session.");
+      renameError.set(t("workspace.coordinator.error.rename_session_failed"));
     }
   };
   const requestDelete = () => {
@@ -1081,7 +1104,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
       focusComposer(true);
     } else {
-      deleteError.set("Could not delete this session.");
+      deleteError.set(t("workspace.coordinator.error.delete_session_failed"));
     }
   };
   const pendingDeleteTitle = () => {
@@ -1450,14 +1473,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       >
         <DialogContent showCloseButton={false} class="max-w-[560px]">
           <DialogHeader>
-            <DialogTitle text="命令面板" />
-            <DialogDescription text="搜索并执行命令；选择「设置」打开设置窗口。" />
+            <DialogTitle text={t("workspace.coordinator.palette.title")} />
+            <DialogDescription text={t("workspace.coordinator.palette.description")} />
           </DialogHeader>
           <DialogBody
             testID="command-palette"
             size="md"
             gutter={false}
-            accessibilityLabel="命令面板"
+            accessibilityLabel={t("workspace.coordinator.palette.title")}
           >
             <Command
               items={paletteItems()}
@@ -1468,22 +1491,22 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
                 paletteOpen.set(false);
                 paletteQuery.set("");
               }}
-              placeholder="搜索命令，例如「设置」..."
-              empty="没有匹配的命令"
+              placeholder={t("workspace.coordinator.palette.placeholder")}
+              empty={t("workspace.coordinator.palette.empty")}
               autoFocus
-              accessibilityLabel="命令面板"
+              accessibilityLabel={t("workspace.coordinator.palette.title")}
             />
           </DialogBody>
           <DialogFooter>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              ↑↓ 选择 · Enter 执行 · Esc 关闭
+              {t("workspace.coordinator.palette.hint")}
             </Text>
             <View class="flex-1" />
             <Button
-              label="关闭"
+              label={t("workspace.coordinator.palette.close")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="关闭命令面板"
+              accessibilityLabel={t("workspace.coordinator.palette.close_accessibility")}
               onPress={() => {
                 paletteOpen.set(false);
                 paletteQuery.set("");
@@ -1585,19 +1608,19 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       >
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle text="Rename session" />
+            <DialogTitle text={t("workspace.coordinator.rename.title")} />
           </DialogHeader>
           <DialogBody
             testID="rename-panel"
             size="sm"
             gutter={false}
-            accessibilityLabel="Session title"
+            accessibilityLabel={t("workspace.coordinator.rename.session_title")}
           >
             <Input
               testID="rename-input"
               value={renameDraft()}
-              placeholder="Session title"
-              accessibilityLabel="Session title"
+              placeholder={t("workspace.coordinator.rename.session_title")}
+              accessibilityLabel={t("workspace.coordinator.rename.session_title")}
               autoFocus
               autoCorrect={false}
               submitBehavior="submit"
@@ -1606,7 +1629,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               onSubmit={() => finishRename()}
             />
             <If when={renameError() !== null}>
-              <Alert title="RENAME FAILED" tone="danger" class="w-full">
+              <Alert title={t("workspace.coordinator.rename.failed_title")} tone="danger" class="w-full">
                 <Text testID="rename-error" class="w-full font-mono text-[11px] text-foreground">
                   {renameError() ?? ""}
                 </Text>
@@ -1615,10 +1638,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           </DialogBody>
           <DialogFooter>
             <Button
-              label="CANCEL"
+              label={t("workspace.coordinator.action.cancel")}
               variant="ghost"
               size="sm"
-              accessibilityLabel="Cancel rename"
+              accessibilityLabel={t("workspace.coordinator.rename.cancel_accessibility")}
               onPress={() => {
                 renaming.set(null);
                 renameDraft.set("");
@@ -1627,9 +1650,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               }}
             />
             <Button
-              label="SAVE"
+              label={t("workspace.coordinator.action.save")}
               size="sm"
-              accessibilityLabel="Save session title"
+              accessibilityLabel={t("workspace.coordinator.rename.save_accessibility")}
               disabled={renameDraft().trim().length === 0}
               onPress={finishRename}
             />
@@ -1649,20 +1672,24 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle text="Delete session?" />
-            <AlertDialogDescription text={`Move "${pendingDeleteTitle()}" to trash?`} />
+            <AlertDialogTitle text={t("workspace.coordinator.delete.title")} />
+            <AlertDialogDescription
+              text={t("workspace.coordinator.delete.description", {
+                title: pendingDeleteTitle(),
+              })}
+            />
           </AlertDialogHeader>
           <DialogBody
             testID="delete-panel"
             size="sm"
             gutter={false}
-            accessibilityLabel="Delete confirmation"
+            accessibilityLabel={t("workspace.coordinator.delete.dialog_accessibility")}
           >
             <Text class="w-full font-mono text-[11px] text-muted-foreground">
-              Moves the session directory to host trash. Project files stay untouched.
+              {t("workspace.coordinator.delete.hint")}
             </Text>
             <If when={deleteError() !== null}>
-              <Alert title="DELETE FAILED" tone="danger" class="w-full">
+              <Alert title={t("workspace.coordinator.delete.failed_title")} tone="danger" class="w-full">
                 <Text testID="delete-error" class="w-full font-mono text-[11px] text-foreground">
                   {deleteError() ?? ""}
                 </Text>
@@ -1671,8 +1698,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           </DialogBody>
           <AlertDialogFooter>
             <AlertDialogCancel
-              label="CANCEL"
-              accessibilityLabel="Cancel delete"
+              label={t("workspace.coordinator.action.cancel")}
+              accessibilityLabel={t("workspace.coordinator.delete.cancel_accessibility")}
               onPress={() => {
                 pendingDelete.set(null);
                 deleteError.set(null);
@@ -1680,9 +1707,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
               }}
             />
             <Button
-              label="DELETE"
+              label={t("workspace.coordinator.action.delete")}
               variant="destructive"
-              accessibilityLabel="Confirm delete session"
+              accessibilityLabel={t("workspace.coordinator.delete.confirm_button_accessibility")}
               onPress={confirmDelete}
             />
           </AlertDialogFooter>

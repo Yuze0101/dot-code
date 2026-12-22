@@ -12,6 +12,7 @@ import {
   type ViewRef,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "./host-messages";
 import {
   Alert,
   AsciiRule,
@@ -57,6 +58,8 @@ import {
   formatCost,
   formatTokens,
   imageAttachmentMeta,
+  localizedSessionTitle,
+  localizedStatus,
   parseActionResult,
   parseOutputChunk,
   shortId,
@@ -73,11 +76,16 @@ import type {
 
 export function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () => void }) {
   const terminal = platform.idiom === "terminal";
-  const status = () => props.snapshot().status.toUpperCase();
+  const status = () => localizedStatus(props.snapshot().status);
   const context = () => {
     const used = formatTokens(props.snapshot().contextTokens);
     const window = props.snapshot().contextWindow;
-    return window ? `CTX ${used} / ${formatTokens(window)}` : `CTX ${used}`;
+    return window
+      ? t("workspace.parts.status_bar.context_window", {
+          used,
+          window: formatTokens(window),
+        })
+      : t("workspace.parts.status_bar.context", { used });
   };
   return (
     <View
@@ -91,13 +99,13 @@ export function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () =>
         testID="active-title"
         class="min-w-0 flex-1 truncate font-mono text-sm font-bold text-foreground"
       >
-        {props.snapshot().title}
+        {localizedSessionTitle(props.snapshot().title)}
       </Text>
       <View
         testID="status-model"
         role="button"
         focusable={true}
-        accessibilityLabel="Open model and connection settings"
+        accessibilityLabel={t("workspace.parts.status_bar.open_model")}
         onPress={props.onModelPress}
         class={`flex ${
           terminal ? "w-28" : "w-40"
@@ -108,7 +116,9 @@ export function StatusBar(props: { snapshot: () => Snapshot; onModelPress: () =>
             props.snapshot().model === "NO MODEL" ? "text-muted-foreground" : "text-foreground"
           }`}
         >
-          {props.snapshot().model}
+          {props.snapshot().model === "NO MODEL"
+            ? t("workspace.parts.status_bar.no_model")
+            : props.snapshot().model}
         </Text>
         <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
       </View>
@@ -256,15 +266,15 @@ export function SessionRail(props: {
   };
   const emptyLabel = () => {
     if (props.snapshot().archivedView) {
-      return "NO ARCHIVED SESSIONS";
+      return t("workspace.parts.session_rail.empty_archived");
     }
     if (props.snapshot().query.trim().length > 0) {
-      return "NO MATCHES";
+      return t("workspace.parts.session_rail.empty_matches");
     }
     if (props.snapshot().currentProject.cwd === "" && props.snapshot().totalSessions === 0) {
-      return "NO PROJECTS";
+      return t("workspace.parts.session_rail.empty_projects");
     }
-    return "NO SESSIONS";
+    return t("workspace.parts.session_rail.empty_sessions");
   };
   return (
     <View
@@ -280,8 +290,8 @@ export function SessionRail(props: {
         <Input
           testID="session-filter"
           value={props.query()}
-          placeholder="Filter sessions"
-          accessibilityLabel="Filter sessions"
+          placeholder={t("workspace.parts.session_rail.filter")}
+          accessibilityLabel={t("workspace.parts.session_rail.filter")}
           autoCorrect={false}
           autoCapitalize="none"
           class="w-full min-w-0"
@@ -291,30 +301,32 @@ export function SessionRail(props: {
         />
         <View class="flex flex-row flex-wrap items-center gap-1">
           <Toggle
-            label="ALL SESSIONS"
+            label={t("workspace.parts.session_rail.all_sessions")}
             variant="outline"
             size="xs"
             pressed={props.snapshot().allSessions}
-            accessibilityLabel="Show all sessions"
+            accessibilityLabel={t("workspace.parts.session_rail.show_all_sessions")}
             onPressedChange={(event) => props.onAllSessions(event.pressed)}
           />
           <Toggle
-            label="ARCHIVED"
+            label={t("workspace.parts.session_rail.archived")}
             variant="outline"
             size="xs"
             pressed={props.snapshot().archivedView}
-            accessibilityLabel="Show archived sessions"
+            accessibilityLabel={t("workspace.parts.session_rail.show_archived_sessions")}
             onPressedChange={(event) => props.onArchived(event.pressed)}
           />
         </View>
       </View>
       <View class="flex shrink-0 flex-row items-center justify-between gap-2 border-b border-border px-3 py-1.5">
-        <Text class="font-mono text-xs font-bold text-muted-foreground">PROJECTS</Text>
+        <Text class="font-mono text-xs font-bold text-muted-foreground">
+          {t("workspace.parts.session_rail.projects")}
+        </Text>
         <Button
-          label="ADD"
+          label={t("workspace.parts.session_rail.add")}
           variant="ascii"
           size="xs"
-          accessibilityLabel="Add or switch project"
+          accessibilityLabel={t("workspace.parts.session_rail.add_or_switch_project")}
           disabled={props.snapshot().busy}
           onPress={props.onAddProject}
         />
@@ -341,8 +353,12 @@ export function SessionRail(props: {
                       role="button"
                       accessibilityLabel={
                         isCollapsed(project.cwd)
-                          ? `Expand project ${project.cwd}`
-                          : `Collapse project ${project.cwd}`
+                          ? t("workspace.parts.session_rail.expand_project", {
+                              project: project.cwd,
+                            })
+                          : t("workspace.parts.session_rail.collapse_project", {
+                              project: project.cwd,
+                            })
                       }
                       accessibilityState={{ expanded: !isCollapsed(project.cwd) }}
                       onPress={() => toggleCollapsed(project.cwd)}
@@ -375,16 +391,20 @@ export function SessionRail(props: {
                       variant="ghost"
                       size="xs"
                       truncate
-                      accessibilityLabel={`Switch to project ${project.cwd}`}
+                      accessibilityLabel={t("workspace.parts.session_rail.switch_project", {
+                        project: project.cwd,
+                      })}
                       disabled={props.snapshot().busy || !project.exists}
                       onPress={() => props.onSelectProject(project.cwd)}
                       class="min-w-0 flex-1 justify-start border-0 bg-transparent px-0 py-0 text-xs font-bold"
                     />
                     <Button
-                      label="NEW"
+                      label={t("workspace.parts.session_rail.new")}
                       variant="ascii"
                       size="xs"
-                      accessibilityLabel={`New chat in ${project.cwd}`}
+                      accessibilityLabel={t("workspace.parts.session_rail.new_chat", {
+                        project: project.cwd,
+                      })}
                       disabled={props.snapshot().busy || !project.exists}
                       onPress={() => props.onNewChat(project.cwd)}
                     />
@@ -403,20 +423,33 @@ export function SessionRail(props: {
                         testID={`project-branch-${projectIndex}`}
                         class="min-w-0 flex-1 shrink truncate font-mono text-[11px] text-muted-foreground"
                       >
-                        {`BRANCH ${project.branch}`}
+                        {t("workspace.parts.session_rail.branch", {
+                          branch: project.branch,
+                        })}
                       </Text>
                     </If>
                     <If when={project.branch.length === 0}>
                       <View class="flex-1" />
                     </If>
                     <If when={!project.exists}>
-                      <Badge label="MISSING" variant="outline" dot />
+                      <Badge
+                        label={t("workspace.parts.session_rail.missing")}
+                        variant="outline"
+                        dot
+                      />
                     </If>
                     <If when={project.exists && project.trusted}>
-                      <Badge label="TRUSTED" variant="outline" />
+                      <Badge
+                        label={t("workspace.parts.session_rail.trusted")}
+                        variant="outline"
+                      />
                     </If>
                     <If when={project.exists && !project.trusted}>
-                      <Badge label="UNTRUSTED" variant="outline" dot />
+                      <Badge
+                        label={t("workspace.parts.session_rail.untrusted")}
+                        variant="outline"
+                        dot
+                      />
                     </If>
                   </View>
                   <If
@@ -428,20 +461,25 @@ export function SessionRail(props: {
                     <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-1">
                       <If when={project.exists && !project.trusted}>
                         <Button
-                          label="TRUST"
+                          label={t("workspace.parts.session_rail.trust")}
                           variant="outline"
                           size="xs"
-                          accessibilityLabel={`Trust project ${project.cwd}`}
+                          accessibilityLabel={t("workspace.parts.session_rail.trust_project", {
+                            project: project.cwd,
+                          })}
                           disabled={props.snapshot().busy}
                           onPress={() => props.onTrustProject(project.cwd)}
                         />
                       </If>
                       <If when={props.snapshot().recentDirs.includes(project.cwd)}>
                         <Button
-                          label="REMOVE"
+                          label={t("workspace.parts.session_rail.remove")}
                           variant="ghost"
                           size="xs"
-                          accessibilityLabel={`Remove recent project ${project.cwd}`}
+                          accessibilityLabel={t(
+                            "workspace.parts.session_rail.remove_recent_project",
+                            { project: project.cwd },
+                          )}
                           disabled={props.snapshot().busy}
                           onPress={() => props.onRemoveProject(project.cwd)}
                         />
@@ -478,7 +516,7 @@ export function SessionRail(props: {
                               <Spinner
                                 variant="matrix"
                                 size="sm"
-                                accessibilityLabel="Running"
+                                accessibilityLabel={t("workspace.parts.session_rail.running")}
                               />
                             ) : (
                               <Text class="font-mono text-xs text-muted-foreground">●</Text>
@@ -493,14 +531,19 @@ export function SessionRail(props: {
                             <If when={session.branch.length > 0}>
                               <ItemDescription
                                 testID={`session-branch-${session.id}`}
-                                text={`BRANCH ${session.branch}`}
+                                text={t("workspace.parts.session_rail.branch", {
+                                  branch: session.branch,
+                                })}
                                 truncate
                                 class="text-[11px]"
                               />
                             </If>
                           </ItemContent>
                           <If when={session.archived}>
-                            <Badge label="ARCHIVED" variant="outline" />
+                            <Badge
+                              label={t("workspace.parts.session_rail.archived")}
+                              variant="outline"
+                            />
                           </If>
                         </Item>
                       ))}
@@ -515,40 +558,46 @@ export function SessionRail(props: {
       <View class="flex shrink-0 flex-col gap-1 border-t border-border p-2">
         <View class={`grid w-full min-w-0 gap-1 ${terminal ? "grid-cols-2" : "grid-cols-4"}`}>
           <Button
-            label="INFO"
+            label={t("workspace.parts.session_rail.info")}
             variant="ghost"
             size="xs"
             class="min-w-0 w-full px-1 text-[11px]"
-            accessibilityLabel="Session info"
+            accessibilityLabel={t("workspace.parts.session_rail.session_info")}
             disabled={props.snapshot().activeId === null}
             onPress={props.onInfo}
           />
           <Button
-            label="RENAME"
+            label={t("workspace.parts.session_rail.rename")}
             variant="ghost"
             size="xs"
             class="min-w-0 w-full px-1 text-[11px]"
-            accessibilityLabel="Rename session"
+            accessibilityLabel={t("workspace.parts.session_rail.rename_session")}
             disabled={props.snapshot().activeId === null || props.snapshot().busy}
             onPress={props.onRename}
           />
           <Button
-            label={props.snapshot().activeArchived ? "RESTORE" : "ARCHIVE"}
+            label={
+              props.snapshot().activeArchived
+                ? t("workspace.parts.session_rail.restore")
+                : t("workspace.parts.session_rail.archive")
+            }
             variant="ghost"
             size="xs"
             class="min-w-0 w-full px-1 text-[11px]"
             accessibilityLabel={
-              props.snapshot().activeArchived ? "Restore session" : "Archive session"
+              props.snapshot().activeArchived
+                ? t("workspace.parts.session_rail.restore_session")
+                : t("workspace.parts.session_rail.archive_session")
             }
             disabled={props.snapshot().activeId === null || props.snapshot().busy}
             onPress={props.snapshot().activeArchived ? props.onRestore : props.onArchive}
           />
           <Button
-            label="DELETE"
+            label={t("workspace.parts.session_rail.delete")}
             variant="ghost"
             size="xs"
             class="min-w-0 w-full px-1 text-[11px]"
-            accessibilityLabel="Delete session"
+            accessibilityLabel={t("workspace.parts.session_rail.delete_session")}
             disabled={props.snapshot().activeId === null || props.snapshot().busy}
             onPress={props.onDelete}
           />
@@ -557,15 +606,19 @@ export function SessionRail(props: {
           testID="rail-hints"
           class="pt-1 font-mono text-[11px] text-muted-foreground"
         >
-          ↑↓ NAV · ENTER OPEN · ESC COMPOSER
+          {t("workspace.parts.session_rail.hints")}
         </Text>
         <Text class="pt-1 font-mono text-[11px] text-muted-foreground">
           {props.snapshot().activeId === null
-            ? "NO ACTIVE SESSION"
-            : `ACTIVE ${shortId(props.snapshot().activeId ?? "")}`}
+            ? t("workspace.parts.session_rail.no_active_session")
+            : t("workspace.parts.session_rail.active", {
+                id: shortId(props.snapshot().activeId ?? ""),
+              })}
         </Text>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {props.snapshot().busy ? "HOST BUSY" : "HOST READY"}
+          {props.snapshot().busy
+            ? t("workspace.parts.session_rail.host_busy")
+            : t("workspace.parts.session_rail.host_ready")}
         </Text>
       </View>
     </View>
@@ -597,6 +650,26 @@ export function ToolBlock(props: {
       }),
       { added: 0, removed: 0, binary: false },
     );
+  const diffSummary = () => {
+    const count = props.event().files.length;
+    const totals = diffTotals();
+    if (count === 1) {
+      return totals.binary
+        ? t("workspace.parts.tool_block.diff_summary_one_binary", { count })
+        : t("workspace.parts.tool_block.diff_summary_one", {
+            count,
+            added: totals.added,
+            removed: totals.removed,
+          });
+    }
+    return totals.binary
+      ? t("workspace.parts.tool_block.diff_summary_many_binary", { count })
+      : t("workspace.parts.tool_block.diff_summary_many", {
+          count,
+          added: totals.added,
+          removed: totals.removed,
+        });
+  };
   const outputText = () => {
     const state = view();
     if (!state.expanded) {
@@ -613,7 +686,12 @@ export function ToolBlock(props: {
   return (
     <ToolCall
       testID="tool-call"
-      accessibilityLabel={`bash: ${description() || props.event().command || "command"}`}
+      accessibilityLabel={t("workspace.parts.tool_block.accessibility", {
+        command:
+          description() ||
+          props.event().command ||
+          t("workspace.parts.tool_block.command"),
+      })}
     >
       <If when={description().length > 0}>
         <View
@@ -642,14 +720,14 @@ export function ToolBlock(props: {
           </Text>
           <CodeText
             class="min-w-0 flex-1 text-muted-foreground"
-            text={props.event().command || "command unavailable"}
+            text={props.event().command || t("workspace.parts.tool_block.command_unavailable")}
           />
         </View>
       </If>
       <If when={description().length === 0}>
         <ToolCallCommand
           testID="tool-command"
-          command={props.event().command || "command unavailable"}
+          command={props.event().command || t("workspace.parts.tool_block.command_unavailable")}
         />
       </If>
       {props.event().files.length > 0 ? (
@@ -666,26 +744,28 @@ export function ToolBlock(props: {
             testID="diff-summary"
             class="min-w-0 flex-1 truncate font-mono text-[11px] font-bold text-muted-foreground"
           >
-            {`DIFF · ${props.event().files.length} FILE${
-              props.event().files.length === 1 ? "" : "S"
-            } · ${
-              diffTotals().binary
-                ? "BINARY"
-                : `+${diffTotals().added} -${diffTotals().removed}`
-            }`}
+            {diffSummary()}
           </Text>
           <Button
-            label="OPEN PATCH"
+            label={t("workspace.parts.tool_block.open_patch")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="Open patch file"
+            accessibilityLabel={t("workspace.parts.tool_block.open_patch_file")}
             onPress={() => props.onOpenPatch(props.event())}
           />
           <Button
-            label={diff().expanded ? "HIDE DIFF" : "SHOW DIFF"}
+            label={
+              diff().expanded
+                ? t("workspace.parts.tool_block.hide_diff")
+                : t("workspace.parts.tool_block.show_diff")
+            }
             variant="outline"
             size="xs"
-            accessibilityLabel={diff().expanded ? "Hide diff" : "Show diff"}
+            accessibilityLabel={
+              diff().expanded
+                ? t("workspace.parts.tool_block.hide_diff_accessibility")
+                : t("workspace.parts.tool_block.show_diff_accessibility")
+            }
             onPress={() => props.onToggleDiff(props.event())}
           />
         </View>
@@ -701,13 +781,19 @@ export function ToolBlock(props: {
               <Spinner
                 variant="matrix"
                 size="sm"
-                accessibilityLabel="Loading diff"
+                accessibilityLabel={t("workspace.parts.tool_block.loading_diff")}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">LOADING DIFF...</Text>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("workspace.parts.tool_block.loading_diff_label")}
+              </Text>
             </View>
           </If>
           <If when={diff().loadError !== null}>
-            <Alert title="DIFF LOAD FAILED" tone="danger" class="w-full">
+            <Alert
+              title={t("workspace.parts.tool_block.diff_load_failed")}
+              tone="danger"
+              class="w-full"
+            >
               <Text
                 testID="diff-error"
                 class="w-full font-mono text-[11px] text-foreground"
@@ -730,7 +816,9 @@ export function ToolBlock(props: {
             />
           </If>
           <If when={diff().loaded && diff().text.length === 0}>
-            <Text class="p-2 font-mono text-[11px] text-muted-foreground">NO TEXT DIFF</Text>
+            <Text class="p-2 font-mono text-[11px] text-muted-foreground">
+              {t("workspace.parts.tool_block.no_text_diff")}
+            </Text>
           </If>
           <If when={diff().loaded && diff().text.length > 0}>
             <View class="flex w-full flex-row items-center gap-2">
@@ -739,18 +827,30 @@ export function ToolBlock(props: {
                 class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground"
               >
                 {diff().parseError !== null
-                  ? `DIFF PARSE ERROR · ${diff().size} BYTES`
+                  ? t("workspace.parts.tool_block.diff_parse_error", {
+                      bytes: diff().size,
+                    })
                   : diff().tall
-                    ? `DIFF VIEW EXPANDED · ${diff().size} BYTES`
-                    : `DIFF LOADED · ${diff().size} BYTES`}
+                    ? t("workspace.parts.tool_block.diff_view_expanded", {
+                        bytes: diff().size,
+                      })
+                    : t("workspace.parts.tool_block.diff_loaded", {
+                        bytes: diff().size,
+                      })}
               </Text>
               <If when={diff().parseError === null}>
                 <Button
-                  label={diff().tall ? "COLLAPSE VIEW" : "EXPAND VIEW"}
+                  label={
+                    diff().tall
+                      ? t("workspace.parts.tool_block.collapse_view")
+                      : t("workspace.parts.tool_block.expand_view")
+                  }
                   variant="outline"
                   size="xs"
                   accessibilityLabel={
-                    diff().tall ? "Collapse diff view" : "Expand diff view"
+                    diff().tall
+                      ? t("workspace.parts.tool_block.collapse_diff_view")
+                      : t("workspace.parts.tool_block.expand_diff_view")
                   }
                   onPress={() => props.onToggleDiffSize(props.event())}
                 />
@@ -767,8 +867,8 @@ export function ToolBlock(props: {
               }`}
             >
               {diff().openState === "opened"
-                ? "OPENED PATCH FILE"
-                : "COULD NOT OPEN PATCH FILE"}
+                ? t("workspace.parts.tool_block.opened_patch_file")
+                : t("workspace.parts.tool_block.open_patch_failed")}
             </Text>
           </If>
         </View>
@@ -807,7 +907,9 @@ export function ToolBlock(props: {
               view().openState === "opened" ? "text-muted-foreground" : "text-destructive"
             }`}
           >
-            {view().openState === "opened" ? "OPENED OUTPUT FILE" : "COULD NOT OPEN OUTPUT FILE"}
+            {view().openState === "opened"
+              ? t("workspace.parts.tool_block.opened_output_file")
+              : t("workspace.parts.tool_block.open_output_failed")}
           </Text>
         </View>
       </If>
@@ -835,7 +937,9 @@ export function EventView(props: {
           testID="user-message"
           class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-primary py-1 pl-3"
         >
-          <Text class="font-mono text-[11px] font-bold text-foreground">YOU</Text>
+          <Text class="font-mono text-[11px] font-bold text-foreground">
+            {t("workspace.parts.event.you")}
+          </Text>
           <If when={props.event().images.length > 0}>
             <View
               testID="user-images"
@@ -844,11 +948,15 @@ export function EventView(props: {
               {props.event().images.map((image) => (
                 <Attachment
                   name={image.name}
-                  meta={`${imageAttachmentMeta(image)} · attached`}
+                  meta={t("workspace.parts.event.attached_image_meta", {
+                    meta: imageAttachmentMeta(image),
+                  })}
                   glyph="IMG"
                   status="ready"
                   size="xs"
-                  accessibilityLabel={`Attached image ${image.name}`}
+                  accessibilityLabel={t("workspace.parts.event.attached_image_accessibility", {
+                    name: image.name,
+                  })}
                 />
               ))}
             </View>
@@ -864,15 +972,20 @@ export function EventView(props: {
           class="flex w-full min-w-0 flex-col gap-1 py-1"
         >
           <View class="flex flex-row items-center gap-2">
-            <Text class="font-mono text-[11px] font-bold text-foreground">ASSISTANT</Text>
+            <Text class="font-mono text-[11px] font-bold text-foreground">
+              {t("workspace.parts.event.assistant")}
+            </Text>
             <If when={props.event().streaming}>
               <View class="flex flex-row items-center gap-2">
                 <Spinner
                   variant="matrix"
                   size="sm"
-                  accessibilityLabel="Streaming"
+                  accessibilityLabel={t("workspace.parts.event.streaming_accessibility")}
                 />
-                <Badge label="STREAMING" variant="outline" />
+                <Badge
+                  label={t("workspace.parts.event.streaming_badge")}
+                  variant="outline"
+                />
               </View>
             </If>
           </View>
@@ -915,16 +1028,18 @@ export function EventView(props: {
               props.event().error ? "text-destructive" : "text-muted-foreground"
             }`}
           >
-            {props.event().error ? "ERR" : "NOTE"}
+            {props.event().error
+              ? t("workspace.parts.event.error")
+              : t("workspace.parts.event.note")}
           </Text>
           <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
-            {props.event().text}
+            {localizeHostMessage(props.event().text)}
           </Text>
         </View>
       </If>
       <If when={props.event().kind === "cancelled"}>
         <View testID="cancelled-divider" class="flex w-full min-w-0 items-center py-2">
-          <AsciiRule label="TURN CANCELLED" stretch />
+          <AsciiRule label={t("workspace.parts.event.turn_cancelled")} stretch />
         </View>
       </If>
     </View>
@@ -999,7 +1114,7 @@ export function Transcript(props: {
       updateOutput(key, (current) => ({
         ...current,
         loading: false,
-        error: chunk.error ?? "output unavailable",
+        error: chunk.error ?? t("workspace.parts.transcript.output_unavailable"),
       }));
       return;
     }
@@ -1106,7 +1221,7 @@ export function Transcript(props: {
           loading: false,
           loaded: false,
           text: "",
-          loadError: chunk.error ?? "diff unavailable",
+          loadError: chunk.error ?? t("workspace.parts.transcript.diff_unavailable"),
           parseError: null,
         }));
         return;
@@ -1121,7 +1236,7 @@ export function Transcript(props: {
           loading: false,
           loaded: false,
           text: "",
-          loadError: "diff load made no progress",
+          loadError: t("workspace.parts.transcript.diff_no_progress"),
           parseError: null,
         }));
         return;
@@ -1167,7 +1282,11 @@ export function Transcript(props: {
       return (
         <Empty testID="loading-state" class="w-full">
           <EmptyHeader>
-            <Spinner variant="matrix" size="sm" accessibilityLabel="Loading" />
+            <Spinner
+              variant="matrix"
+              size="sm"
+              accessibilityLabel={t("workspace.parts.transcript.loading")}
+            />
             <Text class="font-mono text-xs text-muted-foreground">
               {t("workspace.empty.loading")}
             </Text>
@@ -1222,23 +1341,27 @@ export function Transcript(props: {
           focused() ? "border-primary" : "border-border"
         }`}
       >
-        <Text class="font-mono text-xs font-bold text-muted-foreground">TRANSCRIPT</Text>
+        <Text class="font-mono text-xs font-bold text-muted-foreground">
+          {t("workspace.parts.transcript.title")}
+        </Text>
         <View class="flex-1" />
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {`${events().length} EVENTS`}
+          {t("workspace.parts.transcript.events_count", { count: events().length })}
         </Text>
         <Text
           testID="follow-state"
           class="font-mono text-[11px] font-bold text-muted-foreground"
         >
-          {following() ? "FOLLOWING" : "PAUSED"}
+          {following()
+            ? t("workspace.parts.transcript.following")
+            : t("workspace.parts.transcript.paused")}
         </Text>
         <If when={!following()}>
           <Button
-            label="LATEST"
+            label={t("workspace.parts.transcript.latest")}
             variant="ghost"
             size="xs"
-            accessibilityLabel="Scroll to latest"
+            accessibilityLabel={t("workspace.parts.transcript.scroll_to_latest")}
             onPress={scrollToEnd}
           />
         </If>
@@ -1247,26 +1370,39 @@ export function Transcript(props: {
       <If when={props.snapshot().error !== null || props.actionError() !== null}>
         <View class="flex w-full min-w-0 shrink-0 flex-col gap-2 px-3 pt-2">
           <If when={props.snapshot().error !== null}>
-            <Alert title="HOST ERROR" tone="danger" class="w-full">
+            <Alert
+              title={t("workspace.parts.transcript.host_error")}
+              tone="danger"
+              class="w-full"
+            >
               <Text class="font-mono text-xs text-foreground">
-                {props.snapshot().error ?? ""}
+                {localizeHostMessage(props.snapshot().error)}
               </Text>
               <View class="flex w-full flex-row gap-2 pt-1">
-                <Button label="RETRY" variant="outline" size="xs" onPress={props.onRefresh} />
+                <Button
+                  label={t("workspace.parts.transcript.retry")}
+                  variant="outline"
+                  size="xs"
+                  onPress={props.onRefresh}
+                />
               </View>
             </Alert>
           </If>
           <If when={props.actionError() !== null}>
-            <Alert title="ACTION FAILED" tone="danger" class="w-full">
+            <Alert
+              title={t("workspace.parts.transcript.action_failed")}
+              tone="danger"
+              class="w-full"
+            >
               <Text testID="action-error" class="w-full font-mono text-[11px] text-foreground">
                 {props.actionError() ?? ""}
               </Text>
               <View class="flex w-full flex-row gap-2 pt-1">
                 <Button
-                  label="DISMISS"
+                  label={t("workspace.parts.transcript.dismiss")}
                   variant="outline"
                   size="xs"
-                  accessibilityLabel="Dismiss action error"
+                  accessibilityLabel={t("workspace.parts.transcript.dismiss_action_error")}
                   onPress={props.onDismissActionError}
                 />
               </View>
@@ -1283,7 +1419,7 @@ export function Transcript(props: {
       <If when={events().length > 0}>
         <MessageScroller
           testID="transcript-list"
-          accessibilityLabel="Conversation"
+          accessibilityLabel={t("workspace.parts.transcript.conversation")}
           class="min-h-0 flex-1"
           ref={(node) => scroller.set(node)}
           follow={following()}
@@ -1353,7 +1489,7 @@ export function InteractionGate(props: {
       note,
     );
     submitting.set(false);
-    finish(raw, "Could not send the approval decision.");
+    finish(raw, t("workspace.parts.interaction_gate.approval_failed"));
   };
 
   const answer = (requestId: string, response: QuestionCardResponse) => {
@@ -1371,7 +1507,7 @@ export function InteractionGate(props: {
       }),
     );
     submitting.set(false);
-    finish(raw, "Could not send the answer.");
+    finish(raw, t("workspace.parts.interaction_gate.answer_failed"));
   };
 
   return (
@@ -1381,7 +1517,7 @@ export function InteractionGate(props: {
     >
       <If when={pending() > 0}>
         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          {`:: WAITING FOR YOUR DECISION · ${pending()}`}
+          {t("workspace.parts.interaction_gate.waiting", { count: pending() })}
         </Text>
       </If>
       {pendingApprovals().map((approval) => (
@@ -1422,12 +1558,14 @@ export function ComposerPane(props: {
   const terminal = platform.idiom === "terminal";
   const statusLabel = () => {
     if (props.snapshot().status === "waiting" || props.waiting()) {
-      return "WAITING";
+      return t("workspace.parts.status.waiting");
     }
     if (props.snapshot().running) {
-      return props.snapshot().cancelling ? "CANCELLING" : "RUNNING";
+      return props.snapshot().cancelling
+        ? t("workspace.parts.status.cancelling")
+        : t("workspace.parts.status.running");
     }
-    return props.snapshot().status.toUpperCase();
+    return localizedStatus(props.snapshot().status);
   };
   const statusVariant = (): "accent" | "outline" | "destructive" => {
     if (props.snapshot().status === "waiting" || props.waiting()) {
@@ -1443,14 +1581,19 @@ export function ComposerPane(props: {
   };
   const sessionLabel = () =>
     props.snapshot().activeId === null
-      ? "NEW CHAT"
-      : `SESSION ${shortId(props.snapshot().activeId ?? "")}`;
+      ? t("workspace.parts.composer.new_chat")
+      : t("workspace.parts.composer.session", {
+          id: shortId(props.snapshot().activeId ?? ""),
+        });
   const projectLabel = () => {
     const project = props.snapshot().currentProject;
     if (!project.cwd) {
-      return "NO PROJECT";
+      return t("workspace.parts.composer.no_project");
     }
-    return `${project.name || project.cwd} · ${project.cwd}`;
+    return t("workspace.parts.composer.project", {
+      name: project.name || project.cwd,
+      path: project.cwd,
+    });
   };
   const canRetry = () =>
     props.snapshot().activeId !== null &&
@@ -1458,10 +1601,18 @@ export function ComposerPane(props: {
     props.snapshot().retryText !== null;
   const shortcuts = () => {
     const projectKeys = keymap.label("mod+1").replace(/1$/, "1..9");
-    if (terminal) {
-      return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT\n${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("mod+,")} SETTINGS`;
-    }
-    return `${keymap.label("mod+n")} NEW · ${keymap.label("mod+f")} SEARCH · ${projectKeys} PROJECT · / SEARCH · ${keymap.label("escape")} CANCEL/FOCUS · ${keymap.label("enter")} SEND · ${keymap.label("shift+enter")} NEWLINE · ${keymap.label("mod+,")} SETTINGS`;
+    const params = {
+      new: keymap.label("mod+n"),
+      search: keymap.label("mod+f"),
+      projects: projectKeys,
+      enter: keymap.label("enter"),
+      newline: keymap.label("shift+enter"),
+      escape: keymap.label("escape"),
+      settings: keymap.label("mod+,"),
+    };
+    return terminal
+      ? t("workspace.parts.composer.shortcuts_terminal", params)
+      : t("workspace.parts.composer.shortcuts_default", params);
   };
   const composerDisabled = () =>
     props.snapshot().currentProject.cwd === "" || props.waiting();
@@ -1475,7 +1626,10 @@ export function ComposerPane(props: {
           testID="composer-cwd"
           class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
         >
-          {`${sessionLabel()} · ${projectLabel()}`}
+          {t("workspace.parts.composer.context_bar", {
+            session: sessionLabel(),
+            project: projectLabel(),
+          })}
         </Text>
         <Badge
           testID="composer-status"
@@ -1496,13 +1650,17 @@ export function ComposerPane(props: {
               glyph="IMG"
               status="ready"
               size="xs"
-              accessibilityLabel={`Pending image ${image.name}`}
+              accessibilityLabel={t("workspace.parts.composer.pending_image_accessibility", {
+                name: image.name,
+              })}
             >
               <Button
-                label="REMOVE"
+                label={t("workspace.parts.composer.remove_image")}
                 variant="ghost"
                 size="xs"
-                accessibilityLabel={`Remove image ${image.name}`}
+                accessibilityLabel={t("workspace.parts.composer.remove_image_accessibility", {
+                  name: image.name,
+                })}
                 onPress={() => props.onRemoveImage(image.path)}
               />
             </Attachment>
@@ -1514,25 +1672,29 @@ export function ComposerPane(props: {
         value={props.draft()}
         placeholder={
           props.waiting()
-            ? "Answer the request above to continue this turn..."
-            : "Describe the next coding task..."
+            ? t("workspace.parts.composer.placeholder.waiting")
+            : t("workspace.parts.composer.placeholder.default")
         }
-        submitLabel="SEND"
-        stopLabel={props.snapshot().cancelling ? "CANCELLING" : "CANCEL"}
+        submitLabel={t("workspace.parts.composer.send")}
+        stopLabel={
+          props.snapshot().cancelling
+            ? t("workspace.parts.status.cancelling")
+            : t("workspace.parts.composer.cancel")
+        }
         running={props.snapshot().running}
         cancelling={props.snapshot().cancelling}
         disabled={composerDisabled()}
         hint=""
-        accessibilityLabel="Message Dot Code"
+        accessibilityLabel={t("workspace.parts.composer.message_accessibility")}
         ref={(node) => props.onComposerRef(node)}
         trailing={
           <View class="flex flex-row items-center gap-2">
             <Button
-              label="ATTACH"
+              label={t("workspace.parts.composer.attach")}
               variant="outline"
               size="sm"
               icon="attachment"
-              accessibilityLabel="Attach image"
+              accessibilityLabel={t("workspace.parts.composer.attach_image")}
               disabled={
                 composerDisabled() ||
                 props.snapshot().running ||
@@ -1542,10 +1704,10 @@ export function ComposerPane(props: {
             />
             <If when={canRetry()}>
               <Button
-                label="RETRY"
+                label={t("workspace.parts.composer.retry")}
                 variant="outline"
                 size="sm"
-                accessibilityLabel="Retry cancelled turn"
+                accessibilityLabel={t("workspace.parts.composer.retry_accessibility")}
                 disabled={props.snapshot().busy}
                 onPress={props.onRetry}
               />

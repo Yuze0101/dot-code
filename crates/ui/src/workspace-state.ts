@@ -1,3 +1,5 @@
+import { t } from "nsh/i18n";
+import { localizeHostMessage } from "./host-messages";
 import type {
   ActionResult,
   ContextView,
@@ -178,9 +180,13 @@ export function parseSnapshot(raw: string): Snapshot {
 
 export function parseOutputChunk(raw: string): OutputChunk {
   try {
-    return JSON.parse(raw) as OutputChunk;
+    const value = JSON.parse(raw) as OutputChunk;
+    if (value && typeof value.error === "string") {
+      value.error = localizeHostMessage(value.error);
+    }
+    return value;
   } catch {
-    return { ok: false, error: "invalid output response" };
+    return { ok: false, error: t("workspace.coordinator.error.invalid_output_response") };
   }
 }
 
@@ -188,11 +194,17 @@ export function parseActionResult(raw: string): ActionResult {
   try {
     const value = JSON.parse(raw) as ActionResult;
     if (!value || typeof value.ok !== "boolean") {
-      return { ok: false, error: "invalid host response" };
+      return { ok: false, error: t("workspace.coordinator.error.invalid_host_response") };
+    }
+    if (typeof value.error === "string") {
+      value.error = localizeHostMessage(value.error);
+    }
+    if (typeof value.message === "string") {
+      value.message = localizeHostMessage(value.message);
     }
     return value;
   } catch {
-    return { ok: false, error: "invalid host response" };
+    return { ok: false, error: t("workspace.coordinator.error.invalid_host_response") };
   }
 }
 
@@ -245,11 +257,59 @@ export function imageAttachmentMeta(image: {
     image.resized && image.originalBytes && image.originalBytes > image.bytes
       ? `${formatBytes(image.originalBytes)} -> ${formatBytes(image.bytes)}`
       : formatBytes(image.bytes);
-  return `${image.mime} · ${size}${image.resized ? " · resized" : ""}`;
+  const meta = `${image.mime} · ${size}`;
+  return image.resized
+    ? t("workspace.coordinator.image_meta_resized", { meta })
+    : meta;
 }
 
 export function shortId(id: string): string {
   return id.length > 10 ? id.slice(-8) : id;
+}
+
+export function localizedSessionTitle(title: string): string {
+  if (title === "NO SESSION") {
+    return t("workspace.parts.status_bar.no_session");
+  }
+  if (title === "NEW CHAT") {
+    return t("workspace.parts.composer.new_chat");
+  }
+  return title;
+}
+
+export function localizedModelName(model: string): string {
+  return model === "NO MODEL" ? t("workspace.parts.status_bar.no_model") : model;
+}
+
+export function localizedStatus(status: string): string {
+  switch (status) {
+    case "idle":
+      return t("workspace.parts.status.idle");
+    case "running":
+      return t("workspace.parts.status.running");
+    case "waiting":
+      return t("workspace.parts.status.waiting");
+    case "cancelling":
+      return t("workspace.parts.status.cancelling");
+    case "error":
+      return t("workspace.parts.status.error");
+    case "interrupted":
+      return t("workspace.parts.status.interrupted");
+    case "completed":
+      return t("workspace.parts.status.completed");
+    case "cancelled":
+      return t("workspace.parts.status.cancelled");
+    case "max_turns":
+      return t("workspace.parts.status.max_turns");
+    case "refused":
+      return t("workspace.parts.status.refused");
+    case "context_full":
+      return t("workspace.parts.status.context_full");
+    case "stopped_max_cost":
+      return t("workspace.parts.status.stopped_max_cost");
+    default:
+      return status.toUpperCase();
+  }
 }
 
 export function toolCallStatus(

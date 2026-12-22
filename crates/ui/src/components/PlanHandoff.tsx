@@ -1,4 +1,5 @@
 import { signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import { Badge, Button, Textarea } from "nsh-glyph";
 import { formatClock, read, type Readable } from "./shared";
 
@@ -29,7 +30,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
     return current === "awaiting" && editing() ? "editing" : current;
   };
   const prompt = () =>
-    read(props.prompt ?? null) ?? "Ready to start coding?";
+    read(props.prompt ?? null) ?? t("components.plan_handoff.prompt.default");
   const startedAt = () => read(props.startedAt ?? null);
   const planTitle = () => read(props.planTitle ?? null);
 
@@ -51,18 +52,23 @@ export function PlanHandoff(props: PlanHandoffProps) {
     <View testID="plan-handoff" class="flex w-full min-w-0 flex-col">
       <If when={state() === "started"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <Badge label="[OK] ACT" variant="accent" />
+          <Badge label={t("components.plan_handoff.started.badge")} variant="accent" />
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            {`Plan started · ${planTitle() ?? "Plan"} · ${formatClock(startedAt())}`}
+            {t("components.plan_handoff.started.detail", {
+              title:
+                planTitle() ??
+                t("components.plan_handoff.started.default_title"),
+              time: formatClock(startedAt()),
+            })}
           </Text>
         </View>
       </If>
 
       <If when={state() === "cancelled"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-border bg-card px-3 py-2">
-          <Badge label="[~] PLAN KEPT" variant="outline" />
+          <Badge label={t("components.plan_handoff.cancelled.badge")} variant="outline" />
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-            Stayed in Plan mode; the draft was preserved.
+            {t("components.plan_handoff.cancelled.detail")}
           </Text>
         </View>
       </If>
@@ -74,33 +80,39 @@ export function PlanHandoff(props: PlanHandoffProps) {
               {prompt()}
             </Text>
             <Text class="truncate font-mono text-[11px] text-muted-foreground">
-              {planTitle() ?? "The plan is ready for review."}
+              {planTitle() ?? t("components.plan_handoff.review_ready")}
             </Text>
           </View>
           <View class="flex shrink-0 flex-row flex-wrap items-center gap-2">
             <Button
-              label="START CODING"
+              label={t("components.plan_handoff.action.start")}
               size="sm"
               icon="play"
-              accessibilityLabel="Start coding from the plan"
+              accessibilityLabel={t(
+                "components.plan_handoff.action.start_accessibility",
+              )}
               onPress={props.onStart}
             />
             <If when={props.onEdit !== undefined || props.onDraftChange !== undefined}>
               <Button
-                label="MODIFY PLAN"
+                label={t("components.plan_handoff.action.modify")}
                 variant="outline"
                 size="sm"
                 icon="pencil"
-                accessibilityLabel="Modify the plan"
+                accessibilityLabel={t(
+                  "components.plan_handoff.action.modify_accessibility",
+                )}
                 onPress={() => editing.set(true)}
               />
             </If>
             <If when={props.onThinkAgain !== undefined}>
               <Button
-                label="THINK AGAIN"
+                label={t("components.plan_handoff.action.think_again")}
                 variant="ghost"
                 size="sm"
-                accessibilityLabel="Think again about the plan"
+                accessibilityLabel={t(
+                  "components.plan_handoff.action.think_again_accessibility",
+                )}
                 onPress={props.onThinkAgain}
               />
             </If>
@@ -111,13 +123,13 @@ export function PlanHandoff(props: PlanHandoffProps) {
       <If when={state() === "editing"}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-primary">
-            :: WHAT SHOULD CHANGE?
+            {t("components.plan_handoff.editing.title")}
           </Text>
           <Textarea
             testID="plan-handoff-note"
             value={note()}
-            placeholder="Describe the changes to the plan..."
-            accessibilityLabel="Plan revision note"
+            placeholder={t("components.plan_handoff.editing.placeholder")}
+            accessibilityLabel={t("components.plan_handoff.editing.accessibility")}
             submitBehavior="submit"
             class="w-full min-h-16"
             onChange={(event) => setNote(event.value)}
@@ -125,20 +137,24 @@ export function PlanHandoff(props: PlanHandoffProps) {
           />
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-2">
             <Button
-              label="BACK"
+              label={t("components.plan_handoff.editing.back")}
               variant="ghost"
               size="xs"
-              accessibilityLabel="Cancel plan edit"
+              accessibilityLabel={t(
+                "components.plan_handoff.editing.back_accessibility",
+              )}
               onPress={() => {
                 editing.set(false);
                 props.onCancelEdit?.();
               }}
             />
             <Button
-              label="ADD NOTE TO COMPOSER"
+              label={t("components.plan_handoff.editing.add_note")}
               size="xs"
               disabled={note().trim().length === 0}
-              accessibilityLabel="Add plan revision note to composer"
+              accessibilityLabel={t(
+                "components.plan_handoff.editing.add_note_accessibility",
+              )}
               onPress={sendNote}
             />
           </View>

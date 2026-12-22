@@ -1,4 +1,5 @@
 import { Scroll, setColorScheme, signal, Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -116,7 +117,9 @@ function ProjectPickerDemo() {
   const inspecting = signal(false);
   const error = signal<string | null>(null);
   const selected = signal("/work/dot-code");
-  const log = signal("SELECT /work/dot-code");
+  const log = signal(
+    t("showcase.main.log.select", { path: "/work/dot-code" }),
+  );
   const projects: ProjectPickerProject[] = [
     {
       cwd: "/work/dot-code",
@@ -149,7 +152,7 @@ function ProjectPickerDemo() {
     inspecting.set(true);
     if (path.length === 0) {
       inspection.set(null);
-      error.set("Enter a directory to inspect.");
+      error.set(t("showcase.main.project_picker.error.enter_directory"));
       inspecting.set(false);
       return;
     }
@@ -187,8 +190,8 @@ function ProjectPickerDemo() {
   return (
     <Grid>
       <Case
-        label="Interactive picker"
-        note="Debounced inspect; selection switches immediately; trust lives on the status row"
+        label={t("showcase.main.project_picker.case.interactive.label")}
+        note={t("showcase.main.project_picker.case.interactive.note")}
       >
         <ProjectPicker
           projects={projects}
@@ -203,32 +206,36 @@ function ProjectPickerDemo() {
             inspecting.set(true);
           }}
           onInspect={inspect}
-          onChooseFolder={() => log.set("CHOOSE FOLDER pressed")}
+          onChooseFolder={() =>
+            log.set(t("showcase.main.log.choose_folder_pressed"))
+          }
           onSelect={(project) => {
             selected.set(project.cwd);
-            log.set(`SELECT ${project.cwd}`);
+            log.set(t("showcase.main.log.select", { path: project.cwd }));
           }}
-          onTrust={(project) => log.set(`TRUST ${project.cwd}`)}
+          onTrust={(project) =>
+            log.set(t("showcase.main.log.trust", { path: project.cwd }))
+          }
           onAdd={(path) => {
             inspect(path);
-            log.set(`ADD ${path}`);
+            log.set(t("showcase.main.log.add", { path }));
           }}
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="VALID GIT"
+            label={t("showcase.main.project_picker.button.valid_git")}
             variant="ghost"
             size="xs"
             onPress={() => inspect("/work/dot-code")}
           />
           <Button
-            label="NOT GIT"
+            label={t("showcase.main.project_picker.button.not_git")}
             variant="ghost"
             size="xs"
             onPress={() => inspect("/work/notes")}
           />
           <Button
-            label="MISSING"
+            label={t("showcase.main.project_picker.button.missing")}
             variant="ghost"
             size="xs"
             onPress={() => inspect("/work/missing")}
@@ -242,8 +249,8 @@ function ProjectPickerDemo() {
         </Text>
       </Case>
       <Case
-        label="Untrusted directory"
-        note="Inspection succeeds; trust stays off until the user asks"
+        label={t("showcase.main.project_picker.case.untrusted.label")}
+        note={t("showcase.main.project_picker.case.untrusted.note")}
       >
         <ProjectPicker
           projects={projects}
@@ -258,7 +265,13 @@ function ProjectPickerDemo() {
             trusted: false,
             isGit: true,
           })}
-          onTrust={(project) => log.set(`TRUST ${project.cwd} from status row`)}
+          onTrust={(project) =>
+            log.set(
+              t("showcase.main.log.trust_from_status", {
+                path: project.cwd,
+              }),
+            )
+          }
         />
       </Case>
     </Grid>
@@ -267,12 +280,12 @@ function ProjectPickerDemo() {
 
 function TrustPromptDemo() {
   const state = signal<TrustPromptState>("pending");
-  const log = signal("No trust decision yet");
+  const log = signal(t("showcase.main.trust_prompt.log.initial"));
   return (
     <Grid>
       <Case
-        label="Pending → trusted"
-        note="Trust enables project instructions and skills; it never restricts Bash"
+        label={t("showcase.main.trust_prompt.case.pending.label")}
+        note={t("showcase.main.trust_prompt.case.pending.note")}
       >
         <TrustPrompt
           projectPath={() => "~/Code/dot-code"}
@@ -282,21 +295,21 @@ function TrustPromptDemo() {
             state.set("submitting");
             setTimeout(() => {
               state.set("trusted");
-              log.set("TRUSTED · AGENTS.md, skills and project commands enabled");
+              log.set(t("showcase.main.log.trusted_enabled"));
             }, 350);
           }}
           onDecline={() => {
             state.set("revoked");
-            log.set("DECLINED · instructions stay off");
+            log.set(t("showcase.main.log.declined"));
           }}
-          onCancel={() => log.set("CANCELLED · no trust decision")}
+          onCancel={() => log.set(t("showcase.main.log.cancelled_no_decision"))}
           onRevoke={() => {
             state.set("revoked");
-            log.set("REVOKED");
+            log.set(t("showcase.main.log.revoked"));
           }}
           onTrustAgain={() => {
             state.set("trusted");
-            log.set("TRUSTED AGAIN");
+            log.set(t("showcase.main.log.trusted_again"));
           }}
         />
         <Text
@@ -306,18 +319,24 @@ function TrustPromptDemo() {
           {log()}
         </Text>
       </Case>
-      <Case label="Trusted" note="Collapsed row; revoke stays available">
+      <Case
+        label={t("showcase.main.trust_prompt.case.trusted.label")}
+        note={t("showcase.main.trust_prompt.case.trusted.note")}
+      >
         <TrustPrompt
           projectPath={() => "~/Code/dot-code"}
           state={() => "trusted"}
-          onRevoke={() => log.set("REVOKE pressed")}
+          onRevoke={() => log.set(t("showcase.main.log.revoke_pressed"))}
         />
       </Case>
-      <Case label="Revoked" note="Instructions off; trust again is explicit">
+      <Case
+        label={t("showcase.main.trust_prompt.case.revoked.label")}
+        note={t("showcase.main.trust_prompt.case.revoked.note")}
+      >
         <TrustPrompt
           projectPath={() => "~/Code/dot-code"}
           state={() => "revoked"}
-          onTrustAgain={() => log.set("TRUST AGAIN pressed")}
+          onTrustAgain={() => log.set(t("showcase.main.log.trust_again_pressed"))}
         />
       </Case>
     </Grid>
@@ -330,7 +349,12 @@ function ModelEffortPickerDemo() {
   const offline = signal(false);
   const switching = signal(false);
   const loading = signal(false);
-  const log = signal("MODEL / claude-sonnet-4-5 · medium");
+  const log = signal(
+    t("showcase.main.log.model_effort", {
+      model: "claude-sonnet-4-5",
+      effort: "medium",
+    }),
+  );
   const models: ModelPickerChoice[] = [
     {
       id: "claude-sonnet-4-5",
@@ -365,8 +389,8 @@ function ModelEffortPickerDemo() {
   return (
     <Grid>
       <Case
-        label="Interactive"
-        note="Choosing a model affects this session; SET DEFAULT stays explicit"
+        label={t("showcase.main.model_effort.case.interactive.label")}
+        note={t("showcase.main.model_effort.case.interactive.note")}
       >
         <ModelEffortPicker
           models={models}
@@ -379,29 +403,31 @@ function ModelEffortPickerDemo() {
           defaultModel={() => "gpt-5-codex"}
           onModelChange={(next) => {
             model.set(next);
-            log.set(`MODEL / ${next}`);
+            log.set(t("showcase.main.log.model", { model: next }));
           }}
           onEffortChange={(next) => {
             effort.set(next);
-            log.set(`EFFORT / ${next}`);
+            log.set(t("showcase.main.log.effort", { effort: next }));
           }}
-          onSetDefault={(next) => log.set(`DEFAULT / ${next}`)}
+          onSetDefault={(next) =>
+            log.set(t("showcase.main.log.default", { model: next }))
+          }
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="TOGGLE OFFLINE"
+            label={t("showcase.main.model_effort.button.toggle_offline")}
             variant="ghost"
             size="xs"
             onPress={() => offline.update((value) => !value)}
           />
           <Button
-            label="TOGGLE SWITCHING"
+            label={t("showcase.main.model_effort.button.toggle_switching")}
             variant="ghost"
             size="xs"
             onPress={() => switching.update((value) => !value)}
           />
           <Button
-            label="TOGGLE LOADING"
+            label={t("showcase.main.model_effort.button.toggle_loading")}
             variant="ghost"
             size="xs"
             onPress={() => loading.update((value) => !value)}
@@ -414,7 +440,10 @@ function ModelEffortPickerDemo() {
           {log()}
         </Text>
       </Case>
-      <Case label="Offline" note="Model and effort changes are disabled with a reason">
+      <Case
+        label={t("showcase.main.model_effort.case.offline.label")}
+        note={t("showcase.main.model_effort.case.offline.note")}
+      >
         <ModelEffortPicker
           models={models.slice(0, 2)}
           model={() => "claude-sonnet-4-5"}
@@ -486,7 +515,7 @@ function makePlan(
 }
 
 function PlanCardDemo() {
-  const log = signal("PLAN / awaiting confirmation");
+  const log = signal(t("showcase.main.plan_card.log.initial"));
   const awaiting = makePlan(
     "awaiting_confirmation",
     {
@@ -500,17 +529,20 @@ function PlanCardDemo() {
   return (
     <Grid>
       <Case
-        label="Awaiting confirmation · rev 2"
-        note="Revision marks [new] / [rev], file estimate, confirm and revise"
+        label={t("showcase.main.plan_card.case.awaiting.label")}
+        note={t("showcase.main.plan_card.case.awaiting.note")}
       >
         <PlanCard
           plan={() => awaiting}
-          onConfirm={() => log.set("CONFIRM PLAN")}
-          onRevise={() => log.set("REVISE PLAN")}
+          onConfirm={() => log.set(t("showcase.main.log.confirm_plan"))}
+          onRevise={() => log.set(t("showcase.main.log.revise_plan"))}
         />
         <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
       </Case>
-      <Case label="Executing" note="Steps follow the same task items">
+      <Case
+        label={t("showcase.main.plan_card.case.executing.label")}
+        note={t("showcase.main.plan_card.case.executing.note")}
+      >
         <PlanCard
           plan={() =>
             makePlan(
@@ -526,7 +558,10 @@ function PlanCardDemo() {
           }
         />
       </Case>
-      <Case label="Completed" note="Collapsed by default into one summary row">
+      <Case
+        label={t("showcase.main.plan_card.case.completed.label")}
+        note={t("showcase.main.plan_card.case.completed.note")}
+      >
         <PlanCard
           plan={() =>
             makePlan(
@@ -542,7 +577,10 @@ function PlanCardDemo() {
           }
         />
       </Case>
-      <Case label="Draft" note="Still streaming; no confirm action is promised">
+      <Case
+        label={t("showcase.main.plan_card.case.draft.label")}
+        note={t("showcase.main.plan_card.case.draft.note")}
+      >
         <PlanCard
           plan={() =>
             makePlan(
@@ -564,12 +602,12 @@ function PlanCardDemo() {
 
 function PlanHandoffDemo() {
   const state = signal<PlanHandoffState>("awaiting");
-  const log = signal("Awaiting the start decision");
+  const log = signal(t("showcase.main.plan_handoff.log.initial"));
   return (
     <Grid>
       <Case
-        label="Interactive handoff"
-        note="Replaces the composer; Modify opens an inline note; no modal"
+        label={t("showcase.main.plan_handoff.case.interactive.label")}
+        note={t("showcase.main.plan_handoff.case.interactive.note")}
       >
         <PlanHandoff
           state={state}
@@ -578,30 +616,32 @@ function PlanHandoffDemo() {
           planTitle={() => "Add word_count"}
           onStart={() => {
             state.set("started");
-            log.set("START CODING · switched to Act");
+            log.set(t("showcase.main.log.start_coding"));
           }}
-          onEdit={(note) => log.set(`MODIFY PLAN / ${note}`)}
+          onEdit={(note) =>
+            log.set(t("showcase.main.log.modify_plan", { note }))
+          }
           onThinkAgain={() => {
             state.set("cancelled");
-            log.set("THINK AGAIN · draft preserved");
+            log.set(t("showcase.main.log.think_again"));
           }}
-          onCancelEdit={() => log.set("EDIT CANCELLED")}
+          onCancelEdit={() => log.set(t("showcase.main.log.edit_cancelled"))}
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="AWAITING"
+            label={t("showcase.main.plan_handoff.button.awaiting")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("awaiting")}
           />
           <Button
-            label="STARTED"
+            label={t("showcase.main.plan_handoff.button.started")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("started")}
           />
           <Button
-            label="CANCELLED"
+            label={t("showcase.main.plan_handoff.button.cancelled")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("cancelled")}
@@ -609,7 +649,10 @@ function PlanHandoffDemo() {
         </View>
         <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
       </Case>
-      <Case label="Cancelled" note="Plan mode kept; draft preserved">
+      <Case
+        label={t("showcase.main.plan_handoff.case.cancelled.label")}
+        note={t("showcase.main.plan_handoff.case.cancelled.note")}
+      >
         <PlanHandoff state={() => "cancelled"} />
       </Case>
     </Grid>
@@ -672,10 +715,14 @@ function ApprovalCardDemo() {
     resolution: null,
   };
   const live = signal<ApprovalCardView>(pending);
-  const log = signal("PENDING / default focus rests on Deny");
+  const log = signal(t("showcase.main.approval_card.log.initial"));
   const decide = (optionId: string, outcome: "allowed_once" | "allowed_session" | "allowed_always" | "denied", note: string | null) => {
     live.set({ ...pending, resolution: { outcome, optionId, note } });
-    log.set(`DECIDED / ${outcome}${note ? ` · ${note}` : ""}`);
+    log.set(
+      note
+        ? t("showcase.main.log.decided_with_note", { outcome, note })
+        : t("showcase.main.log.decided", { outcome }),
+    );
   };
   const highRisk: ApprovalCardView = {
     request: {
@@ -733,15 +780,15 @@ function ApprovalCardDemo() {
   return (
     <Grid>
       <Case
-        label="Command · pending"
-        note="DecisionCard options with safe default; Allow always is dropped for high risk"
+        label={t("showcase.main.approval_card.case.command_pending.label")}
+        note={t("showcase.main.approval_card.case.command_pending.note")}
       >
         <ApprovalCard
           approval={live}
           onDecide={(decision) =>
             decide(decision.optionId, decision.outcome, decision.note)
           }
-          onCancel={() => log.set("CANCEL pressed")}
+          onCancel={() => log.set(t("showcase.main.log.cancel_pressed"))}
         />
         <Text
           testID="approval-log"
@@ -751,21 +798,27 @@ function ApprovalCardDemo() {
         </Text>
       </Case>
       <Case
-        label="High risk · persistent options removed"
-        note="Only once and deny remain; danger uses both symbol and words"
+        label={t("showcase.main.approval_card.case.high_risk.label")}
+        note={t("showcase.main.approval_card.case.high_risk.note")}
       >
         <ApprovalCard approval={() => highRisk} />
       </Case>
       <Case
-        label="Critical · no session or always"
-        note="Even a disabled persistent choice is never offered"
+        label={t("showcase.main.approval_card.case.critical.label")}
+        note={t("showcase.main.approval_card.case.critical.note")}
       >
         <ApprovalCard approval={() => critical} />
       </Case>
-      <Case label="Resolved · denied with note" note="Folds into one transcript line">
+      <Case
+        label={t("showcase.main.approval_card.case.resolved_denied.label")}
+        note={t("showcase.main.approval_card.case.resolved_denied.note")}
+      >
         <ApprovalCard approval={() => resolved} />
       </Case>
-      <Case label="Resolved · allowed once" note="The decision is frozen">
+      <Case
+        label={t("showcase.main.approval_card.case.resolved_allowed.label")}
+        note={t("showcase.main.approval_card.case.resolved_allowed.note")}
+      >
         <ApprovalCard approval={() => allowed} />
       </Case>
     </Grid>
@@ -780,7 +833,10 @@ function ThinkingBlockDemo() {
   ).join("\n");
   return (
     <Grid>
-      <Case label="Running · collapsed" note="Braille marker plus elapsed time">
+      <Case
+        label={t("showcase.main.thinking_block.case.running.label")}
+        note={t("showcase.main.thinking_block.case.running.note")}
+      >
         <ThinkingBlock
           text={() => "Inspecting the failing test first..."}
           running={true}
@@ -788,8 +844,8 @@ function ThinkingBlockDemo() {
         />
       </Case>
       <Case
-        label="Expanded · tail window 6 lines"
-        note="Earlier lines are summarized; recent lines stay readable"
+        label={t("showcase.main.thinking_block.case.expanded.label")}
+        note={t("showcase.main.thinking_block.case.expanded.note")}
       >
         <ThinkingBlock
           text={() => longText}
@@ -798,7 +854,10 @@ function ThinkingBlockDemo() {
           elapsedMs={() => 12_400}
         />
       </Case>
-      <Case label="Interrupted" note="Stopped marker; no live motion">
+      <Case
+        label={t("showcase.main.thinking_block.case.interrupted.label")}
+        note={t("showcase.main.thinking_block.case.interrupted.note")}
+      >
         <ThinkingBlock
           text={() => "The previous run was stopped before the plan completed."}
           defaultCollapsed={false}
@@ -834,8 +893,8 @@ function ContextMeterDemo() {
   return (
     <Grid>
       <Case
-        label="Normal · 25%"
-        note="Open the pill for breakdown, cache hit, free tokens, threshold, and disabled compaction"
+        label={t("showcase.main.context_meter.case.normal.label")}
+        note={t("showcase.main.context_meter.case.normal.note")}
       >
         <View class="flex flex-row items-center">
           <ContextMeter
@@ -845,7 +904,10 @@ function ContextMeterDemo() {
           />
         </View>
       </Case>
-      <Case label="Near full · 87%" note="Signal orange at 80% and above">
+      <Case
+        label={t("showcase.main.context_meter.case.near_full.label")}
+        note={t("showcase.main.context_meter.case.near_full.note")}
+      >
         <View class="flex flex-row items-center">
           <ContextMeter
             usedTokens={() => 111400}
@@ -854,7 +916,10 @@ function ContextMeterDemo() {
           />
         </View>
       </Case>
-      <Case label="Overflow" note="Destructive tone and an explicit overflow notice">
+      <Case
+        label={t("showcase.main.context_meter.case.overflow.label")}
+        note={t("showcase.main.context_meter.case.overflow.note")}
+      >
         <View class="flex flex-row items-center">
           <ContextMeter
             usedTokens={() => 139000}
@@ -863,12 +928,18 @@ function ContextMeterDemo() {
           />
         </View>
       </Case>
-      <Case label="Window unknown" note="Shows the used total and does not guess a limit">
+      <Case
+        label={t("showcase.main.context_meter.case.window_unknown.label")}
+        note={t("showcase.main.context_meter.case.window_unknown.note")}
+      >
         <View class="flex flex-row items-center">
           <ContextMeter usedTokens={() => 12000} contextWindow={() => null} />
         </View>
       </Case>
-      <Case label="Compacting" note="Shimmer replaces the numeric label">
+      <Case
+        label={t("showcase.main.context_meter.case.compacting.label")}
+        note={t("showcase.main.context_meter.case.compacting.note")}
+      >
         <View class="flex flex-row items-center">
           <ContextMeter
             usedTokens={() => 50000}
@@ -884,7 +955,7 @@ function ContextMeterDemo() {
 
 function CheckpointActionsDemo() {
   const state = signal<CheckpointActionState>("pending");
-  const log = signal("PENDING / decision needed");
+  const log = signal(t("showcase.main.checkpoint_actions.log.initial"));
   const checkpoint = {
     id: "cp-3",
     turn: 3,
@@ -898,56 +969,56 @@ function CheckpointActionsDemo() {
   return (
     <Grid>
       <Case
-        label="Interactive · pending"
-        note="Keep, Discard, or Revise inline; nothing opens a modal"
+        label={t("showcase.main.checkpoint_actions.case.interactive.label")}
+        note={t("showcase.main.checkpoint_actions.case.interactive.note")}
       >
         <CheckpointActions
           checkpoint={checkpoint}
           state={state}
           onKeep={() => {
             state.set("kept");
-            log.set("KEPT / changes stay on disk");
+            log.set(t("showcase.main.log.kept"));
           }}
           onDiscard={() => {
             state.set("discarded");
-            log.set("DISCARDED / undo preview opens in the workspace");
+            log.set(t("showcase.main.log.discarded"));
           }}
           onRevise={(note) => {
             state.set("kept");
-            log.set(`REVISE / note added to the composer: ${note}`);
+            log.set(t("showcase.main.log.revised_with_note", { note }));
           }}
           onCancel={() => {
             state.set("pending");
-            log.set("CANCELLED");
+            log.set(t("showcase.main.log.cancelled"));
           }}
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="PENDING"
+            label={t("showcase.main.checkpoint_actions.button.pending")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("pending")}
           />
           <Button
-            label="EDITING"
+            label={t("showcase.main.checkpoint_actions.button.editing")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("editing")}
           />
           <Button
-            label="KEPT"
+            label={t("showcase.main.checkpoint_actions.button.kept")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("kept")}
           />
           <Button
-            label="DISCARDED"
+            label={t("showcase.main.checkpoint_actions.button.discarded")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("discarded")}
           />
           <Button
-            label="EXPIRED"
+            label={t("showcase.main.checkpoint_actions.button.expired")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("expired")}
@@ -955,19 +1026,27 @@ function CheckpointActionsDemo() {
         </View>
         <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
       </Case>
-      <Case label="Editing" note="Inline note entry; checkpoint stays intact until answered">
+      <Case
+        label={t("showcase.main.checkpoint_actions.case.editing.label")}
+        note={t("showcase.main.checkpoint_actions.case.editing.note")}
+      >
         <CheckpointActions
           checkpoint={checkpoint}
           state={() => "editing"}
-          onRevise={(note) => log.set(`REVISE / ${note}`)}
+          onRevise={(note) =>
+            log.set(t("showcase.main.log.revise", { note }))
+          }
         />
       </Case>
-      <Case label="Kept" note="Collapsed receipt">
+      <Case
+        label={t("showcase.main.checkpoint_actions.case.kept.label")}
+        note={t("showcase.main.checkpoint_actions.case.kept.note")}
+      >
         <CheckpointActions checkpoint={checkpoint} state={() => "kept"} />
       </Case>
       <Case
-        label="Expired · still pending"
-        note="Window closed, but the checkpoint remains until answered"
+        label={t("showcase.main.checkpoint_actions.case.expired.label")}
+        note={t("showcase.main.checkpoint_actions.case.expired.note")}
       >
         <CheckpointActions checkpoint={checkpoint} state={() => "expired"} />
       </Case>
@@ -979,12 +1058,12 @@ function UndoPreviewDemo() {
   const open = signal(false);
   const preview = signal<UndoPreviewView | null>(null);
   const error = signal<string | null>(null);
-  const log = signal("Dry run only until you confirm.");
+  const log = signal(t("showcase.main.undo_preview.log.initial"));
   const openWith = (mode: "clean" | "risk" | "blocked" | "error") => {
     error.set(null);
     preview.set(null);
     if (mode === "error") {
-      error.set("step 2 has no recorded patch");
+      error.set(t("showcase.main.undo_preview.error.step_no_patch"));
       open.set(true);
       return;
     }
@@ -1071,25 +1150,29 @@ function UndoPreviewDemo() {
   };
   return (
     <Case
-      label="Dry-run dialog"
-      note="Preview never writes to disk; overwrite risk needs a second confirmation; revert stays whole-step"
+      label={t("showcase.main.undo_preview.case.dry_run.label")}
+      note={t("showcase.main.undo_preview.case.dry_run.note")}
     >
       <View class="flex flex-row flex-wrap gap-2">
-        <Button label="CLEAN PREVIEW" size="sm" onPress={() => openWith("clean")} />
         <Button
-          label="OVERWRITE RISK"
+          label={t("showcase.main.undo_preview.button.clean_preview")}
+          size="sm"
+          onPress={() => openWith("clean")}
+        />
+        <Button
+          label={t("showcase.main.undo_preview.button.overwrite_risk")}
           variant="destructive"
           size="sm"
           onPress={() => openWith("risk")}
         />
         <Button
-          label="NO SAFE FILE"
+          label={t("showcase.main.undo_preview.button.no_safe_file")}
           variant="outline"
           size="sm"
           onPress={() => openWith("blocked")}
         />
         <Button
-          label="PREVIEW ERROR"
+          label={t("showcase.main.undo_preview.button.preview_error")}
           variant="ghost"
           size="sm"
           onPress={() => openWith("error")}
@@ -1103,9 +1186,12 @@ function UndoPreviewDemo() {
         onOpenChange={(next) => open.set(next)}
         onConfirm={(value, overwriteConfirmed) => {
           log.set(
-            `CONFIRMED / step ${value.step} / overwrite=${
-              overwriteConfirmed ? "yes" : "no"
-            } / demo only`,
+            t("showcase.main.log.confirmed", {
+              step: value.step,
+              overwrite: overwriteConfirmed
+                ? t("showcase.main.common.yes")
+                : t("showcase.main.common.no"),
+            }),
           );
           open.set(false);
         }}
@@ -1149,12 +1235,12 @@ function ActivityInboxDemo() {
       read: true,
     },
   ]);
-  const log = signal("Select a filter or an action");
+  const log = signal(t("showcase.main.activity_inbox.log.initial"));
   return (
     <Grid>
       <Case
-        label="Interactive inbox"
-        note="Running, unread and failed groups; the open session is never unread"
+        label={t("showcase.main.activity_inbox.case.interactive.label")}
+        note={t("showcase.main.activity_inbox.case.interactive.note")}
       >
         <ActivityInbox
           items={items}
@@ -1166,7 +1252,7 @@ function ActivityInboxDemo() {
                   : entry,
               ),
             );
-            log.set(`OPEN ${item.title} · marked read`);
+            log.set(t("showcase.main.log.open", { title: item.title }));
           }}
           onStop={(item) => {
             items.update((list) =>
@@ -1176,7 +1262,7 @@ function ActivityInboxDemo() {
                   : entry,
               ),
             );
-            log.set(`STOP ${item.title}`);
+            log.set(t("showcase.main.log.stop", { title: item.title }));
           }}
           onMarkRead={(item) => {
             items.update((list) =>
@@ -1186,10 +1272,15 @@ function ActivityInboxDemo() {
                   : entry,
               ),
             );
-            log.set(`READ ${item.title}`);
+            log.set(t("showcase.main.log.read", { title: item.title }));
           }}
           onOpenError={(item) =>
-            log.set(`ERROR OUTPUT ${item.title} / ${item.reason ?? ""}`)
+            log.set(
+              t("showcase.main.log.error_output", {
+                title: item.title,
+                reason: item.reason ?? "",
+              }),
+            )
           }
         />
         <Text
@@ -1199,7 +1290,10 @@ function ActivityInboxDemo() {
           {log()}
         </Text>
       </Case>
-      <Case label="Read-only host" note="canAct=false disables every action with a reason">
+      <Case
+        label={t("showcase.main.activity_inbox.case.read_only.label")}
+        note={t("showcase.main.activity_inbox.case.read_only.note")}
+      >
         <ActivityInbox
           items={items}
           canAct={false}
@@ -1207,7 +1301,10 @@ function ActivityInboxDemo() {
           onStop={() => {}}
         />
       </Case>
-      <Case label="Empty" note="No badge or count at zero">
+      <Case
+        label={t("showcase.main.activity_inbox.case.empty.label")}
+        note={t("showcase.main.activity_inbox.case.empty.note")}
+      >
         <ActivityInbox items={() => []} />
       </Case>
     </Grid>
@@ -1215,7 +1312,7 @@ function ActivityInboxDemo() {
 }
 
 function ProviderCardDemo() {
-  const log = signal("Connections list state, protocol and default marker");
+  const log = signal(t("showcase.main.provider_card.log.initial"));
   const providers: ProviderView[] = [
     {
       name: "chatgpt",
@@ -1264,17 +1361,31 @@ function ProviderCardDemo() {
   return (
     <Grid>
       <Case
-        label="Provider list"
-        note="Keys stay hidden; the failure reason sits on the row; default is explicit"
+        label={t("showcase.main.provider_card.case.provider_list.label")}
+        note={t("showcase.main.provider_card.case.provider_list.note")}
       >
         <ProviderCard
           providers={providers}
           canAdd={true}
-          onConnect={(provider) => log.set(`CONNECT ${provider.label}`)}
-          onTest={(provider) => log.set(`TEST ${provider.label}`)}
-          onRetry={(provider) => log.set(`RETRY ${provider.label}`)}
-          onSetDefault={(provider) => log.set(`DEFAULT ${provider.label}`)}
-          onAdd={() => log.set("ADD PROVIDER")}
+          onConnect={(provider) =>
+            log.set(
+              t("showcase.main.log.connect", { provider: provider.label }),
+            )
+          }
+          onTest={(provider) =>
+            log.set(t("showcase.main.log.test", { provider: provider.label }))
+          }
+          onRetry={(provider) =>
+            log.set(t("showcase.main.log.retry", { provider: provider.label }))
+          }
+          onSetDefault={(provider) =>
+            log.set(
+              t("showcase.main.log.default_provider", {
+                provider: provider.label,
+              }),
+            )
+          }
+          onAdd={() => log.set(t("showcase.main.log.add_provider"))}
         />
         <Text
           testID="provider-log"
@@ -1283,11 +1394,14 @@ function ProviderCardDemo() {
           {log()}
         </Text>
       </Case>
-      <Case label="Add unavailable" note="Disabled with an explicit reason">
+      <Case
+        label={t("showcase.main.provider_card.case.add_unavailable.label")}
+        note={t("showcase.main.provider_card.case.add_unavailable.note")}
+      >
         <ProviderCard
           providers={providers.slice(0, 2)}
           canAdd={false}
-          addReason="Connection editing is unavailable while the host is read-only."
+          addReason={t("showcase.main.provider_card.add_unavailable.reason")}
           onAdd={() => {}}
           onConnect={() => {}}
         />
@@ -1303,14 +1417,14 @@ function OAuthDeviceFlowDemo() {
     "https://auth.example.dev/device?user_code=ABCD-EFGH",
   );
   const code = signal<string | null>("ABCD-EFGH");
-  const log = signal("WAITING / waiting for authorization");
+  const log = signal(t("showcase.main.oauth.log.initial"));
   const dialogOpen = signal(false);
   const dialogState = signal<OAuthFlowState>("ready");
   return (
     <Grid>
       <Case
-        label="Interactive embedded flow"
-        note="Browser opens only on an explicit press; expiresAt is in milliseconds"
+        label={t("showcase.main.oauth.case.interactive.label")}
+        note={t("showcase.main.oauth.case.interactive.note")}
       >
         <OAuthDeviceFlow
           embedded={true}
@@ -1320,28 +1434,32 @@ function OAuthDeviceFlowDemo() {
           userCode={code}
           account={() => "dev@example.com"}
           expiresAt={expiresAt}
-          onOpenBrowser={() => log.set("OPEN BROWSER requested")}
-          onCopyCode={() => log.set("COPY CODE requested")}
+          onOpenBrowser={() =>
+            log.set(t("showcase.main.log.open_browser_requested"))
+          }
+          onCopyCode={() =>
+            log.set(t("showcase.main.log.copy_code_requested"))
+          }
           onCancel={() => {
             state.set("denied");
-            log.set("CANCELLED");
+            log.set(t("showcase.main.log.cancelled"));
           }}
           onRestart={() => {
             state.set("waiting");
             expiresAt.set(Date.now() + 120_000);
-            log.set("NEW CODE");
+            log.set(t("showcase.main.log.new_code"));
           }}
-          onDone={() => log.set("DONE")}
+          onDone={() => log.set(t("showcase.main.log.done"))}
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="READY"
+            label={t("showcase.main.oauth.button.ready")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("ready")}
           />
           <Button
-            label="WAITING"
+            label={t("showcase.main.oauth.button.waiting")}
             variant="ghost"
             size="xs"
             onPress={() => {
@@ -1350,13 +1468,13 @@ function OAuthDeviceFlowDemo() {
             }}
           />
           <Button
-            label="SUCCESS"
+            label={t("showcase.main.oauth.button.success")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("success")}
           />
           <Button
-            label="EXPIRED"
+            label={t("showcase.main.oauth.button.expired")}
             variant="ghost"
             size="xs"
             onPress={() => {
@@ -1365,19 +1483,19 @@ function OAuthDeviceFlowDemo() {
             }}
           />
           <Button
-            label="DENIED"
+            label={t("showcase.main.oauth.button.denied")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("denied")}
           />
           <Button
-            label="NO BROWSER"
+            label={t("showcase.main.oauth.button.no_browser")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("browserUnavailable")}
           />
           <Button
-            label="OPEN DIALOG"
+            label={t("showcase.main.oauth.button.open_dialog")}
             variant="outline"
             size="xs"
             onPress={() => {
@@ -1395,8 +1513,8 @@ function OAuthDeviceFlowDemo() {
         </Text>
       </Case>
       <Case
-        label="Browser unavailable"
-        note="URL and code stay visible for manual entry; Open Browser is disabled with a reason"
+        label={t("showcase.main.oauth.case.browser_unavailable.label")}
+        note={t("showcase.main.oauth.case.browser_unavailable.note")}
       >
         <OAuthDeviceFlow
           embedded={true}
@@ -1405,25 +1523,31 @@ function OAuthDeviceFlowDemo() {
           verificationUrl={url}
           userCode={code}
           onOpenBrowser={() => {}}
-          onRestart={() => log.set("NEW CODE")}
+          onRestart={() => log.set(t("showcase.main.log.new_code"))}
         />
       </Case>
-      <Case label="Success" note="Account shown; polling stops">
+      <Case
+        label={t("showcase.main.oauth.case.success.label")}
+        note={t("showcase.main.oauth.case.success.note")}
+      >
         <OAuthDeviceFlow
           embedded={true}
           providerName={() => "ChatGPT"}
           state={() => "success"}
           account={() => "dev@example.com"}
           expiresAt={() => Date.now() + 3_600_000}
-          onDone={() => log.set("DONE")}
+          onDone={() => log.set(t("showcase.main.log.done"))}
         />
       </Case>
-      <Case label="Denied" note="Provider refused the authorization">
+      <Case
+        label={t("showcase.main.oauth.case.denied.label")}
+        note={t("showcase.main.oauth.case.denied.note")}
+      >
         <OAuthDeviceFlow
           embedded={true}
           providerName={() => "ChatGPT"}
           state={() => "denied"}
-          onRestart={() => log.set("NEW CODE")}
+          onRestart={() => log.set(t("showcase.main.log.new_code"))}
         />
       </Case>
       <OAuthDeviceFlow
@@ -1435,15 +1559,17 @@ function OAuthDeviceFlowDemo() {
         userCode={code}
         expiresAt={expiresAt}
         onOpenChange={(next) => dialogOpen.set(next)}
-        onOpenBrowser={() => log.set("OPEN BROWSER requested")}
-        onCopyCode={() => log.set("COPY CODE requested")}
+        onOpenBrowser={() =>
+          log.set(t("showcase.main.log.open_browser_requested"))
+        }
+        onCopyCode={() => log.set(t("showcase.main.log.copy_code_requested"))}
         onCancel={() => {
           dialogOpen.set(false);
-          log.set("CANCELLED");
+          log.set(t("showcase.main.log.cancelled"));
         }}
         onRestart={() => {
           dialogState.set("waiting");
-          log.set("NEW CODE");
+          log.set(t("showcase.main.log.new_code"));
         }}
         onDone={() => dialogOpen.set(false)}
       />
@@ -1514,7 +1640,7 @@ function QuestionCardDemo() {
     response: null,
   });
   const invalid = signal<string | null>(null);
-  const log = signal("WAITING / answer each required question");
+  const log = signal(t("showcase.main.question_card.log.initial"));
   const reset = () => {
     generation.update((value) => value + 1);
     view.set({
@@ -1522,17 +1648,22 @@ function QuestionCardDemo() {
       response: null,
     });
     invalid.set(null);
-    log.set("WAITING / reset");
+    log.set(t("showcase.main.question_card.log.reset"));
   };
   const finish = (response: QuestionCardResponse) => {
     view.set({ ...view(), response });
-    log.set(`${response.outcome.toUpperCase()} / ${response.answers.length} answers`);
+    log.set(
+      t("showcase.main.question_card.log.outcome", {
+        outcome: response.outcome.toUpperCase(),
+        count: response.answers.length,
+      }),
+    );
   };
   return (
     <Grid>
       <Case
-        label="Interactive · four kinds + Other"
-        note="Single, multi with bounds, yes/no and text; keyboard 1–9, Enter, Esc"
+        label={t("showcase.main.question_card.case.interactive.label")}
+        note={t("showcase.main.question_card.case.interactive.note")}
       >
         <QuestionCard
           question={view}
@@ -1542,12 +1673,17 @@ function QuestionCardDemo() {
           onCancel={finish}
         />
         <View class="flex flex-row flex-wrap gap-2">
-          <Button label="RESET" variant="ghost" size="xs" onPress={reset} />
           <Button
-            label="SHOW VALIDATION"
+            label={t("showcase.main.question_card.button.reset")}
             variant="ghost"
             size="xs"
-            onPress={() => invalid.set("Answer the required scope question first.")}
+            onPress={reset}
+          />
+          <Button
+            label={t("showcase.main.question_card.button.show_validation")}
+            variant="ghost"
+            size="xs"
+            onPress={() => invalid.set(t("showcase.main.question_card.validation.required_scope"))}
           />
         </View>
         <Text
@@ -1557,7 +1693,10 @@ function QuestionCardDemo() {
           {log()}
         </Text>
       </Case>
-      <Case label="Validation" note="Invalid reason appears under the active prompt">
+      <Case
+        label={t("showcase.main.question_card.case.validation.label")}
+        note={t("showcase.main.question_card.case.validation.note")}
+      >
         <QuestionCard
           question={() => ({
             request: {
@@ -1567,10 +1706,13 @@ function QuestionCardDemo() {
             },
             response: null,
           })}
-          invalidReason={() => "Choose one option to continue."}
+          invalidReason={() => t("showcase.main.question_card.validation.invalid_reason")}
         />
       </Case>
-      <Case label="Answered · read-only" note="Resolved summary from the response event">
+      <Case
+        label={t("showcase.main.question_card.case.answered.label")}
+        note={t("showcase.main.question_card.case.answered.note")}
+      >
         <QuestionCard
           question={() => ({
             request: questionRequest,
@@ -1598,7 +1740,10 @@ function QuestionCardDemo() {
           })}
         />
       </Case>
-      <Case label="Skipped" note="Explicit skip outcome; no answers are sent">
+      <Case
+        label={t("showcase.main.question_card.case.skipped.label")}
+        note={t("showcase.main.question_card.case.skipped.note")}
+      >
         <QuestionCard
           question={() => ({
             request: questionRequest,
@@ -1615,32 +1760,38 @@ function ReconnectDemo() {
     "disconnected" | "reconnecting" | "recovered" | "abandoned"
   >("reconnecting");
   const attempt = signal(2);
-  const log = signal("RECONNECTING 2/5");
+  const log = signal(
+    t("showcase.main.reconnect.log.initial", { attempt: 2, max: 5 }),
+  );
   return (
     <Grid>
       <Case
-        label="ReconnectBar (library)"
-        note="Interactive simulation; here the retry handler really changes state"
+        label={t("showcase.main.reconnect.case.reconnect_bar.label")}
+        note={t("showcase.main.reconnect.case.reconnect_bar.note")}
       >
         <ReconnectBar
           state={state()}
           attempt={attempt()}
           maxAttempts={5}
-          message="The current turn is still open and resumes when the connection returns."
+          message={t("showcase.main.reconnect.message")}
           animated={false}
           onRetry={() => {
             state.set("reconnecting");
             attempt.update((value) => value + 1);
-            log.set(`RETRY / attempt ${attempt()}`);
+            log.set(
+              t("showcase.main.log.retry_attempt", {
+                attempt: attempt(),
+              }),
+            );
           }}
           onCancel={() => {
             state.set("abandoned");
-            log.set("CANCELLED / reconnection stopped");
+            log.set(t("showcase.main.log.cancelled_reconnection"));
           }}
         />
         <View class="flex flex-row flex-wrap gap-2">
           <Button
-            label="DISCONNECTED"
+            label={t("showcase.main.reconnect.button.disconnected")}
             variant="ghost"
             size="xs"
             onPress={() => {
@@ -1649,7 +1800,7 @@ function ReconnectDemo() {
             }}
           />
           <Button
-            label="RECONNECTING"
+            label={t("showcase.main.reconnect.button.reconnecting")}
             variant="ghost"
             size="xs"
             onPress={() => {
@@ -1658,13 +1809,13 @@ function ReconnectDemo() {
             }}
           />
           <Button
-            label="RECOVERED"
+            label={t("showcase.main.reconnect.button.recovered")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("recovered")}
           />
           <Button
-            label="ABANDONED"
+            label={t("showcase.main.reconnect.button.abandoned")}
             variant="ghost"
             size="xs"
             onPress={() => state.set("abandoned")}
@@ -1673,13 +1824,13 @@ function ReconnectDemo() {
         <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
       </Case>
       <Case
-        label="Host degradation"
-        note="The host reports can_retry_now=false until a wake-up control exists"
+        label={t("showcase.main.reconnect.case.host_degradation.label")}
+        note={t("showcase.main.reconnect.case.host_degradation.note")}
       >
         <NoticeBanner
           tone="warning"
-          title="RECONNECTING · MANUAL RETRY UNAVAILABLE"
-          body="The workspace shows the retry budget and asks the user to wait or cancel. It does not render a retry button that cannot wake the host."
+          title={t("showcase.main.reconnect.notice.title")}
+          body={t("showcase.main.reconnect.notice.body")}
         />
         <Text class="font-mono text-[11px] text-muted-foreground">
           can_retry_now=false · can_cancel=true
@@ -1708,11 +1859,11 @@ export function Showcase() {
     >
       <View class="flex w-full shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-3">
         <Text class="font-mono text-sm font-bold text-foreground">
-          DOT CODE · P0 + P1 + P2 SHOWCASE
+          {t("showcase.main.header.title")}
         </Text>
-        <Badge label="44 PROJECT COMPONENTS + SETTINGSWINDOW" variant="accent" />
+        <Badge label={t("showcase.main.header.badge")} variant="accent" />
         <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-          State matrices · theme tokens only · desktop and TUI share one tree
+          {t("showcase.main.header.note")}
         </Text>
         <ToggleGroup
           type="single"
@@ -1726,9 +1877,18 @@ export function Showcase() {
             }
           }}
         >
-          <ToggleGroupItem value="ascii" label="ASCII" />
-          <ToggleGroupItem value="amber" label="AMBER" />
-          <ToggleGroupItem value="monochrome" label="MONO" />
+          <ToggleGroupItem
+            value="ascii"
+            label={t("showcase.main.theme.ascii")}
+          />
+          <ToggleGroupItem
+            value="amber"
+            label={t("showcase.main.theme.amber")}
+          />
+          <ToggleGroupItem
+            value="monochrome"
+            label={t("showcase.main.theme.mono")}
+          />
         </ToggleGroup>
         <ToggleGroup
           type="single"
@@ -1742,133 +1902,133 @@ export function Showcase() {
             }
           }}
         >
-          <ToggleGroupItem value="light" label="LIGHT" />
-          <ToggleGroupItem value="dark" label="DARK" />
-          <ToggleGroupItem value="system" label="SYSTEM" />
+          <ToggleGroupItem
+            value="light"
+            label={t("showcase.main.scheme.light")}
+          />
+          <ToggleGroupItem value="dark" label={t("showcase.main.scheme.dark")} />
+          <ToggleGroupItem
+            value="system"
+            label={t("showcase.main.scheme.system")}
+          />
         </ToggleGroup>
       </View>
       <Scroll class="min-h-0 flex-1">
         <View class="flex w-full min-w-0 flex-col gap-6 px-6 py-5">
           <View class="flex w-full min-w-0 flex-col gap-2 bg-card p-3">
             <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              :: SCOPE
+              {t("showcase.main.scope.title")}
             </Text>
             <Text class="font-mono text-[13px] leading-relaxed text-foreground">
-              Four prerequisites are visible here: approvals and questions rest on the
-              broker-backed run loop, the native bridge exposes every new snapshot
-              field, undo preview is a host dry run with whole-step revert, and
-              unavailable capabilities stay disabled with a reason.
+              {t("showcase.main.scope.prerequisites")}
             </Text>
             <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
-              Approval policy defaults to Allow all. WAITING appears only when a real
-              request is pending; manual compaction stays disabled because
-              manual_compaction_available=false; manual reconnect retry stays disabled
-              because can_retry_now=false.
+              {t("showcase.main.scope.defaults")}
             </Text>
           </View>
 
           <Section
             id="project-picker"
-            title="ProjectPicker"
-            note="Recent projects, path inspection, missing-directory and untrusted states"
+            title={t("showcase.main.section.project_picker.title")}
+            note={t("showcase.main.section.project_picker.note")}
           >
             <ProjectPickerDemo />
           </Section>
           <Section
             id="trust-prompt"
-            title="TrustPrompt"
-            note="Pending, submitting, trusted, revoked; trust never claims to sandbox Bash"
+            title={t("showcase.main.section.trust_prompt.title")}
+            note={t("showcase.main.section.trust_prompt.note")}
           >
             <TrustPromptDemo />
           </Section>
           <Section
             id="model-effort-picker"
-            title="ModelEffortPicker"
-            note="Model list, disabled choices, offline, loading, switching and reasoning effort"
+            title={t("showcase.main.section.model_effort_picker.title")}
+            note={t("showcase.main.section.model_effort_picker.note")}
           >
             <ModelEffortPickerDemo />
           </Section>
           <Section
             id="plan-card"
-            title="PlanCard"
-            note="Draft, awaiting confirmation, executing, completed; revision marks and collapse"
+            title={t("showcase.main.section.plan_card.title")}
+            note={t("showcase.main.section.plan_card.note")}
           >
             <PlanCardDemo />
           </Section>
           <Section
             id="plan-handoff"
-            title="PlanHandoff"
-            note="Awaiting, inline editing, started and cancelled; no modal"
+            title={t("showcase.main.section.plan_handoff.title")}
+            note={t("showcase.main.section.plan_handoff.note")}
           >
             <PlanHandoffDemo />
           </Section>
           <Section
             id="approval-card"
-            title="ApprovalCard"
-            note="DecisionCard mapping: command, file write, critical, resolved states"
+            title={t("showcase.main.section.approval_card.title")}
+            note={t("showcase.main.section.approval_card.note")}
           >
             <ApprovalCardDemo />
           </Section>
           <Section
             id="thinking-block"
-            title="ThinkingBlock"
-            note="Collapsed running, expanded tail window, interrupted"
+            title={t("showcase.main.section.thinking_block.title")}
+            note={t("showcase.main.section.thinking_block.note")}
           >
             <ThinkingBlockDemo />
           </Section>
           <Section
             id="context-meter"
-            title="ContextMeter"
-            note="Meter, breakdown, cache hit, free, threshold and explicit disabled compaction"
+            title={t("showcase.main.section.context_meter.title")}
+            note={t("showcase.main.section.context_meter.note")}
           >
             <ContextMeterDemo />
           </Section>
           <Section
             id="checkpoint-actions"
-            title="CheckpointActions"
-            note="Pending, editing, kept, discarded and expired handoff states"
+            title={t("showcase.main.section.checkpoint_actions.title")}
+            note={t("showcase.main.section.checkpoint_actions.note")}
           >
             <CheckpointActionsDemo />
           </Section>
           <Section
             id="undo-preview"
-            title="UndoPreviewDialog"
-            note="Dry-run preview; clean, overwrite risk, no safe file and preview error"
+            title={t("showcase.main.section.undo_preview.title")}
+            note={t("showcase.main.section.undo_preview.note")}
           >
             <UndoPreviewDemo />
           </Section>
           <Section
             id="activity-inbox"
-            title="ActivityInbox"
-            note="Running, unread, failed and idle sessions; read-only and empty states"
+            title={t("showcase.main.section.activity_inbox.title")}
+            note={t("showcase.main.section.activity_inbox.note")}
           >
             <ActivityInboxDemo />
           </Section>
           <Section
             id="provider-card"
-            title="ProviderCard"
-            note="Unconfigured, signed out, signing in, signed in, error and testing connections"
+            title={t("showcase.main.section.provider_card.title")}
+            note={t("showcase.main.section.provider_card.note")}
           >
             <ProviderCardDemo />
           </Section>
           <Section
             id="oauth-device-flow"
-            title="OAuthDeviceFlow"
-            note="Ready, waiting, browser unavailable, success, expired and denied"
+            title={t("showcase.main.section.oauth_device_flow.title")}
+            note={t("showcase.main.section.oauth_device_flow.note")}
           >
             <OAuthDeviceFlowDemo />
           </Section>
           <Section
             id="question-card"
-            title="QuestionCard"
-            note="QuestionForm wrapper: single, multi + bounds, yes/no, text, Other, validation and resolved states"
+            title={t("showcase.main.section.question_card.title")}
+            note={t("showcase.main.section.question_card.note")}
           >
             <QuestionCardDemo />
           </Section>
           <Section
             id="reconnect"
-            title="ReconnectBar"
-            note="Library bar plus the host degradation rule when retry cannot wake the host"
+            title={t("showcase.main.section.reconnect.title")}
+            note={t("showcase.main.section.reconnect.note")}
           >
             <ReconnectDemo />
           </Section>

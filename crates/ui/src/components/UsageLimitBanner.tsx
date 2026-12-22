@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   AsciiMeter,
   Badge,
@@ -54,7 +55,8 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
   const limit = () => read(props.limit);
   const autoResume = () => limit().autoResumeSupported === true;
   const waitReason = () =>
-    limit().autoResumeReason ?? "当前宿主不支持自动续跑，不会显示等待重置。";
+    limit().autoResumeReason ??
+    t("components.usage_limit_banner.wait_reason_unavailable");
   const countdown = () => {
     const formatted = formatCountdown(limit().remainingSeconds);
     return formatted.length > 0
@@ -65,12 +67,15 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
     const reset = limit().resetAt;
     const remaining = limit().remainingLabel;
     if (reset && remaining) {
-      return `${reset} 重置（${remaining}）`;
+      return t("components.usage_limit_banner.reset_with_remaining", {
+        reset,
+        remaining,
+      });
     }
     if (reset) {
-      return `${reset} 重置`;
+      return t("components.usage_limit_banner.reset_only", { reset });
     }
-    return remaining ?? "稍后重置";
+    return remaining ?? t("components.usage_limit_banner.reset_later");
   };
   const switchAvailable = () =>
     limit().canSwitchModel !== false && props.onSwitchModel !== undefined;
@@ -81,17 +86,27 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       autoResume() &&
       props.onWaitForReset !== undefined
     ) {
-      list.push({ id: "wait", label: "等它重置", primary: true });
+      list.push({
+        id: "wait",
+        label: t("components.usage_limit_banner.action_wait"),
+        primary: true,
+      });
     }
     if (switchAvailable()) {
-      list.push({ id: "switch", label: "换模型" });
+      list.push({
+        id: "switch",
+        label: t("components.usage_limit_banner.action_switch"),
+      });
     }
     if (
       limit().state === "exhausted" &&
       limit().extraTimeSupported === true &&
       props.onExtraTime !== undefined
     ) {
-      list.push({ id: "extra", label: "再干 10 分钟" });
+      list.push({
+        id: "extra",
+        label: t("components.usage_limit_banner.action_extra"),
+      });
     }
     return list;
   };
@@ -104,6 +119,39 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       props.onExtraTime?.();
     }
   };
+  const nearBody = () =>
+    limit().modelLabel
+      ? t("components.usage_limit_banner.near_body_with_model", {
+          reset: resetLine(),
+          model: limit().modelLabel ?? "",
+        })
+      : resetLine();
+  const switchUnavailableReason = () =>
+    limit().switchModelReason ??
+    t("components.usage_limit_banner.switch_unavailable_short");
+  const exhaustedBody = () => {
+    const reset = resetLine();
+    if (!autoResume() && !switchAvailable()) {
+      return t("components.usage_limit_banner.exhausted_body_auto_switch", {
+        reset,
+        reason: waitReason(),
+        switch_reason: switchUnavailableReason(),
+      });
+    }
+    if (!autoResume()) {
+      return t("components.usage_limit_banner.exhausted_body_auto", {
+        reset,
+        reason: waitReason(),
+      });
+    }
+    if (!switchAvailable()) {
+      return t("components.usage_limit_banner.exhausted_body_switch", {
+        reset,
+        switch_reason: switchUnavailableReason(),
+      });
+    }
+    return reset;
+  };
 
   return (
     <View
@@ -113,29 +161,24 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       <If when={limit().state === "near"}>
         <NoticeBanner
           tone="warning"
-          title="[~] 额度将尽"
-          body={`${resetLine()}${
-            limit().modelLabel ? ` · ${limit().modelLabel}` : ""
-          }`}
+          title={t("components.usage_limit_banner.near_title")}
+          body={nearBody()}
           actions={actions()}
           onAction={(event) => handleAction(event.id)}
         />
       </If>
       <If when={limit().state === "near" && !switchAvailable()}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {limit().switchModelReason ?? "换模型不可用：宿主未提供模型选择回调。"}
+          {limit().switchModelReason ??
+            t("components.usage_limit_banner.switch_unavailable_default_reason")}
         </Text>
       </If>
 
       <If when={limit().state === "exhausted"}>
         <NoticeBanner
           tone="warning"
-          title="额度已用完"
-          body={`${resetLine()}${
-            autoResume() ? "" : ` · 自动续跑不可用：${waitReason()}`
-          }${
-            switchAvailable() ? "" : ` · ${limit().switchModelReason ?? "换模型不可用"}`
-          }`}
+          title={t("components.usage_limit_banner.exhausted_title")}
+          body={exhaustedBody()}
           actions={actions()}
           onAction={(event) => handleAction(event.id)}
         />
@@ -144,7 +187,7 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       <If when={limit().state === "unsupported"}>
         <NoticeBanner
           tone="warning"
-          title="[~] 等待重置不可用"
+          title={t("components.usage_limit_banner.unsupported_title")}
           body={limit().message ?? waitReason()}
           actions={actions()}
           onAction={(event) => handleAction(event.id)}
@@ -159,7 +202,7 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Text class="font-mono text-[11px] font-bold text-primary">[~]</Text>
             <Text class="font-mono text-[11px] font-bold text-foreground">
-              等待重置
+              {t("components.usage_limit_banner.waiting_title")}
             </Text>
             <Text class="font-mono text-[15px] font-bold tabular-nums text-foreground">
               {`· ${countdown()}`}
@@ -169,11 +212,13 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
             </If>
             <View class="flex-1" />
             <Button
-              label="取消"
+              label={t("components.usage_limit_banner.cancel")}
               variant="ghost"
               size="xs"
               disabled={props.onCancelWait === undefined}
-              accessibilityLabel="取消等待重置"
+              accessibilityLabel={t(
+                "components.usage_limit_banner.cancel_wait_accessibility",
+              )}
               onPress={props.onCancelWait}
             />
           </View>
@@ -181,14 +226,19 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
             value={limit().remainingPercent ?? 0}
             width={28}
             style="blocks"
-            accessibilityLabel={`等待重置进度 ${Math.round(limit().remainingPercent ?? 0)}%`}
+            accessibilityLabel={t(
+              "components.usage_limit_banner.waiting_progress_accessibility",
+              { percent: Math.round(limit().remainingPercent ?? 0) },
+            )}
           />
           <Text class="font-mono text-[11px] text-muted-foreground">
-            {`到点后自动续跑并写入会话 · 剩 ${limit().remainingLabel ?? countdown()}`}
+            {t("components.usage_limit_banner.waiting_hint", {
+              remaining: limit().remainingLabel ?? countdown(),
+            })}
           </Text>
           <If when={props.onCancelWait === undefined}>
             <Text class="font-mono text-[11px] text-muted-foreground">
-              取消失败原因：宿主未提供取消等待回调。
+              {t("components.usage_limit_banner.cancel_unavailable_reason")}
             </Text>
           </If>
         </View>
@@ -198,9 +248,10 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {limit().message ?? "已到重置时间，继续当前会话。"}
+            {limit().message ??
+              t("components.usage_limit_banner.resumed_default")}
           </Text>
-          <Kbd label="自动续跑" />
+          <Kbd label={t("components.usage_limit_banner.auto_resume_label")} />
         </View>
       </If>
     </View>

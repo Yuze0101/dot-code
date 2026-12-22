@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -57,17 +58,17 @@ function commandStatus(status: JobStatus): CommandMetaStatus {
 function statusText(status: JobStatus): string {
   switch (status) {
     case "running":
-      return "运行中";
+      return t("components.job_row.status.running");
     case "backgrounded":
-      return "已后台化";
+      return t("components.job_row.status.backgrounded");
     case "completed":
-      return "已完成";
+      return t("components.job_row.status.completed");
     case "failed":
-      return "失败";
+      return t("components.job_row.status.failed");
     case "timed_out":
-      return "已超时";
+      return t("components.job_row.status.timed_out");
     case "cancelled":
-      return "已取消";
+      return t("components.job_row.status.cancelled");
   }
 }
 
@@ -113,15 +114,20 @@ export function JobRow(props: JobRowProps) {
       />
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-3 py-1.5">
         <If when={job().status === "backgrounded"}>
-          <Badge label="[BG] 已后台化" variant="accent" />
+          <Badge
+            label={t("components.job_row.background_badge")}
+            variant="accent"
+          />
         </If>
         <If when={job().status === "timed_out"}>
           <Text class="font-mono text-[11px] text-primary">
-            {job().timeoutHint ?? "已超时 · 可移入后台并继续"}
+            {job().timeoutHint ?? t("components.job_row.timeout_hint")}
           </Text>
         </If>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {`${statusText(job().status)} · 输出仅保存在本机，不自动写入模型上下文`}
+          {t("components.job_row.status_note", {
+            status: statusText(job().status),
+          })}
         </Text>
         <View class="flex-1" />
         <If
@@ -131,11 +137,11 @@ export function JobRow(props: JobRowProps) {
           }
         >
           <Button
-            label="查看日志"
+            label={t("components.job_row.view_logs")}
             variant="ghost"
             size="xs"
             icon="terminal"
-            accessibilityLabel="查看任务日志"
+            accessibilityLabel={t("components.job_row.view_logs_accessibility")}
             onPress={props.onViewOutput}
           />
         </If>
@@ -144,14 +150,14 @@ export function JobRow(props: JobRowProps) {
         <View class="flex w-full min-w-0 flex-col gap-1 bg-secondary px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-destructive">
             {job().status === "failed"
-              ? "[!] 最后 5 行输出"
-              : "/ 最后 5 行输出"}
+              ? t("components.job_row.tail_failed")
+              : t("components.job_row.tail_cancelled")}
           </Text>
           <CodeText
             text={tail().join("\n")}
             selectable
             wrap
-            accessibilityLabel="任务最后五行输出"
+            accessibilityLabel={t("components.job_row.tail_accessibility")}
           />
         </View>
       </If>

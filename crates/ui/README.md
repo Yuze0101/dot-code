@@ -92,8 +92,10 @@ TOML 均可）。语言标签取文件名，例如 `locales/zh.json` 提供 `zh`
 源码中不写注释，翻译文件只看 key、文案和参数。
 
 key 约定为稳定的语义路径 `<area>.<surface>.<item>`，例如
-`settings.language.label`、`home.empty.title`，不要用英文原文当 key。
-同一 key 的所有语言文件必须齐全，避免某语言悄悄回退。
+`settings.language.label`、`home.empty.title`、`components.approval_card.kind.command`、
+`workspace.parts.status.idle`、`dialogs.model.profile_credential`、`host.errors.session_busy`，
+不要用英文原文当 key。同一 key 的所有语言文件必须齐全，避免某语言悄悄回退。
+`en.json` 与 `zh.json` 的 key 集合和 `%{name}` 参数必须完全一致。
 
 ### nsh i18n API 与回退
 
@@ -133,9 +135,23 @@ key 约定为稳定的语义路径 `<area>.<surface>.<item>`，例如
 4. 运行 `nsh check crates/ui` 检查生成类型，再运行
    `nsh test crates/ui` 与 `nsh test crates/ui --target tui` 验证桌面和 TUI。
 
-### 当前迁移边界
+### 覆盖范围与宿主文案
 
-当前已迁移设置窗口的页面导航、页面标题/说明和语言选择行，HomeStart 的
-固定文案，以及工作区空态标题和说明。workspace 的其余 P1/P2 组件文案、
-命令面板、模型/项目对话框、状态栏与宿主错误仍为硬编码，后续按区域逐批
-替换，不改动交互与协议。模型生成的回复、用户输入和工具输出不属于 UI 翻译。
+界面层已全部通过 `t()` 取文案：工作区状态栏、侧栏、转录、工具输出/差异视图、
+输入框、命令面板、全部设置页面、模型/项目/会话/附件对话框，以及 `src/components/`
+下的全部 P0/P1/P2 项目组件（含无障碍标签、占位符、空态、错误与动态句子）。
+`Showcase.tsx` 的演示控件、分区标题与校验提示也使用同一套 `t()`；`Showcase` 中
+模拟模型/宿主返回的演示数据（示例指令、对话、提交信息、发布说明、演示错误文本）
+保持原文，属于 fixture 数据。
+
+宿主与本机适配层返回的固定错误、状态与凭据文案在 `src/host-messages.ts` 中映射为
+`host.*` 翻译 key，覆盖 session/项目/模型/连接/OAuth/输出/审批/问题等固定消息；
+`ext/dot-code-native` 的原生文件对话框标签通过 Rust 侧 `nsh_core::t!` 读取同一份
+`locales/`。未知的外部错误（供应商、网络、模型或工具输出）、模型生成的回复、用户
+输入与工具输出保持原文，不做 UI 翻译。
+
+### 验证
+
+- `nsh check crates/ui`：检查生成的翻译 key 与参数类型。
+- `nsh test crates/ui` 与 `nsh test crates/ui --target tui`：验证桌面与 TUI，
+  包括语言切换、回退和界面回归。

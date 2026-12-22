@@ -26,12 +26,381 @@
       "groups": {
         "projects": "Projects and sessions",
         "language": "Startup and language"
+      },
+      "new_chat": {
+        "description": "Create a new session using the current project.",
+        "label": "New chat",
+        "no_project_reason": "No project selected; cannot start a new chat.",
+        "unavailable_reason": "Host did not provide a new-chat callback."
+      },
+      "open_project": {
+        "action": "Open project",
+        "description": "Open or switch to another project directory.",
+        "label": "Switch project",
+        "unavailable_reason": "Host did not provide an open-project callback."
+      },
+      "project": {
+        "empty_description": "No project selected.",
+        "empty_value": "No project selected",
+        "label": "Current project"
+      },
+      "restore_workspace": {
+        "description": "Remember the last opened project and panel layout.",
+        "label": "Restore last workspace on startup",
+        "unavailable_reason": "Host does not persist workspace layout yet."
+      },
+      "session": {
+        "active_value": "Active session",
+        "empty_description": "No active session.",
+        "inactive_value": "No session",
+        "label": "Current session"
       }
     },
     "language": {
       "label": "Interface language",
       "description": "Choose the language used by the app interface.",
       "system": "Follow system"
+    },
+    "about": {
+      "copied_badge": "[OK] Copied version info",
+      "copy": {
+        "action": "Copy",
+        "copied": "Copied",
+        "label": "Copy version info",
+        "unavailable": "Host did not provide clipboard capability."
+      },
+      "info": {
+        "app": "Application",
+        "license": "License",
+        "runtime": "Runtime",
+        "title": "Version",
+        "ui_library": "UI library",
+        "version": "Version"
+      },
+      "update": {
+        "action": "Check",
+        "description": "Check whether a new Dot Code version is available.",
+        "label": "Check for updates",
+        "unavailable": "Host did not provide an update-check interface."
+      }
+    },
+    "appearance": {
+      "density": {
+        "comfortable": "Comfortable",
+        "compact": "Compact",
+        "description": "Compact or comfortable row height.",
+        "label": "Interface density",
+        "unavailable_reason": "Host does not provide a density setting; keeping the default row height."
+      },
+      "details": {
+        "title": "Interface details"
+      },
+      "motion": {
+        "description": "Disable dot-matrix and pulse loops while keeping static states.",
+        "label": "Reduce motion",
+        "unavailable_reason": "Host does not provide a motion toggle; follows system and nsh-glyph settings."
+      },
+      "scheme": {
+        "dark": "Dark",
+        "light": "Light",
+        "section": ":: Light/dark mode",
+        "system": "Follow system",
+        "unavailable": "Light/dark mode unavailable: host did not provide a color-scheme callback."
+      },
+      "theme": {
+        "error_kept": "[ERR] %{error} · kept %{theme}",
+        "preview_none": "none",
+        "section": ":: Themes",
+        "status": "Current theme %{theme} · Preview %{preview} · Applies immediately on select",
+        "unavailable": "[ERR] Theme selection unavailable: host did not provide a theme callback."
+      }
+    },
+    "common": {
+      "error": "[ERR] %{error}",
+      "error_rolled_back": "[ERR] %{error} · rolled back"
+    },
+    "context": {
+      "cache": {
+        "description": "From the most recent model call.",
+        "label": "Cache hit"
+      },
+      "clear_output": {
+        "action": "Clear",
+        "description": "Remove earlier tool output to free context space.",
+        "label": "Clear old tool output",
+        "unavailable": "Current host does not expose an interface to clear old tool output."
+      },
+      "cost": {
+        "description": "Estimated from current model pricing.",
+        "label": "Session cost"
+      },
+      "fallback": {
+        "description": "When the window is exceeded, the host compacts or rejects the next call.",
+        "label": "Overflow fallback",
+        "value": "Managed by host"
+      },
+      "groups": {
+        "compaction": "Compaction and fallback",
+        "usage": "Usage"
+      },
+      "header": ":: Current context",
+      "manual_compact": {
+        "action": "Compact now",
+        "description": "Immediately summarize earlier context.",
+        "label": "Manual compaction",
+        "unavailable_callback": "Host did not provide a manual compaction callback.",
+        "unavailable_host": "manual_compaction_available=false · host does not offer manual compaction; overflow still falls back automatically."
+      },
+      "meter_accessibility": "Context usage %{percent}%",
+      "threshold": {
+        "description": "The host triggers compaction when context reaches this value.",
+        "label": "Compaction threshold"
+      },
+      "used": {
+        "description": "Estimated %{estimated} tokens · cache read %{cache_read}",
+        "label": "Context"
+      }
+    },
+    "data": {
+      "all_sessions": {
+        "description": "When off, only sessions from the current project are shown.",
+        "label": "Show all sessions",
+        "unavailable": "Unavailable: host did not provide an all-sessions toggle callback."
+      },
+      "archived_view": {
+        "description": "View archived sessions only.",
+        "label": "Archived view",
+        "unavailable": "Unavailable: host did not provide an archived-view toggle callback."
+      },
+      "clear": {
+        "action": "Clear",
+        "description": "Delete local session storage and cache (project files are not modified).",
+        "label": "Clear local data",
+        "unavailable": "Host did not provide an interface to clear local data."
+      },
+      "export": {
+        "action": "Export",
+        "description": "Export the current session and event log.",
+        "label": "Export session",
+        "unavailable": "Host did not provide a session-export interface."
+      },
+      "footer": ":: Session storage is separate from project files; archiving or deleting sessions does not modify project files.",
+      "groups": {
+        "session": "Session"
+      },
+      "session": {
+        "archive_action": "Archive",
+        "archive_description": "Archiving only affects the session list and does not modify project files.",
+        "archive_label": "Archive current session",
+        "archive_unavailable": "Host did not provide an archive-session callback.",
+        "archived_description": "Archived at %{time}; restoring returns it to the session list.",
+        "no_active_session": "No active session.",
+        "restore_action": "Restore",
+        "restore_label": "Restore current session",
+        "restore_unavailable": "Host did not provide a restore-session callback.",
+        "unknown_time": "unknown time"
+      },
+      "storage": {
+        "context_file": "Context file",
+        "not_selected": "Not selected",
+        "project_dir": "Project directory",
+        "title": "Storage",
+        "total_sessions": "Total sessions",
+        "work_dir": "Working directory"
+      }
+    },
+    "errors": {
+      "save_failed": "Save failed"
+    },
+    "models": {
+      "api_key": {
+        "credential_ready": "[OK] Credential ready",
+        "placeholder": "Enter API Key",
+        "save": "Save API Key",
+        "unavailable": "Saving credentials unavailable: host did not provide a save API Key callback.",
+        "accessibility": "API Key"
+      },
+      "connections": {
+        "list_accessibility": "Connection list",
+        "search_placeholder": "Search connections...",
+        "section": ":: Connections",
+        "unavailable": "Connection switching unavailable: host did not provide a connection-select callback; the model list below still reflects the current connection."
+      },
+      "credentials": {
+        "oauth_badge": "[OK] %{account}",
+        "section": ":: Credentials · %{profile}"
+      },
+      "current": {
+        "connection_description": "Connection %{connection}",
+        "disabled_reason": "No provider connected; cannot select a model.",
+        "disconnected_description": "No provider connected.",
+        "label": "Current session model",
+        "no_connection": "Not selected",
+        "no_model": "No model",
+        "value_with_effort": "%{model} · %{effort}"
+      },
+      "default_model": {
+        "already_default": "Current model is already the default model.",
+        "description": "%{connection} · used for new sessions",
+        "label": "Default model",
+        "no_active_session": "No active session; cannot set the default model.",
+        "no_connection": "Not set",
+        "unavailable_reason": "Host did not provide a set-default-model callback."
+      },
+      "groups": {
+        "connections": "Connections",
+        "session": "Current session"
+      },
+      "list": {
+        "accessibility": "Current connection models",
+        "empty": "No models reported by this connection",
+        "empty_hint": "This connection reported no available models; check credentials or connection configuration.",
+        "error_title": "Failed to load model list",
+        "no_active_session": "No active session: create or select a session before switching the current model.",
+        "no_connection": "No connection selected",
+        "no_results": "No models match “%{query}”",
+        "search_placeholder": "Search models...",
+        "section": ":: Models · %{connection}",
+        "unavailable": "Model switching unavailable: host did not provide a model-select callback."
+      },
+      "not_connected": {
+        "body": "No model connections available yet. Add a connection and credentials first; models and reasoning effort remain unavailable while disconnected.",
+        "title": "No provider connected"
+      },
+      "oauth": {
+        "sign_in": "Sign in with ChatGPT",
+        "sign_out": "Sign out",
+        "sign_out_accessibility": "Sign out of ChatGPT",
+        "signing_in": "Signing in...",
+        "unavailable": "Sign-in unavailable: host did not provide an OAuth callback."
+      },
+      "open_connections": {
+        "action": "Open",
+        "description": "Add or edit connection credentials.",
+        "label": "Models and connections",
+        "manage_description": "Open the full models and connections dialog.",
+        "manage_label": "Manage connections and OAuth",
+        "unavailable_reason": "Host did not provide a models and connections entry."
+      },
+      "profile": {
+        "already_default": "Already the default connection.",
+        "credential_ready": "[OK] Credential ready",
+        "default_badge": "Default",
+        "default_connection": "Default connection",
+        "description": "%{provider} · %{api_base} · %{credential}",
+        "local": "Local",
+        "no_credential": "No credential declared",
+        "set_default": "Set as default",
+        "unavailable_reason": "Host did not provide a set-default-connection callback.",
+        "unknown_provider": "unknown"
+      },
+      "reasoning": {
+        "description": "Reported by the current model and connection.",
+        "description_disconnected": "Reported by the model and connection.",
+        "disabled_reason": "No provider connected.",
+        "label": "Reasoning effort",
+        "unavailable_apply": "Current host does not expose an interface to change reasoning effort.",
+        "unreported": "Not reported",
+        "use_picker": "To change reasoning effort, use ModelEffortPicker from the session model chip."
+      }
+    },
+    "nav": {
+      "escape_hint": ":: ESC returns to the previous section"
+    },
+    "shortcuts": {
+      "clear": "Clear",
+      "clear_accessibility": "Clear shortcut filter",
+      "count": "Showing %{shown} / %{total}",
+      "default_group": "Global",
+      "empty": {
+        "body": "Host did not provide a shortcut list; unbound placeholder shortcuts are hidden.",
+        "title": "No shortcut list"
+      },
+      "no_results": {
+        "body": "No shortcuts match “%{query}”.",
+        "title": "No matching shortcuts"
+      },
+      "search": {
+        "accessibility": "Filter shortcuts",
+        "placeholder": "Filter shortcuts, descriptions, or keys..."
+      }
+    },
+    "themes": {
+      "amber_dark": {
+        "description": "Dark terminal theme with a monochrome amber signal.",
+        "name": "Amber Dark"
+      },
+      "amber_light": {
+        "description": "Light terminal theme with a monochrome amber signal.",
+        "name": "Amber Light"
+      },
+      "ascii_dark": {
+        "description": "Carbon background with signal orange; suited to low-light environments.",
+        "name": "ASCII Dark"
+      },
+      "ascii_light": {
+        "badge": "Default",
+        "description": "Paper background with signal orange; the default light appearance.",
+        "name": "ASCII Light"
+      },
+      "auto": {
+        "badge": "System",
+        "description": "Uses the light/dark mode setting and follows system appearance.",
+        "name": "Follow system"
+      },
+      "monochrome_dark": {
+        "description": "Grayscale on black; terminal- and print-friendly.",
+        "name": "Mono Dark"
+      },
+      "monochrome_light": {
+        "description": "Black, white, and grayscale only; state never relies on color.",
+        "name": "Mono Light"
+      }
+    },
+    "tools": {
+      "approval_policy": {
+        "description": "allow_all never prompts by default; dangerous prompts only for high-risk commands; ask prompts for every command.",
+        "label": "Bash approval policy",
+        "option_allow_all": "Allow all",
+        "option_ask_all": "Ask all",
+        "option_dangerous": "Dangerous",
+        "unavailable": "Host did not provide an approval-policy callback."
+      },
+      "auto_approve": {
+        "action": "Configure",
+        "description": "Read files, edit/write, read-only commands, any command, network access.",
+        "label": "Auto-approve by category",
+        "unavailable": "Host currently provides only a global approval policy and does not expose per-category auto-approval."
+      },
+      "groups": {
+        "approval": "Approval",
+        "integration": "Integrations"
+      },
+      "integrations": {
+        "add_unavailable": "Host did not provide an entry point to add MCP servers or skills.",
+        "count_description": "%{count} connected.",
+        "count_value": "%{count} total",
+        "empty_description": "No MCP servers or skills connected.",
+        "empty_unavailable": "No MCP / skills connected: host does not expose an integration list.",
+        "label": "MCP and skills",
+        "section": ":: MCP and skills"
+      },
+      "terminal": {
+        "action": "Open",
+        "description": "Separate PTY and tabs; output is never automatically added to model context.",
+        "label": "Built-in terminal",
+        "unavailable": "Current host does not provide PTY terminal sessions."
+      }
+    },
+    "window": {
+      "badge": "Applies immediately · no save button",
+      "close": "Close",
+      "close_accessibility": "Close settings",
+      "close_window_accessibility": "Close settings window",
+      "command_palette_hint": "Or use “Settings” in the command palette",
+      "description": "Select a page on the left; all available changes apply immediately, and unavailable items are dimmed with a reason.",
+      "footer_hint": "Tab / ↑↓ move · Space/Enter toggle · Esc close and return to the previous section",
+      "title": "Settings"
     }
   },
   "home": {
@@ -79,6 +448,3583 @@
         "new_chat": "Write the first message below\nto start this project's session.",
         "add_project": "Add or select a project\nto start a chat.",
         "continue": "Write a message below\nto continue this session."
+      }
+    },
+    "coordinator": {
+      "reconnect": {
+        "title": {
+          "disconnected": "CONNECTION LOST",
+          "reconnecting": "RECONNECTING %{attempt}/%{max}",
+          "recovered": "CONNECTION RECOVERED",
+          "failed": "RECONNECT FAILED",
+          "cancelled": "RECONNECT CANCELLED"
+        },
+        "turn_continues": "The current turn continues after recovery.",
+        "turn_paused": "The turn is paused; send again after reconnecting.",
+        "manual_retry_unavailable": "Manual retry is unavailable in this host build; reconnection follows the host retry budget."
+      },
+      "error": {
+        "no_undo_step": "There is no recorded step to undo.",
+        "undo_preview_failed": "Could not preview this undo.",
+        "invalid_revert_preview": "Invalid revert preview response.",
+        "revert_failed": "Could not revert this step.",
+        "no_checkpoint_undo_step": "This checkpoint has no recorded step to undo.",
+        "project_directory_required": "Project directory is required.",
+        "inspect_directory_failed": "Could not inspect directory.",
+        "add_project_failed": "Could not add project.",
+        "switch_project_failed": "Could not switch to %{target}.",
+        "remove_project_failed": "Could not remove %{cwd}.",
+        "open_folder_picker_failed": "Could not open folder picker.",
+        "new_chat_failed": "Could not start a new chat in %{cwd}.",
+        "trust_project_failed": "Could not trust %{cwd}.",
+        "unknown_theme": "Unknown theme %{id}",
+        "oauth_sign_in_failed": "Could not start ChatGPT sign-in.",
+        "all_sessions_toggle_failed": "Could not toggle the all-sessions view.",
+        "archived_view_toggle_failed": "Could not toggle the archived view.",
+        "no_active_session_to_archive": "There is no active session to archive.",
+        "archive_session_failed": "Could not archive the current session.",
+        "no_archived_session_to_restore": "There is no archived session to restore.",
+        "restore_session_failed": "Could not restore the current session.",
+        "invalid_output_response": "invalid output response",
+        "invalid_host_response": "invalid host response",
+        "too_many_images": "Eight images at most.",
+        "image_path_required": "Image path is required.",
+        "attach_image_failed": "Could not attach this image.",
+        "image_already_attached": "This image is already attached.",
+        "image_picker_failed": "Could not open the image picker.",
+        "session_title_required": "Session title is required.",
+        "rename_session_failed": "Could not rename this session.",
+        "delete_session_failed": "Could not delete this session."
+      },
+      "settings": {
+        "model_context": "%{tokens} context",
+        "model_current": "Current"
+      },
+      "group": {
+        "sessions": "Sessions",
+        "navigation": "Navigation",
+        "global": "Global",
+        "editing": "Editing",
+        "app": "App",
+        "project": "Project"
+      },
+      "shortcut": {
+        "new_chat": {
+          "label": "New chat",
+          "description": "Start a new session in the current project"
+        },
+        "search": {
+          "label": "Search sessions",
+          "description": "Focus the session search or filter on the left"
+        },
+        "switch_project": {
+          "label": "Switch project",
+          "description": "Switch between projects in order"
+        },
+        "commands": {
+          "label": "Command palette",
+          "description": "Search and run commands, including Settings"
+        },
+        "settings": {
+          "label": "Open settings",
+          "description": "Open the global settings window"
+        },
+        "session_info": {
+          "label": "Session info",
+          "description": "Open info for the current session"
+        },
+        "escape": {
+          "label": "Cancel / back",
+          "description": "Close overlays, cancel the run, or return to the composer"
+        },
+        "send": {
+          "label": "Send message",
+          "description": "Send the current input"
+        },
+        "newline": {
+          "label": "New line",
+          "description": "Insert a new line in the composer"
+        }
+      },
+      "palette": {
+        "label": {
+          "settings": "Settings",
+          "models": "Model settings",
+          "appearance": "Appearance settings",
+          "shortcuts": "Keyboard shortcuts",
+          "new_chat": "New chat",
+          "session_info": "Session info",
+          "search": "Search sessions",
+          "open_project": "Open or switch project"
+        },
+        "title": "Command palette",
+        "description": "Search and run commands; choose Settings to open the settings window.",
+        "placeholder": "Search commands, e.g. Settings...",
+        "empty": "No matching commands",
+        "hint": "↑↓ Select · Enter Run · Esc Close",
+        "close": "Close",
+        "close_accessibility": "Close command palette"
+      },
+      "rename": {
+        "title": "Rename session",
+        "session_title": "Session title",
+        "failed_title": "RENAME FAILED",
+        "cancel_accessibility": "Cancel rename",
+        "save_accessibility": "Save session title"
+      },
+      "action": {
+        "cancel": "CANCEL",
+        "save": "SAVE",
+        "delete": "DELETE"
+      },
+      "delete": {
+        "title": "Delete session?",
+        "description": "Move \"%{title}\" to trash?",
+        "dialog_accessibility": "Delete confirmation",
+        "hint": "Moves the session directory to host trash. Project files stay untouched.",
+        "failed_title": "DELETE FAILED",
+        "cancel_accessibility": "Cancel delete",
+        "confirm_button_accessibility": "Confirm delete session"
+      },
+      "image_meta_resized": "%{meta} · resized"
+    },
+    "parts": {
+      "status": {
+        "idle": "IDLE",
+        "running": "RUNNING",
+        "waiting": "WAITING",
+        "cancelling": "CANCELLING",
+        "error": "ERROR",
+        "interrupted": "INTERRUPTED",
+        "completed": "COMPLETED",
+        "cancelled": "CANCELLED",
+        "max_turns": "MAX_TURNS",
+        "refused": "REFUSED",
+        "context_full": "CONTEXT FULL",
+        "stopped_max_cost": "COST LIMIT"
+      },
+      "status_bar": {
+        "context_window": "CTX %{used} / %{window}",
+        "context": "CTX %{used}",
+        "no_session": "NO SESSION",
+        "no_model": "NO MODEL",
+        "open_model": "Open model and connection settings"
+      },
+      "session_rail": {
+        "empty_archived": "NO ARCHIVED SESSIONS",
+        "empty_matches": "NO MATCHES",
+        "empty_projects": "NO PROJECTS",
+        "empty_sessions": "NO SESSIONS",
+        "filter": "Filter sessions",
+        "all_sessions": "ALL SESSIONS",
+        "show_all_sessions": "Show all sessions",
+        "archived": "ARCHIVED",
+        "show_archived_sessions": "Show archived sessions",
+        "projects": "PROJECTS",
+        "add": "ADD",
+        "add_or_switch_project": "Add or switch project",
+        "expand_project": "Expand project %{project}",
+        "collapse_project": "Collapse project %{project}",
+        "switch_project": "Switch to project %{project}",
+        "new": "NEW",
+        "new_chat": "New chat in %{project}",
+        "branch": "BRANCH %{branch}",
+        "missing": "MISSING",
+        "trusted": "TRUSTED",
+        "untrusted": "UNTRUSTED",
+        "trust": "TRUST",
+        "trust_project": "Trust project %{project}",
+        "remove": "REMOVE",
+        "remove_recent_project": "Remove recent project %{project}",
+        "running": "Running",
+        "info": "INFO",
+        "session_info": "Session info",
+        "rename": "RENAME",
+        "rename_session": "Rename session",
+        "restore": "RESTORE",
+        "archive": "ARCHIVE",
+        "restore_session": "Restore session",
+        "archive_session": "Archive session",
+        "delete": "DELETE",
+        "delete_session": "Delete session",
+        "hints": "↑↓ NAV · ENTER OPEN · ESC COMPOSER",
+        "no_active_session": "NO ACTIVE SESSION",
+        "active": "ACTIVE %{id}",
+        "host_busy": "HOST BUSY",
+        "host_ready": "HOST READY"
+      },
+      "tool_block": {
+        "accessibility": "bash: %{command}",
+        "command": "command",
+        "command_unavailable": "command unavailable",
+        "diff_summary_one": "DIFF · %{count} FILE · +%{added} -%{removed}",
+        "diff_summary_many": "DIFF · %{count} FILES · +%{added} -%{removed}",
+        "diff_summary_one_binary": "DIFF · %{count} FILE · BINARY",
+        "diff_summary_many_binary": "DIFF · %{count} FILES · BINARY",
+        "open_patch": "OPEN PATCH",
+        "open_patch_file": "Open patch file",
+        "hide_diff": "HIDE DIFF",
+        "show_diff": "SHOW DIFF",
+        "hide_diff_accessibility": "Hide diff",
+        "show_diff_accessibility": "Show diff",
+        "loading_diff": "Loading diff",
+        "loading_diff_label": "LOADING DIFF...",
+        "diff_load_failed": "DIFF LOAD FAILED",
+        "no_text_diff": "NO TEXT DIFF",
+        "diff_parse_error": "DIFF PARSE ERROR · %{bytes} BYTES",
+        "diff_view_expanded": "DIFF VIEW EXPANDED · %{bytes} BYTES",
+        "diff_loaded": "DIFF LOADED · %{bytes} BYTES",
+        "collapse_view": "COLLAPSE VIEW",
+        "expand_view": "EXPAND VIEW",
+        "collapse_diff_view": "Collapse diff view",
+        "expand_diff_view": "Expand diff view",
+        "opened_patch_file": "OPENED PATCH FILE",
+        "open_patch_failed": "COULD NOT OPEN PATCH FILE",
+        "opened_output_file": "OPENED OUTPUT FILE",
+        "open_output_failed": "COULD NOT OPEN OUTPUT FILE"
+      },
+      "event": {
+        "you": "YOU",
+        "attached_image_meta": "%{meta} · attached",
+        "attached_image_accessibility": "Attached image %{name}",
+        "assistant": "ASSISTANT",
+        "streaming_accessibility": "Streaming",
+        "streaming_badge": "STREAMING",
+        "error": "ERR",
+        "note": "NOTE",
+        "turn_cancelled": "TURN CANCELLED"
+      },
+      "transcript": {
+        "output_unavailable": "output unavailable",
+        "diff_unavailable": "diff unavailable",
+        "diff_no_progress": "diff load made no progress",
+        "loading": "Loading",
+        "title": "TRANSCRIPT",
+        "events_count": "%{count} EVENTS",
+        "following": "FOLLOWING",
+        "paused": "PAUSED",
+        "latest": "LATEST",
+        "scroll_to_latest": "Scroll to latest",
+        "host_error": "HOST ERROR",
+        "retry": "RETRY",
+        "action_failed": "ACTION FAILED",
+        "dismiss": "DISMISS",
+        "dismiss_action_error": "Dismiss action error",
+        "conversation": "Conversation"
+      },
+      "interaction_gate": {
+        "approval_failed": "Could not send the approval decision.",
+        "answer_failed": "Could not send the answer.",
+        "waiting": ":: WAITING FOR YOUR DECISION · %{count}"
+      },
+      "composer": {
+        "new_chat": "NEW CHAT",
+        "session": "SESSION %{id}",
+        "no_project": "NO PROJECT",
+        "project": "%{name} · %{path}",
+        "context_bar": "%{session} · %{project}",
+        "shortcuts_terminal": "%{new} NEW · %{search} SEARCH · %{projects} PROJECT\n%{enter} SEND · %{newline} NEWLINE · %{escape} CANCEL/FOCUS · %{settings} SETTINGS",
+        "shortcuts_default": "%{new} NEW · %{search} SEARCH · %{projects} PROJECT · / SEARCH · %{escape} CANCEL/FOCUS · %{enter} SEND · %{newline} NEWLINE · %{settings} SETTINGS",
+        "placeholder": {
+          "waiting": "Answer the request above to continue this turn...",
+          "default": "Describe the next coding task..."
+        },
+        "send": "SEND",
+        "cancel": "CANCEL",
+        "message_accessibility": "Message Dot Code",
+        "attach": "ATTACH",
+        "attach_image": "Attach image",
+        "retry": "RETRY",
+        "retry_accessibility": "Retry cancelled turn",
+        "remove_image": "REMOVE",
+        "remove_image_accessibility": "Remove image %{name}",
+        "pending_image_accessibility": "Pending image %{name}"
+      }
+    }
+  },
+  "components": {
+    "approval_card": {
+      "kind": {
+        "command": "COMMAND",
+        "file_write": "FILE WRITE",
+        "external_read": "EXTERNAL READ",
+        "network": "NETWORK",
+        "mcp": "MCP",
+        "other": "REQUEST"
+      },
+      "outcome": {
+        "allowed_once": "Allowed once",
+        "allowed_session": "Allowed for session",
+        "allowed_always": "Allowed",
+        "denied": "Denied",
+        "expired": "Expired",
+        "cancelled": "Cancelled"
+      },
+      "option_unavailable": "%{label} (%{reason})",
+      "unavailable": "unavailable",
+      "body_with_paths": "%{body}\nPATHS %{paths}",
+      "high_risk": "[!] High risk",
+      "kind_badge": "[i] %{kind}",
+      "reason_or_note": "Reason or note",
+      "note_placeholder": "Optional note for the agent",
+      "expired_label": "Approval window closed; no action was applied.",
+      "accessibility": "%{kind} approval: %{title}"
+    },
+    "thinking_block": {
+      "summary": {
+        "running": "Thinking",
+        "stopped": "Thought stopped",
+        "done": "Thought"
+      },
+      "duration_accessibility": "Thinking duration",
+      "accessibility": "%{summary}; %{state}",
+      "collapsed": "collapsed",
+      "expanded": "expanded",
+      "earlier_lines": "… earlier %{count} lines",
+      "stopped_marker": "[stopped]"
+    },
+    "project_picker": {
+      "header": ":: PROJECT",
+      "input": {
+        "placeholder": "/path/to/project",
+        "accessibility": "Project directory"
+      },
+      "action": {
+        "check": "CHECK",
+        "checking": "CHECKING",
+        "check_accessibility": "Check directory",
+        "choose_folder": "CHOOSE FOLDER",
+        "choose_folder_accessibility": "Choose folder",
+        "add": "ADD PROJECT",
+        "add_accessibility": "Add project",
+        "trust": "TRUST PROJECT",
+        "trust_accessibility": "Trust selected project"
+      },
+      "status": {
+        "checking": "⠋ CHECKING DIRECTORY",
+        "trusted": "TRUSTED",
+        "untrusted": "UNTRUSTED"
+      },
+      "item": {
+        "meta": {
+          "git": "git %{branch}",
+          "not_git": "not git",
+          "missing": "missing"
+        },
+        "badge": {
+          "current": "current",
+          "trusted": "trusted",
+          "untrusted": "untrusted"
+        },
+        "disabled": {
+          "missing": "directory does not exist"
+        }
+      },
+      "inspection": {
+        "missing": "[ERR] directory does not exist",
+        "non_git": "[—] non-git directory",
+        "git": "[OK] git · %{branch}",
+        "detached": "detached"
+      },
+      "project": {
+        "fallback_name": "project"
+      },
+      "error": {
+        "title": "PROJECT CHECK FAILED",
+        "accessibility": "Project check failed"
+      },
+      "recent": {
+        "title": "RECENT PROJECTS",
+        "placeholder": "Filter projects...",
+        "empty": "NO RECENT PROJECTS",
+        "no_results": "NO PROJECT MATCHES {query}",
+        "accessibility": "Projects"
+      }
+    },
+    "trust_prompt": {
+      "trusted": {
+        "badge": "[OK] TRUSTED",
+        "detail": "Project instructions enabled · %{name}",
+        "action": "REVOKE",
+        "action_accessibility": "Revoke project trust"
+      },
+      "revoked": {
+        "badge": "UNTRUSTED",
+        "detail": "Project instructions and skills stay off · %{name}",
+        "action": "TRUST AGAIN",
+        "action_accessibility": "Trust project again"
+      },
+      "pending": {
+        "title": "Trust %{name}?",
+        "badge": "PROJECT INSTRUCTIONS",
+        "body": "Trust enables this project's AGENTS.md instructions, project skills, and project commands for Dot Code sessions.",
+        "agents": "[+] AGENTS.md",
+        "skills": "[+] .dot-code/skills",
+        "commands": "[+] project command discovery",
+        "note": ":: trust controls what Dot Code reads; it does not restrict Bash",
+        "submitting": "Saving trust...",
+        "trust": "Trust and continue",
+        "trust_accessibility": "Trust project and continue",
+        "decline": "Do not trust",
+        "decline_accessibility": "Do not trust project",
+        "cancel": "Cancel",
+        "cancel_accessibility": "Cancel trust prompt"
+      },
+      "error": {
+        "title": "TRUST UPDATE FAILED",
+        "accessibility": "Trust update failed"
+      }
+    },
+    "model_effort_picker": {
+      "trigger": {
+        "accessibility": "Model %{model}. Open model and effort picker.",
+        "none": "none",
+        "switching": "SWITCHING...",
+        "no_model": "NO MODEL"
+      },
+      "popover": {
+        "title": ":: MODEL",
+        "default": "DEFAULT %{model}",
+        "no_default": "NO DEFAULT"
+      },
+      "offline": {
+        "title": "OFFLINE",
+        "body": "Model changes are disabled until the connection returns."
+      },
+      "list": {
+        "placeholder": "Search models...",
+        "empty": "NO MODELS REPORTED",
+        "no_results": "NO MODELS MATCH “{query}”",
+        "accessibility": "Models"
+      },
+      "effort": {
+        "title": "REASONING EFFORT",
+        "option_accessibility": "Reasoning effort %{value}",
+        "none": "Effort options are not reported for this model.",
+        "current": "Current effort: %{effort} · fixed by connection",
+        "not_reported": "not reported"
+      },
+      "action": {
+        "set_default": "SET DEFAULT",
+        "set_default_accessibility": "Set current model as default"
+      },
+      "default": {
+        "note_is_default": "Current model is the default for new sessions.",
+        "note_session_only": "Selecting here changes this session only unless set as default."
+      }
+    },
+    "plan_card": {
+      "status": {
+        "draft": "DRAFT",
+        "awaiting_confirmation": "AWAITING CONFIRMATION",
+        "confirmed": "CONFIRMED",
+        "executing": "EXECUTING",
+        "completed": "COMPLETED",
+        "cancelled": "CANCELLED"
+      },
+      "involving": {
+        "none": "no file estimates",
+        "binary_one": "1 file · binary",
+        "binary_many": "%{count} files · binary",
+        "diff_one": "1 file · +%{added} −%{removed}",
+        "diff_many": "%{count} files · +%{added} −%{removed}"
+      },
+      "revision": {
+        "new": "[new]",
+        "changed": "[rev]"
+      },
+      "action": {
+        "show": "SHOW",
+        "hide": "HIDE",
+        "expand_accessibility": "Expand plan",
+        "collapse_accessibility": "Collapse plan",
+        "revise": "REVISE",
+        "revise_accessibility": "Revise plan",
+        "confirm": "CONFIRM PLAN",
+        "confirm_accessibility": "Confirm plan"
+      },
+      "header": {
+        "title": ":: PLAN",
+        "revision": "REV %{number}"
+      },
+      "collapsed": {
+        "one": "PLAN · %{count} step · %{goal}",
+        "many": "PLAN · %{count} steps · %{goal}"
+      },
+      "steps": {
+        "title": "STEPS",
+        "accessibility": "%{goal} steps"
+      }
+    },
+    "plan_handoff": {
+      "prompt": {
+        "default": "Ready to start coding?"
+      },
+      "started": {
+        "badge": "[OK] ACT",
+        "detail": "Plan started · %{title} · %{time}",
+        "default_title": "Plan"
+      },
+      "cancelled": {
+        "badge": "[~] PLAN KEPT",
+        "detail": "Stayed in Plan mode; the draft was preserved."
+      },
+      "review_ready": "The plan is ready for review.",
+      "action": {
+        "start": "START CODING",
+        "start_accessibility": "Start coding from the plan",
+        "modify": "MODIFY PLAN",
+        "modify_accessibility": "Modify the plan",
+        "think_again": "THINK AGAIN",
+        "think_again_accessibility": "Think again about the plan"
+      },
+      "editing": {
+        "title": ":: WHAT SHOULD CHANGE?",
+        "placeholder": "Describe the changes to the plan...",
+        "accessibility": "Plan revision note",
+        "back": "BACK",
+        "back_accessibility": "Cancel plan edit",
+        "add_note": "ADD NOTE TO COMPOSER",
+        "add_note_accessibility": "Add plan revision note to composer"
+      }
+    },
+    "context_meter": {
+      "label": {
+        "used": "CTX %{used}",
+        "empty": "CTX —",
+        "window": "CTX %{used} / %{total}",
+        "compacting": "CTX"
+      },
+      "trigger": {
+        "accessibility": "Context usage: %{label}. Open context breakdown."
+      },
+      "popover": {
+        "title": ":: CONTEXT"
+      },
+      "meter": {
+        "accessibility": "Context %{percent} percent full"
+      },
+      "stat": {
+        "system": "SYSTEM",
+        "tool_schema": "TOOL SCHEMA",
+        "tool_results": "TOOL RESULTS",
+        "messages": "MESSAGES",
+        "estimate": "ESTIMATE",
+        "cache_hit": "CACHE HIT",
+        "free": "FREE",
+        "threshold": "THRESHOLD"
+      },
+      "action": {
+        "compact": "COMPACT NOW",
+        "compact_accessibility": "Compact context now",
+        "clear_output": "CLEAR OLD TOOL OUTPUT",
+        "clear_output_accessibility": "Clear old tool output"
+      },
+      "compact": {
+        "available": "Replace older context with a maintained summary.",
+        "unavailable": "Manual compaction is unavailable in this host build; overflow fallback remains available."
+      },
+      "clear": {
+        "unavailable": "Unavailable: old output cleanup is not exposed by this host."
+      },
+      "overflow": {
+        "title": "CONTEXT OVERFLOW",
+        "body": "Start a new conversation or let the host compact before the next model call."
+      }
+    },
+    "checkpoint_actions": {
+      "preview": {
+        "saved_one": "1 file saved for this turn",
+        "saved_many": "%{count} files saved for this turn"
+      },
+      "kept": {
+        "one": "Kept checkpoint · turn %{turn} · 1 file",
+        "many": "Kept checkpoint · turn %{turn} · %{count} files"
+      },
+      "discarded": "Discarded checkpoint · turn %{turn}",
+      "expired": {
+        "title": "CHECKPOINT STILL PENDING",
+        "body": "The decision window closed, but the checkpoint remains on disk until you answer."
+      },
+      "pending": {
+        "title_one": "Checkpoint saved · 1 file",
+        "title_many": "Checkpoint saved · %{count} files",
+        "tone_label": "[~] TURN %{turn} · %{time}",
+        "body": "Keep the changes, discard them, or send the checkpoint back for another pass.",
+        "option": {
+          "keep": "Keep",
+          "discard": "Discard",
+          "revise": "Revise..."
+        },
+        "accessibility": "Checkpoint for turn %{turn}"
+      },
+      "editing": {
+        "title": "Send the checkpoint back?",
+        "tone_label": "[i] NEXT PASS",
+        "body": "The note is added to the composer, not sent automatically. The checkpoint stays intact.",
+        "option": {
+          "send": "Add note to composer",
+          "back": "Back"
+        },
+        "note_label": "What should change?",
+        "note_placeholder": "Describe the next pass",
+        "accessibility": "Checkpoint revision note"
+      }
+    },
+    "undo_preview_dialog": {
+      "status": {
+        "restore": "[RESTORE]",
+        "delete": "[DELETE]",
+        "preserve": "[KEEP]",
+        "overwrite": "[OVERWRITE!]"
+      },
+      "title": {
+        "step": "Undo step %{step}?",
+        "generic": "Undo recent changes?"
+      },
+      "description": "This is a dry run. No project files have been written yet.",
+      "body": {
+        "accessibility": "Undo preview"
+      },
+      "loading": {
+        "accessibility": "Checking revert preview",
+        "text": "CHECKING STEP· DRY RUN ONLY"
+      },
+      "error": {
+        "title": "PREVIEW FAILED",
+        "accessibility": "Revert preview failed"
+      },
+      "badge": {
+        "files": "%{count} FILES",
+        "restore": "%{count} RESTORE",
+        "keep": "%{count} KEEP",
+        "overwrite": "%{count} OVERWRITE"
+      },
+      "overwrite_risk": {
+        "title": "OVERWRITE RISK",
+        "body": "Some files changed after this step. Confirming a whole-step revert may overwrite your newer edits, or the host may refuse the conflicting patch.",
+        "accessibility": "Overwrite risk"
+      },
+      "no_safe": {
+        "title": "NO SAFE FILE LEFT TO APPLY"
+      },
+      "file": {
+        "binary": "BINARY"
+      },
+      "note": "Revert applies this whole step. Newer changes outside the step stay where possible; overlapping changes can be preserved or refused by the host.",
+      "action": {
+        "cancel_turn": "CANCEL TURN",
+        "cancel_turn_accessibility": "Cancel this turn",
+        "cancel": "CANCEL",
+        "cancel_accessibility": "Cancel undo",
+        "review_overwrite": "REVIEW OVERWRITE (%{count})",
+        "review_overwrite_accessibility": "Review overwrite before undo",
+        "reverting": "REVERTING...",
+        "overwrite_and_revert": "OVERWRITE AND REVERT",
+        "revert_step": "REVERT STEP",
+        "overwrite_and_revert_accessibility": "Confirm overwrite and revert step",
+        "revert_step_accessibility": "Revert step"
+      }
+    },
+    "job_row": {
+      "status": {
+        "running": "Running",
+        "backgrounded": "Backgrounded",
+        "completed": "Completed",
+        "failed": "Failed",
+        "timed_out": "Timed out",
+        "cancelled": "Cancelled"
+      },
+      "background_badge": "[BG] Backgrounded",
+      "timeout_hint": "Timed out · can move to background and continue",
+      "status_note": "%{status} · Output is stored locally only and is not written to model context automatically",
+      "view_logs": "View logs",
+      "view_logs_accessibility": "View job logs",
+      "tail_failed": "[!] Last 5 lines of output",
+      "tail_cancelled": "/ Last 5 lines of output",
+      "tail_accessibility": "Last five lines of job output"
+    },
+    "usage_limit_banner": {
+      "wait_reason_unavailable": "The current host does not support auto-resume, so waiting for reset is not offered.",
+      "reset_with_remaining": "%{reset} reset (%{remaining})",
+      "reset_only": "%{reset} reset",
+      "reset_later": "Resets later",
+      "action_wait": "Wait for reset",
+      "action_switch": "Switch model",
+      "action_extra": "10 more minutes",
+      "near_title": "[~] Usage running low",
+      "near_body_with_model": "%{reset} · %{model}",
+      "switch_unavailable_default_reason": "Model switching unavailable: the host did not provide a model selection callback.",
+      "exhausted_title": "Usage limit reached",
+      "switch_unavailable_short": "Model switching unavailable",
+      "exhausted_body_auto": "%{reset} · Auto-resume unavailable: %{reason}",
+      "exhausted_body_switch": "%{reset} · %{switch_reason}",
+      "exhausted_body_auto_switch": "%{reset} · Auto-resume unavailable: %{reason} · %{switch_reason}",
+      "unsupported_title": "[~] Waiting for reset unavailable",
+      "waiting_title": "Waiting for reset",
+      "cancel": "Cancel",
+      "cancel_wait_accessibility": "Cancel waiting for reset",
+      "waiting_progress_accessibility": "Waiting for reset progress %{percent}%",
+      "waiting_hint": "Auto-resumes at reset and writes into the session · %{remaining} left",
+      "cancel_unavailable_reason": "Cannot cancel: the host did not provide a cancel-wait callback.",
+      "resumed_default": "Reset time reached; continuing the current session.",
+      "auto_resume_label": "Auto-resume"
+    },
+    "session_recap_card": {
+      "collapse_accessibility": "Collapse session recap",
+      "expand_accessibility": "Expand session recap",
+      "while_away": "While you were away",
+      "notification_wake_badge": "Notification wake · one line",
+      "read_badge": "[✓] Read",
+      "regenerate_accessibility": "Regenerate recap with /recap",
+      "regenerate": "Regenerate",
+      "generating_label": "Generating recap",
+      "count_manual": "Manual",
+      "count_auto": "Auto",
+      "mark_read": "Mark as read",
+      "mark_read_accessibility": "Mark session recap as read",
+      "mark_read_unavailable": "Mark as read unavailable: the host did not provide a callback.",
+      "eligibility_note": ":: Shown only when away for more than 3 turns and not right after leaving"
+    },
+    "turn_stats_row": {
+      "usage": {
+        "input": "Input",
+        "output": "Output",
+        "cache": "Cache",
+        "cost": "Cost"
+      },
+      "group": {
+        "usage": "Usage",
+        "tests": "Tests",
+        "tools": "Tools"
+      },
+      "tests": {
+        "passed": "Tests passed",
+        "failed": "Tests failed"
+      },
+      "tool_calls": "Tool calls",
+      "prefix": {
+        "running": "Running for",
+        "cancelled": "Cancelled after",
+        "failed": "Failed after",
+        "done": "Worked for"
+      },
+      "collapse_accessibility": "Collapse turn stats",
+      "expand_accessibility": "Expand turn stats",
+      "steps_count": "· %{count} steps",
+      "failed_steps": "[!] %{count} failed",
+      "cancelled_badge": "Cancelled"
+    },
+    "checkpoint_timeline": {
+      "empty": "No checkpoints yet · finish a turn to return to it from here.",
+      "header": ":: Checkpoint timeline",
+      "header_hint": "↑↓ Select · Enter Preview · Rollback reverts all later turns",
+      "whole_step_only_badge": "Whole-step rollback only",
+      "item_accessibility": "Turn %{turn} · %{title} · %{count} files",
+      "item_accessibility_current": "Turn %{turn} · %{title} · %{count} files · Current",
+      "item_accessibility_reverted": "Turn %{turn} · %{title} · %{count} files · Reverted",
+      "item_accessibility_current_reverted": "Turn %{turn} · %{title} · %{count} files · Current · Reverted",
+      "item_label": "Turn %{turn} · %{title}",
+      "file_count": "%{count} files",
+      "current_badge": "Current",
+      "reverted_badge_slash": "/ Reverted",
+      "reverted_badge": "Reverted",
+      "revert_button": "Roll back to this turn",
+      "revert_accessibility": "Roll back to turn %{turn}",
+      "revert_unavailable": "Rollback unavailable: the host did not provide a rollback callback.",
+      "confirm_single": "Continue from here? Turn %{turn} will be marked as reverted.",
+      "confirm_chain": "Continue from here? Turn %{turn} and the following %{count} turns will be marked as reverted.",
+      "chain_warning": "[!] Chained rollback: %{count} later turns will be reverted too",
+      "preview_unavailable_note": "The current host does not provide per-file preview; rollback will run as a whole step.",
+      "confirm_revert": "Confirm rollback",
+      "confirm_revert_accessibility": "Confirm rollback to turn %{turn}",
+      "cancel": "Cancel",
+      "cancel_revert_accessibility": "Cancel rollback",
+      "preview_failed": "Preview failed",
+      "preview_loading": "[~] Loading diff preview for this turn...",
+      "preview_empty": "No diff preview to show for this turn.",
+      "no_file_preview_title": "No per-file preview",
+      "no_file_preview_body": "The host did not provide preview_revert; rollback still runs as a whole step and reverts later turns too."
+    },
+    "rewind_button": {
+      "readonly_reason": "Read-only sessions cannot be rewound",
+      "before_first_turn_reason": "Cannot rewind before the first turn",
+      "you_prefix": "YOU：%{text}",
+      "rewind_button": "Return here",
+      "rewind_accessibility": "Return to this message: %{text}",
+      "unavailable_note": "Rewind unavailable · %{reason}",
+      "unavailable_default_reason": "Cannot rewind right now",
+      "local_preview_hint": "Preview is driven by local component state; after host confirmation the original message returns to the composer.",
+      "cancel_turn": "Cancel this turn only",
+      "confirm_title": "Return to this message?",
+      "confirm_description": "The current host does not provide a per-file rewind preview; undo will be applied as a whole step.",
+      "whole_step_description_accessibility": "Whole-step rewind description",
+      "whole_step_only_title": "Whole-step rewind only",
+      "whole_step_only_body": "All changes from this turn onward will be reverted together; after confirmation the original message returns to the composer for editing.",
+      "cancel": "Cancel",
+      "cancel_rewind_accessibility": "Cancel rewind",
+      "confirm_whole_step": "Confirm whole-step rewind"
+    },
+    "session_info_panel": {
+      "field": {
+        "model": "Model",
+        "connection": "Connection",
+        "directory": "Directory",
+        "branch": "Branch",
+        "context": "Context",
+        "cache": "Cache",
+        "cost": "Cost",
+        "created": "Created",
+        "updated": "Updated",
+        "archived_at": "Archived"
+      },
+      "group": {
+        "model": "Model",
+        "workspace": "Workspace",
+        "usage": "Usage",
+        "time": "Time"
+      },
+      "title": "Session info",
+      "subtitle_with_title": "%{title} · %{session_id}",
+      "subtitle_session": "Session %{session_id}",
+      "archived_title": "Session archived",
+      "archived_body": "Archived %{archived_at} · Archiving does not modify project files.",
+      "unknown_time": "Unknown time",
+      "session_id_label": "Session ID",
+      "copied": "Copied",
+      "copy": "Copy",
+      "copy_id_accessible": "Copy session ID",
+      "copied_badge": "[OK] Copied",
+      "read_only_hint": "Read-only session · No actions available.",
+      "context_file_label": "Context file",
+      "view": "View",
+      "view_context_accessible": "View context file",
+      "view_unavailable": "View unavailable: host provided no callback.",
+      "context_meter_accessible": "Context usage %{percent}%",
+      "restore_session": "Restore session",
+      "restore_accessible": "Restore archived session",
+      "restore_unavailable": "Restore unavailable: host provided no callback.",
+      "archive_session": "Archive session",
+      "archive_accessible": "Archive current session",
+      "archive_unavailable": "Archive unavailable: host provided no callback.",
+      "close": "Close",
+      "close_accessible": "Close session info"
+    },
+    "branch_selector": {
+      "current": "Current",
+      "meta_ahead": "ahead %{count}",
+      "meta_behind": "behind %{count}",
+      "reason_conflict": "Resolve conflicts before switching",
+      "reason_dirty": "Commit or stash first",
+      "reason_switching": "Switching branches...",
+      "reason_no_callback": "Host provided no branch switch callback",
+      "description_current": "Current branch",
+      "badge_conflict": "[!] Conflict",
+      "badge_dirty": "[!] Commit required",
+      "trigger_accessible": "Current branch %{branch}. Open branch selector.",
+      "header": ":: Switch branch",
+      "dirty_badge": "[!] Uncommitted changes",
+      "search_placeholder": "Search branches...",
+      "empty_label": "No branches available",
+      "no_results": "No branches match “%{query}”",
+      "list_accessible": "Branch list",
+      "dirty_hint": "Can't silently switch with a dirty working tree; commit or stash before switching to other branches.",
+      "new_branch_default": "＋ New branch…",
+      "new_branch_accessible": "New branch",
+      "new_branch_unavailable": "New branch unavailable: host does not support branch creation.",
+      "new_worktree_default": "[WT] New worktree (isolated files)",
+      "new_worktree_accessible": "New worktree",
+      "new_worktree_unavailable": "New worktree unavailable: host does not support worktrees.",
+      "switch_failed": "[!] Switch failed: %{error} · still on %{branch}",
+      "original_branch": "original branch"
+    },
+    "file_preview_pane": {
+      "open_external": "Open externally",
+      "open_external_accessible": "Open file in system app",
+      "download": "Download",
+      "download_accessible": "Download file",
+      "external_unavailable": "Open externally and download unavailable: host provided no callbacks.",
+      "rendered_lines": "Rendered %{rendered} / %{total} lines",
+      "load_more": "Load more",
+      "load_more_accessible": "Load more code lines",
+      "markdown_mode_accessible": "Markdown preview mode",
+      "tab_source": "Source",
+      "tab_rendered": "Rendered",
+      "csv_summary": "CSV preview · first %{rows} rows × first %{columns} columns",
+      "csv_summary_truncated": "CSV preview · first %{rows} rows × first %{columns} columns (%{total_rows} × %{total_columns} total, limit 1000×100)",
+      "image_unavailable_title": "Image preview unavailable",
+      "image_no_src": "Host did not return an image URL.",
+      "image_accessible": "Image %{name}",
+      "fullscreen": "View fullscreen",
+      "image_fullscreen_accessible": "View image fullscreen",
+      "pdf_page_accessible": "%{name}, page 1",
+      "pdf_fullscreen_accessible": "View PDF page fullscreen",
+      "pdf_unavailable_title": "Inline PDF preview unavailable",
+      "pdf_unavailable_body": "The current runtime provides no PDF renderer; use open externally or download.",
+      "readonly_badge": "Read-only",
+      "refreshing": "[~] Refreshing...",
+      "refresh": "Refresh",
+      "refresh_accessible": "Refresh file preview",
+      "out_of_bounds_title": "Path out of bounds",
+      "out_of_bounds_body": "Only files inside the project can be previewed; access to this path was denied.",
+      "no_file_selected": "No file selected.",
+      "error_title": "Preview failed",
+      "error_body": "Unable to read this file.",
+      "empty_title": "Empty file",
+      "empty_body": "The file exists but has no displayable content.",
+      "unsupported_title": "Preview unsupported",
+      "unsupported_body": "The current runtime cannot preview this file type inline.",
+      "too_large_title": "[!] File too large",
+      "too_large_body": "Text exceeds the 2 MB preview limit; preview skipped to avoid freezing.",
+      "source_only_title": "Source only",
+      "source_only_body": "HTML / SVG is never executed, and no iframe or web view is used.",
+      "source_only_accessible": "HTML or SVG source",
+      "binary_title": "Binary file",
+      "binary_body": "Cannot be previewed as read-only text.",
+      "footer": ":: Read-only preview · %{size} · %{status}",
+      "status_too_large": "too large, preview skipped",
+      "status_unsupported": "inline preview unsupported",
+      "status_empty": "empty file",
+      "status_error": "read failed",
+      "status_ready": "supported modes can switch tabs; HTML/SVG source only"
+    },
+    "turn_done_toast": {
+      "kind_completed": "[OK] Session completed",
+      "kind_failed": "[!] Session failed",
+      "kind_needs_you": "[~] Needs you",
+      "action_go_approve": "Go approve",
+      "action_open": "Open",
+      "go_approve_accessible": "Handle approval for %{session}",
+      "open_accessible": "Open session %{session}",
+      "mark_read": "Mark as read",
+      "mark_read_accessible": "Mark %{session} as read",
+      "foreground_hint": "No notifications while in the foreground; after leaving a session, only its latest notice is kept."
+    },
+    "provider_notice": {
+      "switch_back_no_callback": "Host provided no switch-back callback; keeping the current model.",
+      "switch_back_unavailable": "Cannot switch back to the primary model right now.",
+      "failed_title": "Switch back to primary failed",
+      "fallback_title": "Primary model unavailable",
+      "failed_body": "Still using %{model}. %{reason}",
+      "failed_body_fallback": "No further automatic switch.",
+      "fallback_body": "Continuing this turn with %{model}. %{reason}",
+      "fallback_accessible": "Model fallback notice",
+      "continue_fallback": "Use this for this turn",
+      "continue_fallback_accessible": "Continue this turn with the fallback model",
+      "switch_back": "Switch back",
+      "switch_back_accessible": "Switch back to %{model}",
+      "scope_hint": "This turn only; default model unchanged. For a persistent switch, use the session model chip.",
+      "failed_banner_title": "Switch-back failed",
+      "failed_banner_body": "%{error} · keeping %{model}; no silent second switch.",
+      "settled_message_persisted": "Handled · switched to %{model} · saved to session model",
+      "settled_message_turn": "Handled · switched to %{model} · this turn only",
+      "session_model_badge": "Session model",
+      "primary_restored": "Primary model %{model} is back",
+      "switch_primary": "Switch back to primary",
+      "switch_primary_accessible": "Switch back to primary model %{model}"
+    },
+    "terminal_tabs": {
+      "tab_accessible_running_exit": "%{label} · running · exit code %{code}",
+      "tab_accessible_running": "%{label} · running",
+      "tab_accessible_exit": "%{label} · exit code %{code}",
+      "tabs_accessible": "Terminal tabs",
+      "new_terminal": "New terminal",
+      "new_terminal_accessible": "New terminal tab",
+      "new_terminal_unavailable": "New terminal unavailable: host provided no terminal callback",
+      "reopened_badge": "[OK] Reopened",
+      "reopen": "Reopen",
+      "reopen_accessible": "Reopen terminal",
+      "reopen_unavailable": "Reopen unavailable: host provided no terminal callback",
+      "close_running_confirm": "Close running terminal %{title}? This terminates the process and discards unsaved output.",
+      "confirm_close": "Confirm close",
+      "confirm_close_accessible": "Confirm closing running terminal",
+      "cancel": "Cancel",
+      "cancel_close_accessible": "Cancel closing terminal",
+      "footer_hint": ":: Terminal output stays in this local drawer; never automatically written to model context"
+    },
+    "integration_list": {
+      "empty": "No MCP servers or skills connected yet.",
+      "add": "Add MCP / skill",
+      "add_accessible": "Add MCP or skill",
+      "add_no_capability_hint": "This host cannot add MCP servers or skills",
+      "add_no_entry_hint": "Host provided no add entry point",
+      "add_unavailable_capability": "Add unavailable: host does not support MCP or skills.",
+      "add_unavailable_entry": "Add unavailable: host provided no add entry point.",
+      "skill_badge": "skill",
+      "tool_count_one": "· 1 tool",
+      "tool_count_many": "· %{count} tools",
+      "status_pending_auth": "Sign-in required",
+      "status_error": "Connection failed",
+      "status_enabled_skill": "Enabled",
+      "status_authenticated": "Authenticated",
+      "status_disabled": "Disabled",
+      "saving": "[~] Saving...",
+      "tools_collapse": "Hide tools",
+      "tools_button": "Tools",
+      "tools_collapse_accessible": "Hide tool list for %{name}",
+      "tools_expand_accessible": "Show tool list for %{name}",
+      "action_auth": "Sign in",
+      "auth_accessible": "Authenticate %{name}",
+      "auth_unavailable_hint": "Authentication unavailable: host provided no auth callback",
+      "action_retry": "Retry",
+      "retry_accessible": "Retry connection to %{name}",
+      "retry_unavailable_hint": "Retry unavailable: host provided no retry callback",
+      "toggle_accessible": "Toggle %{name} enabled state",
+      "auth_unavailable_text": "Sign-in unavailable: host provided no auth callback.",
+      "retry_unavailable_text": "Retry unavailable: host provided no retry callback.",
+      "toggle_readonly": "Toggle disabled: read-only.",
+      "toggle_unavailable": "Toggle unavailable: host provided no toggle callback.",
+      "tool_accessible": "Tool %{tool}"
+    },
+    "highlights_dialog": {
+      "title": "What's new · v%{version}",
+      "badge": "What's new",
+      "description": "Review what's new in this version; close it or choose to hide this version.",
+      "pages_accessible": "Highlights pages",
+      "carousel_accessible": "Highlights",
+      "page_item_accessible": "Page %{page}: %{title}",
+      "icon_accessible": "%{title} icon",
+      "previous": "Previous page",
+      "previous_reason": "Previous page unavailable: already at the first page",
+      "next": "Next page",
+      "next_reason": "Next page unavailable: already at the last page",
+      "page_current_accessible": "Page %{page}, current page",
+      "page_go_accessible": "Go to page %{page}",
+      "hide_checkbox": "Don't show again for this version",
+      "hide_checkbox_accessible": "Don't show v%{version} again",
+      "dismiss": "Got it",
+      "dismiss_accessible": "Got it, close what's new"
+    },
+    "recovery_card": {
+      "backup_unavailable": "No backup available; cannot recover from backup",
+      "data_dir_unreadable": "Data directory is not readable",
+      "diagnostics_unavailable": "Diagnostics export unavailable",
+      "diagnostics_no_callback_reason": "View diagnostics unavailable: host did not provide a callback",
+      "diagnostics_no_callback_hint": "Host did not provide a view diagnostics callback",
+      "recovered": "Recovered",
+      "recovered_with_label": "Recovered · %{label}",
+      "view_diagnostics": "View diagnostics",
+      "view_diagnostics_accessible": "View recovery diagnostics",
+      "recover_failed_fallback": "Recovery failed; diagnostics were preserved",
+      "recovering": "[~] Recovering…",
+      "recover_from_backup": "Recover from backup",
+      "reset_to_defaults": "Reset to defaults",
+      "exporting": "[~] Exporting…",
+      "export_diagnostics": "Export diagnostics",
+      "open_data_dir": "Open data directory",
+      "unavailable_reasons": "Unavailable · %{reasons}",
+      "recovering_note": "[~] Recovering… Drafts and diagnostics that were not recovered will not be modified.",
+      "exporting_note": "[~] Exporting… The diagnostics bundle is stored only on this machine.",
+      "reset_title": "Reset to defaults?",
+      "reset_description": "Configuration will be reset to defaults; current diagnostics are preserved, and drafts will not be restored.",
+      "cancel": "Cancel",
+      "cancel_reset_accessible": "Cancel reset",
+      "confirm_reset": "Confirm reset",
+      "confirm_reset_accessible": "Confirm reset to defaults"
+    },
+    "incoming_message_row": {
+      "accessibility": "Message from @%{sender}: %{body}. %{state}",
+      "expanded": "Expanded",
+      "collapsed": "Collapsed",
+      "unread_accessible": "Unread message",
+      "message_accessible": "Message",
+      "header": "Message from @%{sender}",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "open_session": "Open session",
+      "open_session_accessible": "Open @%{sender}'s session",
+      "display_note": "Display and jump only; never automatically becomes a command or input",
+      "passive_note": "Does not interrupt the current turn · No auto-focus or popup · Never automatically becomes a command or input"
+    },
+    "review_header": {
+      "mergeable": "[OK] mergeable",
+      "conflict": "[!] Conflict",
+      "checking": "[~] Checking",
+      "unknown": "[i] Unknown",
+      "checks_failed_with_name": "[!] %{passed}/%{total} passed · Failed %{name}",
+      "checks_failed_count": "[!] %{passed}/%{total} passed · %{failed} failed",
+      "checks_running": "[~] %{passed}/%{total} running",
+      "checks_passed": "[OK] %{passed}/%{total} passed",
+      "read_only": "Read-only · No actions available",
+      "no_open_callback": "Host did not provide an open callback",
+      "no_copy_callback": "Host did not provide a copy callback",
+      "no_pr_link": "No PR link provided",
+      "no_linked_pr": "No linked PR",
+      "open_pr": "Open PR",
+      "copy_link": "Copy link",
+      "copy_pr_link_accessible": "Copy PR link",
+      "copied": "[OK] Copied"
+    },
+    "session_fork_dialog": {
+      "title": "Fork from this message",
+      "description": "Choose scope, name, and destination; after creation the host opens a new tab.",
+      "options_accessible": "Fork conversation options",
+      "collapse": "Collapse",
+      "view_full": "View full",
+      "collapse_source_accessible": "Collapse source message",
+      "view_full_source_accessible": "View full source message",
+      "not_git_repo": "Current directory is not a Git repository",
+      "scope_heading": ":: Fork scope",
+      "scope_accessible": "Fork scope",
+      "scope_all_label": "Include all previous turns",
+      "scope_all_description": "Keep all previous conversation history before forking",
+      "scope_from_message_label": "From this message",
+      "scope_from_message_description": "Carry only this message as the start of the new session",
+      "name_heading": ":: New session name",
+      "name_accessible": "New session name",
+      "name_empty": "[!] Name cannot be empty",
+      "destination_heading": ":: Destination",
+      "destination_accessible": "Fork destination",
+      "destination_current": "Current directory",
+      "destination_worktree": "New worktree",
+      "worktree_unavailable": "New worktree unavailable · %{reason}",
+      "cancel": "Cancel",
+      "cancel_accessible": "Cancel fork",
+      "creating": "[~] Creating…",
+      "create": "Create fork",
+      "name_required_hint": "Please enter a new session name"
+    },
+    "worktree_badge": {
+      "merge_dirty_reason": "Uncommitted changes exist; commit or stash them before merging",
+      "operation_in_progress": "Worktree operation in progress",
+      "no_merge_callback": "Host did not provide a merge callback",
+      "running_sessions_one": "%{count} running session; stop it before removing",
+      "running_sessions_other": "%{count} running sessions; stop them before removing",
+      "cannot_remove": "Worktree cannot be removed right now",
+      "no_remove_callback": "Host did not provide a remove callback",
+      "trigger_accessible": "Worktree %{branch} · %{path}. Open worktree menu.",
+      "dirty_badge": "[!] Uncommitted",
+      "popover_heading": ":: Worktree",
+      "dirty_fallback": "Uncommitted changes",
+      "copied": "Copied",
+      "copy": "Copy",
+      "copy_path_accessible": "Copy worktree path",
+      "no_copy_callback": "Host did not provide a copy callback",
+      "copied_path": "[OK] Path copied",
+      "merging": "[~] Merging…",
+      "removing": "[~] Removing…",
+      "merge_into_main": "Merge into main branch",
+      "remove_worktree": "Remove worktree",
+      "merge_unavailable_reason": "Merge unavailable: %{reason}",
+      "remove_unavailable_reason": "Remove unavailable: %{reason}",
+      "remove_title": "Remove worktree?",
+      "remove_description_dirty": "Will delete %{path}; it has uncommitted changes that will not be preserved after removal.",
+      "remove_description_clean": "Will delete %{path}; the worktree will be cleaned up and the main branch is unaffected.",
+      "worktree_directory": "worktree directory",
+      "cancel": "Cancel",
+      "cancel_remove_accessible": "Cancel worktree removal",
+      "confirm_remove": "Confirm removal",
+      "confirm_remove_accessible": "Confirm worktree removal"
+    },
+    "git_action_menu": {
+      "read_only": "Read-only · No actions available",
+      "no_remote": "No remote configured",
+      "in_progress": "In progress…",
+      "no_fetch_callback": "Host did not provide a Fetch callback",
+      "pull_needs_rebase_merge": "Current branch requires rebase/merge",
+      "no_pull_callback": "Host did not provide a Pull callback",
+      "no_push_callback": "Host did not provide a Push callback",
+      "nothing_to_stash": "No changes to stash",
+      "no_stash_callback": "Host did not provide a Stash callback",
+      "git_menu_unavailable_accessible": "Git action menu unavailable",
+      "not_git_repo": "Current directory is not a Git repository",
+      "open_git_menu_accessible": "Open Git action menu",
+      "pull_fast_forward_label": "Pull (fast-forward only)",
+      "fetch_note": "Fetch remote updates",
+      "pull_note": "Fast-forward only · ↓%{behind}",
+      "push_note_one": "Will push ↑%{count} commit",
+      "push_note_other": "Will push ↑%{count} commits",
+      "stash_overwrite_note": "Overwrite existing stash",
+      "stash_note": "Stash current changes",
+      "running_action": "[~] %{action} in progress…",
+      "confirm_push_title": "Push to remote?",
+      "confirm_stash_title": "Overwrite existing stash?",
+      "confirm_push_description_one": "Will push %{count} commit to %{remote}; remote operations run only after you confirm and never trigger automatically.",
+      "confirm_push_description_other": "Will push %{count} commits to %{remote}; remote operations run only after you confirm and never trigger automatically.",
+      "confirm_stash_description": "The new stash will overwrite the existing stash; the previous stash contents will not be recoverable.",
+      "cancel": "Cancel",
+      "cancel_git_action_accessible": "Cancel Git action",
+      "confirm_push": "Confirm push",
+      "confirm_overwrite": "Confirm overwrite",
+      "confirm_stash_overwrite_accessible": "Confirm stash overwrite",
+      "trigger": "Git ▾",
+      "action": {
+        "fetch": "Fetch",
+        "pull": "Pull",
+        "push": "Push",
+        "stash": "Stash"
+      }
+    },
+    "commit_box": {
+      "not_repo": "Current directory is not a Git repository",
+      "conflict_reason": "Unresolved conflicts exist; resolve them before committing",
+      "nothing_staged": "No staged changes; stage changes to enable commit",
+      "message_required": "Please enter a commit message",
+      "submitting_reason": "Committing, please wait",
+      "heading": "Commit",
+      "submit": "Commit",
+      "submit_unavailable_accessible": "Commit unavailable",
+      "staged_count": "Staged files: %{count}",
+      "message_placeholder": "Commit message (first line ≤ 72 chars)",
+      "message_accessible": "Commit message",
+      "overlong_warning": "[!] First line is too long (%{length}/72); it will not be truncated, please shorten it",
+      "shortcut_hint": "Ctrl/Cmd+Enter to commit",
+      "unstaged_note_one": "%{count} unstaged file will not be included in this commit",
+      "unstaged_note_other": "%{count} unstaged files will not be included in this commit",
+      "view": "View",
+      "view_unstaged_accessible": "View unstaged changes",
+      "no_view_callback": "Host did not provide a view callback",
+      "view_unavailable": "View unavailable: host did not provide a callback",
+      "conflict_warning": "[!] Unresolved conflicts exist; resolve them before committing",
+      "submitting": "[~] Committing…",
+      "undo_commit": "Undo commit",
+      "undo_expired": "Undo expired",
+      "no_undo_callback": "Host did not provide an undo callback",
+      "undo_unavailable": "Undo unavailable · %{reason}"
+    },
+    "tool_permissions_table": {
+      "effect_allow": "allow",
+      "effect_ask": "ask",
+      "effect_deny": "deny",
+      "locked_by_policy": "Locked by enterprise policy",
+      "saving": "Saving…",
+      "no_permission_callback": "Host did not provide a permission callback",
+      "empty_title": "No configurable tools",
+      "empty_description": "Host did not provide a tool permission list; no fake table will be shown.",
+      "table_hint": "Rows = tool domain, columns = permission; changes apply immediately",
+      "table_accessible": "Tool permission matrix",
+      "head_tool": "Tool domain",
+      "head_allow": "Allow",
+      "head_ask": "Ask",
+      "head_deny": "Deny",
+      "dangerous_badge": "[!] Dangerous",
+      "dangerous_allowed_warning": "[!] Dangerous domain actions are allowed; policy is enforced by the host",
+      "saving_indicator": "[~] Saving…",
+      "error_rolled_back": "[ERR] %{error} · Rolled back to previous value",
+      "unavailable_with_reason": "Unavailable · %{reason}",
+      "checkbox_accessible": "%{label}: %{effect}"
+    },
+    "approval_queue": {
+      "collapsed_with_summary": "Approvals collapsed · %{count} items · %{summary}",
+      "collapsed_without_summary": "Approvals collapsed · %{count} items · expired · denied",
+      "expired_denied": "Expired · Denied",
+      "kind": {
+        "command": "COMMAND",
+        "external_read": "READ",
+        "file_write": "FILE",
+        "mcp": "MCP",
+        "network": "NETWORK",
+        "other": "REQUEST"
+      },
+      "pending_badge": "%{count} waiting",
+      "pending_heading": "Awaiting your action · 1 of %{count}",
+      "pending_note": "Only the current item is actionable; the queue advances automatically after each decision.",
+      "request_row": "%{title} · %{kind}",
+      "resolution_allowed": "Allowed %{count}",
+      "resolution_denied": "Denied %{count}",
+      "resolution_expired": "Expired %{count}"
+    },
+    "auto_approve_row": {
+      "badge": {
+        "dangerous": "DANGEROUS ACTION"
+      },
+      "conflict_note": "[!] %{conflict}",
+      "dangerous_note": ":: Dangerous actions (rm, git push --force, writing outside the project) are never auto-approved; ApprovalCard is always shown",
+      "disabled_note": "Disabled · %{reason}",
+      "empty": "NO AUTO-APPROVE CATEGORIES",
+      "error_rolled_back": "[ERR] %{error} · rolled back",
+      "header": ":: Auto-approve",
+      "hint": "Ask first by default · Toggles save immediately",
+      "readonly_note": "Auto-approve cannot be edited: the current view is read-only or the host did not provide an auto-approve callback.",
+      "rejected_note": "[!] Rejected: %{reason}",
+      "rejection_reason": "Dangerous actions are never affected by auto-approve; ApprovalCard is always shown for your confirmation.",
+      "status": {
+        "saving": "[~] Saving..."
+      },
+      "toggle_accessibility": "Toggle auto-approve for %{label}"
+    },
+    "compaction_divider": {
+      "ascii": {
+        "compacted": "CONTEXT COMPACTED",
+        "compacting": "COMPACTING CONTEXT"
+      },
+      "manual_compact": "Compact manually",
+      "manual_compact_accessibility": "Compact context manually",
+      "shimmer": {
+        "compacting": "Compacting context"
+      },
+      "summary": {
+        "collapse_accessibility": "Collapse compaction summary",
+        "done": "Done",
+        "expand_accessibility": "Expand compaction summary",
+        "footer": ":: Summary is display-only; modifying or removing it does not rewrite session context",
+        "goal": "Goal",
+        "keep_recent": "Keeps the last 2 raw turns",
+        "none": "No summary to expand.",
+        "removed": "Summary was removed from this device (context data is unchanged).",
+        "toggle": "Summary (expandable · %{count} chars)",
+        "todo": "To-do"
+      },
+      "tokens_label": "TOKENS",
+      "trigger": {
+        "auto": "AUTO COMPACT",
+        "manual": "MANUAL COMPACT"
+      }
+    },
+    "permission_rule_row": {
+      "accessibility": {
+        "cancel_edit": "Cancel rule editing",
+        "disable": "Disable rule %{pattern}",
+        "edit": "Edit rule %{pattern}",
+        "enable": "Enable rule %{pattern}",
+        "hide_details": "Hide rule details",
+        "move_down": "Move rule down %{pattern}",
+        "move_up": "Move rule up %{pattern}",
+        "remove": "Remove rule %{pattern}",
+        "rule": "Permission rule %{index}: %{pattern}",
+        "rule_action": "Rule action",
+        "rule_effect": "Rule effect",
+        "rule_text": "Rule text",
+        "save_rule": "Save rule",
+        "show_details": "Show rule details"
+      },
+      "action": {
+        "cancel": "Cancel",
+        "details": "Details",
+        "disable": "Disable",
+        "edit": "Edit",
+        "enable": "Enable",
+        "hide_details": "Hide details",
+        "move_down": "Move down",
+        "move_up": "Move up",
+        "read": "read",
+        "remove": "Remove",
+        "save": "Save",
+        "shell": "shell",
+        "write": "write"
+      },
+      "badge": {
+        "disabled": "Disabled"
+      },
+      "conflict": {
+        "deny_overrides": "Overridden by the deny rule below",
+        "effect_overrides": "Overridden by the %{effect} rule below"
+      },
+      "effect": {
+        "allow": "[OK] Allowed",
+        "ask": "[?] Ask",
+        "deny": "[!] Deny"
+      },
+      "effect_option": {
+        "allow": "allow · [OK] Allowed",
+        "ask": "ask · [?] Ask",
+        "deny": "deny · [!] Deny"
+      },
+      "invalid_reason": "[!] %{reason}",
+      "list": {
+        "add": "Add rule",
+        "add_accessibility": "Add permission rule",
+        "empty": "No rules yet · Default policy: %{policy}",
+        "empty_hint": ":: Default policy applies when no rule matches",
+        "error_prefix": "[ERR] %{error}",
+        "header": ":: Permission rules",
+        "hint": "Match top to bottom · Last match wins · Dragging or Alt+↑↓ reorders"
+      },
+      "placeholder": {
+        "pattern": "Rule text, e.g. rm -rf build/ *"
+      },
+      "status": {
+        "saving": "[~] Saving..."
+      },
+      "validation": {
+        "pattern_required": "Rule text cannot be empty"
+      }
+    },
+    "side_question_sheet": {
+      "answer_accessibility": "Side question answer",
+      "asking_note": ":: Main thread keeps running · Answer is not saved to session history",
+      "badge_btw": ":: btw",
+      "badge_no_history": "Not saved to session history",
+      "body_accessibility": "Side question content",
+      "close": "Close",
+      "close_accessibility": "Close side question",
+      "copied": "[OK] Copied",
+      "copy_answer_accessibility": "Copy full answer",
+      "copy_full_text": "Copy full text",
+      "description": "A side question reads context outside the current session and answers without interrupting the main turn or writing back to session history.",
+      "failed_accessibility": "Side question failed",
+      "failed_body_fallback": "Side question failed; the main turn was not affected.",
+      "failed_title": "SIDE QUESTION FAILED",
+      "footer_note": "Esc closes without interrupting the main turn · Not saved to session history",
+      "input_accessibility": "Side question input",
+      "input_placeholder": "Ask another side question...",
+      "no_callback_error": "[ERR] Host did not provide a side-question callback; input is disabled.",
+      "question_marker": ":: QUESTION",
+      "reading_context": "Reading context",
+      "retry": "Retry",
+      "retry_accessibility": "Retry side question",
+      "retry_unavailable": "Host did not provide a retry callback.",
+      "state": {
+        "answered": "SIDE QUESTION · ANSWERED",
+        "asking": "SIDE QUESTION · IN PROGRESS",
+        "failed": "SIDE QUESTION · FAILED"
+      },
+      "submit": "Ask",
+      "submit_accessibility": "Submit side question"
+    },
+    "subagent_bar": {
+      "back_accessibility": "Back to main session",
+      "back_unavailable": "Back to main session unavailable (host did not provide a callback)",
+      "failed_reason": "%{label} failed · %{reason}",
+      "job_label": "Job: %{label}",
+      "main_session": "Main session",
+      "status": {
+        "completed": "completed",
+        "failed": "failed",
+        "running": "running",
+        "stopped": "stopped"
+      },
+      "tab_accessibility": "%{label} · %{status}",
+      "tabs_accessibility": "Main session and subagents"
+    },
+    "subagent_chip": {
+      "accessibility": {
+        "open": "View %{name} transcript · %{status}",
+        "via": "via subagent %{name} · %{status}"
+      },
+      "badge": {
+        "no_link": "No link",
+        "readonly": "Read-only"
+      },
+      "open": "Open",
+      "status": {
+        "completed": "done",
+        "failed": "failed",
+        "running": "running",
+        "stopped": "stopped"
+      },
+      "via_prefix": "via subagent"
+    },
+    "activity_inbox": {
+      "empty": "NO ACTIVITY",
+      "accessibility": {
+        "running": "Running session"
+      },
+      "badge": {
+        "failed": "FAILED",
+        "running": "RUNNING",
+        "unread": "UNREAD"
+      },
+      "action": {
+        "open": "OPEN",
+        "open_accessibility": "Open activity %{title}",
+        "stop": "STOP",
+        "stop_accessibility": "Stop session %{title}",
+        "mark_read": "MARK READ",
+        "mark_read_accessibility": "Mark %{title} as read",
+        "error_output": "ERROR OUTPUT",
+        "error_output_accessibility": "Open error for %{title}"
+      },
+      "title": ":: ACTIVITY",
+      "sessions_count": "%{count} SESSIONS",
+      "read_only": "READ ONLY · this host view cannot act on background sessions",
+      "filters_accessibility": "Activity filters",
+      "tab": {
+        "all": "ALL %{count}",
+        "running": "RUNNING %{count}",
+        "unread": "UNREAD %{count}",
+        "failed": "FAILED %{count}"
+      },
+      "section": {
+        "running": ":: RUNNING %{count}",
+        "unread": ":: UNREAD %{count}",
+        "failed": ":: FAILED %{count}"
+      }
+    },
+    "provider_card": {
+      "protocol": {
+        "oauth": "[OAUTH]",
+        "api_key": "[API KEY]",
+        "local": "[LOCAL]",
+        "not_set": "[NOT SET]"
+      },
+      "state": {
+        "unconfigured": "Not configured",
+        "signed_out": "Signed out",
+        "signing_in": "Signing in...",
+        "signed_in": "Connected",
+        "error": "Connection error",
+        "testing": "Testing connection..."
+      },
+      "eyebrow": ":: PROVIDERS",
+      "title": "Connections",
+      "empty": "NO PROVIDERS CONFIGURED",
+      "default_badge": "★ DEFAULT",
+      "summary": {
+        "with_base_one": "%{state} · %{api_base} · %{count} model",
+        "with_base_many": "%{state} · %{api_base} · %{count} models",
+        "no_base_one": "%{state} · %{count} model",
+        "no_base_many": "%{state} · %{count} models"
+      },
+      "auth": "AUTH %{credential}",
+      "action": {
+        "connect": "CONNECT",
+        "connect_accessibility": "Connect %{label}",
+        "test": "TEST",
+        "test_accessibility": "Test connection %{label}",
+        "set_default": "SET DEFAULT",
+        "set_default_accessibility": "Set %{label} as default",
+        "retry": "RETRY",
+        "retry_accessibility": "Retry %{label}",
+        "add_provider": "ADD PROVIDER",
+        "add_provider_accessibility": "Add provider"
+      },
+      "add_unavailable": "Connection editing is unavailable here."
+    },
+    "oauth_device_flow": {
+      "status": {
+        "ready": "READY",
+        "waiting": "WAITING",
+        "signed_in": "SIGNED IN",
+        "expired": "EXPIRED",
+        "denied": "DENIED",
+        "manual_url": "MANUAL URL"
+      },
+      "success": {
+        "title": "SIGN-IN COMPLETE",
+        "body": "Signed in",
+        "body_with_account": "Signed in as %{account}",
+        "body_with_expiry": "Signed in · expires %{time}",
+        "body_with_account_and_expiry": "Signed in as %{account} · expires %{time}",
+        "accessibility": "Sign-in complete"
+      },
+      "expired": {
+        "title": "CODE EXPIRED",
+        "body": "The verification window closed. Generate a fresh code to continue.",
+        "accessibility": "Authorization code expired"
+      },
+      "denied": {
+        "title": "AUTHORIZATION DENIED",
+        "body": "The provider rejected the sign-in. You can try again with a new request.",
+        "accessibility": "Authorization denied"
+      },
+      "error": {
+        "title": "SIGN-IN ERROR",
+        "accessibility": "OAuth sign-in error"
+      },
+      "countdown": {
+        "expires_in": "expires in %{seconds}s",
+        "expired": "expired"
+      },
+      "step": {
+        "open_link": "1 · OPEN THIS LINK",
+        "enter_code": "2 · ENTER THIS CODE"
+      },
+      "accessibility": {
+        "authorization_url": "Authorization URL"
+      },
+      "waiting_url": "Waiting for the host to provide an authorization URL.",
+      "action": {
+        "browser_unavailable": "BROWSER UNAVAILABLE",
+        "open_browser": "OPEN BROWSER",
+        "open_browser_accessibility": "Open browser for authorization",
+        "copy_code": "COPY CODE",
+        "copy_code_accessibility": "Copy verification code",
+        "cancel": "CANCEL",
+        "cancel_accessibility": "Cancel OAuth sign-in",
+        "new_code": "NEW CODE",
+        "new_code_accessibility": "Generate a new sign-in request",
+        "done": "DONE",
+        "done_accessibility": "Finish OAuth sign-in",
+        "close": "CLOSE",
+        "close_accessibility": "Close OAuth sign-in"
+      },
+      "browser_unavailable_note": "The browser cannot be opened automatically; use the URL or code manually.",
+      "browser_manual_note": "The browser opens only when you press the button.",
+      "no_code": "No one-time code was issued for this flow.",
+      "waiting_authorization": "Waiting for authorization",
+      "dialog": {
+        "title": "Sign in to %{provider}",
+        "description": "Complete the one-time device authorization to connect this account.",
+        "accessibility": "OAuth device sign-in"
+      }
+    },
+    "question_card": {
+      "other": {
+        "default_label": "Other",
+        "default_label_lower": "other",
+        "placeholder": "Enter %{label} answer",
+        "accessibility": "%{label} answer",
+        "section": ":: %{label}"
+      },
+      "validation": {
+        "answer_required": "Answer %{prompt}",
+        "enter_other": "Enter a value for %{label}.",
+        "choose_one": "Choose one option for %{prompt}.",
+        "min_one": "Choose at least %{count} option for %{prompt}.",
+        "min_many": "Choose at least %{count} options for %{prompt}.",
+        "max_one": "Choose at most %{count} option for %{prompt}.",
+        "max_many": "Choose at most %{count} options for %{prompt}."
+      },
+      "status": {
+        "answered": "Answered",
+        "skipped": "Skipped",
+        "cancelled": "Cancelled"
+      },
+      "answer_count": {
+        "one": "%{count} answer",
+        "many": "%{count} answers"
+      },
+      "expired": {
+        "title": "QUESTION EXPIRED",
+        "body": "The question window closed; no answer was sent."
+      },
+      "action": {
+        "submit": "Submit",
+        "skip": "Skip",
+        "cancel": "Cancel"
+      },
+      "form": {
+        "accessibility_one": "%{title}. %{count} question.",
+        "accessibility_many": "%{title}. %{count} questions."
+      },
+      "option_unavailable": "[!] %{label} unavailable · %{reason}",
+      "disabled_reason_fallback": "disabled",
+      "empty": "No questions to answer."
+    }
+  },
+  "host": {
+    "policy": {
+      "allow_all": "Allow all",
+      "dangerous": "Ask on dangerous",
+      "ask": "Ask always"
+    },
+    "question_outcome": {
+      "answered": "answered",
+      "skipped": "skipped",
+      "cancelled": "cancelled"
+    },
+    "credential": {
+      "missing": "missing %{env}",
+      "environment": "environment %{env}",
+      "saved": "saved %{env}",
+      "oauth_missing": "oauth (%{service}, missing)",
+      "oauth": "oauth (%{account})",
+      "no_key": "no key"
+    },
+    "guidance": {
+      "missing_key": "Missing %{env}. Export %{env} in your shell or save an API key for %{service}.",
+      "oauth_sign_in": "Sign in with ChatGPT to connect %{service}.",
+      "oauth_expired": "OAuth session for %{service} expired; sign in again or the next request will refresh it.",
+      "no_key": "No API key is configured for %{service}. Run `dot-code login %{service} --api-key ...` or add a key here."
+    },
+    "events": {
+      "turn_cancelled": "Turn cancelled",
+      "reverted_step": "reverted step %{step}",
+      "approval_note": "approval %{outcome} · %{title}",
+      "question_note": "question %{outcome} · %{title}",
+      "retrying_request": "retrying model request (%{attempt}/%{max}): %{error}",
+      "reconnecting_stream": "reconnecting model stream (%{attempt}/%{max}): %{error}",
+      "closed_unfinished_tools": "closed %{count} unfinished tool call(s)",
+      "stopped_max_calls": "stopped after %{count} model calls",
+      "refused_safety": "refused by safety classifier",
+      "empty_reply_retry": "model returned an empty reply; retrying (%{attempt}/%{max})",
+      "removed_refused_images": "removed %{count} attached image(s) from the refused turn",
+      "image_rejected": "the API rejected an attached image; removed %{count} image(s) from the context",
+      "approval_request_failed": "approval could not be requested: %{error}",
+      "question_request_failed": "question could not be requested: %{error}",
+      "question_rejected": "[harness] question request rejected: %{error}; answer directly or correct the dot-code-question block.",
+      "response_truncated": "[harness] the model response was truncated: %{detail}",
+      "context_loaded": "[harness] loaded your edited context.json (%{before} -> %{after} items).",
+      "context_edit_rejected": "[harness] context edit rejected: %{detail}; the previous context stays in use.",
+      "compaction": {
+        "no_history": "[harness] context compaction failed: no earlier history to summarize",
+        "summary_refused": "the summary was refused by the safety classifier",
+        "summary_truncated": "the summary was truncated",
+        "summary_tool_calls": "the summary contained tool calls",
+        "summary_empty": "the summary was empty",
+        "summary_no_reduce": "the summary would not reduce the context"
+      },
+      "compaction_failed": "[harness] context compaction failed: %{error}",
+      "context_compacted": "[harness] compacted context from %{before} to %{after} estimated tokens; the original task and recent messages were kept."
+    },
+    "errors": {
+      "session_busy": "session is busy: %{id}",
+      "session_not_found": "session not found: %{id}",
+      "ambiguous_session": "ambiguous session id: %{id}",
+      "approval_unavailable": "approval request or option is no longer available",
+      "unsupported_approval_action": "unsupported approval action: %{action}",
+      "invalid_question_response": "invalid question response: %{error}",
+      "unsupported_question_outcome": "unsupported question outcome: %{outcome}",
+      "project_directory_required": "project directory is required",
+      "working_directory_required": "working directory is required",
+      "working_directory_not_found": "working directory not found: %{path}",
+      "model_switch_running": "cannot switch models while a run is active",
+      "select_session_for_model": "select a session before choosing a model",
+      "select_project_before_chat": "add or select a project before starting a chat",
+      "runs_unavailable_browser": "host runs are unavailable in the browser",
+      "api_key_empty": "API key is empty",
+      "connection_name_required": "connection name is required",
+      "connection_name_chars": "connection name may contain only letters, digits, '-' and '_'",
+      "connection_reserved": "%{name} is reserved for a built-in profile",
+      "base_url_required": "base URL is required",
+      "base_url_invalid": "base URL must be a valid http:// or https:// URL",
+      "api_key_env_required": "API key environment variable is required",
+      "api_key_env_chars": "API key environment variable may contain only ASCII letters, digits, and '_' and cannot start with a digit",
+      "connection_exists": "connection %{name} already exists",
+      "model_empty": "model is empty",
+      "oauth_connection": "%{service} uses OAuth; sign in instead of saving an API key",
+      "unknown_connection_profile": "unknown connection or profile: %{name}",
+      "unknown_connection": "unknown connection %{name}",
+      "no_default_connection": "no default connection; run `dot-code login`",
+      "configure_provider_failed": "failed to configure provider: %{error}",
+      "list_models_failed": "failed to list models: %{error}",
+      "specify_service_logout": "specify a service to log out",
+      "custom_connection_fields": "custom connections require --provider, --api-base, and --model",
+      "invalid_session_id": "invalid session id",
+      "session_title_empty": "session title cannot be empty",
+      "session_not_directory": "session path is not a directory",
+      "session_id_alloc": "could not allocate a unique session id",
+      "no_earlier_session": "no earlier session in %{path}",
+      "step_zero_no_changes": "step 0 has no recorded changes",
+      "step_no_changes": "step %{step} has no recorded changes",
+      "invalid_patch_path": "invalid patch path",
+      "step_patch_invalid": "the step patch is empty or invalid",
+      "patch_section_no_path": "a patch section has no file path",
+      "max_images_session": "a session can contain at most %{limit} images (existing %{existing}, attached %{attached})",
+      "max_images_attach": "at most %{limit} images can be attached to a session",
+      "task_empty": "task is empty",
+      "no_credential": "no credential for %{env}; run `dot-code login` or export %{env}",
+      "no_connection_configured": "no connection configured; run `dot-code login` or pass --provider, --api-base, and --model",
+      "no_model_selected": "no model selected; pass --model",
+      "load_context_failed": "failed to load context: %{error}",
+      "save_context_failed": "failed to save context: %{error}",
+      "write_event_log_failed": "failed to write the session event log: %{error}",
+      "session_not_git_repo": "the session directory is not a git repository",
+      "no_sessions_found": "no sessions found",
+      "open_output_failed": "failed to open output file: %{error}",
+      "open_output_failed_plain": "failed to open output file",
+      "open_patch_failed": "failed to open patch file: %{error}",
+      "open_patch_failed_plain": "failed to open patch file",
+      "session_dir_unavailable": "session directory is unavailable: %{error}",
+      "context_file_unavailable": "context file is unavailable: %{error}",
+      "output_file_unavailable": "output file is unavailable: %{error}",
+      "invalid_context_path": "invalid context file path",
+      "invalid_output_path": "invalid session output path",
+      "output_outside_store": "output path is outside the session store",
+      "output_not_file": "session output is not a file",
+      "read_image_failed": "could not read image %{path}: %{error}",
+      "not_regular_file": "%{path} is not a regular file",
+      "image_too_large": "%{name} is too large; limit %{limit} MB",
+      "approval_other_session": "approval request belongs to another session",
+      "request_not_approval": "request is not an approval",
+      "approval_already_resolved": "approval request %{id} is already resolved",
+      "unknown_approval": "unknown approval request: %{id}",
+      "duplicate_approval": "duplicate approval request: %{id}",
+      "question_other_session": "question request belongs to another session",
+      "request_not_question": "request is not a question",
+      "question_already_resolved": "question request %{id} is already resolved",
+      "unknown_question": "unknown question request: %{id}",
+      "duplicate_question": "duplicate question request: %{id}",
+      "run_did_not_record": "the active run did not finish recording the decision",
+      "plan_revision": "plan %{id} revision %{rev} must be greater than revision %{previous}",
+      "oauth_not_completed": "ChatGPT sign-in was not completed: %{error}",
+      "oauth_no_code": "callback did not contain an authorization code",
+      "oauth_no_client_id": "OAuth registration did not return a client ID",
+      "oauth_not_signed_in": "not signed in; run `dot-code login chatgpt`",
+      "oauth_token_request": "OAuth token request failed: %{error}",
+      "oauth_token_response": "OAuth token response failed: %{error}",
+      "oauth_invalid_token_response": "invalid OAuth token response: %{error}",
+      "oauth_missing_access_token": "OAuth response is missing access_token",
+      "oauth_missing_refresh_token": "OAuth response is missing refresh_token",
+      "oauth_nonce_mismatch": "OAuth ID token nonce mismatch",
+      "oauth_timeout": "timed out waiting for the OAuth callback",
+      "oauth_state_mismatch": "OAuth callback state did not match",
+      "oauth_invalid_callback_url": "invalid OAuth callback URL: %{error}",
+      "context_full": "the context no longer fits the model's window",
+      "context_full_tokens": "the context no longer fits the model's window of %{tokens} tokens",
+      "context_full_detail": "the context no longer fits the model's window: %{detail}",
+      "context_full_tokens_detail": "the context no longer fits the model's window of %{tokens} tokens: %{detail}"
+    },
+    "messages": {
+      "api_key_saved": "Saved API key for %{service} (%{env}).",
+      "default_connection_set": "Default connection set to %{connection}.",
+      "custom_connection_added": "Added custom connection %{name} (openai-chat, %{env}).",
+      "default_model_set": "Default model set to %{model} for new sessions on %{connection}.",
+      "session_model_set": "Model set to %{model} for this session on %{connection}.",
+      "approval_policy_set": "Approval policy set to %{policy}.",
+      "starting_sign_in": "Starting ChatGPT sign-in...",
+      "no_saved_credentials": "No saved credentials found for %{service}.",
+      "removed_credentials": "Removed saved credentials for %{service}.",
+      "saved_credentials": "Saved credentials for %{service}; new sessions use it.",
+      "saved_connection": "Saved connection %{service}; current default remains %{default}.",
+      "signed_in_use": "Signed in as %{account}; new sessions use ChatGPT.",
+      "signed_in_unchanged": "Signed in as %{account}; current default connection was unchanged."
+    },
+    "adapter": {
+      "choose_folder": "Choose Folder",
+      "attach": "Attach",
+      "attach_images": "Attach images",
+      "images_filter": "Images"
+    },
+    "approval": {
+      "title": {
+        "command": "Allow this command?"
+      },
+      "risk": {
+        "low": "standard command",
+        "medium": "writes or changes files",
+        "high": "destructive · review carefully",
+        "critical": "critical · irreversible"
+      },
+      "option": {
+        "allow_once": "Allow once",
+        "allow_session": "Allow for session",
+        "allow_always": "Allow always",
+        "deny": "Deny"
+      },
+      "body": {
+        "command": "The agent wants to run this Bash command."
+      },
+      "note": {
+        "label": "Reason for denial",
+        "placeholder": "Optional note for the agent"
+      }
+    },
+    "reconnect": {
+      "cancelled": "Reconnect cancelled.",
+      "restored": "Connection restored; the current turn continues."
+    },
+    "oauth": {
+      "open_url": "Open this URL to sign in with ChatGPT:\n%{url}"
+    }
+  },
+  "dialogs": {
+    "common": {
+      "none": "none",
+      "cancel": "CANCEL",
+      "close": "CLOSE",
+      "refresh": "REFRESH",
+      "retry": "RETRY",
+      "sign_in": "SIGN IN"
+    },
+    "model": {
+      "title": "Model and connections",
+      "description": "Choose this session's model and manage connections, credentials, and defaults.",
+      "accessibility": "Model and connection settings",
+      "session_summary": "SESSION %{connection} · %{model}",
+      "default_summary": "DEFAULT %{connection} · NEW SESSIONS ONLY",
+      "approval_policy_heading": "APPROVAL POLICY",
+      "approval_policy_allow_all": "Allow all",
+      "approval_policy_allow_all_desc": "Run Bash without asking. This is the default.",
+      "approval_policy_dangerous": "Ask on dangerous",
+      "approval_policy_dangerous_desc": "Ask before commands classified as high risk.",
+      "approval_policy_ask": "Ask always",
+      "approval_policy_ask_desc": "Ask before every Bash command.",
+      "approval_policy_note": "Approvals appear only after a run emits a request and waits for your answer. Default is Allow all.",
+      "approval_policy_change_failed": "Could not change the approval policy.",
+      "approval_policy_set": "Approval policy set to %{policy}.",
+      "no_active_session_title": "NO ACTIVE SESSION",
+      "no_active_session_body": "Create or select a session before choosing its model. SET DEFAULT changes only the connection for new sessions.",
+      "connection_updated_title": "CONNECTION UPDATED",
+      "action_failed_title": "ACTION FAILED",
+      "oauth_heading": "CHATGPT OAUTH",
+      "oauth_not_signed_in": "Not signed in. Sign in with ChatGPT to connect an OpenAI account.",
+      "oauth_signed_in_expires": "Signed in as %{account} (expires %{expiry}).",
+      "oauth_signed_in": "Signed in as %{account}.",
+      "oauth_configured_fallback": "ChatGPT OAuth is configured.",
+      "oauth_account_none": "ACCOUNT NONE · NOT SIGNED IN",
+      "oauth_account_signed_in": "ACCOUNT %{account} · SIGNED IN",
+      "oauth_signing_in": "SIGNING IN...",
+      "oauth_sign_in_button": "SIGN IN WITH CHATGPT",
+      "oauth_sign_in_accessibility": "Sign in with ChatGPT",
+      "oauth_signing_in_accessibility": "Signing in with ChatGPT",
+      "oauth_sign_out": "SIGN OUT",
+      "oauth_sign_out_accessibility": "Sign out of ChatGPT",
+      "oauth_url_accessibility": "ChatGPT sign-in URL",
+      "oauth_sign_in_failed_title": "SIGN-IN FAILED",
+      "oauth_start_failed": "Could not start ChatGPT sign-in.",
+      "oauth_sign_out_failed": "Could not sign out of %{service}.",
+      "oauth_signed_out": "Signed out of %{service}.",
+      "oauth_not_signed_in_short": "not signed in",
+      "profile_api": "API %{url}",
+      "profile_model": "CONNECTION MODEL %{model}",
+      "profile_model_none": "(none)",
+      "profile_no_default_model": "NO DEFAULT MODEL FOR NEW SESSIONS",
+      "profile_credential": "CREDENTIAL %{credential}",
+      "credential_required_title": "CREDENTIAL REQUIRED",
+      "credential_actions_accessibility": "Credential actions",
+      "credential_sign_in_accessibility": "Sign in from credential alert",
+      "credential_refresh_accessibility": "Refresh credential status",
+      "api_key_placeholder_env": "Save %{env}",
+      "api_key_placeholder": "Save API key",
+      "api_key_accessibility": "API key",
+      "save_key_button": "SAVE KEY",
+      "save_key_accessibility": "Save API key",
+      "api_key_save_failed": "Could not save API key for %{name}.",
+      "api_key_saved": "Saved API key for %{name}.",
+      "oauth_account_label": "OAUTH %{account}",
+      "models_heading": "MODELS · %{connection}",
+      "models_refresh_accessibility": "Refresh models",
+      "models_loading_accessibility": "Loading models",
+      "models_loading": "LOADING MODELS...",
+      "models_unavailable_title": "MODEL CATALOG UNAVAILABLE",
+      "model_select_accessibility": "Select model %{model}",
+      "model_current_badge": "CURRENT",
+      "model_set_default_button": "SET DEFAULT MODEL",
+      "model_set_default_accessibility": "Set %{model} as default model for %{connection}",
+      "model_switch_failed": "Could not switch to %{model}.",
+      "model_selected": "Model set to %{model} for this session on %{connection}.",
+      "default_model_set_failed": "Could not set the default model for %{connection}.",
+      "default_model_set": "Default model set to %{model} for %{connection}.",
+      "models_empty": "NO MODELS REPORTED",
+      "connections_heading": "CONNECTIONS",
+      "connections_add_custom": "ADD CUSTOM",
+      "connections_add_custom_accessibility": "Add custom connection",
+      "connections_cancel_custom_accessibility": "Cancel custom connection",
+      "custom_heading": "CUSTOM CONNECTION · OPENAI-CHAT · HOST STORE",
+      "custom_name_placeholder": "Connection name",
+      "custom_name_accessibility": "Connection name",
+      "custom_base_accessibility": "Base URL",
+      "custom_env_accessibility": "API key environment variable",
+      "custom_key_note": "KEY VALUE: EXPORT THE VARIABLE OR SAVE IT ON THE CONNECTION CARD",
+      "custom_create_button": "CREATE CONNECTION",
+      "custom_create_accessibility": "Create connection",
+      "custom_required_error": "Connection name, base URL, and API key environment variable are required.",
+      "custom_add_failed": "Could not add connection %{name}.",
+      "custom_added": "Added custom connection %{name}.",
+      "connection_select_accessibility": "Select connection %{label}",
+      "badge_default": "DEFAULT",
+      "badge_built_in": "BUILT-IN",
+      "badge_saved": "SAVED",
+      "badge_oauth": "OAUTH",
+      "badge_ready": "READY",
+      "badge_missing": "MISSING",
+      "connection_detail": "%{name} · %{provider} · %{model}",
+      "connection_no_default_model": "(no default model)",
+      "connection_default_for_new": "DEFAULT FOR NEW SESSIONS",
+      "connection_not_default": "NOT THE DEFAULT FOR NEW SESSIONS",
+      "connection_set_default_button": "SET DEFAULT",
+      "connection_set_default_accessibility": "Set %{label} as default connection",
+      "default_set_failed": "Could not set %{connection} as the default.",
+      "default_set": "Default connection set to %{connection}.",
+      "close_accessibility": "Close model settings",
+      "custom_base_placeholder": "https://gateway.example.com/v1",
+      "custom_env_placeholder": "GATEWAY_API_KEY"
+    },
+    "session_info": {
+      "title_context": "Context file",
+      "title_session": "Session info",
+      "description_context": "Read-only canonical context maintained by the model.",
+      "description_session": "Inspect this session and its model-maintained context file.",
+      "accessibility": "Session information",
+      "select_session_error": "Select a session to view its context file.",
+      "context_unavailable": "context file unavailable",
+      "id": "ID %{id}",
+      "status": "STATUS %{status} · MODEL %{connection} · %{model}",
+      "cwd": "CWD %{cwd}",
+      "project_trusted": "TRUSTED",
+      "project_untrusted": "UNTRUSTED",
+      "summary_with_window": "PROJECT %{trust} · CTX %{tokens} / %{window} · COST %{cost}",
+      "summary_without_window": "PROJECT %{trust} · CTX %{tokens} · COST %{cost}",
+      "context_file_heading": "CONTEXT FILE",
+      "badge_model_maintained": "MODEL-MAINTAINED",
+      "badge_read_only": "READ ONLY",
+      "context_file_description": "Each session has one canonical Responses-format context file. The model reads and edits it directly; this viewer never writes.",
+      "view_context_button": "VIEW CONTEXT",
+      "view_context_accessibility": "View context file",
+      "context_size_full": "FULL",
+      "context_size_preview": "PREVIEW",
+      "context_size_loaded": "%{state} · %{offset} / %{size} BYTES",
+      "context_size_on_demand": "ON DEMAND",
+      "context_loading_accessibility": "Loading context",
+      "context_loading": "LOADING CONTEXT...",
+      "context_unavailable_title": "CONTEXT FILE UNAVAILABLE",
+      "context_retry_accessibility": "Retry context load",
+      "context_bytes": "%{offset} / %{size} BYTES",
+      "context_load_more_button": "LOAD MORE",
+      "context_load_more_accessibility": "Load more context",
+      "back_button": "BACK",
+      "back_accessibility": "Back to session info",
+      "close_accessibility": "Close session info"
+    },
+    "project": {
+      "title": "Add or switch project",
+      "description": "Choose a directory to add to the project list and make current.",
+      "accessibility": "Add or switch project",
+      "directory_heading": "PROJECT DIRECTORY",
+      "directory_accessibility": "Project directory",
+      "check_button": "CHECK",
+      "check_accessibility": "Check directory",
+      "choose_folder_button": "CHOOSE FOLDER",
+      "choose_folder_accessibility": "Choose folder with system picker",
+      "recent_heading": "RECENT DIRECTORIES",
+      "recent_accessibility": "Use recent directory %{dir}",
+      "dir": "DIR %{path}",
+      "root": "ROOT %{path}",
+      "branch": "BRANCH %{branch}",
+      "not_found_title": "DIRECTORY NOT FOUND",
+      "not_found_message": "No directory exists at %{path}.",
+      "trusted_badge": "TRUSTED PROJECT",
+      "not_trusted_title": "PROJECT NOT TRUSTED",
+      "not_trusted_message": "Trust this project from its header after adding it; instructions and skills stay disabled until then.",
+      "error_title": "PROJECT ERROR",
+      "cancel_accessibility": "Cancel project dialog",
+      "add_button": "ADD PROJECT",
+      "add_accessibility": "Add or switch to project",
+      "path_placeholder": "/path/to/project"
+    },
+    "attach": {
+      "title": "Attach images",
+      "description": "PNG, JPEG, GIF, or WEBP. Up to 8 images per session, 20 MB each; larger images are resized locally before sending.",
+      "accessibility": "Attach images",
+      "image_file_heading": "IMAGE FILE",
+      "image_path_accessibility": "Image path",
+      "add_button": "ADD",
+      "add_accessibility": "Add image path",
+      "choose_files_button": "CHOOSE FILES",
+      "choose_files_accessibility": "Choose images with system picker",
+      "attached_count": "%{count} / 8 ATTACHED",
+      "error_title": "IMAGE ERROR",
+      "done_button": "DONE",
+      "done_accessibility": "Done attaching images",
+      "path_placeholder": "/path/to/image.png"
+    }
+  },
+  "showcase": {
+    "p1": {
+      "common": {
+        "add": "Add",
+        "cancel": "Cancel",
+        "clear": "Clear",
+        "done": "Done",
+        "failed": "Failed",
+        "reset": "Reset",
+        "simulate_save_failure": "Simulate save failure"
+      },
+      "header": {
+        "title": "P1 · 21 PROJECT COMPONENTS + SETTINGSWINDOW",
+        "badge_themes": "Three themes / light-dark",
+        "intro": "Each section includes a state matrix and real interactions; the top of the page switches ASCII / Amber / Mono and Light / Dark / System, with identical states across themes. Components use only role tokens — no raw hex, no is_terminal platform branches.",
+        "note": ":: Left: project components; right: library component base; unavailable capabilities are always disabled with a stated reason.",
+        "glyph_badge": "nsh-glyph 0.4.0 · crates.io"
+      },
+      "home_start": {
+        "log": {
+          "idle": "HOME / idle",
+          "filled": "FILLED / %{label} · not sent",
+          "new_chat_dot_code": "NEW CHAT / dot-code · main",
+          "project": "PROJECT / %{name} · %{branch}",
+          "open_folder": "OPEN FOLDER / requested",
+          "filled_short": "FILLED / %{label}",
+          "new_chat_notes": "NEW CHAT / notes"
+        },
+        "case": {
+          "selected": {
+            "label": "Project selected / sample fill",
+            "note": "Samples only fill the composer without sending; stale samples are hidden"
+          },
+          "no_project": {
+            "label": "No project",
+            "note": "Only offers open folder; cannot start a chat without a project"
+          },
+          "untrusted": {
+            "label": "First run, no session / untrusted",
+            "note": "Project selected but trust not granted yet"
+          }
+        },
+        "no_branch": "no branch"
+      },
+      "side_question": {
+        "log": {
+          "idle": "SIDE QUESTION / main turn keeps running · 0 history writes",
+          "open": "OPEN / %{state} · main thread continues",
+          "opened": "OPEN / side question sheet opened",
+          "closed": "CLOSED / Esc · main turn not interrupted",
+          "asked": "ASKED / %{text} · not written to history",
+          "retry": "RETRY / re-read context",
+          "copied": "COPY / %{count} chars · [OK]"
+        },
+        "button": {
+          "open_asking": "Open: asking",
+          "open_answered": "Open: answered",
+          "open_failed": "Open: failed"
+        },
+        "accessibility": {
+          "open_asking": "Open side question sheet in asking state",
+          "open_answered": "Open side question sheet with answer",
+          "open_failed": "Open side question sheet in failed state"
+        },
+        "badge": {
+          "data_plane": "Data plane: 0 writes to session history",
+          "esc_note": "Esc does not interrupt the main turn"
+        }
+      },
+      "approval_queue": {
+        "log": {
+          "initial": "APPROVAL QUEUE / 1 of 2",
+          "reset": "RESET / 2 pending approvals",
+          "single": "SINGLE / render ApprovalCard directly",
+          "expired": "EXPIRED / second item expired · denied",
+          "decided": "DECIDED / %{requestId} = %{outcome} · auto-advance"
+        },
+        "button": {
+          "reset_pair": "Reset to two",
+          "single": "Single",
+          "expired": "With expired"
+        },
+        "accessibility": {
+          "reset_pair": "Reset approval queue to two items",
+          "single": "Leave a single approval",
+          "expired": "Add expired approval",
+          "clear": "Clear approval queue"
+        },
+        "case": {
+          "stacked": {
+            "label": "Multiple stacked + auto-advance",
+            "note": "1–9 apply only to the current item; once all handled they collapse into one record line"
+          },
+          "done": {
+            "label": "All handled",
+            "note": "Collapse into one record line in the transcript"
+          }
+        }
+      },
+      "permission_rules": {
+        "log": {
+          "initial": "RULES / 3 rules · last match wins",
+          "reset": "RESET / 3 rules",
+          "add": "ADD / %{id}",
+          "save_failed": "SAVE FAILED / rolled back",
+          "invalid": "INVALID / empty rule text",
+          "empty": "EMPTY / default policy note",
+          "changed": "CHANGED / %{count} rules · last match wins"
+        },
+        "accessibility": {
+          "reset": "Reset permission rules",
+          "add": "Add permission rule",
+          "simulate_save_failure": "Simulate rule save failure",
+          "simulate_invalid": "Simulate invalid rule",
+          "empty": "Show empty rules state"
+        },
+        "button": {
+          "simulate_invalid": "Simulate invalid rule",
+          "empty": "Empty rules"
+        },
+        "footnote": ":: While dragging, the source row becomes dimmed and follows the preview; hovering the upper/lower half of a target row shows a 2px orange line, and dropping immediately reorders with conflict hints."
+      },
+      "auto_approve": {
+        "log": {
+          "initial": "AUTO APPROVE / ask first by default",
+          "rollback": "ROLLBACK / write stays off · [ERR] failed to write config",
+          "reset": "RESET / keep only read files",
+          "toggle": "TOGGLE / %{id} = %{enabled} · saves immediately",
+          "rejected": "REJECTED / %{id} · %{reason}"
+        },
+        "accessibility": {
+          "simulate_save_failure": "Simulate auto-approve save failure",
+          "reset": "Reset auto-approve"
+        }
+      },
+      "compaction": {
+        "case": {
+          "compacting": {
+            "label": "Compacting",
+            "note": "ShimmerLabel · no fake manual compaction button"
+          },
+          "collapsed": {
+            "label": "Done / collapsed summary",
+            "note": "Auto and manual look the same; manual_compaction_available=false"
+          },
+          "expanded": {
+            "label": "Expanded summary",
+            "note": "Summary is display-only and does not modify context"
+          },
+          "deleted": {
+            "label": "Summary deleted",
+            "note": "Removed locally without changing context data"
+          }
+        }
+      },
+      "subagent_bar": {
+        "log": {
+          "initial": "SUBAGENT / main · scroll 420",
+          "reset": "RESET / main · scroll 420",
+          "hidden": "HIDDEN / whole bar disappears with no subagents",
+          "select": "SELECT / %{id} · keeps scroll %{scroll}",
+          "back": "BACK / main · keeps scroll %{scroll}"
+        },
+        "accessibility": {
+          "reset": "Reset subagent bar",
+          "stop_review": "Set review to stopped",
+          "complete_review": "Set review to completed",
+          "no_subagents": "Hide subagent bar"
+        },
+        "button": {
+          "stop_review": "Stop review",
+          "complete_review": "Complete review",
+          "no_subagents": "No subagents"
+        },
+        "footnote": ":: Each subagent has its own tools and scroll position; the main transcript is not mixed in."
+      },
+      "subagent_chip": {
+        "log": {
+          "idle": "CHIP / idle",
+          "open_running": "OPEN / review · SubagentBar highlights in sync",
+          "open_completed": "OPEN / review · completed",
+          "open_failed": "OPEN / tests · failed",
+          "open_stopped": "OPEN / lint · stopped"
+        },
+        "footnote": ":: Status is conveyed by both symbol and word (● running / [OK] done / [!] failed / stopped), not color alone."
+      },
+      "job_row": {
+        "log": {
+          "running": "JOB / running",
+          "backgrounded": "JOB / backgrounded",
+          "completed": "JOB / completed exit 0",
+          "failed": "JOB / failed exit 101 · last 5 lines",
+          "timed_out": "JOB / timed out",
+          "backgrounded_action": "BACKGROUND / moved to background · [BG]",
+          "kill": "KILL / terminated after confirmation · output discarded",
+          "output": "OUTPUT / %{path} · not written to model context"
+        },
+        "button": {
+          "running": "Running",
+          "background": "Move to background",
+          "completed": "Complete exit 0",
+          "failed": "Fail exit 101",
+          "timed_out": "Timed out"
+        },
+        "accessibility": {
+          "running": "Running job",
+          "background": "Move job to background",
+          "completed": "Complete exit 0",
+          "failed": "Fail exit 101",
+          "timed_out": "Timed out job"
+        },
+        "local_output_view": "local output view"
+      },
+      "usage_limit": {
+        "log": {
+          "exhausted_reset": "LIMIT / exhausted · resets at 14:20",
+          "exhausted": "LIMIT / exhausted",
+          "near": "LIMIT / near",
+          "unsupported": "LIMIT / exhausted · no “Wait for reset” button",
+          "available": "LIMIT / available · banner height 0",
+          "wait": "WAIT / waiting for reset · 02:13",
+          "cancel_wait": "CANCEL WAIT / cancel wait",
+          "switch_model": "SWITCH MODEL / open ModelEffortPicker",
+          "cancel_wait_static": "CANCEL WAIT / from static matrix"
+        },
+        "button": {
+          "near": "Near limit",
+          "exhausted": "Exhausted",
+          "no_auto_resume": "No auto-resume",
+          "available_hidden": "Available (hidden)"
+        },
+        "accessibility": {
+          "near": "Usage near limit",
+          "exhausted": "Usage exhausted",
+          "no_auto_resume": "Usage state without auto-resume",
+          "available_hidden": "Hide when usage is available"
+        },
+        "case": {
+          "waiting": {
+            "label": "Waiting for reset",
+            "note": "Countdown + block progress + cancel"
+          },
+          "resumed": {
+            "label": "Resumed at reset",
+            "note": "Auto-resume writes into the session"
+          },
+          "unsupported": {
+            "label": "No auto-resume capability",
+            "note": "Never shows the wait button"
+          }
+        }
+      },
+      "recap_card": {
+        "log": {
+          "initial": "RECAP / collapsed",
+          "ready": "RECAP / ready",
+          "generating": "RECAP / generating",
+          "read": "RECAP / read · collapsed to one line",
+          "notification_wake": "RECAP / notificationWake · degraded to one line",
+          "ineligible": "RECAP / ineligible · height 0",
+          "regenerate": "REGENERATE / manually triggered via /recap",
+          "mark_read": "READ / read and collapsed"
+        },
+        "button": {
+          "expandable": "Expandable",
+          "generating": "Generating",
+          "read": "Read",
+          "notification_wake": "Notification wake",
+          "ineligible": "Ineligible (hidden)"
+        },
+        "accessibility": {
+          "expandable": "Expandable recap",
+          "generating": "Generating recap",
+          "read": "Read recap",
+          "notification_wake": "Notification-wake recap",
+          "ineligible": "Ineligible recap"
+        },
+        "case": {
+          "read": {
+            "label": "Read",
+            "note": "Collapse into one line"
+          },
+          "wake": {
+            "label": "Notification wake",
+            "note": "Degraded to one line and can expand"
+          }
+        }
+      },
+      "turn_stats": {
+        "log": {
+          "initial": "STATS / done · 42s",
+          "done": "STATS / done",
+          "running_no_elapsed": "STATS / running · shows only Running for…",
+          "running_elapsed": "STATS / running · 7.4s",
+          "cancelled": "STATS / cancelled after 12s",
+          "failed": "STATS / failed · 2 failed",
+          "hidden": "STATS / hidden"
+        },
+        "accessibility": {
+          "done": "Completed turn stats",
+          "running_no_elapsed": "Running without fake elapsed time",
+          "running_elapsed": "Running with real elapsed time",
+          "cancel": "Cancel turn stats",
+          "failed": "Failed turn stats",
+          "hidden": "Turn stats with no data"
+        },
+        "button": {
+          "running_no_elapsed": "Running (no elapsed time)",
+          "running_elapsed": "Running (real elapsed time)",
+          "hidden": "No data (hidden)"
+        },
+        "footnote": ":: All readings come from turn/usage events; running turns without elapsedMs never show fake elapsed time."
+      },
+      "checkpoints": {
+        "log": {
+          "initial": "CHECKPOINT / c2 selected",
+          "reset": "RESET / 3 turns",
+          "preview_available": "PREVIEW / available",
+          "preview_unavailable": "PREVIEW / unavailable · whole-step rollback only",
+          "preview_error": "PREVIEW ERROR / patch missing",
+          "empty": "EMPTY / no checkpoints yet",
+          "select": "SELECT / %{id} · preview",
+          "reverted": "REVERTED / %{id} and all later turns reverted"
+        },
+        "accessibility": {
+          "reset": "Reset checkpoint timeline",
+          "no_preview": "Switch to no per-file preview",
+          "preview_failed": "Simulate preview failure",
+          "empty": "Show empty checkpoint timeline"
+        },
+        "button": {
+          "no_preview": "No preview_revert",
+          "preview_failed": "Preview failure",
+          "empty": "Empty (no turns yet)"
+        },
+        "footnote": ":: Rollback is chained: selecting turn 1 also reverts turns 2 and 3; the entire block is hidden when no snapshot exists."
+      },
+      "rewind": {
+        "log": {
+          "ready": "REWIND / ready",
+          "can_rewind": "REWIND / can rewind",
+          "cannot_rewind": "REWIND / disabled + reason",
+          "readonly": "REWIND / read-only session",
+          "preview_available": "PREVIEW / per-file preview available",
+          "preview_unavailable": "PREVIEW / whole-step rollback only",
+          "confirmed": "CONFIRMED / overwrite=%{overwrite} · text returned to composer",
+          "cancel_turn": "CANCEL TURN / cancel this turn only",
+          "composer": "COMPOSER / returned to composer: %{text}"
+        },
+        "button": {
+          "can_rewind": "Can rewind",
+          "cannot_rewind": "Cannot rewind (before first turn)",
+          "readonly": "Read-only session",
+          "no_preview": "No per-file preview"
+        },
+        "accessibility": {
+          "can_rewind": "Rewind available state",
+          "cannot_rewind": "Rewind unavailable state",
+          "readonly": "Rewind in read-only session",
+          "no_preview": "Switch to no per-file preview"
+        },
+        "footnote": ":: UndoPreviewDialog previews changes when available; without preview, only whole-step rollback is offered with an explanation."
+      },
+      "session_info": {
+        "log": {
+          "initial": "SESSION INFO / ready",
+          "open_state": "OPEN / %{state}",
+          "open_shortcut": "OPEN / Ctrl+I · session info",
+          "opened": "OPEN / session info",
+          "closed": "CLOSED / Esc",
+          "copied": "COPY / %{value} · [OK] copied",
+          "view_context": "VIEW CONTEXT / open context file",
+          "archived": "ARCHIVED / session archived · info retained",
+          "restored": "RESTORED / session restored"
+        },
+        "button": {
+          "open_normal": "Open: normal",
+          "open_archived": "Open: archived",
+          "open_no_context": "Open: no context file",
+          "open_readonly": "Open: read-only"
+        },
+        "accessibility": {
+          "open_normal": "Open normal session info",
+          "open_archived": "Open archived session info",
+          "open_no_context": "Open session info without context file",
+          "open_readonly": "Open read-only session info"
+        },
+        "badge": {
+          "shortcut": "Ctrl+I to open · Esc to close"
+        }
+      },
+      "branch_selector": {
+        "log": {
+          "initial": "BRANCH / main",
+          "clean": "BRANCH / clean · main",
+          "dirty": "BRANCH / dirty · other branches require a commit first",
+          "failed": "BRANCH FAILED / still on %{branch}",
+          "no_git": "NO GIT / chip hidden",
+          "switched": "SWITCHED / %{branch}",
+          "new_branch": "NEW BRANCH / created from main",
+          "new_worktree": "NEW WORKTREE / [WT] isolated files"
+        },
+        "button": {
+          "clean": "Clean",
+          "dirty": "Dirty working tree",
+          "simulate_failure": "Simulate switch failure",
+          "no_git": "No Git (hidden)",
+          "restore_git": "Restore Git"
+        },
+        "accessibility": {
+          "clean": "Clean working tree",
+          "dirty": "Dirty working tree",
+          "simulate_failure": "Simulate branch switch failure",
+          "no_git": "Hide branch selector",
+          "restore_git": "Restore branch selector"
+        },
+        "footnote": ":: The popover uses ListPicker (which has its own 1px border) and adds no second frame; the entire chip is hidden when Git is unavailable."
+      },
+      "file_preview": {
+        "log": {
+          "initial": "PREVIEW / code · workspace.tsx",
+          "preview": "PREVIEW / %{key}",
+          "refreshing": "REFRESH / refreshing, preserving scroll position",
+          "refreshed": "REFRESH / done · scroll position unchanged",
+          "open_external": "OPEN EXTERNAL / open with system",
+          "download": "DOWNLOAD / download file"
+        },
+        "category": {
+          "code": "Code",
+          "image": "Image",
+          "too_large": "Too large",
+          "loading": "Loading",
+          "out_of_bounds": "Out of bounds",
+          "empty": "Empty file",
+          "unsupported": "Unsupported"
+        },
+        "accessibility": {
+          "preview": "Preview %{label}",
+          "refresh": "Refresh file preview"
+        },
+        "button": {
+          "refresh": "Refresh (keep scroll)"
+        },
+        "footnote": ":: HTML/SVG shows source only and never executes; out-of-bounds paths are rejected with an explanation; previews over 2 MB are skipped; 3,570 lines lazy-load in 200-line windows."
+      },
+      "turn_toast": {
+        "log": {
+          "initial": "TOAST / empty · press a button to pop",
+          "push": "PUSH / %{name} · %{kind} · max 3",
+          "remove": "REMOVE / %{name}",
+          "open": "OPEN / %{name} · marked as read",
+          "mark_read": "MARK READ / %{name}",
+          "go_approve": "GO APPROVE / %{name}"
+        },
+        "accessibility": {
+          "completed": "Add completed notification",
+          "failed": "Add failed notification",
+          "needs_you": "Add needs-you notification",
+          "replace": "Replace notification in same session",
+          "over_three": "Add more than three notifications",
+          "foreground": "Toggle foreground silence",
+          "clear": "Clear notifications"
+        },
+        "button": {
+          "needs_you": "Needs you",
+          "replace": "Replace in same session",
+          "over_three": "More than 3",
+          "foreground": "Foreground (silent)"
+        },
+        "footnote": ":: Only the latest notification per session is kept; stacks up to 3; auto-dismisses after 10s, paused on hover/focus; silent in foreground."
+      },
+      "provider_notice": {
+        "log": {
+          "initial": "FALLBACK / switched to claude-opus-5.5 for this turn",
+          "reset": "FALLBACK / initial",
+          "primary_recovered": "PRIMARY / recovered · can switch back",
+          "settled_history": "SETTLED / continue with fallback this turn · collapsed to one line",
+          "continue": "CONTINUE / this turn only · default model unchanged",
+          "switch_back": "SWITCH BACK / back to gpt-6.2-sol",
+          "switch_back_failed": "SWITCH BACK FAILED / keep current state · no silent re-switch"
+        },
+        "accessibility": {
+          "reset": "Reset model fallback notice",
+          "primary_recovered": "Mark primary model recovered",
+          "settled_history": "Collapse into handled history"
+        },
+        "button": {
+          "primary_recovered": "Primary model recovered",
+          "settled_history": "Handled history"
+        },
+        "case": {
+          "settled": {
+            "label": "Handled history",
+            "note": "Collapse to one line without changing default model"
+          },
+          "switch_unavailable": {
+            "label": "Switch back unavailable",
+            "note": "Disabled with stated reason, no fake button"
+          }
+        }
+      },
+      "terminal_tabs": {
+        "log": {
+          "initial": "TERMINAL / zsh running",
+          "reset": "TERMINAL / 3 tabs",
+          "one_hidden": "TERMINAL / 1 tab · tab bar hidden",
+          "overflow": "TERMINAL / 10 tabs · collapsed +N",
+          "reopened": "REOPEN / [OK] reopened",
+          "select": "SELECT / %{id}",
+          "close": "CLOSE / %{id}%{suffix}",
+          "close_confirmed_suffix": " · confirmed close",
+          "new": "NEW / %{id}",
+          "reopen": "REOPEN / reopen terminal"
+        },
+        "accessibility": {
+          "reset": "Reset terminal tabs",
+          "one_hidden": "Keep only one terminal tab",
+          "overflow": "Fill many terminal tabs",
+          "reopen": "Reopen terminal"
+        },
+        "button": {
+          "one_hidden": "Only 1 (hidden)",
+          "overflow": "Many tabs (overflow)",
+          "reopen": "Reopen"
+        },
+        "footnote": ":: Exit-code badges stay until close; closing a live process requires in-bar confirmation first; output is never auto-written to model context."
+      },
+      "integrations": {
+        "log": {
+          "initial": "INTEGRATIONS / 4 items",
+          "reset": "RESET / 4 items",
+          "empty": "EMPTY / add entry point",
+          "toggle_failed": "TOGGLE FAILED / frontend-design rolled back",
+          "toggle": "TOGGLE / %{id} = %{enabled} · applies immediately",
+          "connect": "CONNECT / %{id} · authenticate",
+          "retry": "RETRY / %{id} · recovered",
+          "add": "ADD / add MCP or skill"
+        },
+        "accessibility": {
+          "reset": "Reset integration list",
+          "clear": "Clear integration list"
+        },
+        "button": {
+          "clear_empty": "Clear (empty state)"
+        },
+        "badge": {
+          "skill_mcp": "Skill vs MCP distinction"
+        },
+        "footnote": ":: Error reasons keep key diagnostics and redact credentials; toggle failures auto-roll back and show [ERR]."
+      },
+      "settings": {
+        "log": {
+          "initial": "SETTINGS / closed",
+          "save_failed": "SAVE FAILED / %{id} · rolled back and shows [ERR]",
+          "open": "OPEN / %{page}",
+          "arm_fail": "ARM FAIL / next eligible change returns [ERR] and rolls back",
+          "disarm_fail": "DISARM FAIL",
+          "opened": "OPEN / SettingsWindow",
+          "closed_esc": "CLOSED / Esc returns to previous section",
+          "page": "PAGE / %{page}",
+          "theme": "THEME / %{id} · applies immediately",
+          "scheme": "SCHEME / %{scheme} · applies immediately",
+          "approval": "APPROVAL / %{policy}",
+          "connection": "CONNECTION / %{connection} · loading models",
+          "model": "MODEL / %{connection} · %{model}",
+          "default_model": "DEFAULT MODEL / %{connection} · %{model}",
+          "default_connection": "DEFAULT CONNECTION / %{connection}",
+          "api_key": "API KEY / %{connection} · saved (plaintext never shown)",
+          "oauth": "OAUTH / signed in to ChatGPT",
+          "sign_out": "SIGN OUT / %{connection}",
+          "all_sessions": "ALL SESSIONS / %{enabled}",
+          "archived_view": "ARCHIVED VIEW / %{enabled}",
+          "archive": "ARCHIVE / current session archived",
+          "restore": "RESTORE / current session restored",
+          "new_chat": "NEW CHAT / dot-code",
+          "open_project": "OPEN PROJECT / dialog",
+          "open_connections": "OPEN CONNECTIONS / ModelDialog",
+          "copy": "COPY / %{text} · [OK]"
+        },
+        "button": {
+          "open": "Open settings",
+          "fail_next": "Next save will fail"
+        },
+        "accessibility": {
+          "open": "Open settings window",
+          "open_page": "Open settings page: %{page}",
+          "simulate_save_failure": "Simulate settings save failure"
+        },
+        "page": {
+          "general": "General",
+          "appearance": "Appearance",
+          "models": "Models",
+          "context": "Context",
+          "shortcuts": "Shortcuts",
+          "tools": "Tools",
+          "data": "Data",
+          "about": "About"
+        },
+        "case": {
+          "assembly": {
+            "label": "Assembly",
+            "note": "Left 168px 8 pages · right title/purpose/group rows · applies immediately",
+            "library_parts": "Library parts: SettingsList · ThemeSwatches · Switch · ToggleGroup · Input · ListPicker · Kbd · KeyValueList · NoticeBanner",
+            "real_data_callbacks": "Real data: snapshot model/connection/context/approval/archive views; real callbacks: theme, color scheme, model, default model, API key, OAuth, approval policy, archive/restore, all sessions, archived view.",
+            "unavailable": "Unavailable: manual compaction (manual_compaction_available=false), auto-approve by category, unconnected MCP/skills, PTY terminal, clear/export, check for updates, clipboard, density/motion/localization."
+          },
+          "interaction": {
+            "label": "Interaction",
+            "note": "Open with Ctrl+, or command palette “Settings”; Esc returns to the previous section",
+            "footnote": ":: Search at the top of the shortcuts page filters live; in narrow windows (conversation width insufficient) the left nav switches to a wrapping horizontal row."
+          }
+        }
+      },
+      "section": {
+        "home_start": {
+          "note": "Empty-stage start page; samples only fill the composer without sending; with no project, only opening a folder is offered",
+          "title": "HomeStart"
+        },
+        "side_question_sheet": {
+          "note": "Asking / answered / failed; :: btw is not written to session history, Esc does not interrupt the main turn",
+          "title": "SideQuestionSheet"
+        },
+        "approval_queue": {
+          "note": "Multiple stacked items + 1-of-N auto-advance; single item renders directly; all handled collapse into one record line",
+          "title": "ApprovalQueue"
+        },
+        "permission_rule": {
+          "note": "Inline editing / drag or Alt+↑↓ reorder / conflict hints / disable / empty state; last match wins",
+          "title": "PermissionRuleRow"
+        },
+        "auto_approve": {
+          "note": "Auto-approve by category; dangerous items denied with explanation; `::` exemption footnote always visible",
+          "title": "AutoApproveRow"
+        },
+        "compaction_divider": {
+          "note": "Compacting / done / expanded summary / deleted summary; manual_compaction_available=false never shows a fake button",
+          "title": "CompactionDivider"
+        },
+        "subagent_bar": {
+          "note": "Main session + subagents / jobs; ↑↓← to switch; entire bar hidden when there are no subagents",
+          "title": "SubagentBar"
+        },
+        "subagent_chip": {
+          "note": "via subagent; running / done / failed / stopped / parent-collapsed / read-only; status not conveyed by color",
+          "title": "SubagentChip"
+        },
+        "job_row": {
+          "note": "Running / backgrounded / completed / failed with last 5 lines / timed out; terminate requires confirmation",
+          "title": "JobRow"
+        },
+        "usage_limit_banner": {
+          "note": "Near limit / exhausted / waiting for reset / resumed at reset / no auto-resume capability never shows a wait button",
+          "title": "UsageLimitBanner"
+        },
+        "session_recap_card": {
+          "note": "Generating / collapsed / expanded / read / notification wake single line / not rendered when ineligible",
+          "title": "SessionRecapCard"
+        },
+        "turn_stats_row": {
+          "note": "Collapsed / expanded / running without fake elapsed time / cancelled / failed counts / hidden when no data",
+          "title": "TurnStatsRow"
+        },
+        "checkpoint_timeline": {
+          "note": "Multi-turn timeline / current / reverted / diff preview / chained rollback confirmation / no preview_revert",
+          "title": "CheckpointTimeline"
+        },
+        "rewind_button": {
+          "note": "Always visible at rest; cannot rewind / read-only greyed with reason; confirmed preview returns text to composer",
+          "title": "RewindButton"
+        },
+        "session_info_panel": {
+          "note": "KeyValueList + Dialog; normal / archived / no context file / read-only / copy [OK]",
+          "title": "SessionInfoPanel"
+        },
+        "branch_selector": {
+          "note": "Clean / dirty / conflict / hidden without Git / switch failure stays on current branch / create branch and worktree",
+          "title": "BranchSelector"
+        },
+        "file_preview_pane": {
+          "note": "Code / MD source and rendered / CSV / image / PDF / HTML·SVG source only / too large / out of bounds / refresh keeps scroll",
+          "title": "FilePreviewPane"
+        },
+        "turn_done_toast": {
+          "note": "Completed / failed / needs you; replace within same session; max 3; 10s auto-dismiss pauses on hover; silent in foreground",
+          "title": "TurnDoneToast"
+        },
+        "provider_notice": {
+          "note": "Primary model fallback / continue this turn / switch-back failure gives reason without silent re-switch / collapsed single-line history",
+          "title": "ProviderNotice"
+        },
+        "terminal_tabs": {
+          "note": "1 hidden / multiple / running / exit-code badges / close live process confirmation / overflow +N / reopen",
+          "title": "TerminalTabs"
+        },
+        "integration_list": {
+          "note": "Enabled / disabled / pending auth / error reason / expand tools / saving / rollback on failure / empty list",
+          "title": "IntegrationList"
+        },
+        "settings_window": {
+          "note": "8 pages + 168px left nav + right page title/purpose/group rows; open with Ctrl+, or command palette",
+          "title": "SettingsWindow"
+        }
+      }
+    },
+    "p2": {
+      "common": {
+        "failed": "failed",
+        "succeeded": "succeeded"
+      },
+      "header": {
+        "heading": "P2 · 9 PROJECT COMPONENTS",
+        "badge_glyph": "nsh-glyph 0.5.0 · crates.io",
+        "badge_themes": "Three themes / light-dark",
+        "summary": "Each component includes a state matrix and local interactions; the top of the page switches among ASCII / Amber / Mono and Light / Dark / System, with identical states across themes. Components use only role tokens—no raw hex and no is_terminal platform branches.",
+        "policy": ":: Unavailable capabilities are always disabled with a stated reason; failures give a reason instead of failing silently; state is not conveyed by color alone."
+      },
+      "sections": {
+        "highlights_dialog": {
+          "title": "HighlightsDialog",
+          "note": "Paged release highlights dialog: ←→ / page dots / last page / hide version / Esc close / empty renders nothing"
+        },
+        "recovery_card": {
+          "title": "RecoveryCard",
+          "note": "Crash residue / corrupt config / no backup / reset re-confirmation / collapsed success / failure keeps diagnostics / empty renders nothing"
+        },
+        "incoming_message_row": {
+          "title": "IncomingMessageRow",
+          "note": "Single-line preview + expand full text; unread left border + [i]; never interrupts the current turn; empty hides; no fake jump without onOpen"
+        },
+        "review_header": {
+          "title": "ReviewHeader",
+          "note": "PR header: title/author/branch→base/mergeable/checks/open/copy [OK]; conflict and failure do not rely on color alone"
+        },
+        "session_fork_dialog": {
+          "title": "SessionForkDialog",
+          "note": "Scope and destination are mutually exclusive; auto name editable; no Git disabled with reason; submitting prevents re-entry; failure preserves input"
+        },
+        "worktree_badge": {
+          "title": "WorktreeBadge",
+          "note": "[WT] branch + short path; dirty/running disabled with reason; popover adds no outer frame; copy [OK]; main workspace hidden"
+        },
+        "git_action_menu": {
+          "title": "GitActionMenu",
+          "note": "Fetch / Pull fast-forward only / Push / Stash; dangerous action confirmation; remote only manual; failure retryable"
+        },
+        "commit_box": {
+          "title": "CommitBox",
+          "note": "Staged summary / first line ≤ 72 not truncated / unstaged hint / conflict disables / submitting prevents re-entry / success undo / failure preserves input"
+        },
+        "tool_permissions_table": {
+          "title": "ToolPermissionsTable",
+          "note": "Tool domain × allow/ask/deny radios; dangerous domain allow warning; save failure rolls back; read-only lock; empty state note"
+        }
+      },
+      "highlights": {
+        "open_page": "Open: page %{page}",
+        "open_page_accessibility": "Open release highlights page %{page}",
+        "open_last": "Open: last page",
+        "open_last_accessibility": "Open release highlights last page",
+        "reset_hidden": "Reset do not show again",
+        "reset_hidden_accessibility": "Reset do-not-show-again preference",
+        "badge_hidden_checked": "[!] Do not show again checked",
+        "badge_hidden_unchecked": "Do not show again unchecked",
+        "log_initial": "HIGHLIGHTS / closed · %{version}",
+        "log_open": "OPEN / v%{version} · %{page}/%{total}",
+        "log_reset": "RESET / do-not-show-again cleared",
+        "log_page": "PAGE / %{page}/%{total}",
+        "log_hide_version": "HIDE VERSION / %{version} · recorded, closing dialog",
+        "log_dismiss": "DISMISS / v%{version}",
+        "log_closed": "CLOSED / closed, can open again",
+        "case_empty_label": "Empty (no releases → renders nothing)",
+        "case_empty_note": "With no highlights content the component does not mount the dialog or take up space",
+        "case_empty_text": "releases=[] → no dialog, no placeholder."
+      },
+      "recovery": {
+        "btn_empty": "No issue (renders nothing)",
+        "btn_empty_accessibility": "Recovery card: no issue",
+        "btn_crash": "Crash residue",
+        "btn_crash_accessibility": "Recovery card: crash residue",
+        "btn_corrupt": "Corrupt config",
+        "btn_corrupt_accessibility": "Recovery card: corrupt config",
+        "btn_no_backup": "No backup",
+        "btn_no_backup_accessibility": "Recovery card: no backup",
+        "log_initial": "RECOVERY / idle",
+        "case_interactive_label": "Interactive state machine",
+        "case_interactive_note": "Recover / reset re-confirmation / export / open directory all run real callbacks",
+        "log_empty": "EMPTY / no issue → height 0",
+        "log_crash": "CRASH / 2 drafts preserved",
+        "log_corrupt": "CORRUPT / config.json 195 lines",
+        "log_no_backup": "NO BACKUP / restore from backup disabled",
+        "log_recover": "RECOVER / restoring from backup…",
+        "log_recovered": "RECOVERED / from backup 14:02",
+        "log_reset": "RESET / reset to default",
+        "log_export": "EXPORT / exporting diagnostics…",
+        "log_exported": "EXPORTED / diagnostics exported locally",
+        "log_open_data_dir": "OPEN DIR / open data directory",
+        "log_diagnostics": "DIAGNOSTICS / view recovery diagnostics",
+        "case_crash_label": "Crash residue (drafts preserved)",
+        "case_crash_note": "warning left border + [~]",
+        "case_corrupt_label": "Corrupt config (backup available)",
+        "case_corrupt_note": "danger left border + [!]",
+        "case_recovered_label": "Recovered (collapsed one line)",
+        "case_recovered_note": "[OK] recovered · from backup 14:02",
+        "case_failed_label": "Recovery failed",
+        "case_failed_note": "[ERR] + reason, diagnostics preserved",
+        "case_empty_label": "Empty (no issue → renders nothing)",
+        "case_empty_note": "height is 0 when view=null",
+        "case_empty_text": "No recovery data → no placeholder."
+      },
+      "incoming": {
+        "btn_long_body": "Long body",
+        "btn_long_body_accessibility": "Message: long body",
+        "btn_unread": "Unread",
+        "btn_unread_accessibility": "Message: mark unread",
+        "btn_read": "Read",
+        "btn_read_accessibility": "Message: mark read",
+        "btn_empty_body": "Empty body (hidden)",
+        "btn_empty_body_accessibility": "Message: hide empty body",
+        "btn_restore": "Restore message",
+        "btn_restore_accessibility": "Message: restore",
+        "log_initial": "INCOMING / unread · collapsed · current turn not interrupted",
+        "case_interactive_label": "Interaction: expand / unread / jump",
+        "case_interactive_note": "Enter/↓ expands, ↑ collapses; never becomes a command or input automatically",
+        "log_body": "BODY / long body (single-line truncate + expand full text)",
+        "log_state_unread": "STATE / unread · primary left border + [i]",
+        "log_state_read": "STATE / read",
+        "log_empty": "EMPTY / empty body → hidden",
+        "log_restore": "RESTORE / unread · collapsed",
+        "log_expand": "EXPAND / full text expanded",
+        "log_collapse": "COLLAPSE / collapsed",
+        "log_mark_read": "MARK READ / marked read while expanded",
+        "log_open": "OPEN / jump to @alice's session",
+        "case_collapsed_label": "Collapsed (single line)",
+        "case_collapsed_note": "read · no left border",
+        "case_expanded_label": "Expanded (full text)",
+        "case_expanded_note": "bg-secondary frameless body",
+        "case_empty_label": "Empty body (hidden)",
+        "case_empty_note": "empty sender or body → height 0",
+        "case_empty_text": "Empty body → hidden, no placeholder.",
+        "case_no_open_label": "Not jumpable (no onOpen)",
+        "case_no_open_note": "jump button hidden"
+      },
+      "review": {
+        "btn_mergeable": "Mergeable",
+        "btn_mergeable_accessibility": "PR header: mergeable",
+        "btn_conflict": "Conflict + checks failed",
+        "btn_conflict_accessibility": "PR header: conflict",
+        "btn_running": "checks running",
+        "btn_running_accessibility": "PR header: checks running",
+        "btn_readonly": "Read-only",
+        "btn_readonly_accessibility": "PR header: read-only",
+        "btn_unlinked": "No linked PR",
+        "btn_unlinked_accessibility": "PR header: unlinked",
+        "log_initial": "REVIEW / mergeable · 3/3 passed",
+        "case_interactive_label": "Interaction: copy / open / read-only",
+        "case_interactive_note": "Copy success briefly shows [OK] copied (2s)",
+        "log_view_mergeable": "VIEW / mergeable · 3/3 passed",
+        "log_view_conflict": "VIEW / conflict · cargo test failed",
+        "log_view_running": "VIEW / checks 2/3 running",
+        "log_view_readonly": "VIEW / read-only · no actions",
+        "log_view_unlinked": "VIEW / no linked PR",
+        "log_open": "OPEN / open PR #128",
+        "log_copy": "COPY / copy PR #128 link",
+        "case_conflict_label": "Conflict + checks failed",
+        "case_conflict_note": "[!] failed items + counts not by color alone",
+        "case_long_label": "Long title and long branch",
+        "case_long_note": "wraps without truncating",
+        "case_unlinked_label": "No linked PR",
+        "case_unlinked_note": "one-line explanation, no fake data",
+        "case_readonly_label": "Read-only",
+        "case_readonly_note": "no actions"
+      },
+      "session_fork": {
+        "log_initial": "FORK / closed",
+        "btn_default": "Open: default",
+        "btn_default_accessibility": "Fork dialog: default",
+        "btn_no_git": "Open: no Git",
+        "btn_no_git_accessibility": "Fork dialog: no Git",
+        "btn_busy": "Open: submitting",
+        "btn_busy_accessibility": "Fork dialog: submitting",
+        "btn_failed": "Open: failed",
+        "btn_failed_accessibility": "Fork dialog: failed",
+        "btn_empty": "Open: no context",
+        "btn_empty_accessibility": "Fork dialog: no context",
+        "btn_outcome": "Submit result: %{result}",
+        "btn_outcome_accessibility": "Toggle fork submit outcome",
+        "log_no_context": "NO CONTEXT / no forkable context → does not open",
+        "log_open_default": "OPEN / default",
+        "log_open_no_git": "OPEN / no Git",
+        "log_open_busy": "OPEN / submitting",
+        "log_open_failed": "OPEN / failed state",
+        "log_outcome": "OUTCOME / %{result}",
+        "log_closed": "CLOSED / cancel or Esc",
+        "log_submit": "SUBMIT / %{scope} · %{name} · %{destination}",
+        "log_failed": "FAILED / input preserved for retry",
+        "log_created": "CREATED / %{name} · %{destination}",
+        "case_empty_label": "No forkable context",
+        "case_empty_note": "empty message → does not open, no placeholder",
+        "case_empty_text": "No message context → dialog does not open."
+      },
+      "worktree": {
+        "log_initial": "WORKTREE / clean",
+        "case_interactive_label": "Interaction: open popover / merge / remove confirmation / copy",
+        "case_interactive_note": "Click badge to open Popover; the component ships its own 1px border, no second frame",
+        "btn_clean": "Clean",
+        "btn_clean_accessibility": "Worktree: clean",
+        "btn_dirty": "Dirty",
+        "btn_dirty_accessibility": "Worktree: dirty",
+        "btn_running_sessions": "Running sessions",
+        "btn_running_sessions_accessibility": "Worktree: running sessions",
+        "btn_merging": "Merging",
+        "btn_merging_accessibility": "Worktree: merging",
+        "btn_removing": "Removing",
+        "btn_removing_accessibility": "Worktree: removing",
+        "btn_merge_failed": "Merge failed",
+        "btn_merge_failed_accessibility": "Worktree: merge failed",
+        "btn_main_workspace": "Main workspace",
+        "btn_main_workspace_accessibility": "Worktree: main workspace",
+        "btn_outcome": "Merge result: %{result}",
+        "btn_outcome_accessibility": "Toggle worktree merge outcome",
+        "log_state_clean": "STATE / clean",
+        "log_state_dirty": "STATE / dirty · merge disabled, removal requires confirmation",
+        "log_state_sessions": "STATE / 2 sessions running → removal disabled",
+        "log_state_merging": "STATE / merging",
+        "log_state_removing": "STATE / removing",
+        "log_state_error": "STATE / error kept in popover",
+        "log_state_main": "STATE / main workspace → badge hidden",
+        "log_outcome": "OUTCOME / %{result}",
+        "log_merge": "MERGE / merging back to main branch…",
+        "log_merge_failed": "MERGE FAILED / reason kept, retry available",
+        "log_merged": "MERGED / merged into main",
+        "log_remove": "REMOVE / removing worktree…",
+        "log_removed": "REMOVED / worktree removed",
+        "log_copy_path": "COPY / %{path} · [OK] copied",
+        "case_dirty_label": "Dirty worktree",
+        "case_dirty_note": "[!] uncommitted; merge disabled with reason",
+        "case_long_path_label": "Long path middle ellipsis",
+        "case_long_path_note": "chip middle ellipsis; popover shows full path",
+        "case_main_label": "Main workspace (hidden)",
+        "case_main_note": "worktree=null → no fake badge",
+        "case_main_text": "Not in a worktree → hidden."
+      },
+      "git_action_menu": {
+        "log_initial": "GIT / default · ↑2 ↓1",
+        "log_failed": "FAILED / %{action} reason shown, retry available",
+        "log_ok": "OK / %{action} done",
+        "log_run": "RUN / %{action}",
+        "log_preset": "PRESET / %{note}",
+        "log_outcome": "OUTCOME / %{result}",
+        "btn_default": "Default",
+        "btn_default_accessibility": "Git menu: default",
+        "btn_non_ff": "Non-ff",
+        "btn_non_ff_accessibility": "Git menu: non-ff",
+        "btn_no_remote": "No remote",
+        "btn_no_remote_accessibility": "Git menu: no remote",
+        "btn_no_git": "No Git",
+        "btn_no_git_accessibility": "Git menu: no Git",
+        "btn_running": "Running",
+        "btn_running_accessibility": "Git menu: running",
+        "btn_success": "Success",
+        "btn_success_accessibility": "Git menu: success",
+        "btn_failed": "Failed",
+        "btn_failed_accessibility": "Git menu: failed",
+        "btn_readonly": "Read-only",
+        "btn_readonly_accessibility": "Git menu: read-only",
+        "btn_outcome": "Result: %{result}",
+        "btn_outcome_accessibility": "Toggle Git action outcome",
+        "note_default": "Default · ↑2 ↓1",
+        "note_non_ff": "Non-ff · Pull disabled with reason",
+        "note_no_remote": "No remote · Fetch/Push disabled",
+        "note_no_git": "No Git · disabled with reason",
+        "note_running": "Running · re-entry prevented",
+        "note_success": "Success [OK]",
+        "note_failed": "Failure [ERR] + reason",
+        "note_readonly": "Read-only · all disabled with reason",
+        "error": "%{action} failed: remote rejected update",
+        "success": "%{action} completed",
+        "action": {
+          "fetch": "Fetch",
+          "pull": "Pull",
+          "push": "Push",
+          "stash": "Stash"
+        }
+      },
+      "commit_box": {
+        "log_initial": "COMMIT / 3 files staged · ready to commit",
+        "log_preset": "PRESET / %{note}",
+        "log_outcome": "OUTCOME / %{result}",
+        "log_edit": "EDIT / first line %{count}/72",
+        "log_submit": "SUBMIT / %{message}",
+        "log_failed": "FAILED / input preserved for retry",
+        "log_committed": "COMMITTED / committed abc1234 · undo available",
+        "log_undo": "UNDO / undid abc1234 · undo entry expired",
+        "log_view_unstaged": "VIEW / view unstaged changes",
+        "btn_ready": "Ready to commit",
+        "btn_ready_accessibility": "Commit box: ready to commit",
+        "btn_empty_staged": "Nothing staged",
+        "btn_empty_staged_accessibility": "Commit box: nothing staged",
+        "btn_empty_message": "Empty message",
+        "btn_empty_message_accessibility": "Commit box: empty message",
+        "btn_long_first_line": "Long first line",
+        "btn_long_first_line_accessibility": "Commit box: long first line",
+        "btn_conflict": "Conflict",
+        "btn_conflict_accessibility": "Commit box: conflict",
+        "btn_submitting": "Submitting",
+        "btn_submitting_accessibility": "Commit box: submitting",
+        "btn_success_undo": "Success + undo",
+        "btn_success_undo_accessibility": "Commit box: success undoable",
+        "btn_undo_expired": "Undo expired",
+        "btn_undo_expired_accessibility": "Commit box: undo expired",
+        "btn_failed": "Failed",
+        "btn_failed_accessibility": "Commit box: failed",
+        "btn_no_git": "No Git",
+        "btn_no_git_accessibility": "Commit box: no Git",
+        "btn_outcome": "Result: %{result}",
+        "btn_outcome_accessibility": "Toggle commit outcome",
+        "note_ready": "Ready · 2 unstaged hint",
+        "note_empty_staged": "Nothing staged · disabled with reason",
+        "note_empty_message": "Empty message · commit disabled with reason",
+        "note_long_line": "First line 80/72 · no hard truncate",
+        "note_conflict": "Conflict · disabled with reason",
+        "note_submitting": "Submitting · re-entry prevented",
+        "note_success_undo": "Success + undo available",
+        "note_undo_expired": "Undo expired · no fake button",
+        "note_failed": "Failed · input preserved + reason",
+        "note_no_git": "No Git · disabled with reason"
+      },
+      "tool_permissions_table": {
+        "log_initial": "PERMS / 4 tool domains · default ask",
+        "log_preset": "PRESET / %{note}",
+        "log_change": "CHANGE / %{tool} → %{effect}",
+        "log_failed": "FAILED / web save failed → rolled back with reason",
+        "log_saved": "SAVED / %{tool} = %{effect}",
+        "log_outcome": "OUTCOME / web %{result}",
+        "btn_default": "Default",
+        "btn_default_accessibility": "Permissions table: default",
+        "btn_readonly_lock": "Read-only lock",
+        "btn_readonly_lock_accessibility": "Permissions table: read-only lock",
+        "btn_saving": "Saving",
+        "btn_saving_accessibility": "Permissions table: saving",
+        "btn_save_failed": "Save failed",
+        "btn_save_failed_accessibility": "Permissions table: save failed",
+        "btn_dangerous_allow": "Dangerous domain allow",
+        "btn_dangerous_allow_accessibility": "Permissions table: dangerous domain allow",
+        "btn_empty": "Empty",
+        "btn_empty_accessibility": "Permissions table: empty",
+        "btn_web_outcome": "web save: %{result}",
+        "btn_web_outcome_accessibility": "Toggle web save outcome",
+        "note_default": "Default: all ask",
+        "note_readonly_lock": "Read-only lock · shell disabled with reason",
+        "note_saving": "Saving · [~]",
+        "note_save_failed": "Save failed · [ERR] + rollback",
+        "note_dangerous_allow": "Dangerous domain allow · highlighted warning",
+        "note_empty": "No tools · empty state note"
+      }
+    },
+    "main": {
+      "header": {
+        "title": "DOT CODE · P0 + P1 + P2 SHOWCASE",
+        "badge": "44 PROJECT COMPONENTS + SETTINGSWINDOW",
+        "note": "State matrices · theme tokens only · desktop and TUI share one tree"
+      },
+      "theme": {
+        "ascii": "ASCII",
+        "amber": "AMBER",
+        "mono": "MONO"
+      },
+      "scheme": {
+        "light": "LIGHT",
+        "dark": "DARK",
+        "system": "SYSTEM"
+      },
+      "scope": {
+        "title": ":: SCOPE",
+        "prerequisites": "Four prerequisites are visible here: approvals and questions rest on the broker-backed run loop, the native bridge exposes every new snapshot field, undo preview is a host dry run with whole-step revert, and unavailable capabilities stay disabled with a reason.",
+        "defaults": "Approval policy defaults to Allow all. WAITING appears only when a real request is pending; manual compaction stays disabled because manual_compaction_available=false; manual reconnect retry stays disabled because can_retry_now=false."
+      },
+      "section": {
+        "project_picker": {
+          "title": "ProjectPicker",
+          "note": "Recent projects, path inspection, missing-directory and untrusted states"
+        },
+        "trust_prompt": {
+          "title": "TrustPrompt",
+          "note": "Pending, submitting, trusted, revoked; trust never claims to sandbox Bash"
+        },
+        "model_effort_picker": {
+          "title": "ModelEffortPicker",
+          "note": "Model list, disabled choices, offline, loading, switching and reasoning effort"
+        },
+        "plan_card": {
+          "title": "PlanCard",
+          "note": "Draft, awaiting confirmation, executing, completed; revision marks and collapse"
+        },
+        "plan_handoff": {
+          "title": "PlanHandoff",
+          "note": "Awaiting, inline editing, started and cancelled; no modal"
+        },
+        "approval_card": {
+          "title": "ApprovalCard",
+          "note": "DecisionCard mapping: command, file write, critical, resolved states"
+        },
+        "thinking_block": {
+          "title": "ThinkingBlock",
+          "note": "Collapsed running, expanded tail window, interrupted"
+        },
+        "context_meter": {
+          "title": "ContextMeter",
+          "note": "Meter, breakdown, cache hit, free, threshold and explicit disabled compaction"
+        },
+        "checkpoint_actions": {
+          "title": "CheckpointActions",
+          "note": "Pending, editing, kept, discarded and expired handoff states"
+        },
+        "undo_preview": {
+          "title": "UndoPreviewDialog",
+          "note": "Dry-run preview; clean, overwrite risk, no safe file and preview error"
+        },
+        "activity_inbox": {
+          "title": "ActivityInbox",
+          "note": "Running, unread, failed and idle sessions; read-only and empty states"
+        },
+        "provider_card": {
+          "title": "ProviderCard",
+          "note": "Unconfigured, signed out, signing in, signed in, error and testing connections"
+        },
+        "oauth_device_flow": {
+          "title": "OAuthDeviceFlow",
+          "note": "Ready, waiting, browser unavailable, success, expired and denied"
+        },
+        "question_card": {
+          "title": "QuestionCard",
+          "note": "QuestionForm wrapper: single, multi + bounds, yes/no, text, Other, validation and resolved states"
+        },
+        "reconnect": {
+          "title": "ReconnectBar",
+          "note": "Library bar plus the host degradation rule when retry cannot wake the host"
+        }
+      },
+      "common": {
+        "yes": "yes",
+        "no": "no"
+      },
+      "log": {
+        "select": "SELECT %{path}",
+        "trust": "TRUST %{path}",
+        "add": "ADD %{path}",
+        "choose_folder_pressed": "CHOOSE FOLDER pressed",
+        "trust_from_status": "TRUST %{path} from status row",
+        "trusted_enabled": "TRUSTED · AGENTS.md, skills and project commands enabled",
+        "declined": "DECLINED · instructions stay off",
+        "cancelled_no_decision": "CANCELLED · no trust decision",
+        "revoked": "REVOKED",
+        "trusted_again": "TRUSTED AGAIN",
+        "revoke_pressed": "REVOKE pressed",
+        "trust_again_pressed": "TRUST AGAIN pressed",
+        "model_effort": "MODEL / %{model} · %{effort}",
+        "model": "MODEL / %{model}",
+        "effort": "EFFORT / %{effort}",
+        "default": "DEFAULT / %{model}",
+        "confirm_plan": "CONFIRM PLAN",
+        "revise_plan": "REVISE PLAN",
+        "start_coding": "START CODING · switched to Act",
+        "modify_plan": "MODIFY PLAN / %{note}",
+        "think_again": "THINK AGAIN · draft preserved",
+        "edit_cancelled": "EDIT CANCELLED",
+        "decided": "DECIDED / %{outcome}",
+        "decided_with_note": "DECIDED / %{outcome} · %{note}",
+        "cancel_pressed": "CANCEL pressed",
+        "kept": "KEPT / changes stay on disk",
+        "discarded": "DISCARDED / undo preview opens in the workspace",
+        "revised_with_note": "REVISE / note added to the composer: %{note}",
+        "cancelled": "CANCELLED",
+        "revise": "REVISE / %{note}",
+        "confirmed": "CONFIRMED / step %{step} / overwrite=%{overwrite} / demo only",
+        "open": "OPEN %{title} · marked read",
+        "stop": "STOP %{title}",
+        "read": "READ %{title}",
+        "error_output": "ERROR OUTPUT %{title} / %{reason}",
+        "connect": "CONNECT %{provider}",
+        "test": "TEST %{provider}",
+        "retry": "RETRY %{provider}",
+        "default_provider": "DEFAULT %{provider}",
+        "add_provider": "ADD PROVIDER",
+        "open_browser_requested": "OPEN BROWSER requested",
+        "copy_code_requested": "COPY CODE requested",
+        "new_code": "NEW CODE",
+        "done": "DONE",
+        "retry_attempt": "RETRY / attempt %{attempt}",
+        "cancelled_reconnection": "CANCELLED / reconnection stopped"
+      },
+      "project_picker": {
+        "case": {
+          "interactive": {
+            "label": "Interactive picker",
+            "note": "Debounced inspect; selection switches immediately; trust lives on the status row"
+          },
+          "untrusted": {
+            "label": "Untrusted directory",
+            "note": "Inspection succeeds; trust stays off until the user asks"
+          }
+        },
+        "button": {
+          "valid_git": "VALID GIT",
+          "not_git": "NOT GIT",
+          "missing": "MISSING"
+        },
+        "error": {
+          "enter_directory": "Enter a directory to inspect."
+        }
+      },
+      "trust_prompt": {
+        "log": {
+          "initial": "No trust decision yet"
+        },
+        "case": {
+          "pending": {
+            "label": "Pending → trusted",
+            "note": "Trust enables project instructions and skills; it never restricts Bash"
+          },
+          "trusted": {
+            "label": "Trusted",
+            "note": "Collapsed row; revoke stays available"
+          },
+          "revoked": {
+            "label": "Revoked",
+            "note": "Instructions off; trust again is explicit"
+          }
+        }
+      },
+      "model_effort": {
+        "case": {
+          "interactive": {
+            "label": "Interactive",
+            "note": "Choosing a model affects this session; SET DEFAULT stays explicit"
+          },
+          "offline": {
+            "label": "Offline",
+            "note": "Model and effort changes are disabled with a reason"
+          }
+        },
+        "button": {
+          "toggle_offline": "TOGGLE OFFLINE",
+          "toggle_switching": "TOGGLE SWITCHING",
+          "toggle_loading": "TOGGLE LOADING"
+        }
+      },
+      "plan_card": {
+        "log": {
+          "initial": "PLAN / awaiting confirmation"
+        },
+        "case": {
+          "awaiting": {
+            "label": "Awaiting confirmation · rev 2",
+            "note": "Revision marks [new] / [rev], file estimate, confirm and revise"
+          },
+          "executing": {
+            "label": "Executing",
+            "note": "Steps follow the same task items"
+          },
+          "completed": {
+            "label": "Completed",
+            "note": "Collapsed by default into one summary row"
+          },
+          "draft": {
+            "label": "Draft",
+            "note": "Still streaming; no confirm action is promised"
+          }
+        }
+      },
+      "plan_handoff": {
+        "log": {
+          "initial": "Awaiting the start decision"
+        },
+        "case": {
+          "interactive": {
+            "label": "Interactive handoff",
+            "note": "Replaces the composer; Modify opens an inline note; no modal"
+          },
+          "cancelled": {
+            "label": "Cancelled",
+            "note": "Plan mode kept; draft preserved"
+          }
+        },
+        "button": {
+          "awaiting": "AWAITING",
+          "started": "STARTED",
+          "cancelled": "CANCELLED"
+        }
+      },
+      "approval_card": {
+        "log": {
+          "initial": "PENDING / default focus rests on Deny"
+        },
+        "case": {
+          "command_pending": {
+            "label": "Command · pending",
+            "note": "DecisionCard options with safe default; Allow always is dropped for high risk"
+          },
+          "high_risk": {
+            "label": "High risk · persistent options removed",
+            "note": "Only once and deny remain; danger uses both symbol and words"
+          },
+          "critical": {
+            "label": "Critical · no session or always",
+            "note": "Even a disabled persistent choice is never offered"
+          },
+          "resolved_denied": {
+            "label": "Resolved · denied with note",
+            "note": "Folds into one transcript line"
+          },
+          "resolved_allowed": {
+            "label": "Resolved · allowed once",
+            "note": "The decision is frozen"
+          }
+        }
+      },
+      "thinking_block": {
+        "case": {
+          "running": {
+            "label": "Running · collapsed",
+            "note": "Braille marker plus elapsed time"
+          },
+          "expanded": {
+            "label": "Expanded · tail window 6 lines",
+            "note": "Earlier lines are summarized; recent lines stay readable"
+          },
+          "interrupted": {
+            "label": "Interrupted",
+            "note": "Stopped marker; no live motion"
+          }
+        }
+      },
+      "context_meter": {
+        "case": {
+          "normal": {
+            "label": "Normal · 25%",
+            "note": "Open the pill for breakdown, cache hit, free tokens, threshold, and disabled compaction"
+          },
+          "near_full": {
+            "label": "Near full · 87%",
+            "note": "Signal orange at 80% and above"
+          },
+          "overflow": {
+            "label": "Overflow",
+            "note": "Destructive tone and an explicit overflow notice"
+          },
+          "window_unknown": {
+            "label": "Window unknown",
+            "note": "Shows the used total and does not guess a limit"
+          },
+          "compacting": {
+            "label": "Compacting",
+            "note": "Shimmer replaces the numeric label"
+          }
+        }
+      },
+      "checkpoint_actions": {
+        "log": {
+          "initial": "PENDING / decision needed"
+        },
+        "case": {
+          "interactive": {
+            "label": "Interactive · pending",
+            "note": "Keep, Discard, or Revise inline; nothing opens a modal"
+          },
+          "editing": {
+            "label": "Editing",
+            "note": "Inline note entry; checkpoint stays intact until answered"
+          },
+          "kept": {
+            "label": "Kept",
+            "note": "Collapsed receipt"
+          },
+          "expired": {
+            "label": "Expired · still pending",
+            "note": "Window closed, but the checkpoint remains until answered"
+          }
+        },
+        "button": {
+          "pending": "PENDING",
+          "editing": "EDITING",
+          "kept": "KEPT",
+          "discarded": "DISCARDED",
+          "expired": "EXPIRED"
+        }
+      },
+      "undo_preview": {
+        "log": {
+          "initial": "Dry run only until you confirm."
+        },
+        "case": {
+          "dry_run": {
+            "label": "Dry-run dialog",
+            "note": "Preview never writes to disk; overwrite risk needs a second confirmation; revert stays whole-step"
+          }
+        },
+        "button": {
+          "clean_preview": "CLEAN PREVIEW",
+          "overwrite_risk": "OVERWRITE RISK",
+          "no_safe_file": "NO SAFE FILE",
+          "preview_error": "PREVIEW ERROR"
+        },
+        "error": {
+          "step_no_patch": "step 2 has no recorded patch"
+        }
+      },
+      "activity_inbox": {
+        "log": {
+          "initial": "Select a filter or an action"
+        },
+        "case": {
+          "interactive": {
+            "label": "Interactive inbox",
+            "note": "Running, unread and failed groups; the open session is never unread"
+          },
+          "read_only": {
+            "label": "Read-only host",
+            "note": "canAct=false disables every action with a reason"
+          },
+          "empty": {
+            "label": "Empty",
+            "note": "No badge or count at zero"
+          }
+        }
+      },
+      "provider_card": {
+        "log": {
+          "initial": "Connections list state, protocol and default marker"
+        },
+        "case": {
+          "provider_list": {
+            "label": "Provider list",
+            "note": "Keys stay hidden; the failure reason sits on the row; default is explicit"
+          },
+          "add_unavailable": {
+            "label": "Add unavailable",
+            "note": "Disabled with an explicit reason"
+          }
+        },
+        "add_unavailable": {
+          "reason": "Connection editing is unavailable while the host is read-only."
+        }
+      },
+      "oauth": {
+        "log": {
+          "initial": "WAITING / waiting for authorization"
+        },
+        "case": {
+          "interactive": {
+            "label": "Interactive embedded flow",
+            "note": "Browser opens only on an explicit press; expiresAt is in milliseconds"
+          },
+          "browser_unavailable": {
+            "label": "Browser unavailable",
+            "note": "URL and code stay visible for manual entry; Open Browser is disabled with a reason"
+          },
+          "success": {
+            "label": "Success",
+            "note": "Account shown; polling stops"
+          },
+          "denied": {
+            "label": "Denied",
+            "note": "Provider refused the authorization"
+          }
+        },
+        "button": {
+          "ready": "READY",
+          "waiting": "WAITING",
+          "success": "SUCCESS",
+          "expired": "EXPIRED",
+          "denied": "DENIED",
+          "no_browser": "NO BROWSER",
+          "open_dialog": "OPEN DIALOG"
+        }
+      },
+      "question_card": {
+        "log": {
+          "initial": "WAITING / answer each required question",
+          "reset": "WAITING / reset",
+          "outcome": "%{outcome} / %{count} answers"
+        },
+        "case": {
+          "interactive": {
+            "label": "Interactive · four kinds + Other",
+            "note": "Single, multi with bounds, yes/no and text; keyboard 1–9, Enter, Esc"
+          },
+          "validation": {
+            "label": "Validation",
+            "note": "Invalid reason appears under the active prompt"
+          },
+          "answered": {
+            "label": "Answered · read-only",
+            "note": "Resolved summary from the response event"
+          },
+          "skipped": {
+            "label": "Skipped",
+            "note": "Explicit skip outcome; no answers are sent"
+          }
+        },
+        "button": {
+          "reset": "RESET",
+          "show_validation": "SHOW VALIDATION"
+        },
+        "validation": {
+          "required_scope": "Answer the required scope question first.",
+          "invalid_reason": "Choose one option to continue."
+        }
+      },
+      "reconnect": {
+        "log": {
+          "initial": "RECONNECTING %{attempt}/%{max}"
+        },
+        "case": {
+          "reconnect_bar": {
+            "label": "ReconnectBar (library)",
+            "note": "Interactive simulation; here the retry handler really changes state"
+          },
+          "host_degradation": {
+            "label": "Host degradation",
+            "note": "The host reports can_retry_now=false until a wake-up control exists"
+          }
+        },
+        "button": {
+          "disconnected": "DISCONNECTED",
+          "reconnecting": "RECONNECTING",
+          "recovered": "RECOVERED",
+          "abandoned": "ABANDONED"
+        },
+        "notice": {
+          "title": "RECONNECTING · MANUAL RETRY UNAVAILABLE",
+          "body": "The workspace shows the retry budget and asks the user to wait or cancel. It does not render a retry button that cannot wake the host."
+        },
+        "message": "The current turn is still open and resumes when the connection returns."
       }
     }
   }
