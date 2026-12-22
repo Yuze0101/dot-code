@@ -5319,8 +5319,7 @@ mod tests {
         assert!(workbench.select(second.id.clone()));
         assert!(read_snapshot(&workbench)["reasoningEffort"].is_null());
         let low: Value =
-            serde_json::from_str(&workbench.set_reasoning_effort(Some("low".to_string())))
-                .unwrap();
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("low".to_string()))).unwrap();
         assert_eq!(low["ok"], true);
         assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "low");
 
@@ -5331,7 +5330,10 @@ mod tests {
         assert_eq!(switched["ok"], true);
         let narrowed = read_snapshot(&workbench);
         assert_eq!(narrowed["reasoningEffort"], "low");
-        assert_eq!(narrowed["reasoningEfforts"], json!(["low", "medium", "high"]));
+        assert_eq!(
+            narrowed["reasoningEfforts"],
+            json!(["low", "medium", "high"])
+        );
         let too_high: Value =
             serde_json::from_str(&workbench.set_reasoning_effort(Some("xhigh".to_string())))
                 .unwrap();
@@ -5410,7 +5412,10 @@ mod tests {
             snapshot["models"]["connection"] == "local" && snapshot["models"]["loading"] == false
         });
         let models = loaded["models"]["models"].as_array().unwrap();
-        let model_a = models.iter().find(|model| model["id"] == "model-a").unwrap();
+        let model_a = models
+            .iter()
+            .find(|model| model["id"] == "model-a")
+            .unwrap();
         assert_eq!(model_a["reasoning_efforts"], json!(["low", "high"]));
         let custom = models
             .iter()
