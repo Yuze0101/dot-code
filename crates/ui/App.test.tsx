@@ -2202,3 +2202,288 @@ test("external server pushes update sessions, settings, appearance and shortcuts
   expect(app.texts()).toContain("Fix login");
   expect(app.shows("id:transcript")).toBe(true);
 });
+
+function filesPreviewFixture(): Fixture {
+  const rootListing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: ".",
+    relative: "",
+    items: [
+      {
+        name: "src",
+        path: "src",
+        relative: "src",
+        directory: true,
+        size: 0,
+        modified: null,
+      },
+      {
+        name: "App.tsx",
+        path: "App.tsx",
+        relative: "App.tsx",
+        directory: false,
+        size: 62,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "Cargo.lock",
+        path: "Cargo.lock",
+        relative: "Cargo.lock",
+        directory: false,
+        size: 20,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "Dockerfile",
+        path: "Dockerfile",
+        relative: "Dockerfile",
+        directory: false,
+        size: 18,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "README.md",
+        path: "README.md",
+        relative: "README.md",
+        directory: false,
+        size: 22,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "data.json",
+        path: "data.json",
+        relative: "data.json",
+        directory: false,
+        size: 24,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "main.rs",
+        path: "main.rs",
+        relative: "main.rs",
+        directory: false,
+        size: 96,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "run.sh",
+        path: "run.sh",
+        relative: "run.sh",
+        directory: false,
+        size: 16,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "shot.png",
+        path: "shot.png",
+        relative: "shot.png",
+        directory: false,
+        size: 10,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "theme.css",
+        path: "theme.css",
+        relative: "theme.css",
+        directory: false,
+        size: 28,
+        modified: "2026-12-20T09:00:00Z",
+      },
+    ],
+  };
+  const contents: Record<string, FileContentRow> = {
+    "work:main.rs": {
+      ok: true,
+      root: "work",
+      path: "main.rs",
+      absPath: "/work/dot-code/main.rs",
+      name: "main.rs",
+      kind: "text",
+      size: 96,
+      mime: "text/plain",
+      content:
+        'fn compute_total() {\n    let total = 42; // sum\n    println!("total");\n}\n',
+      truncated: false,
+    },
+    "work:App.tsx": {
+      ok: true,
+      root: "work",
+      path: "App.tsx",
+      absPath: "/work/dot-code/App.tsx",
+      name: "App.tsx",
+      kind: "text",
+      size: 62,
+      mime: "text/plain",
+      content: 'export const App = () => <div className="box">ok</div>;\n',
+      truncated: false,
+    },
+    "work:README.md": {
+      ok: true,
+      root: "work",
+      path: "README.md",
+      absPath: "/work/dot-code/README.md",
+      name: "README.md",
+      kind: "markdown",
+      size: 22,
+      mime: "text/markdown",
+      content: "# Hello\nreadme body",
+      truncated: false,
+    },
+  };
+  return activeFixture(
+    {},
+    { fileListings: { "work:.": rootListing }, fileContents: contents },
+  );
+}
+
+function normalizedTexts(app: App): string[] {
+  return app.texts().map((text) => text.replace(/\u00a0/g, " "));
+}
+
+test("files tree and preview render distinct file icons and highlighted code", async () => {
+  const app = await openHarness(filesPreviewFixture());
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+
+  for (const type of [
+    "folder",
+    "tsx",
+    "lock",
+    "config",
+    "md",
+    "json",
+    "rust",
+    "shell",
+    "image",
+    "css",
+  ]) {
+    expect(app.shows(`id:file-type-tree-${type}`)).toBe(true);
+  }
+  const rustIcon = app.layout("id:file-type-tree-rust");
+  const tsxIcon = app.layout("id:file-type-tree-tsx");
+  expect(rustIcon).not.toBeNull();
+  expect(tsxIcon).not.toBeNull();
+  if (rustIcon && tsxIcon) {
+    expect(rustIcon.x).toBe(tsxIcon.x);
+    expect(rustIcon.width).toBe(tsxIcon.width);
+  }
+  if (terminal) {
+    const texts = app.texts();
+    expect(texts).toContain("RS");
+    expect(texts).toContain("TX");
+    expect(texts).toContain("{}");
+    expect(texts).toContain("SH");
+  }
+
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview");
+  await app.waitFor("id:file-code-block");
+  expect(app.shows("id:file-code-language")).toBe(true);
+  expect(app.shows("id:file-type-header-rust")).toBe(true);
+  expect(app.shows("id:file-type-tab-rust")).toBe(true);
+  const texts = normalizedTexts(app);
+  expect(texts.some((text) => text.includes("Rust"))).toBe(true);
+  expect(texts.some((text) => text.includes("fn"))).toBe(true);
+  expect(texts.some((text) => text.includes("compute_total"))).toBe(true);
+  expect(texts.some((text) => text.includes("42"))).toBe(true);
+  expect(texts.some((text) => text.includes("// sum"))).toBe(true);
+
+  if (!terminal) {
+    const keyword = app.spanStyle("text:fn");
+    const functionName = app.spanStyle("text:compute_total");
+    expect(keyword.color).not.toBe(functionName.color);
+  }
+});
+
+test("preview tabs switch and close without changing the side drawer width", async () => {
+  const app = await openHarness(filesPreviewFixture());
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  const drawerWidth = app.layout("id:side-drawer")!.width;
+  const transcriptWidth = app.layout("id:transcript")!.width;
+
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview");
+  await app.waitFor("id:file-code-block");
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+  expect(app.layout("id:transcript")!.width).toBe(transcriptWidth);
+  if (terminal) {
+    expect(app.shows("id:files-tree")).toBe(false);
+  }
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.waitUntil(() => app.shows("id:file-preview") === false);
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+
+  await app.press("App.tsx");
+  await app.waitFor("id:file-preview");
+  await app.waitFor("id:file-type-tab-tsx");
+  await app.waitFor("id:file-type-header-tsx");
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+  expect(normalizedTexts(app).some((text) => text.includes("TSX"))).toBe(true);
+
+  await app.press("role:tab[main.rs]");
+  await app.waitFor("id:file-type-header-rust");
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+
+  await app.press("label:Close main.rs");
+  await app.waitFor("id:file-type-header-tsx");
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+
+  await app.press("label:Close App.tsx");
+  await app.waitFor("id:files-tree");
+  expect(app.shows("id:side-drawer")).toBe(true);
+  expect(app.shows("id:file-preview")).toBe(false);
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidth);
+  expect(app.layout("id:transcript")!.width).toBe(transcriptWidth);
+});
+
+test("wide files drawer splits tree and preview without resizing", async () => {
+  const app = await openHarness(filesPreviewFixture());
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  if (terminal) {
+    expect(app.shows("id:files-panel-layout")).toBe(true);
+    return;
+  }
+
+  const initialDrawer = app.layout("id:side-drawer")!.width;
+  await app.drag("role:adjustable[Resize side panel]", { x: -320, y: 0 });
+  await app.waitUntil(() => app.layout("id:side-drawer")!.width > initialDrawer + 120);
+  const wideDrawer = app.layout("id:side-drawer")!.width;
+  expect(wideDrawer).toBeLessThanOrEqual(720);
+
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview");
+  await app.waitFor("id:file-code-block");
+  expect(app.shows("id:files-tree")).toBe(true);
+  expect(app.shows("id:files-tree-pane")).toBe(true);
+  expect(app.shows("id:files-preview-pane")).toBe(true);
+  const treePane = app.layout("id:files-tree-pane")!;
+  const previewPane = app.layout("id:files-preview-pane")!;
+  expect(treePane.width).toBe(200);
+  expect(previewPane.width).toBeGreaterThan(260);
+  expect(previewPane.x).toBeGreaterThanOrEqual(treePane.x + treePane.width);
+  expect(app.layout("id:side-drawer")!.width).toBe(wideDrawer);
+  expect(app.shows("id:file-type-tree-rust")).toBe(true);
+  expect(app.shows("id:file-type-header-rust")).toBe(true);
+
+  await app.press("label:Close main.rs");
+  await app.waitFor("id:files-tree");
+  await app.waitUntil(() => app.shows("id:file-preview") === false);
+  expect(app.layout("id:side-drawer")!.width).toBe(wideDrawer);
+  const fullTree = app.layout("id:files-tree-pane")!;
+  expect(fullTree.width).toBeGreaterThan(320);
+});
