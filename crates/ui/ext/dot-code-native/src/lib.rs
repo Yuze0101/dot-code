@@ -33,8 +33,114 @@ pub struct Workbench {
     client_id: String,
     client: Client,
     terminals: Arc<Mutex<TerminalRegistry>>,
-    subscription: Option<Spawned<()>>,
-    subscription_stop: Option<Arc<AtomicBool>>,
+    subscription: Option<Arc<LiveSubscription>>,
+}
+
+struct LiveSubscription {
+    stopped: AtomicBool,
+    connection_stop: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl LiveSubscription {
+    fn new() -> Self {
+        Self {
+            stopped: AtomicBool::new(false),
+            connection_stop: Mutex::new(None),
+        }
+    }
+
+    fn attach(&self, connection_stop: Arc<AtomicBool>) {
+        let mut slot = self
+            .connection_stop
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.stopped.load(Ordering::Relaxed) {
+            connection_stop.store(true, Ordering::Relaxed);
+        } else {
+            *slot = Some(connection_stop);
+        }
+    }
+
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(connection_stop) = self
+            .connection_stop
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            connection_stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+}
+
+fn start_subscription_reader(
+    root: PathBuf,
+    client_id: String,
+) -> (Arc<LiveSubscription>, mpsc::Receiver<String>) {
+    let live = Arc::new(LiveSubscription::new());
+    let (sender, receiver) = mpsc::channel::<String>();
+    let thread_live = Arc::clone(&live);
+    std::thread::spawn(move || {
+        while !thread_live.is_stopped() {
+            match Subscription::connect(root.clone(), client_id.clone()) {
+                Ok(mut connection) => {
+                    thread_live.attach(connection.stop_handle());
+                    while !thread_live.is_stopped() {
+                        match connection.next_line() {
+                            Some(line) => {
+                                if thread_live.is_stopped() {
+                                    break;
+                                }
+                                if sender.send(line).is_err() {
+                                    thread_live.stop();
+                                    break;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                }
+                Err(_) => {
+                    let until = std::time::Instant::now() + Duration::from_millis(200);
+                    while !thread_live.is_stopped() && std::time::Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            }
+        }
+    });
+    (live, receiver)
+}
+
+async fn pump_subscription(
+    receiver: Arc<Mutex<mpsc::Receiver<String>>>,
+    listener: Callback<String>,
+    live: Arc<LiveSubscription>,
+) {
+    while !live.is_stopped() {
+        let receiver = Arc::clone(&receiver);
+        let result = blocking(move || {
+            receiver
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .recv()
+        })
+        .await;
+        match result {
+            Ok(Ok(line)) => {
+                if live.is_stopped() {
+                    break;
+                }
+                listener.post(line);
+            }
+            _ => break,
+        }
+    }
 }
 
 #[class]
@@ -52,7 +158,6 @@ impl Workbench {
             client,
             terminals: Arc::new(Mutex::new(TerminalRegistry::new())),
             subscription: None,
-            subscription_stop: None,
         }
     }
 
@@ -75,68 +180,33 @@ impl Workbench {
         self.call_string("refresh", json!([]))
     }
 
-    pub fn subscribe(&mut self, listener: Callback<String>) -> bool {
-        if let Some(stop) = self.subscription_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if let Some(task) = self.subscription.take() {
-            task.cancel();
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        self.subscription_stop = Some(Arc::clone(&stop));
-        let root = self.root.clone();
-        let client_id = self.client_id.clone();
-        let (sender, receiver) = mpsc::channel::<String>();
-        let thread_stop = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            while !thread_stop.load(Ordering::Relaxed) {
-                match Subscription::connect(root.clone(), client_id.clone()) {
-                    Ok(mut subscription) => {
-                        while let Some(line) = subscription.next_line() {
-                            if thread_stop.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            if sender.send(line).is_err() {
-                                return;
-                            }
-                        }
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(200)),
-                }
-            }
-        });
+    pub fn subscribe(&mut self, listener: Callback<String>, cx: CallCx<'_>) -> bool {
+        self.stop_subscription();
+        let (live, receiver) = start_subscription_reader(self.root.clone(), self.client_id.clone());
         let receiver = Arc::new(Mutex::new(receiver));
-        let task = spawn(async move {
-            loop {
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let receiver = Arc::clone(&receiver);
-                let result = blocking(move || {
-                    receiver
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .recv_timeout(Duration::from_millis(500))
-                })
-                .await;
-                match result {
-                    Ok(Ok(line)) => listener.post(line),
-                    Ok(Err(mpsc::RecvTimeoutError::Timeout)) => continue,
-                    _ => break,
-                }
+        let starter_live = Arc::clone(&live);
+        let pump_live = Arc::clone(&live);
+        let start = async move {
+            if starter_live.is_stopped() {
+                return;
             }
-        });
-        self.subscription = Some(task);
+            drop(spawn(pump_subscription(receiver, listener, pump_live)));
+        };
+        cx.start(start);
+        let cleanup_live = Arc::clone(&live);
+        let _cleanup = cx.on_cleanup(move || cleanup_live.stop());
+        self.subscription = Some(live);
         true
     }
 
+    fn stop_subscription(&mut self) {
+        if let Some(subscription) = self.subscription.take() {
+            subscription.stop();
+        }
+    }
+
     pub fn unsubscribe(&mut self) -> bool {
-        if let Some(stop) = self.subscription_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if let Some(task) = self.subscription.take() {
-            task.cancel();
-        }
+        self.stop_subscription();
         true
     }
 
@@ -153,12 +223,7 @@ impl Workbench {
     }
 
     pub fn shutdown(&mut self) -> bool {
-        if let Some(stop) = self.subscription_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if let Some(task) = self.subscription.take() {
-            task.cancel();
-        }
+        self.stop_subscription();
         let closed = lock_terminals(&self.terminals).close_all();
         let cancelled = self.call_bool("shutdown", json!([]));
         closed || cancelled
@@ -810,12 +875,7 @@ impl Default for Workbench {
 
 impl Drop for Workbench {
     fn drop(&mut self) {
-        if let Some(stop) = self.subscription_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
-        if let Some(task) = self.subscription.take() {
-            task.cancel();
-        }
+        self.stop_subscription();
         lock_terminals(&self.terminals).close_all();
     }
 }
@@ -906,6 +966,60 @@ mod tests {
         );
         assert!(!first.shutdown());
         snapshot(&mut second);
+        drop(server);
+    }
+
+    #[test]
+    fn subscription_receives_live_pushes_and_stops_without_reactive_runtime() {
+        let home = tempfile::tempdir().unwrap();
+        let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let mut writer = client_for(home.path(), "ui-writer");
+        snapshot(&mut writer);
+        let (live, receiver) =
+            start_subscription_reader(home.path().to_path_buf(), "ui-reader".to_string());
+        let initial: Value = serde_json::from_str(
+            &receiver
+                .recv_timeout(Duration::from_secs(3))
+                .expect("initial snapshot"),
+        )
+        .unwrap();
+        assert_eq!(initial["type"], "snapshot");
+        assert_eq!(initial["settings"]["ok"], true);
+        let changed: Value = serde_json::from_str(&writer.set_progress_updates(false)).unwrap();
+        assert_eq!(changed["ok"], true);
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = receiver
+                .recv_timeout(remaining)
+                .expect("progress update push");
+            let pushed: Value = serde_json::from_str(&line).unwrap();
+            if pushed["settings"]["progressUpdates"] == false {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for settings push"
+            );
+        }
+
+        live.stop();
+        let stopped = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(std::time::Instant::now() < stopped, "reader did not stop");
+                }
+            }
+        }
+        let changed: Value = serde_json::from_str(&writer.set_progress_updates(true)).unwrap();
+        assert_eq!(changed["ok"], true);
+        assert!(
+            receiver.recv_timeout(Duration::from_millis(300)).is_err(),
+            "pushed after stop"
+        );
         drop(server);
     }
 

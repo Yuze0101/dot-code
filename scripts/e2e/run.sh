@@ -93,13 +93,20 @@ run_target() {
 
   git -C "$PROJECT" init -q -b main
   printf 'initial\n' > "$PROJECT/notes.txt"
+  mkdir -p "$PROJECT/src"
+  cat > "$PROJECT/src/main.rs" <<'RUST'
+fn compute_total() {
+    let total = 42; // sum
+    println!("total = {total}");
+}
+RUST
   python3 - "$PROJECT/shot.png" <<'PY'
 import base64, sys
 open(sys.argv[1], "wb").write(base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
 ))
 PY
-  git -C "$PROJECT" add notes.txt shot.png
+  git -C "$PROJECT" add notes.txt src/main.rs shot.png
   git -C "$PROJECT" -c user.name="E2E" -c user.email="e2e@example.test" commit -q -m "init"
 
   local port_file="$E2E_ROOT/port"

@@ -387,6 +387,10 @@ class FakeWorkbench implements WorkbenchClient {
   lastSavedScripts: Record<string, ProjectScriptRow[]> = {};
   lastSentImages: string[] = [];
   shutdownCount = 0;
+  subscribes = 0;
+  unsubscribes = 0;
+  listenerActive = false;
+  lifecycle: string[] = [];
   onChange?: () => void;
   private listener?: (message: string) => void;
   private externalPush?: Fixture["externalPush"];
@@ -649,6 +653,9 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   subscribe(listener: (message: string) => void): boolean {
+    this.subscribes += 1;
+    this.listenerActive = true;
+    this.lifecycle.push("subscribe");
     this.listener = listener;
     this.notifyPush();
     if (this.externalPush && !this.externalScheduled) {
@@ -681,6 +688,9 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   unsubscribe(): boolean {
+    this.unsubscribes += 1;
+    this.listenerActive = false;
+    this.lifecycle.push("unsubscribe");
     this.listener = undefined;
     return true;
   }
@@ -2948,6 +2958,7 @@ class FakeWorkbench implements WorkbenchClient {
 
   shutdown(): boolean {
     this.shutdownCount += 1;
+    this.lifecycle.push("shutdown");
     const hadRun = this.runningSession !== null;
     if (hadRun) {
       this.cancel();
@@ -3603,7 +3614,7 @@ function UnmountProbe() {
   client.onChange = () => probe.update((value) => value + 1);
   const statusLine = () => {
     probe();
-    return `SHUTDOWNS ${client.shutdownCount} STATUS ${client.current.status}`;
+    return `SUBSCRIBES ${client.subscribes} UNSUBSCRIBES ${client.unsubscribes} LISTENING ${client.listenerActive ? 1 : 0} SHUTDOWNS ${client.shutdownCount} LIFECYCLE ${client.lifecycle.join(",")} STATUS ${client.current.status}`;
   };
   return (
     <View class="flex h-full min-h-0 w-full flex-1 flex-col">

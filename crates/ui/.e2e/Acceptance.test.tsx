@@ -13,6 +13,10 @@ function contains(app: { texts: () => string[] }, value: string): boolean {
   return app.texts().some((text) => text.includes(value));
 }
 
+function containsPlain(app: { texts: () => string[] }, value: string): boolean {
+  return app.texts().some((text) => text.replace(/\u00a0/g, " ").includes(value));
+}
+
 function outputText(app: { texts: () => string[] }): string {
   return app.texts().find((text) => text.startsWith("1\n2\n3\n")) ?? "";
 }
@@ -141,6 +145,38 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   expect(contains(app, "Update notes and run the check")).toBe(true);
   expect(contains(app, "notes.txt")).toBe(true);
 
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree", { timeout: 10000 });
+  expect(app.shows("id:file-type-tree-folder")).toBe(true);
+  await app.press("src");
+  await app.waitFor("text:main.rs", { timeout: 10000 });
+  expect(app.shows("id:file-type-tree-rust")).toBe(true);
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview", { timeout: 10000 });
+  await app.waitFor("id:file-code-block", { timeout: 10000 });
+  expect(containsPlain(app, "Rust")).toBe(true);
+  expect(containsPlain(app, "fn")).toBe(true);
+  expect(containsPlain(app, "compute_total")).toBe(true);
+  expect(containsPlain(app, "42")).toBe(true);
+  expect(containsPlain(app, "// sum")).toBe(true);
+  expect(app.shows("id:file-type-header-rust")).toBe(true);
+  expect(app.shows("id:file-type-tab-rust")).toBe(true);
+  await shot("10-files-preview");
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree", { timeout: 10000 });
+  await app.press("notes.txt");
+  await app.waitFor("id:file-code-block", { timeout: 10000 });
+  await app.waitFor("id:file-type-header-unknown", { timeout: 10000 });
+  await app.press("label:Close notes.txt");
+  await app.waitFor("id:file-type-header-rust", { timeout: 10000 });
+  await app.press("label:Close main.rs");
+  await app.waitFor("id:files-tree", { timeout: 10000 });
+  expect(app.shows("id:side-drawer")).toBe(true);
+  expect(app.shows("id:file-preview")).toBe(false);
+  await app.press("label:Close the side panel");
+  await app.waitFor("id:side-drawer", { state: "gone", timeout: 10000 });
+
   await app.press("label:Attach images or files");
   await app.press("Attach file by path…");
   await app.waitFor("text:Attach file", { timeout: 10000 });
@@ -155,5 +191,5 @@ test("acceptance: coding flow against fake server and isolated host", async () =
   await app.waitUntil(() => app.shows("label:Stop") === false, { timeout: 10000 });
   expect(contains(app, "One attached image was included.")).toBe(true);
   await app.waitFor("label:Attached image shot.png", { timeout: 10000 });
-  await shot("10-image");
+  await shot("11-image");
 }, 120_000);

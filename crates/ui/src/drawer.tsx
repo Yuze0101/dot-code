@@ -1,9 +1,10 @@
 import { platform, Scroll, signal, Text, View } from "nsh";
-import { Button, PixelIcon } from "nsh-glyph";
+import { Button } from "nsh-glyph";
 import type { AppModel, DrawerKind, FilePreviewTarget } from "./app-model";
 import { ActivityPanel } from "./drawer-activity";
 import { ChangesPanel } from "./drawer-changes";
-import { FilesPanel, fileIconName } from "./drawer-files";
+import { FilesPanel } from "./drawer-files";
+import { FileTypeIcon } from "./file-type-icon";
 import { GitPanel } from "./drawer-git";
 import { ContextPanel } from "./drawer-context";
 import { PreviewPanel } from "./drawer-preview";
@@ -92,7 +93,7 @@ export function SideDrawer(props: { model: AppModel }) {
                   }}
                   class="flex h-8 max-w-[180px] cursor-pointer flex-row items-center gap-1.5 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
-                  <PixelIcon name={fileIconName(tab.path)} size="sm" tone="muted" />
+                  <FileTypeIcon path={tab.path} scope="tab" />
                   <Text class="truncate font-mono text-xs text-foreground">
                     {baseName(tab.path)}
                   </Text>

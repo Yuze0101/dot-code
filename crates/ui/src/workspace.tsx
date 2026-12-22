@@ -11,6 +11,7 @@ import {
   setFontScale,
   signal,
   Storage,
+  untracked,
   View,
   windowSize,
 } from "nsh";
@@ -687,11 +688,35 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  const subscribed = props.client.subscribe ? props.client.subscribe(applyPush) : false;
+  effect(() => {
+    let active = true;
+    let subscribing = true;
+    const listener = (raw: string) => {
+      if (!active) {
+        return;
+      }
+      if (subscribing) {
+        setTimeout(() => {
+          if (active) {
+            applyPush(raw);
+          }
+        }, 0);
+        return;
+      }
+      applyPush(raw);
+    };
+    const subscribed = untracked(() =>
+      props.client.subscribe ? props.client.subscribe(listener) : false,
+    );
+    subscribing = false;
+    return () => {
+      active = false;
+      if (subscribed) {
+        props.client.unsubscribe?.();
+      }
+    };
+  });
   cleanup(() => {
-    if (subscribed) {
-      props.client.unsubscribe?.();
-    }
     clearTimeout(queueFlushTimer);
     props.client.shutdown();
   });
@@ -792,7 +817,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const replacement = next[index] ?? next[index - 1] ?? null;
       filePreview.set(replacement);
       if (!replacement) {
-        closeDrawer();
+        drawer.set("files");
       }
     }
   };

@@ -2985,6 +2985,14 @@
       "auto_hint": "AUTO 不指定具体强度，使用模型默认值。",
       "sent_hint": "将作为 %{effort} 发送给此模型。",
       "empty": "此模型未上报推理强度档位。"
+    },
+    "code_preview": {
+      "lines_total": "%{count} 行",
+      "showing_first": "显示前 %{shown} 行，共 %{total} 行",
+      "copy_accessible": "复制 %{file}",
+      "load_more": "加载更多",
+      "load_more_accessible": "加载更多代码行",
+      "plain_text": "纯文本"
     }
   },
   "host": {

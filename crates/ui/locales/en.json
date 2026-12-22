@@ -2985,6 +2985,14 @@
       "auto_hint": "AUTO omits an explicit effort and uses the model default.",
       "sent_hint": "Sent as %{effort} for this model.",
       "empty": "This model does not expose reasoning levels."
+    },
+    "code_preview": {
+      "lines_total": "%{count} lines",
+      "showing_first": "Showing first %{shown} of %{total} lines",
+      "copy_accessible": "Copy %{file}",
+      "load_more": "Load more",
+      "load_more_accessible": "Load more code lines",
+      "plain_text": "Plain text"
     }
   },
   "host": {

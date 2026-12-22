@@ -2,7 +2,6 @@ import { Clipboard, effect, Image, platform, Scroll, signal, Storage, Text, untr
 import { t } from "nsh/i18n";
 import {
   Button,
-  CodeText,
   Input,
   PixelIcon,
   Popover,
@@ -14,6 +13,9 @@ import {
 } from "nsh-glyph";
 import type { TreeEntry, TreeFile, TreeItem } from "nsh-glyph";
 import type { AppModel, FilePreviewTarget } from "./app-model";
+import { CodePreview } from "./code-preview";
+import { fileLanguage, fileTypeDescriptor } from "./file-types";
+import { FileTypeIcon } from "./file-type-icon";
 import {
   baseName,
   Divider,
@@ -32,6 +34,9 @@ type FileRoot = "work" | "session";
 type SortOrder = "name" | "modified";
 type FileMode = "all" | "changed";
 
+const FILES_SPLIT_MIN_WIDTH = 560;
+const FILES_TREE_PANE_WIDTH = 200;
+
 interface CsvTable {
   rows: string[][];
   cut: boolean;
@@ -42,19 +47,7 @@ function normalizeRelative(path: string): string {
 }
 
 function isImagePath(path: string): boolean {
-  return /\.(png|jpe?g|gif|webp)$/i.test(path);
-}
-
-export function fileIconName(path: string): string {
-  const lower = path.toLowerCase();
-  if (
-    /\.(md|markdown|mdx|txt|text|json|jsonc|toml|yaml|yml|rs|ts|tsx|js|jsx|mjs|cjs|py|go|java|c|h|cc|cpp|hpp|css|scss|html|htm|xml|csv|log|sh|bash|zsh|sql)$/.test(
-      lower,
-    )
-  ) {
-    return "file-text";
-  }
-  return "file";
+  return fileTypeDescriptor(path).type === "image";
 }
 
 function isMarkdownFile(data: FileContentRow): boolean {
@@ -621,7 +614,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
               tone="muted"
             />
           </View>
-          <PixelIcon name="folder" size="sm" tone="muted" />
+          <FileTypeIcon path={entry.id} directory scope="tree" />
           <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
           <If when={(listing()?.error ?? null) !== null}>
             <Text class="min-w-0 max-w-[45%] truncate font-mono text-[10px] font-bold text-destructive">
@@ -646,7 +639,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
             {statusLetter(change()!.status)}
           </Text>
         </If>
-        <PixelIcon name={fileIconName(entry.id)} size="sm" tone="muted" />
+        <FileTypeIcon path={entry.id} scope="tree" />
         <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
         <If when={change() !== null}>
           <If when={(change()?.added ?? 0) > 0}>
@@ -1155,7 +1148,13 @@ export function FilePreviewPanel(props: {
     }
     if (loadedIsHtml()) {
       if (source()) {
-        return <CodeText text={loaded.content ?? ""} selectable wrap accessibilityLabel={name} />;
+        return (
+          <CodePreview
+            code={loaded.content ?? ""}
+            fileName={name}
+            language="html"
+          />
+        );
       }
       if (available() === false) {
         return (
@@ -1165,7 +1164,11 @@ export function FilePreviewPanel(props: {
               title={t("drawer.files.web_preview_unavailable_title")}
               body={t("drawer.files.web_preview_unavailable_body")}
             />
-            <CodeText text={loaded.content ?? ""} selectable wrap accessibilityLabel={name} />
+            <CodePreview
+              code={loaded.content ?? ""}
+              fileName={name}
+              language="html"
+            />
           </View>
         );
       }
@@ -1281,7 +1284,16 @@ export function FilePreviewPanel(props: {
     if (loadedIsMarkdown() && !source()) {
       return <TextView markdown={loaded.content ?? ""} selectable links="report" />;
     }
-    return <CodeText text={loaded.content ?? ""} selectable wrap accessibilityLabel={name} />;
+    const language = loadedIsMarkdown()
+      ? "markdown"
+      : fileLanguage(target().path);
+    return (
+      <CodePreview
+        code={loaded.content ?? ""}
+        fileName={name}
+        language={language}
+      />
+    );
   };
 
   return (
@@ -1311,6 +1323,7 @@ export function FilePreviewPanel(props: {
             </Text>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">›</Text>
           </If>
+          <FileTypeIcon path={target().path} scope="header" />
           <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
             {fileName()}
           </Text>
@@ -1432,33 +1445,56 @@ export function FilePreviewPanel(props: {
 
 export function FilesPanel(props: { model: AppModel; tick: () => number }) {
   const model = props.model;
+  const paneWidth = signal(0);
   const sameTarget = (left: FilePreviewTarget, right: FilePreviewTarget) =>
     left.root === right.root && left.path === right.path;
+  const previewOpen = () => model.filePreview() !== null;
+  const split = () =>
+    platform.idiom !== "terminal" &&
+    previewOpen() &&
+    paneWidth() >= FILES_SPLIT_MIN_WIDTH;
+  const treeClass = () => {
+    if (split()) {
+      return "flex min-h-0 min-w-0 shrink-0 flex-col";
+    }
+    return previewOpen()
+      ? "hidden"
+      : "flex min-h-0 min-w-0 flex-1 flex-col";
+  };
+  const treeStyle = () => (split() ? { width: FILES_TREE_PANE_WIDTH } : undefined);
   return (
-    <View class="flex min-h-0 min-w-0 flex-1 flex-col">
-      <View
-        class={
-          model.filePreview() === null
-            ? "flex min-h-0 min-w-0 flex-1 flex-col"
-            : "hidden"
-        }
-      >
+    <View
+      testID="files-panel-layout"
+      onLayout={(event) => paneWidth.set(event.bounds.size.width)}
+      class={
+        split()
+          ? "flex min-h-0 min-w-0 flex-1 flex-row"
+          : "flex min-h-0 min-w-0 flex-1 flex-col"
+      }
+    >
+      <View testID="files-tree-pane" class={treeClass()} style={treeStyle()}>
         <FileBrowser model={model} tick={props.tick} />
       </View>
-      {model.fileTabs().map((tab) => {
-        const active =
-          model.filePreview() !== null && sameTarget(model.filePreview()!, tab);
-        return (
-          <Scroll class={active ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-            <FilePreviewPanel
-              model={model}
-              target={tab}
-              active={active}
-              tick={props.tick}
-            />
-          </Scroll>
-        );
-      })}
+      <View class={split() ? "w-px shrink-0 bg-border" : "hidden"} />
+      <View
+        testID="files-preview-pane"
+        class={previewOpen() ? "flex min-h-0 min-w-0 flex-1 flex-col" : "hidden"}
+      >
+        {model.fileTabs().map((tab) => {
+          const active =
+            model.filePreview() !== null && sameTarget(model.filePreview()!, tab);
+          return (
+            <Scroll class={active ? "min-h-0 min-w-0 flex-1" : "hidden"}>
+              <FilePreviewPanel
+                model={model}
+                target={tab}
+                active={active}
+                tick={props.tick}
+              />
+            </Scroll>
+          );
+        })}
+      </View>
     </View>
   );
 }
