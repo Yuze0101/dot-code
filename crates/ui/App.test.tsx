@@ -642,7 +642,7 @@ test("welcome setup opens models and saving a key makes the workspace ready", as
   expect(app.texts()).toContain("ECHO Hello");
 });
 
-test("header rename and session menu pin, archive and delete act on the session", async () => {
+test("header rename and session menu pin and delete act on the session", async () => {
   const app = await openHarness(activeFixture());
   await app.waitFor("id:active-title");
 
@@ -654,13 +654,13 @@ test("header rename and session menu pin, archive and delete act on the session"
   await app.waitFor("text:Renamed task");
   expect(app.texts()).toContain("Renamed task");
 
-  await app.press("label:Session actions: Renamed task");
+  await app.press("label:Session menu");
   await app.press("Pin to the top");
   await app.waitFor("text:Pinned");
   expect(app.texts()).toContain("Pinned");
   expect(app.shows("label:Unpin")).toBe(false);
 
-  await app.press("label:Session actions: Renamed task >> nth=0");
+  await app.press("label:Session menu");
   await app.press("Delete");
   await app.waitFor("text:Delete this session?");
   expect(app.texts()).toContain("Delete this session?");
@@ -669,7 +669,7 @@ test("header rename and session menu pin, archive and delete act on the session"
   expect(app.texts()).toContain("Session B");
 });
 
-test("session rows and their menu button open the session actions menu on right click", async () => {
+test("sidebar session rows use a three-item context menu and no overflow button", async () => {
   const eventsBySession = {
     s1: [event("assistant", { text: "First session" })],
     s2: [event("assistant", { text: "Session B selected" })],
@@ -678,29 +678,28 @@ test("session rows and their menu button open the session actions menu on right 
     activeFixture({ events: eventsBySession.s1 }, { eventsBySession }),
   );
   await app.waitFor("id:session-row-s1");
+  const terminal = app.shows("id:terminal-shell");
+  expect(app.shows("id:session-menu-s1")).toBe(false);
+  expect(app.shows("label:Session actions: Fix login")).toBe(false);
+  if (terminal) {
+    return;
+  }
 
-  const labels = [
-    "Rename",
-    "Pin to the top",
+  const labels = ["Rename", "Pin to the top", "Delete"];
+  const removed = [
     "Mark as unread",
     "Archive",
     "Export as Markdown",
     "Export as a web page",
-    "Delete",
   ];
 
-  await app.press("label:Session actions: Fix login");
-  await app.waitFor("label:Mark as unread");
+  await app.rightClick("id:session-row-s1");
+  await app.waitFor("label:Pin to the top");
   for (const label of labels) {
     expect(app.shows(`label:${label}`)).toBe(true);
   }
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => app.shows("label:Mark as unread") === false);
-
-  await app.rightClick("id:session-menu-s1");
-  await app.waitFor("label:Mark as unread");
-  for (const label of labels) {
-    expect(app.shows(`label:${label}`)).toBe(true);
+  for (const label of removed) {
+    expect(app.shows(`label:${label}`)).toBe(false);
   }
   await app.press("label:Rename");
   await app.waitFor("text:A title for this session.");
@@ -708,15 +707,193 @@ test("session rows and their menu button open the session actions menu on right 
   await app.waitUntil(() => app.shows("text:A title for this session.") === false);
 
   await app.rightClick("id:session-row-s1");
-  await app.waitFor("label:Pin to the top");
   await app.press("label:Pin to the top");
   await app.waitFor("text:Pinned");
   expect(app.texts()).toContain("Pinned");
+
+  await app.rightClick("id:session-row-s1 >> nth=0");
+  await app.waitFor("label:Unpin");
   expect(app.shows("label:Pin to the top")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Unpin") === false);
 
   await app.press("label:Session B");
   await app.waitFor("text:Session B selected");
   expect(app.texts()).toContain("Session B selected");
+});
+
+test("session quick archive appears on hover or focus and archives without opening", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "First session" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture({ events: eventsBySession.s1 }, { eventsBySession }),
+  );
+  await app.waitFor("id:session-row-s2");
+  const terminal = app.shows("id:terminal-shell");
+
+  if (terminal) {
+    expect(app.shows("id:session-quick-archive-s2")).toBe(true);
+    await app.press("id:session-quick-archive-s2");
+  } else {
+    expect(app.shows("id:session-quick-archive-s2")).toBe(false);
+    await app.hover("id:session-row-s2");
+    await app.waitFor("id:session-quick-archive-s2");
+    expect(app.shows("label:Archive conversation")).toBe(true);
+    await app.hover("id:composer-input");
+    await app.waitUntil(() => app.shows("id:session-quick-archive-s2") === false);
+
+    let tabs = 0;
+    while (!app.shows("id:session-quick-archive-s2") && tabs < 40) {
+      await app.keyboard.press("tab");
+      tabs = tabs + 1;
+    }
+    expect(app.shows("id:session-quick-archive-s2")).toBe(true);
+    await app.keyboard.press("tab");
+    await app.keyboard.press("enter");
+  }
+
+  await app.waitUntil(() => app.shows("id:session-row-s2") === false);
+  expect(app.texts()).not.toContain("Session B selected");
+  expect(app.texts()).toContain("Archived: hidden from the list");
+});
+
+test("project rows keep their actions in a context menu without inline buttons", async () => {
+  const app = await openHarness(
+    activeFixture({ events: [event("assistant", { text: "First session" })] }),
+  );
+  await app.waitFor("id:project-row-/work/dot-code");
+  await app.waitFor("text:First session");
+  const terminal = app.shows("id:terminal-shell");
+  expect(app.shows("label:New conversation in dot-code")).toBe(false);
+  expect(app.shows("label:Project actions: dot-code")).toBe(false);
+  if (terminal) {
+    return;
+  }
+
+  await app.rightClick("id:project-row-/work/dot-code");
+  await app.waitFor("label:New conversation here");
+  for (const label of [
+    "New conversation here",
+    "Copy its path",
+    "Show archived conversations",
+    "Remove from the sidebar",
+  ]) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  await app.press("label:New conversation here");
+  await app.waitUntil(() => app.texts().includes("First session") === false);
+  expect(app.shows("id:composer-input")).toBe(true);
+});
+
+test("archived view exposes a hover or focus quick unarchive action", async () => {
+  const app = await openHarness(
+    activeFixture({
+      archivedView: true,
+      sessions: [
+        ...sessions,
+        session("s3", "Archived task", false, "gpt-test", undefined, { archived: true }),
+      ],
+    }),
+  );
+  await app.waitFor("id:session-row-s3");
+  const terminal = app.shows("id:terminal-shell");
+
+  if (terminal) {
+    expect(app.shows("id:session-quick-archive-s3")).toBe(true);
+    await app.press("id:session-quick-archive-s3");
+  } else {
+    expect(app.shows("id:session-quick-archive-s3")).toBe(false);
+    await app.hover("id:session-row-s3");
+    await app.waitFor("label:Unarchive conversation");
+    await app.press("label:Unarchive conversation");
+  }
+
+  await app.waitFor("text:Back in the list");
+  expect(app.shows("id:session-row-s3")).toBe(true);
+  expect(app.texts()).not.toContain("archived · ");
+});
+
+test("section add actions stay quiet on desktop and remain directly reachable in the terminal", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      title: "NO SESSION",
+      cwd: "",
+      projectRoot: "",
+      trusted: false,
+      currentProject: {
+        cwd: "",
+        name: "",
+        root: "",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    pickedFolder: "/work/other",
+    directories: {
+      "/work/other": {
+        exists: true,
+        trusted: true,
+        root: "/work/other",
+        branch: "main",
+      },
+    },
+  });
+  await app.waitFor("id:sidebar");
+  const terminal = app.shows("id:terminal-shell");
+  const newNoProject = "label:New conversation without a project";
+  const addProject = "label:Add a project";
+
+  if (terminal) {
+    expect(app.shows(newNoProject)).toBe(true);
+    expect(app.shows(addProject)).toBe(true);
+    await app.press(newNoProject);
+    await app.waitFor("id:composer-input");
+    await app.type("id:composer-input", "Terminal no project");
+    await app.press("Send");
+    await app.waitFor("text:ECHO Terminal no project");
+    await app.press(addProject);
+    await app.waitFor("text:Absolute path to the project folder.");
+    await app.keyboard.press("escape");
+  } else {
+    expect(app.shows(newNoProject)).toBe(false);
+    expect(app.shows(addProject)).toBe(false);
+    await app.hover("id:section-conversations");
+    await app.waitFor(newNoProject);
+    await app.press(newNoProject);
+    await app.waitFor("id:composer-input");
+    await app.type("id:composer-input", "Desktop no project");
+    await app.press("Send");
+    await app.waitFor("text:ECHO Desktop no project");
+    expect(app.shows("id:session-row-session-new-1")).toBe(true);
+
+    await app.hover("id:section-projects");
+    await app.waitFor(addProject);
+    expect(app.shows(newNoProject)).toBe(false);
+    await app.press(addProject);
+    await app.waitFor("id:project-row-/work/other");
+
+    await app.hover("id:composer-input");
+    let tabs = 0;
+    while (!app.shows(addProject) && tabs < 40) {
+      await app.keyboard.press("tab");
+      tabs = tabs + 1;
+    }
+    expect(app.shows(addProject)).toBe(true);
+  }
 });
 
 test("tool output and diff load in the transcript and changes chip opens the panel", async () => {
@@ -2152,8 +2329,9 @@ test("icon-only controls expose visible tooltips and keep their actions", async 
   await app.hover("label:Attach images or files");
   await app.waitFor("text:Attach images or files");
 
-  await app.hover("label:Session actions: Fix login");
-  await app.waitFor("text:Session actions");
+  await app.hover("id:session-row-s1");
+  await app.hover("label:Archive conversation");
+  await app.waitFor("text:Archive conversation");
 
   await app.hover("label:Show the side panel");
   await app.waitFor("text:Show the side panel");
