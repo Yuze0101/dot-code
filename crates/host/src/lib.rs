@@ -13,6 +13,7 @@ mod home;
 mod host;
 mod inbox;
 mod interaction;
+mod magpie;
 mod mcp;
 mod oauth;
 mod permissions;

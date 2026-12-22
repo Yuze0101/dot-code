@@ -1,4 +1,4 @@
-use crate::config::{resolve_connection, Config};
+use crate::config::Config;
 use crate::error::HostError;
 use crate::host::Host;
 use crate::session_store::{
@@ -178,7 +178,7 @@ impl Host {
             .map(|(name, _)| name)
             .or_else(|| config.default_connection.clone())
             .ok_or_else(|| HostError::message("no default connection configured"))?;
-        let mut connection = resolve_connection(&config, &name)?;
+        let mut connection = self.resolve_named_connection(&config, &name)?;
         connection.reasoning_effort = effort.clone();
         config.connections.insert(name.clone(), connection);
         config.save(&self.home)?;

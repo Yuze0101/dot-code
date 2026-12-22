@@ -5875,3 +5875,65 @@ fn suggest_next_uses_the_session_model_and_cleans_the_reply() {
     assert!(input.contains("hello suggestion"));
     assert!(input.contains("First reply."));
 }
+
+#[test]
+fn magpie_gateway_is_detected_listed_and_selected() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 2048];
+            let _ = stream.read(&mut buffer);
+            let body = json!({
+                "data": [
+                    {"id": "opencode-go/model-a", "display_name": "Model A", "context_window": 1048576},
+                    {"id": "opencode-go/model-b", "display_name": "Model B", "context_window": 200000}
+                ]
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        }
+    });
+    let host =
+        Host::at_with_magpie(home.path().to_path_buf(), format!("http://{address}/v1")).unwrap();
+    assert!(host.ensure_detected_default().unwrap());
+    let profiles = host.profiles().unwrap();
+    let magpie = profiles
+        .iter()
+        .find(|profile| profile.name == "magpie")
+        .unwrap();
+    assert_eq!(magpie.label, "Magpie");
+    assert!(magpie.default);
+    assert!(magpie.saved);
+    assert!(magpie.credential_ready);
+    assert_eq!(magpie.credential_kind, "local");
+    assert_eq!(magpie.model, "opencode-go/model-a");
+    assert_eq!(magpie.api_base, format!("http://{address}/v1"));
+
+    let models = host.models(Some("magpie")).unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].id, "opencode-go/model-a");
+    assert_eq!(models[0].display_name.as_deref(), Some("Model A"));
+    assert_eq!(models[0].context_window, Some(1_048_576));
+
+    host.set_default_model("magpie", "opencode-go/model-b")
+        .unwrap();
+    let profiles = host.profiles().unwrap();
+    let magpie = profiles
+        .iter()
+        .find(|profile| profile.name == "magpie")
+        .unwrap();
+    assert_eq!(magpie.model, "opencode-go/model-b");
+    server.join().unwrap();
+}

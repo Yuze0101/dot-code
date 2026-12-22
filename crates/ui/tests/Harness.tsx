@@ -3331,7 +3331,7 @@ class FakeWorkbench implements WorkbenchClient {
       title: active?.title ?? "NEW CHAT",
       model: active
         ? active.model
-        : profile?.credentialReady
+        : profile?.credentialReady && profile.model
           ? profile.model
           : this.current.model && this.current.model !== "NO MODEL"
             ? this.current.model

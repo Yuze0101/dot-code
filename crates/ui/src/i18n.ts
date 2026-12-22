@@ -143,6 +143,7 @@ const ZH: Record<string, string> = {
   "Welcome": "欢迎",
   "Welcome to Dot Code": "欢迎使用 Dot Code",
   "Pick the service you have an account with to start.": "选择你已有账号的服务以开始使用。",
+  "Detected locally · choose a model": "本地已检测 · 选择模型",
   "API key or ChatGPT sign-in": "API Key 或 ChatGPT 登录",
   "Gemini models": "Gemini 模型",
   "Claude models": "Claude 模型",

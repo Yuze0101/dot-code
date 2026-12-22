@@ -108,6 +108,9 @@ struct ConnectionConfigInput {
 impl Workbench {
     pub fn new() -> Self {
         let host = Host::open().map_err(|error| error.to_string());
+        if let Ok(host) = &host {
+            let _ = host.ensure_detected_default();
+        }
         if let Ok(host) = &host
             && host.sessions().is_ok_and(|sessions| sessions.is_empty())
             && host.recent_dirs().is_ok_and(|dirs| dirs.is_empty())

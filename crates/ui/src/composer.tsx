@@ -271,6 +271,9 @@ function ModelChip(props: { model: AppModel }) {
     return current === "NO MODEL" ? tr("No model") : modelLabel(current);
   };
 
+  const hasReadyProfile = () =>
+    snapshot().profiles.some((profile) => profile.credentialReady);
+
   const effortHint = () => {
     const effort = snapshot().reasoningEffort;
     return effort ? effort.toUpperCase() : "";
@@ -296,7 +299,9 @@ function ModelChip(props: { model: AppModel }) {
       <PopoverTrigger
         label={null}
         accessibilityLabel={`Model ${snapshot().model}. Open model and reasoning effort picker.`}
-        disabled={snapshot().model === "NO MODEL" || snapshot().running}
+        disabled={
+          snapshot().running || (snapshot().model === "NO MODEL" && !hasReadyProfile())
+        }
         class={`cursor-pointer border bg-background ${
           platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2.5 py-1"
         } ${

@@ -294,6 +294,9 @@ function Section(props: { title: string; detail?: string | null; children?: JSX.
 }
 
 function profileStateText(profile: ProfileInfo): string {
+  if (profile.credentialKind === "local") {
+    return profile.credentialReady ? "Detected" : "Not running";
+  }
   if (profile.credentialReady) {
     return "Ready";
   }
@@ -3288,6 +3291,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                             ? `${profile.credentialKind || "credential"} · ${profile.credential || "ready"}`
                             : profileStateText(profile)}
                         </Text>
+                        <If when={profile.credentialKind === "local"}>
+                          <Text class="font-mono text-[11px] text-muted-foreground">
+                            Detected from the local Magpie gateway. Choose a model below; no API key is needed.
+                          </Text>
+                        </If>
                         <If when={(profile.oauthAccount ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-muted-foreground">
                             {`Signed in as ${profile.oauthAccount ?? ""}`}
@@ -3315,7 +3323,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         </View>
                       </If>
 
-                      <If when={!profile.oauth}>
+                      <If when={!profile.oauth && profile.credentialKind !== "local"}>
                         <View class="flex w-full flex-col gap-1">
                           <Text class="font-mono text-[10px] font-bold text-muted-foreground">
                             API KEY

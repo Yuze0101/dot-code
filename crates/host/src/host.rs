@@ -6,6 +6,7 @@ use crate::config::{Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
+use crate::magpie::{self, Gateway};
 use crate::oauth;
 use crate::permissions::{bash_denied, effective_bash_permission, PermissionEffect};
 use crate::project::{initial_message, project_root};
@@ -38,7 +39,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -186,9 +187,24 @@ pub struct TraceReport {
 }
 
 #[derive(Clone, Debug)]
+enum MagpieMode {
+    Disabled,
+    Discover,
+    Fixed(String),
+}
+
+#[derive(Clone, Debug, Default)]
+struct MagpieCache {
+    checked: Option<Instant>,
+    gateway: Option<Gateway>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Host {
     pub(crate) home: Home,
     pub(crate) interactions: InteractionBroker,
+    magpie_mode: MagpieMode,
+    magpie_cache: Arc<Mutex<MagpieCache>>,
 }
 
 struct RuntimeResolved {
@@ -203,6 +219,8 @@ impl Host {
         let host = Self {
             home: Home::from_env(),
             interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Discover,
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -212,6 +230,19 @@ impl Host {
         let host = Self {
             home: Home::at(root),
             interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Disabled,
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
+        };
+        host.home.ensure()?;
+        Ok(host)
+    }
+
+    pub fn at_with_magpie(root: PathBuf, api_base: impl Into<String>) -> Result<Self, HostError> {
+        let host = Self {
+            home: Home::at(root),
+            interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Fixed(api_base.into()),
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -219,6 +250,79 @@ impl Host {
 
     pub fn home(&self) -> &Home {
         &self.home
+    }
+
+    pub(crate) fn magpie_gateway(&self) -> Option<Gateway> {
+        if matches!(self.magpie_mode, MagpieMode::Disabled) {
+            return None;
+        }
+        let mut cache = self
+            .magpie_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(checked) = cache.checked {
+            if checked.elapsed() < Duration::from_secs(2) {
+                return cache.gateway.clone();
+            }
+        }
+        let gateway = match &self.magpie_mode {
+            MagpieMode::Disabled => None,
+            MagpieMode::Discover => magpie::discover(),
+            MagpieMode::Fixed(api_base) => magpie::probe(api_base),
+        };
+        cache.checked = Some(Instant::now());
+        cache.gateway = gateway.clone();
+        gateway
+    }
+
+    pub fn ensure_detected_default(&self) -> Result<bool, HostError> {
+        let mut config = Config::load(&self.home)?;
+        if config.default_connection.is_some() || !config.connections.is_empty() {
+            return Ok(false);
+        }
+        let Some(gateway) = self.magpie_gateway() else {
+            return Ok(false);
+        };
+        let Some(model) = gateway.first_model() else {
+            return Ok(false);
+        };
+        config
+            .connections
+            .insert("magpie".to_string(), gateway.connection(model));
+        config.default_connection = Some("magpie".to_string());
+        config.save(&self.home)?;
+        Ok(true)
+    }
+
+    pub(crate) fn resolve_named_connection(
+        &self,
+        config: &Config,
+        name: &str,
+    ) -> Result<Connection, HostError> {
+        let mut connection = if let Some(connection) = config.connections.get(name) {
+            connection.clone()
+        } else if name == "magpie" {
+            let gateway = self.magpie_gateway().ok_or_else(|| {
+                HostError::message("Magpie gateway is not running or not detected.")
+            })?;
+            gateway.connection(gateway.first_model().unwrap_or_default())
+        } else {
+            crate::config::resolve_connection(config, name)?
+        };
+        if name == "magpie" {
+            if let Some(gateway) = self.magpie_gateway() {
+                connection.provider = ProviderKind::Chat;
+                connection.api_base = gateway.api_base.clone();
+                connection.api_key_env = None;
+                connection.oauth = None;
+                if connection.model.trim().is_empty() {
+                    if let Some(model) = gateway.first_model() {
+                        connection.model = model;
+                    }
+                }
+            }
+        }
+        Ok(connection)
     }
 
     pub fn approval_policy(&self) -> Result<ApprovalPolicy, HostError> {
@@ -727,6 +831,11 @@ impl Host {
             options.model.clone(),
         ) {
             (None, Connection::new(provider, api_base, model))
+        } else if let Some(gateway) = self.magpie_gateway() {
+            let model = gateway
+                .first_model()
+                .ok_or_else(|| HostError::message("Magpie gateway exposes no models"))?;
+            (Some("magpie".to_string()), gateway.connection(model))
         } else {
             return Err(HostError::message(
                 "no connection configured; run `dot-code login` or pass --provider, --api-base, and --model",

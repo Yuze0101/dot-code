@@ -1491,3 +1491,49 @@ test("appearance language switches the interface to Chinese", async () => {
     expect(app.texts().some((text) => text.includes("Enter 发送"))).toBe(true);
   }
 });
+
+test("magpie local profile exposes detected models without an API key", async () => {
+  const magpie = profile("magpie", "Magpie", {
+    builtIn: false,
+    saved: false,
+    default: false,
+    provider: "openai-chat",
+    apiBase: "http://127.0.0.1:3425/v1",
+    model: "",
+    defaultModel: null,
+    apiKeyEnv: null,
+    credential: "Magpie gateway",
+    credentialKind: "local",
+    credentialReady: true,
+    guidance: null,
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      activeId: null,
+      connection: "",
+      model: "NO MODEL",
+      profiles: [magpie],
+      models: { connection: "", loading: false, models: [], error: null },
+    }),
+    modelCatalog: {
+      magpie: [{ id: "opencode-go/model-a", display_name: "Model A", context_window: 1048576 }],
+    },
+  });
+  await app.waitFor("id:welcome");
+  expect(app.texts().some((text) => text.includes("Magpie"))).toBe(true);
+  await app.press("label:Magpie · Detected locally · choose a model");
+  await app.waitFor("id:settings-window");
+  await app.waitUntil(() => app.texts().includes("Model A"));
+  expect(app.texts().some((text) => text.includes("Detected"))).toBe(true);
+  expect(app.shows("label:API key for Magpie")).toBe(false);
+  expect(
+    app.texts().some((text) => text.includes("Detected from the local Magpie gateway")),
+  ).toBe(true);
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.shows("id:settings-window") === false);
+
+  await app.press("label:Model NO MODEL. Open model and reasoning effort picker.");
+  await app.waitFor("label:Use model opencode-go/model-a");
+  await app.press("label:Use model opencode-go/model-a");
+  await app.waitUntil(() => app.texts().includes("model-a"));
+});

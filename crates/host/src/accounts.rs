@@ -1,6 +1,6 @@
 use crate::auth::{credential_status, service_env_name, AuthStore};
 use crate::catalog::{context_window as catalog_context_window, preset, presets};
-use crate::config::{preset_connection, resolve_connection, Config, Connection};
+use crate::config::{preset_connection, Config, Connection};
 use crate::error::HostError;
 use crate::host::{
     ApiLogin, ConnectionStatus, Host, LoginOutcome, OAuthOptions, OAuthStatus, ProfileInfo,
@@ -259,12 +259,16 @@ impl Host {
     pub fn models(&self, connection_name: Option<&str>) -> Result<Vec<ModelInfo>, HostError> {
         let config = Config::load(&self.home)?;
         let mut auth = AuthStore::load(&self.home)?;
-        let (_, connection) = if let Some(name) = connection_name {
-            (name.to_string(), resolve_connection(&config, name)?)
+        let connection = if let Some(name) = connection_name {
+            self.resolve_named_connection(&config, name)?
+        } else if let Some((_, connection)) = config.select_default() {
+            connection
+        } else if let Some(gateway) = self.magpie_gateway() {
+            gateway.connection(gateway.first_model().unwrap_or_default())
         } else {
-            config
-                .select_default()
-                .ok_or_else(|| HostError::message("no default connection; run `dot-code login`"))?
+            return Err(HostError::message(
+                "no default connection; run `dot-code login`",
+            ));
         };
         let provider_config = self.provider_config(&connection, &mut auth)?;
         let provider = build_provider(&provider_config).map_err(|error| {
@@ -286,6 +290,45 @@ impl Host {
         let auth = AuthStore::load(&self.home)?;
         let default_name = config.select_default().map(|(name, _)| name);
         let mut profiles = Vec::new();
+        let magpie_gateway = self.magpie_gateway();
+        if let Some(gateway) = &magpie_gateway {
+            let saved = config.connections.get("magpie");
+            let mut connection = saved.cloned().unwrap_or_else(|| gateway.connection(""));
+            connection.provider = ProviderKind::Chat;
+            connection.api_base = gateway.api_base.clone();
+            connection.api_key_env = None;
+            connection.oauth = None;
+            profiles.push(ProfileInfo {
+                name: "magpie".to_string(),
+                label: "Magpie".to_string(),
+                built_in: false,
+                saved: saved.is_some(),
+                default: default_name.as_deref() == Some("magpie"),
+                provider: ProviderKind::Chat,
+                api_base: connection.api_base.clone(),
+                model: connection.model.clone(),
+                default_model: None,
+                api_key_env: None,
+                credential: "Magpie gateway".to_string(),
+                credential_kind: "local".to_string(),
+                credential_ready: true,
+                oauth: false,
+                oauth_account: None,
+                oauth_expires_at: None,
+                guidance: None,
+                reasoning_effort: connection.reasoning_effort.clone(),
+                context_window: connection.context_window,
+                max_output_tokens: connection.max_output_tokens,
+                request_timeout_s: connection.request_timeout_s,
+                stream_timeout_s: connection.stream_timeout_s,
+                stream_idle_timeout_ms: connection.stream_idle_timeout_ms,
+                request_max_retries: connection.request_max_retries,
+                stream_max_retries: connection.stream_max_retries,
+                headers: connection.headers.clone(),
+                request_extra: connection.request_extra.clone(),
+                models: connection.models.clone(),
+            });
+        }
         for preset in presets() {
             let saved_connection = config.connections.get(preset.name);
             let connection = saved_connection
@@ -332,7 +375,16 @@ impl Host {
             if preset(name).is_some() {
                 continue;
             }
-            let status = credential_status(name, connection, &auth);
+            if name == "magpie" && magpie_gateway.is_some() {
+                continue;
+            }
+            let mut status = credential_status(name, connection, &auth);
+            if name == "magpie" {
+                status.credential = "Magpie gateway not running".to_string();
+                status.kind = "local".to_string();
+                status.ready = false;
+                status.guidance = Some("Magpie is not running on this computer.".to_string());
+            }
             profiles.push(ProfileInfo {
                 name: name.clone(),
                 label: name.clone(),
@@ -410,7 +462,7 @@ impl Host {
             return Err(HostError::message("connection name is required"));
         }
         let mut config = Config::load(&self.home)?;
-        let connection = resolve_connection(&config, connection_name)?;
+        let connection = self.resolve_named_connection(&config, connection_name)?;
         config
             .connections
             .insert(connection_name.to_string(), connection);
@@ -496,7 +548,7 @@ impl Host {
             return Err(HostError::message("model is empty"));
         }
         let mut config = Config::load(&self.home)?;
-        let mut connection = resolve_connection(&config, connection_name)?;
+        let mut connection = self.resolve_named_connection(&config, connection_name)?;
         connection.model = model.to_string();
         config
             .connections
@@ -518,7 +570,7 @@ impl Host {
             return Err(HostError::message("model is empty"));
         }
         let mut config = Config::load(&self.home)?;
-        let mut connection = resolve_connection(&config, connection_name)?;
+        let mut connection = self.resolve_named_connection(&config, connection_name)?;
         connection.model = model.to_string();
         config
             .connections
@@ -681,7 +733,7 @@ impl Host {
         }
         let models = normalize_models(models)?;
         let mut config = Config::load(&self.home)?;
-        let mut connection = resolve_connection(&config, name)?;
+        let mut connection = self.resolve_named_connection(&config, name)?;
         connection.models = models;
         config.connections.insert(name.to_string(), connection);
         config.save(&self.home)?;
@@ -701,7 +753,7 @@ impl Host {
         let (meta, dir) = find_session(&self.home, id)?;
         let _lock = SessionLock::acquire(&dir, &meta.id)?;
         let config = Config::load(&self.home)?;
-        let connection = resolve_connection(&config, connection_name)?;
+        let connection = self.resolve_named_connection(&config, connection_name)?;
         let mut meta = try_load_session(&dir)?.unwrap_or(meta);
         meta.connection = Some(connection_name.to_string());
         meta.provider = connection.provider;

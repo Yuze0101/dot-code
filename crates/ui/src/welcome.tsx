@@ -45,7 +45,10 @@ export function Welcome(props: { model: AppModel }) {
   const pickerOpen = signal(false);
   const projectQuery = signal("");
 
-  const ready = () => snapshot().model !== "NO MODEL";
+  const ready = () => {
+    const value = snapshot().model;
+    return value.length > 0 && value !== "NO MODEL";
+  };
   const allProjects = () => {
     const seen = new Set<string>();
     const rows: ProjectRow[] = [];
@@ -83,6 +86,25 @@ export function Welcome(props: { model: AppModel }) {
       return project.cwd;
     }
     return project.root || project.cwd;
+  };
+
+  const tiles = () => {
+    const detected = snapshot().profiles.some(
+      (profile) => profile.name === "magpie" && profile.credentialKind === "local",
+    );
+    return [
+      ...(detected
+        ? [
+            {
+              id: "magpie",
+              name: "Magpie",
+              detail: "Detected locally · choose a model",
+              icon: "sparkles",
+            },
+          ]
+        : []),
+      ...SETUP_TILES,
+    ];
   };
 
   const openSetup = (id: string) => {
@@ -131,7 +153,7 @@ export function Welcome(props: { model: AppModel }) {
                 : "grid w-full grid-cols-2 gap-2"
             }
           >
-            {SETUP_TILES.map((tile) => (
+            {tiles().map((tile) => (
               <View
                 role="button"
                 focusable
