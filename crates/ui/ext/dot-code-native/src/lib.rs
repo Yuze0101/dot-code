@@ -538,6 +538,10 @@ impl Workbench {
         self.call_bool("load_models", json!([connection]))
     }
 
+    pub fn probe_models(&mut self, key: String, draft_json: String) -> String {
+        self.call_string("probe_models", json!([key, draft_json]))
+    }
+
     pub fn save_api_key(&mut self, service: String, api_key: String) -> String {
         self.call_string("save_api_key", json!([service, api_key]))
     }

@@ -3,16 +3,17 @@ use crate::catalog::{context_window as catalog_context_window, preset, presets};
 use crate::config::{preset_connection, Config, Connection};
 use crate::error::HostError;
 use crate::host::{
-    ApiLogin, ConnectionStatus, Host, LoginOutcome, OAuthOptions, OAuthStatus, ProfileInfo,
-    StatusReport,
+    ApiLogin, ConnectionDraft, ConnectionStatus, Host, LoginOutcome, OAuthOptions, OAuthStatus,
+    ProfileInfo, StatusReport,
 };
 use crate::oauth;
 use crate::session_store::{
     find_session, now_string, save_session, try_load_session, SessionLock, SessionMeta,
 };
 use dot_code_core::provider::{
-    build_provider, normalize_reasoning_efforts, ModelInfo, ProviderKind,
+    build_provider, normalize_reasoning_efforts, ModelInfo, ProviderConfig, ProviderKind,
 };
+use std::time::Duration;
 
 impl Host {
     pub fn login_api(&self, request: ApiLogin) -> Result<LoginOutcome, HostError> {
@@ -282,9 +283,147 @@ impl Host {
         let provider = build_provider(&provider_config).map_err(|error| {
             HostError::message(format!("failed to configure provider: {}", error.message))
         })?;
-        let mut models = provider.list_models().map_err(|error| {
+        let models = provider.list_models().map_err(|error| {
             HostError::message(format!("failed to list models: {}", error.message))
         })?;
+        Ok(self.normalize_provider_models(cache_name.as_deref(), models))
+    }
+
+    pub fn probe_models(&self, draft: &ConnectionDraft) -> Result<Vec<ModelInfo>, HostError> {
+        let config = Config::load(&self.home)?;
+        let mut auth = AuthStore::load(&self.home)?;
+        let mut connection = if let Some(name) = draft.connection.as_deref() {
+            self.resolve_named_connection(&config, name)?
+        } else {
+            Connection::new(draft.provider, draft.api_base.clone(), "")
+        };
+        let api_base = draft.api_base.trim();
+        validate_probe_base(api_base)?;
+        connection.provider = draft.provider;
+        connection.api_base = api_base.to_string();
+        connection.api_key_env = draft
+            .api_key_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Some(env_name) = connection.api_key_env.as_deref() {
+            validate_env_name(env_name)?;
+        }
+        if let Some(oauth_service) = draft
+            .oauth
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            connection.oauth = Some(oauth_service.to_string());
+        }
+        connection.max_output_tokens = draft.max_output_tokens.or(connection.max_output_tokens);
+        connection.request_timeout_s = draft.request_timeout_s.or(connection.request_timeout_s);
+        connection.stream_timeout_s = draft.stream_timeout_s.or(connection.stream_timeout_s);
+        connection.stream_idle_timeout_ms = draft
+            .stream_idle_timeout_ms
+            .or(connection.stream_idle_timeout_ms);
+        connection.headers = draft.headers.clone();
+        for (header, value) in &connection.headers {
+            validate_header(header, value)?;
+        }
+        connection.request_extra = draft.request_extra.clone();
+
+        let mut secrets = Vec::new();
+        for value in connection.headers.values() {
+            if !value.is_empty() {
+                secrets.push(value.clone());
+            }
+        }
+        let temporary_key = draft
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let api_key = if let Some(key) = temporary_key {
+            secrets.push(key.clone());
+            connection.oauth = None;
+            connection.api_key_env = None;
+            Some(key)
+        } else {
+            let service = draft
+                .connection
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .unwrap_or("connection");
+            let status = credential_status(service, &connection, &auth);
+            if !status.ready {
+                let message = status.guidance.unwrap_or_else(|| {
+                    format!(
+                        "No API key is configured for {service}. Run `dot-code login {service} --api-key ...` or add a key here."
+                    )
+                });
+                return Err(HostError::message(message));
+            }
+            if let Some(oauth_service) = connection.oauth.as_deref() {
+                let token = oauth::access_token(&self.home, &mut auth, oauth_service, false)?;
+                if !token.is_empty() {
+                    secrets.push(token.clone());
+                }
+                Some(token)
+            } else if let Some(env_name) = connection.api_key_env.as_deref() {
+                let key = std::env::var(env_name)
+                    .ok()
+                    .filter(|value| !value.is_empty())
+                    .or_else(|| auth.api_key(env_name).map(ToString::to_string))
+                    .ok_or_else(|| {
+                        HostError::message(format!(
+                            "no credential for {env_name}; run `dot-code login` or export {env_name}"
+                        ))
+                    })?;
+                if !key.is_empty() {
+                    secrets.push(key.clone());
+                }
+                Some(key)
+            } else {
+                None
+            }
+        };
+        let stream_idle_timeout_ms = connection
+            .stream_idle_timeout_ms
+            .or(config.stream_idle_timeout_ms);
+        let provider_config = ProviderConfig {
+            kind: connection.provider,
+            model: connection.model.clone(),
+            api_base: connection.api_base.clone(),
+            api_key,
+            headers: connection.headers.clone(),
+            max_output_tokens: connection.max_output_tokens,
+            reasoning_effort: connection.reasoning_effort.clone(),
+            request_timeout: Duration::from_secs(connection.request_timeout_s.unwrap_or(60)),
+            stream_timeout: stream_idle_timeout_ms
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| Duration::from_secs(connection.stream_timeout_s.unwrap_or(300))),
+            extra: connection.request_extra.clone(),
+        };
+        let provider = build_provider(&provider_config).map_err(|error| {
+            HostError::message(format!(
+                "failed to configure provider: {}",
+                redact_secrets(error.message, &secrets)
+            ))
+        })?;
+        let models = provider.list_models().map_err(|error| {
+            HostError::message(format!(
+                "failed to list models: {}",
+                redact_secrets(error.message, &secrets)
+            ))
+        })?;
+        Ok(self.normalize_provider_models(draft.connection.as_deref(), models))
+    }
+
+    fn normalize_provider_models(
+        &self,
+        cache_name: Option<&str>,
+        mut models: Vec<ModelInfo>,
+    ) -> Vec<ModelInfo> {
         for model in &mut models {
             if model.context_window.is_none() {
                 model.context_window = catalog_context_window(&model.id);
@@ -294,9 +433,9 @@ impl Host {
                 None => crate::catalog::reasoning_efforts_for(&model.id),
             };
             model.reasoning_efforts = Some(efforts.clone());
-            self.remember_model_efforts(cache_name.as_deref(), &model.id, efforts);
+            self.remember_model_efforts(cache_name, &model.id, efforts);
         }
-        Ok(models)
+        models
     }
 
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>, HostError> {
@@ -817,6 +956,41 @@ fn validate_env_name(env_name: &str) -> Result<(), HostError> {
         ));
     }
     Ok(())
+}
+
+fn validate_probe_base(api_base: &str) -> Result<(), HostError> {
+    if api_base.trim().is_empty() {
+        return Err(HostError::message("base URL is required"));
+    }
+    let parsed = url::Url::parse(api_base.trim())
+        .map_err(|_| HostError::message("base URL must be a valid http:// or https:// URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(HostError::message(
+            "base URL must be a valid http:// or https:// URL",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_header(header: &str, value: &str) -> Result<(), HostError> {
+    let header = header.trim();
+    if header.is_empty() || header.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+        return Err(HostError::message("connection headers are invalid"));
+    }
+    Ok(())
+}
+
+fn redact_secrets(mut message: String, secrets: &[String]) -> String {
+    for secret in secrets {
+        if !secret.is_empty() {
+            message = message.replace(secret, "[redacted]");
+        }
+    }
+    message
 }
 
 fn normalize_models(models: Vec<String>) -> Result<Vec<String>, HostError> {

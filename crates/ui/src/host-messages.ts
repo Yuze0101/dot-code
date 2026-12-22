@@ -401,6 +401,10 @@ const RULES: MessageRule[] = [
     render: (m) => t("host.errors.configure_provider_failed", { error: m[1] }),
   },
   {
+    pattern: /^invalid connection draft JSON: ([\s\S]+)$/,
+    render: (m) => t("host.errors.invalid_connection_draft", { error: m[1] }),
+  },
+  {
     pattern: /^failed to list models: ([\s\S]+)$/,
     render: (m) => t("host.errors.list_models_failed", { error: m[1] }),
   },

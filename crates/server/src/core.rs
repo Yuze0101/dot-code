@@ -1,17 +1,18 @@
 use crate::model::{
-    ModelCatalog, OAuthState, ReviewState, RevisionSignal, SessionData, ShellState, State,
-    UiSuggestion, snapshot_json,
+    ModelCatalog, ModelProbe, OAuthState, ReviewState, RevisionSignal, SessionData, ShellState,
+    State, UiSuggestion, snapshot_json,
 };
 use crate::run::{ActiveRun, RunJob, run_blocking, spawn_run};
 use crate::sync::{
     apply_project, host_metadata, lock_run, lock_state, open_session, open_workspace_session,
     project_for, read_session, refresh_capabilities, refresh_metadata, refresh_projects,
-    resolve_image_path, spawn_models, spawn_oauth, spawn_shell, spawn_suggestion,
+    resolve_image_path, spawn_models, spawn_models_probe, spawn_oauth, spawn_shell,
+    spawn_suggestion,
 };
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, GitAction, Host,
-    HostError, PermissionEffect, ProjectScript, ProviderKind, QuestionAnswer, QuestionOutcome,
-    QuestionResponse, ReviewStatus, workspace_files,
+    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, ConnectionDraft,
+    GitAction, Host, HostError, PermissionEffect, ProjectScript, ProviderKind, QuestionAnswer,
+    QuestionOutcome, QuestionResponse, ReviewStatus, workspace_files,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -87,6 +88,34 @@ struct ConnectionConfigInput {
     request_extra: Option<Value>,
     #[serde(default)]
     models: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelDraftInput {
+    #[serde(default)]
+    connection: Option<String>,
+    provider: String,
+    #[serde(default)]
+    api_base: String,
+    #[serde(default)]
+    api_key_env: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    oauth: Option<String>,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    request_timeout_s: Option<u64>,
+    #[serde(default)]
+    stream_timeout_s: Option<u64>,
+    #[serde(default)]
+    stream_idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    request_extra: Option<Value>,
 }
 
 impl Core {
@@ -1928,28 +1957,112 @@ impl Core {
             Ok(host) => host.clone(),
             Err(error) => {
                 let mut state = lock_state(&self.state);
+                state.model_probes.remove(&connection);
                 state.models = ModelCatalog {
                     connection,
                     loading: false,
                     models: Vec::new(),
                     error: Some(error.clone()),
+                    request: 0,
                 };
                 state.bump();
                 return false;
             }
         };
+        let request;
         {
             let mut state = lock_state(&self.state);
+            request = state.next_model_request.wrapping_add(1);
+            state.next_model_request = request;
+            state.model_probes.remove(&connection);
             state.models = ModelCatalog {
                 connection: connection.clone(),
                 loading: true,
                 models: Vec::new(),
                 error: None,
+                request,
             };
             state.bump();
         }
-        spawn_models(host, Arc::clone(&self.state), connection);
+        spawn_models(host, Arc::clone(&self.state), connection, request);
         true
+    }
+
+    pub fn probe_models(&mut self, key: String, draft_json: String) -> String {
+        let key = key.trim().to_string();
+        if key.is_empty() || key.chars().count() > 200 || key.chars().any(char::is_control) {
+            return "0".to_string();
+        }
+        let mut state = lock_state(&self.state);
+        let request = state.next_model_request.wrapping_add(1);
+        state.next_model_request = request;
+        let parsed = serde_json::from_str::<ModelDraftInput>(&draft_json);
+        let provider = parsed
+            .as_ref()
+            .map_err(|error| format!("invalid connection draft JSON: {error}"))
+            .and_then(|input| {
+                input
+                    .provider
+                    .parse::<ProviderKind>()
+                    .map_err(|error| error.to_string())
+                    .map(|provider| (input, provider))
+            });
+        let (draft, error) = match (&self.host, provider) {
+            (Err(error), _) => (None, Some(error.clone())),
+            (Ok(_), Err(error)) => (None, Some(error)),
+            (Ok(_), Ok((input, provider))) => (
+                Some(ConnectionDraft {
+                    connection: input.connection.clone(),
+                    provider,
+                    api_base: input.api_base.clone(),
+                    api_key_env: input.api_key_env.clone(),
+                    api_key: input.api_key.clone(),
+                    oauth: input.oauth.clone(),
+                    max_output_tokens: input.max_output_tokens,
+                    request_timeout_s: input.request_timeout_s,
+                    stream_timeout_s: input.stream_timeout_s,
+                    stream_idle_timeout_ms: input.stream_idle_timeout_ms,
+                    headers: input.headers.clone(),
+                    request_extra: input.request_extra.clone(),
+                }),
+                None,
+            ),
+        };
+        if let Some(error) = error {
+            state.model_probes.insert(
+                key.clone(),
+                ModelProbe {
+                    key,
+                    request,
+                    loading: false,
+                    models: Vec::new(),
+                    error: Some(error),
+                },
+            );
+            state.bump();
+            return request.to_string();
+        }
+        let Some(draft) = draft else {
+            return "0".to_string();
+        };
+        state.model_probes.insert(
+            key.clone(),
+            ModelProbe {
+                key: key.clone(),
+                request,
+                loading: true,
+                models: Vec::new(),
+                error: None,
+            },
+        );
+        state.bump();
+        drop(state);
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(_) => return "0".to_string(),
+        };
+        spawn_models_probe(host, Arc::clone(&self.state), key, draft, request);
+        request.to_string()
     }
 
     pub fn save_api_key(&mut self, service: String, api_key: String) -> String {
@@ -2017,6 +2130,7 @@ impl Core {
                 if state.models.connection == service {
                     state.models = ModelCatalog::default();
                 }
+                state.model_probes.remove(&service);
                 state.bump();
                 json!({"ok": true, "message": message}).to_string()
             }
@@ -2635,6 +2749,7 @@ impl Core {
                 if let Some(sessions) = sessions {
                     state.sessions = sessions;
                 }
+                state.model_probes.remove(name.trim());
                 state.error = None;
                 state.bump();
                 json!({"ok": true, "message": message}).to_string()
@@ -2659,6 +2774,7 @@ impl Core {
                 if state.models.connection == name.trim() {
                     state.models = ModelCatalog::default();
                 }
+                state.model_probes.remove(name.trim());
                 state.error = None;
                 state.bump();
                 json!({"ok": true, "message": message}).to_string()
@@ -3848,6 +3964,27 @@ mod tests {
             .unwrap_or_default()
     }
 
+    fn start_models_server(body: Value, delay_ms: u64) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            if delay_ms > 0 {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            let body = body.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{address}/v1"), handle)
+    }
+
     fn start_sleep_server(requests: usize) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -4114,6 +4251,228 @@ mod tests {
         assert_eq!(updated["sessions"][0]["model"], "model-b");
         assert_eq!(updated["connection"], "local");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn draft_model_probe_loads_models_without_saving_connection_or_secrets() {
+        let (base, server) = start_models_server(
+            json!({
+                "data": [
+                    {"id": "draft-model", "reasoning_efforts": ["high", "low"]},
+                    {"id": "gpt-4o-mini"}
+                ]
+            }),
+            0,
+        );
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        let draft = json!({
+            "provider": "openai-chat",
+            "apiBase": format!("{base}/v1"),
+            "apiKey": "draft-secret-key",
+            "apiKeyEnv": null,
+            "headers": {"X-Draft": "header-secret"},
+            "requestExtra": {"temperature": 0.2}
+        })
+        .to_string();
+        let request: u64 = workbench
+            .probe_models("draft:add:1".to_string(), draft)
+            .parse()
+            .unwrap();
+        assert!(request > 0);
+        let loaded = wait_for(&workbench, |snapshot| {
+            snapshot["modelProbes"]["draft:add:1"]["loading"] == false
+        });
+        let entry = &loaded["modelProbes"]["draft:add:1"];
+        assert_eq!(entry["request"].as_u64(), Some(request));
+        assert_eq!(entry["error"], Value::Null);
+        let models = entry["models"].as_array().unwrap();
+        let draft_model = models
+            .iter()
+            .find(|model| model["id"] == "draft-model")
+            .unwrap();
+        assert_eq!(draft_model["reasoning_efforts"], json!(["low", "high"]));
+        let context = models
+            .iter()
+            .find(|model| model["id"] == "gpt-4o-mini")
+            .unwrap();
+        assert_eq!(context["context_window"], 128_000);
+        assert_eq!(loaded["models"]["connection"], "");
+        assert_eq!(loaded["models"]["models"], json!([]));
+        assert!(!loaded.to_string().contains("draft-secret-key"));
+        assert!(!loaded.to_string().contains("header-secret"));
+        for secret in ["draft-secret-key", "header-secret"] {
+            for name in ["config.json", "auth.json"] {
+                let path = home.path().join(name);
+                if path.exists() {
+                    assert!(!fs::read_to_string(path).unwrap().contains(secret));
+                }
+            }
+        }
+        assert!(
+            workbench
+                .host
+                .as_ref()
+                .unwrap()
+                .status()
+                .unwrap()
+                .connections
+                .is_empty()
+        );
+        assert!(
+            loaded["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|profile| { profile["name"] != "draft:add:1" && profile["name"] != "draft" })
+        );
+
+        let invalid: u64 = workbench
+            .probe_models("draft:invalid".to_string(), "{".to_string())
+            .parse()
+            .unwrap();
+        assert!(invalid > 0);
+        let invalid_snapshot = wait_for(&workbench, |snapshot| {
+            snapshot["modelProbes"]["draft:invalid"]["loading"] == false
+        });
+        assert!(
+            invalid_snapshot["modelProbes"]["draft:invalid"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("invalid connection draft JSON")
+        );
+
+        let bad_url: u64 = workbench
+            .probe_models(
+                "draft:url".to_string(),
+                json!({
+                    "provider": "openai-chat",
+                    "apiBase": "not-a-url",
+                    "apiKey": "draft-secret-key"
+                })
+                .to_string(),
+            )
+            .parse()
+            .unwrap();
+        assert!(bad_url > 0);
+        let bad_url_snapshot = wait_for(&workbench, |snapshot| {
+            snapshot["modelProbes"]["draft:url"]["loading"] == false
+        });
+        assert!(
+            bad_url_snapshot["modelProbes"]["draft:url"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("base URL must be a valid http:// or https:// URL")
+        );
+
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_address = closed.local_addr().unwrap();
+        drop(closed);
+        let failed: u64 = workbench
+            .probe_models(
+                "draft:failed".to_string(),
+                json!({
+                    "provider": "openai-chat",
+                    "apiBase": format!("http://{closed_address}/v1"),
+                    "apiKey": "draft-failure-key"
+                })
+                .to_string(),
+            )
+            .parse()
+            .unwrap();
+        assert!(failed > 0);
+        let failed_snapshot = wait_for(&workbench, |snapshot| {
+            snapshot["modelProbes"]["draft:failed"]["loading"] == false
+        });
+        let failed_message = failed_snapshot["modelProbes"]["draft:failed"]["error"]
+            .as_str()
+            .unwrap();
+        assert!(failed_message.contains("failed to list models"));
+        assert!(!failed_message.contains("draft-failure-key"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn draft_model_probe_ignores_stale_and_namespaced_results() {
+        let (slow_base, slow_server) =
+            start_models_server(json!({"data": [{"id": "stale-model"}]}), 250);
+        let (fast_base, fast_server) =
+            start_models_server(json!({"data": [{"id": "fresh-model"}]}), 0);
+        let (other_base, other_server) =
+            start_models_server(json!({"data": [{"id": "other-model"}]}), 0);
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        let slow_draft = json!({
+            "provider": "openai-chat",
+            "apiBase": format!("{slow_base}/v1"),
+            "apiKey": "key"
+        })
+        .to_string();
+        let fast_draft = json!({
+            "provider": "openai-chat",
+            "apiBase": format!("{fast_base}/v1"),
+            "apiKey": "key"
+        })
+        .to_string();
+        let first: u64 = workbench
+            .probe_models("profile:test".to_string(), slow_draft)
+            .parse()
+            .unwrap();
+        let second: u64 = workbench
+            .probe_models("profile:test".to_string(), fast_draft)
+            .parse()
+            .unwrap();
+        assert!(second > first);
+        let loaded = wait_for(&workbench, |snapshot| {
+            let probe = &snapshot["modelProbes"]["profile:test"];
+            probe["loading"] == false && probe["request"].as_u64() == Some(second)
+        });
+        assert_eq!(
+            loaded["modelProbes"]["profile:test"]["models"][0]["id"],
+            "fresh-model"
+        );
+
+        let other_draft = json!({
+            "provider": "openai-chat",
+            "apiBase": format!("{other_base}/v1"),
+            "apiKey": "key"
+        })
+        .to_string();
+        let other_request: u64 = workbench
+            .probe_models("profile:other".to_string(), other_draft)
+            .parse()
+            .unwrap();
+        assert!(other_request > second);
+        let both = wait_for(&workbench, |snapshot| {
+            let probe = &snapshot["modelProbes"]["profile:other"];
+            probe["loading"] == false && probe["request"].as_u64() == Some(other_request)
+        });
+        assert_eq!(
+            both["modelProbes"]["profile:other"]["models"][0]["id"],
+            "other-model"
+        );
+        assert_eq!(
+            both["modelProbes"]["profile:test"]["models"][0]["id"],
+            "fresh-model"
+        );
+
+        thread::sleep(Duration::from_millis(350));
+        let after = read_snapshot(&workbench);
+        let probe = &after["modelProbes"]["profile:test"];
+        assert_eq!(probe["request"].as_u64(), Some(second));
+        assert_eq!(probe["models"].as_array().unwrap().len(), 1);
+        assert_eq!(probe["models"][0]["id"], "fresh-model");
+        assert_eq!(
+            after["modelProbes"]["profile:other"]["models"][0]["id"],
+            "other-model"
+        );
+        slow_server.join().unwrap();
+        fast_server.join().unwrap();
+        other_server.join().unwrap();
     }
 
     #[test]

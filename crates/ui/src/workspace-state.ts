@@ -61,6 +61,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
     models: [],
     error: null,
   },
+  modelProbes: {},
   oauth: {
     pending: false,
     url: null,
@@ -407,6 +408,21 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
             error: localizeNullable(value.models.error),
           }
         : EMPTY_SNAPSHOT.models,
+      modelProbes:
+        value.modelProbes && typeof value.modelProbes === "object"
+          ? Object.fromEntries(
+              Object.entries(value.modelProbes).map(([key, probe]) => [
+                key,
+                {
+                  key: typeof probe?.key === "string" ? probe.key : key,
+                  request: typeof probe?.request === "number" ? probe.request : 0,
+                  loading: probe?.loading === true,
+                  models: Array.isArray(probe?.models) ? probe.models : [],
+                  error: localizeNullable(probe?.error),
+                },
+              ]),
+            )
+          : {},
       oauth: value.oauth
         ? {
             ...value.oauth,

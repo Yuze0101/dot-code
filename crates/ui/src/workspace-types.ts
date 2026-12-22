@@ -126,6 +126,14 @@ export interface ModelCatalog {
   error: string | null;
 }
 
+export interface ModelProbe {
+  key: string;
+  request: number;
+  loading: boolean;
+  models: ModelInfo[];
+  error: string | null;
+}
+
 export interface OAuthState {
   pending: boolean;
   url: string | null;
@@ -645,6 +653,7 @@ export interface Snapshot {
   profiles: ProfileInfo[];
   skills: SkillRow[];
   models: ModelCatalog;
+  modelProbes: Record<string, ModelProbe>;
   oauth: OAuthState;
   retryText: string | null;
   title: string;
@@ -1010,6 +1019,7 @@ export interface WorkbenchClient {
   openPatch(sessionId: string, step: number): boolean;
   loadContext(sessionId: string, offset: number, limit: number): string;
   loadModels(connection: string): boolean;
+  probeModels(key: string, draftJson: string): string;
   saveApiKey(service: string, key: string): string;
   setDefaultConnection(connection: string): string;
   saveCustomConnection(name: string, apiBase: string, apiKeyEnv: string): string;

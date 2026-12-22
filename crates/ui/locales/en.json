@@ -718,10 +718,25 @@
         "loading_models": "Loading models",
         "checking_connection": "Checking connection…",
         "set_default_button": "Set default",
+        "set_default_accessibility": "Set %{model} as default",
         "use_now": "Use now",
         "custom_placeholder": "Custom model ID",
         "input_accessibility": "Model ID for %{name}",
         "set_default_model_button": "Set default model"
+      },
+      "probe": {
+        "heading": "MODEL LIST",
+        "refresh": "Refresh models",
+        "refreshing": "Refreshing…",
+        "loading": "Loading models from this address…",
+        "available": "Models available: %{count}",
+        "empty": "No models reported by this address.",
+        "use": "Use",
+        "use_accessibility": "Use model %{model}",
+        "enter_url": "Enter a base URL to load its models.",
+        "credentials_required": "Add an API key or key variable to load models.",
+        "unavailable": "Loading models is unavailable: host did not provide a probe callback.",
+        "request_error": "Could not request the model list."
       },
       "model_list": {
         "heading": "MODEL LIST",
@@ -733,6 +748,7 @@
         "add_button": "Add",
         "badge_saved": "saved",
         "badge_not_listed": "not listed by the service",
+        "check_accessibility": "Include %{name} in saved list",
         "save_button": "Save list",
         "use_service_button": "Use the service's list"
       },
@@ -3093,6 +3109,7 @@
       "unknown_connection": "unknown connection %{name}",
       "no_default_connection": "no default connection; run `dot-code login`",
       "configure_provider_failed": "failed to configure provider: %{error}",
+      "invalid_connection_draft": "invalid connection draft JSON: %{error}",
       "list_models_failed": "failed to list models: %{error}",
       "specify_service_logout": "specify a service to log out",
       "custom_connection_fields": "custom connections require --provider, --api-base, and --model",

@@ -4,13 +4,13 @@ use common::{login_local, sse_data, sse_events, FakeServer, Reply};
 use dot_code_core::context::ContextFile;
 use dot_code_core::progress::REMINDER;
 use dot_code_host::{
-    ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalPolicy,
-    ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus, Checkpoint,
-    Connection, Event, Host, HostError, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate,
-    PlanRevision, PlanStatus, ProjectScript, ProviderKind, QuestionAnswer, QuestionKind,
-    QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest, QuestionResponse,
-    ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection, StoredEvent, TaskItem,
-    TaskList, TaskStatus, TraceOptions,
+    ApiLogin, ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome,
+    ApprovalPolicy, ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus,
+    Checkpoint, Connection, ConnectionDraft, Event, Host, HostError, PermissionEffect, Plan,
+    PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProjectScript, ProviderKind,
+    QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
+    QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection,
+    StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -1088,6 +1088,222 @@ fn profiles_models_recents_and_model_switching_use_the_host_store() {
     assert!(host
         .set_session_model(&first.id, "missing", "model")
         .is_err());
+}
+
+#[test]
+fn draft_model_probe_normalizes_models_without_saving_config_or_secrets() {
+    let server = FakeServer::start(vec![
+        Reply::json(json!({
+            "data": [
+                {"id": "vendor/custom-model", "display_name": "Custom", "reasoning_efforts": ["high", "low"]},
+                {"id": "gpt-4o-mini"}
+            ]
+        })),
+        Reply {
+            status: 401,
+            headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+            body: json!({
+                "error": {"message": "rejected draft-secret-key-2 for header-secret-2"}
+            })
+            .to_string(),
+            chunks: None,
+        },
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+
+    let draft = ConnectionDraft {
+        connection: None,
+        provider: ProviderKind::Chat,
+        api_base: server.v1(),
+        api_key_env: None,
+        api_key: Some("draft-secret-key".to_string()),
+        oauth: None,
+        max_output_tokens: None,
+        request_timeout_s: None,
+        stream_timeout_s: None,
+        stream_idle_timeout_ms: None,
+        headers: [("X-Draft-Header".to_string(), "header-secret".to_string())]
+            .into_iter()
+            .collect(),
+        request_extra: Some(json!({"temperature": 0.2})),
+    };
+    let models = host.probe_models(&draft).unwrap();
+    let custom = models
+        .iter()
+        .find(|model| model.id == "vendor/custom-model")
+        .unwrap();
+    assert_eq!(
+        custom.reasoning_efforts,
+        Some(vec!["low".to_string(), "high".to_string()])
+    );
+    let known = models
+        .iter()
+        .find(|model| model.id == "gpt-4o-mini")
+        .unwrap();
+    assert_eq!(known.context_window, Some(128_000));
+    let requests = server.requests();
+    assert_eq!(requests[0].path, "/v1/models");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer draft-secret-key")
+    );
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-draft-header")
+            .map(String::as_str),
+        Some("header-secret")
+    );
+
+    let rejected = ConnectionDraft {
+        connection: None,
+        provider: ProviderKind::Chat,
+        api_base: server.v1(),
+        api_key_env: None,
+        api_key: Some("draft-secret-key-2".to_string()),
+        oauth: None,
+        max_output_tokens: None,
+        request_timeout_s: None,
+        stream_timeout_s: None,
+        stream_idle_timeout_ms: None,
+        headers: [("X-Draft-Header".to_string(), "header-secret-2".to_string())]
+            .into_iter()
+            .collect(),
+        request_extra: None,
+    };
+    let error = host.probe_models(&rejected).unwrap_err().to_string();
+    assert!(error.contains("failed to list models"));
+    assert!(!error.contains("draft-secret-key-2"));
+    assert!(!error.contains("header-secret-2"));
+    assert!(error.contains("[redacted]"));
+
+    for secret in [
+        "draft-secret-key",
+        "header-secret",
+        "draft-secret-key-2",
+        "header-secret-2",
+    ] {
+        for name in ["config.json", "auth.json"] {
+            let path = home.path().join(name);
+            if path.exists() {
+                assert!(!fs::read_to_string(path).unwrap().contains(secret));
+            }
+        }
+    }
+    assert!(host.status().unwrap().connections.is_empty());
+    assert!(host
+        .profiles()
+        .unwrap()
+        .iter()
+        .all(|profile| profile.name != "draft"));
+
+    let invalid = ConnectionDraft {
+        api_base: "not-a-url".to_string(),
+        ..draft.clone()
+    };
+    assert!(host
+        .probe_models(&invalid)
+        .unwrap_err()
+        .to_string()
+        .contains("base URL must be a valid http:// or https:// URL"));
+    let empty = ConnectionDraft {
+        api_base: "   ".to_string(),
+        ..draft.clone()
+    };
+    assert!(host
+        .probe_models(&empty)
+        .unwrap_err()
+        .to_string()
+        .contains("base URL is required"));
+    let missing = ConnectionDraft {
+        connection: None,
+        provider: ProviderKind::Chat,
+        api_base: "https://api.example.test/v1".to_string(),
+        api_key_env: None,
+        api_key: None,
+        oauth: None,
+        max_output_tokens: None,
+        request_timeout_s: None,
+        stream_timeout_s: None,
+        stream_idle_timeout_ms: None,
+        headers: Default::default(),
+        request_extra: None,
+    };
+    assert!(host
+        .probe_models(&missing)
+        .unwrap_err()
+        .to_string()
+        .contains("No API key is configured for connection"));
+}
+
+#[test]
+fn draft_model_probe_for_edited_connection_does_not_mutate_saved_connection() {
+    let server = FakeServer::start(vec![
+        Reply::json(json!({"data": [{"id": "draft-model"}]})),
+        Reply::json(json!({"data": [{"id": "saved-model"}]})),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    host.login_api(ApiLogin {
+        service: "local".to_string(),
+        api_key: "saved-local-key".to_string(),
+        default: true,
+        provider: Some(ProviderKind::Chat),
+        api_base: Some(server.v1()),
+        model: Some("saved-model".to_string()),
+        api_key_env: Some("DOT_CODE_SAVED_LOCAL_KEY".to_string()),
+    })
+    .unwrap();
+    let config_before = fs::read_to_string(home.path().join("config.json")).unwrap();
+    let auth_before = fs::read_to_string(home.path().join("auth.json")).unwrap();
+    let draft = ConnectionDraft {
+        connection: Some("local".to_string()),
+        provider: ProviderKind::Chat,
+        api_base: format!("{}/draft", server.base),
+        api_key_env: None,
+        api_key: Some("draft-override-key".to_string()),
+        oauth: None,
+        max_output_tokens: None,
+        request_timeout_s: None,
+        stream_timeout_s: None,
+        stream_idle_timeout_ms: None,
+        headers: Default::default(),
+        request_extra: None,
+    };
+    let models = host.probe_models(&draft).unwrap();
+    assert_eq!(models[0].id, "draft-model");
+    assert_eq!(
+        fs::read_to_string(home.path().join("config.json")).unwrap(),
+        config_before
+    );
+    assert_eq!(
+        fs::read_to_string(home.path().join("auth.json")).unwrap(),
+        auth_before
+    );
+    let models = host.models(Some("local")).unwrap();
+    assert_eq!(models[0].id, "saved-model");
+    let requests = server.requests();
+    assert_eq!(requests[0].path, "/draft/models");
+    assert_eq!(
+        requests[0].headers.get("authorization").map(String::as_str),
+        Some("Bearer draft-override-key")
+    );
+    assert_eq!(requests[1].path, "/v1/models");
+    assert_eq!(
+        requests[1].headers.get("authorization").map(String::as_str),
+        Some("Bearer saved-local-key")
+    );
+    let config_after: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        config_after["connections"]["local"]["api_base"],
+        server.v1()
+    );
+    assert!(!fs::read_to_string(home.path().join("config.json"))
+        .unwrap()
+        .contains("draft-override-key"));
 }
 
 #[test]

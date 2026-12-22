@@ -1,8 +1,8 @@
 use crate::model::{ReviewState, SessionData, State};
 use crate::run::{ActiveRun, run_blocking};
 use dot_code_host::{
-    CancelToken, CommitSummary, GitStatus, Host, OAuthOptions, ProfileInfo, ProjectInfo,
-    ReviewStatus, SessionMeta, WorktreeList, clean_title,
+    CancelToken, CommitSummary, ConnectionDraft, GitStatus, Host, OAuthOptions, ProfileInfo,
+    ProjectInfo, ReviewStatus, SessionMeta, WorktreeList, clean_title,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -225,11 +225,11 @@ pub(crate) fn open_session(
     Ok(meta)
 }
 
-pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: String) {
+pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: String, request: u64) {
     run_blocking(move || {
         let result = host.models(Some(&connection));
         let mut state = lock_state(&state);
-        if state.models.connection != connection {
+        if state.models.connection != connection || state.models.request != request {
             return;
         }
         state.models.loading = false;
@@ -241,6 +241,38 @@ pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: Str
             Err(error) => {
                 state.models.models = Vec::new();
                 state.models.error = Some(error.to_string());
+            }
+        }
+        state.bump();
+    });
+}
+
+pub(crate) fn spawn_models_probe(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    key: String,
+    draft: ConnectionDraft,
+    request: u64,
+) {
+    run_blocking(move || {
+        let result = host.probe_models(&draft);
+        let mut state = lock_state(&state);
+        let Some(probe) = state
+            .model_probes
+            .get_mut(&key)
+            .filter(|probe| probe.request == request)
+        else {
+            return;
+        };
+        probe.loading = false;
+        match result {
+            Ok(models) => {
+                probe.models = models;
+                probe.error = None;
+            }
+            Err(error) => {
+                probe.models = Vec::new();
+                probe.error = Some(error.to_string());
             }
         }
         state.bump();

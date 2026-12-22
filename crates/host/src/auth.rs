@@ -95,7 +95,7 @@ pub fn credential_status(
     if connection
         .api_key_env
         .as_deref()
-        .map_or(true, |name| name.trim().is_empty())
+        .is_none_or(|name| name.trim().is_empty())
         && local_endpoint(&connection.api_base)
     {
         return CredentialStatus {

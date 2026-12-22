@@ -718,10 +718,25 @@
         "loading_models": "正在加载模型",
         "checking_connection": "正在检查连接…",
         "set_default_button": "设为默认",
+        "set_default_accessibility": "将 %{model} 设为默认",
         "use_now": "立即使用",
         "custom_placeholder": "自定义模型 ID",
         "input_accessibility": "%{name} 的模型 ID",
         "set_default_model_button": "设为默认模型"
+      },
+      "probe": {
+        "heading": "模型列表",
+        "refresh": "刷新模型列表",
+        "refreshing": "刷新中…",
+        "loading": "正在从该地址加载模型…",
+        "available": "可用模型：%{count}",
+        "empty": "该地址未报告任何模型。",
+        "use": "使用",
+        "use_accessibility": "使用模型 %{model}",
+        "enter_url": "填写 Base URL 以加载模型列表。",
+        "credentials_required": "请填写 API 密钥或密钥变量后再加载模型。",
+        "unavailable": "加载模型不可用：宿主未提供探测回调。",
+        "request_error": "无法请求模型列表。"
       },
       "model_list": {
         "heading": "模型列表",
@@ -733,6 +748,7 @@
         "add_button": "添加",
         "badge_saved": "已保存",
         "badge_not_listed": "服务未列出",
+        "check_accessibility": "将 %{name} 加入已保存列表",
         "save_button": "保存列表",
         "use_service_button": "使用服务的列表"
       },
@@ -3093,6 +3109,7 @@
       "unknown_connection": "未知连接 %{name}。",
       "no_default_connection": "没有默认连接；请运行 `dot-code login`。",
       "configure_provider_failed": "配置供应商失败：%{error}",
+      "invalid_connection_draft": "连接草稿 JSON 无效：%{error}",
       "list_models_failed": "获取模型列表失败：%{error}",
       "specify_service_logout": "请指定要退出的服务。",
       "custom_connection_fields": "自定义连接需要 --provider、--api-base 和 --model。",

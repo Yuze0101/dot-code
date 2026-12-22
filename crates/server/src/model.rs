@@ -380,6 +380,18 @@ pub(crate) struct ModelCatalog {
     pub(crate) loading: bool,
     pub(crate) models: Vec<ModelInfo>,
     pub(crate) error: Option<String>,
+    #[serde(skip)]
+    pub(crate) request: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelProbe {
+    pub(crate) key: String,
+    pub(crate) request: u64,
+    pub(crate) loading: bool,
+    pub(crate) models: Vec<ModelInfo>,
+    pub(crate) error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -476,6 +488,8 @@ pub(crate) struct State {
     pub(crate) archived_view: bool,
     pub(crate) initialized: bool,
     pub(crate) models: ModelCatalog,
+    pub(crate) model_probes: BTreeMap<String, ModelProbe>,
+    pub(crate) next_model_request: u64,
     pub(crate) oauth: OAuthState,
     pub(crate) approval_policy: ApprovalPolicy,
     pub(crate) git: GitStatus,
@@ -761,6 +775,7 @@ impl State {
             archived_view: self.archived_view,
             profiles: self.profiles.clone(),
             models: self.models.clone(),
+            model_probes: self.model_probes.clone(),
             oauth: self.oauth.clone(),
             approval_policy: self.approval_policy.as_str().to_string(),
             retry_text,
@@ -922,6 +937,7 @@ struct Snapshot {
     archived_view: bool,
     profiles: Vec<ProfileInfo>,
     models: ModelCatalog,
+    model_probes: BTreeMap<String, ModelProbe>,
     oauth: OAuthState,
     approval_policy: String,
     retry_text: Option<String>,

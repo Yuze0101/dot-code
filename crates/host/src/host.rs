@@ -93,6 +93,22 @@ pub struct ApiLogin {
     pub api_key_env: Option<String>,
 }
 
+#[derive(Clone)]
+pub struct ConnectionDraft {
+    pub connection: Option<String>,
+    pub provider: ProviderKind,
+    pub api_base: String,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub oauth: Option<String>,
+    pub max_output_tokens: Option<u32>,
+    pub request_timeout_s: Option<u64>,
+    pub stream_timeout_s: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
+    pub headers: BTreeMap<String, String>,
+    pub request_extra: Option<Value>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LoginOutcome {
     pub service: String,

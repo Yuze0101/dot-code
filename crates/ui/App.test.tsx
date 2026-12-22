@@ -25,6 +25,14 @@ import { EMPTY_SNAPSHOT } from "./src/workspace-state";
 
 type App = Awaited<ReturnType<typeof open>>;
 
+type ModelCatalogEntry =
+  | ModelInfo[]
+  | {
+      models?: ModelInfo[];
+      error?: string;
+      delayMs?: number;
+    };
+
 interface Fixture {
   snapshot: Snapshot;
   eventsBySession?: Record<string, EventRow[]>;
@@ -41,7 +49,11 @@ interface Fixture {
     string,
     { exists?: boolean; trusted?: boolean; root?: string; branch?: string }
   >;
-  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  modelCatalog?: Record<string, ModelCatalogEntry>;
+  modelCatalogAfterSave?: Record<string, ModelCatalogEntry>;
+  modelProbes?: Record<string, ModelCatalogEntry>;
+  modelProbeDefault?: ModelCatalogEntry;
+  draftProbeByBase?: Record<string, ModelCatalogEntry>;
   pickedFolder?: string;
   pickedImages?: string[];
   images?: Record<string, Partial<PreparedImage> & { error?: string }>;
@@ -276,6 +288,14 @@ function openHarness(
 
 function layoutWidthFor(app: App, width: number) {
   return app.shows("id:terminal-shell") ? Math.floor(width / 8) * 8 : width;
+}
+
+async function openModelsSettings(app: App) {
+  await app.waitFor("id:composer-dock");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Models settings");
+  await app.waitFor("text:YOUR CONNECTIONS");
 }
 
 function drawerWidthFor(app: App) {
@@ -2256,6 +2276,151 @@ test("magpie local profile exposes detected models without an API key", async ()
   await app.waitFor("label:Use model opencode-go/model-a");
   await app.press("label:Use model opencode-go/model-a");
   await app.waitUntil(() => app.texts().includes("model-a"));
+});
+
+test("custom connection probes its address after debounce, lets users pick a model and refreshes after save", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        draftProbeByBase: {
+          "https://second.example.test/v1": [{ id: "later-model" }],
+        },
+        modelCatalogAfterSave: {
+          Gateway: [{ id: "saved-after-save" }],
+        },
+      },
+    ),
+  );
+  await openModelsSettings(app);
+  await app.press("label:Add connection");
+  await app.waitFor("label:Custom connection");
+  await app.press("label:Custom connection");
+  await app.waitFor("label:Address");
+  await app.type("label:Name", "Gateway");
+  await app.type("label:Address", "https://second.example.test/v1");
+  await app.waitFor("text:later-model");
+  await app.press("label:Use model later-model");
+  await app.waitUntil(() => app.value("label:Model") === "later-model");
+  await app.press("label:Add connection");
+  await app.waitFor("text:saved-after-save");
+  expect(app.texts()).toContain("Gateway");
+});
+
+test("draft and saved model refresh shows loading, errors and a manual refresh action", async () => {
+  const success = await openHarness(
+    activeFixture(
+      {},
+      {
+        modelCatalog: {
+          openai: [{ id: "refreshed-model" }],
+        },
+      },
+    ),
+  );
+  await openModelsSettings(success);
+  await success.waitFor("text:refreshed-model");
+  expect(success.texts().join("\n")).toContain("Models available: 1");
+  await success.press("label:Refresh models");
+  await success.waitFor("text:refreshed-model");
+
+  const failure = await openHarness(
+    activeFixture(
+      {},
+      {
+        modelCatalog: {
+          openai: {
+            error: "base URL must be a valid http:// or https:// URL",
+          },
+        },
+        modelProbeDefault: {
+          error: "base URL must be a valid http:// or https:// URL",
+          delayMs: 2000,
+        },
+      },
+    ),
+  );
+  await openModelsSettings(failure);
+  await failure.waitFor("text:base URL must be a valid http:// or https:// URL");
+  await failure.press("label:Refresh models");
+  await failure.waitFor("text:base URL must be a valid http:// or https:// URL");
+
+  await failure.press("label:Add connection");
+  await failure.waitFor("label:Custom connection");
+  await failure.press("label:Custom connection");
+  await failure.waitFor("label:Address");
+  await failure.type("label:Address", "https://bad.example.test/v1");
+  await failure.waitFor("text:Loading models from this address…");
+  await failure.waitFor("text:base URL must be a valid http:// or https:// URL");
+  await failure.press("label:Refresh models");
+  await failure.waitFor("text:base URL must be a valid http:// or https:// URL");
+});
+
+test("advanced editor probes edited endpoint, picks a model and refreshes after save without a new key", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        modelProbes: {
+          openai: [{ id: "adv-initial-model" }],
+        },
+        draftProbeByBase: {
+          "https://edited.example.test/v1": [{ id: "adv-edited-model" }],
+        },
+        modelCatalog: {
+          openai: [{ id: "before-save-model" }],
+        },
+        modelCatalogAfterSave: {
+          openai: [{ id: "after-save-model" }],
+        },
+      },
+    ),
+  );
+  await openModelsSettings(app);
+  await app.press("label:Advanced settings");
+  await app.waitFor("label:Endpoint");
+  await app.waitFor("text:adv-initial-model");
+  await app.clear("label:Endpoint");
+  await app.type("label:Endpoint", "https://edited.example.test/v1");
+  await app.waitFor("text:adv-edited-model");
+  expect(app.texts()).not.toContain("adv-initial-model");
+  await app.press("label:Use model adv-edited-model");
+  await app.waitUntil(() => app.value("label:Model") === "adv-edited-model");
+  expect(app.value("label:API key")).toBe("");
+  await app.press("label:Save");
+  await app.waitFor("text:after-save-model");
+  expect(app.texts()).toContain("Current: adv-edited-model");
+});
+
+test("expanded profile filters models, saves a model list and sets the default model", async () => {
+  const openai = readyProfile();
+  const app = await openHarness(
+    activeFixture(
+      {
+        profiles: [{ ...openai, models: ["saved-model"] }],
+      },
+      {
+        modelCatalog: {
+          openai: [{ id: "alpha-model" }, { id: "beta-model" }],
+        },
+      },
+    ),
+  );
+  await openModelsSettings(app);
+  await app.waitFor("text:alpha-model");
+  await app.type("label:Filter models", "beta");
+  await app.waitFor("text:beta-model");
+  expect(app.shows("label:Include beta-model in saved list")).toBe(true);
+  expect(app.shows("label:Include alpha-model in saved list")).toBe(false);
+  await app.clear("label:Filter models");
+  await app.waitFor("text:alpha-model");
+  await app.press("label:Include beta-model in saved list");
+  await app.press("label:Save list");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Saved list: 3 models")),
+  );
+  await app.press("label:Set beta-model as default");
+  await app.waitFor("text:Current: beta-model");
 });
 
 test("narrow terminal collapses the sidebar into command navigation", async () => {

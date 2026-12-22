@@ -12,6 +12,7 @@ import {
   type McpServerRow,
   type McpToolRow,
   type ModelInfo,
+  type ModelProbe,
   type PreparedImage,
   type ProfileInfo,
   type ProjectRow,
@@ -59,6 +60,14 @@ interface RewindFixture {
   requireOverwrite?: boolean;
 }
 
+type ModelCatalogEntry =
+  | ModelInfo[]
+  | {
+      models?: ModelInfo[];
+      error?: string;
+      delayMs?: number;
+    };
+
 interface Fixture {
   snapshot: Snapshot;
   eventsBySession?: Record<string, EventRow[]>;
@@ -72,7 +81,11 @@ interface Fixture {
   holdRun?: boolean;
   stream?: StreamChunk[];
   directories?: Record<string, DirectoryState>;
-  modelCatalog?: Record<string, ModelInfo[] | { error: string }>;
+  modelCatalog?: Record<string, ModelCatalogEntry>;
+  modelCatalogAfterSave?: Record<string, ModelCatalogEntry>;
+  modelProbes?: Record<string, ModelCatalogEntry>;
+  modelProbeDefault?: ModelCatalogEntry;
+  draftProbeByBase?: Record<string, ModelCatalogEntry>;
   actionErrors?: Partial<
     Record<
       "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
@@ -160,6 +173,7 @@ const fallback: Fixture = {
       models: [],
       error: null,
     },
+    modelProbes: {},
     oauth: {
       pending: false,
       url: null,
@@ -300,13 +314,17 @@ function computeRetry(events: EventRow[], status: string): string | null {
 function catalogModelEfforts(
   modelId: string,
   connection: string,
-  catalog: Record<string, ModelInfo[] | { error: string }>,
+  catalog: Record<string, ModelCatalogEntry>,
   loaded: ModelInfo[],
 ): string[] {
   const direct = loaded.find((item) => item.id === modelId);
   const entry = catalog[connection];
   const fromCatalog =
-    Array.isArray(entry) ? entry.find((item) => item.id === modelId) : undefined;
+    Array.isArray(entry)
+      ? entry.find((item) => item.id === modelId)
+      : entry && Array.isArray(entry.models)
+        ? entry.models.find((item) => item.id === modelId)
+        : undefined;
   const info = direct ?? fromCatalog;
   if (Array.isArray(info?.reasoning_efforts)) {
     return info.reasoning_efforts;
@@ -337,7 +355,14 @@ class FakeWorkbench implements WorkbenchClient {
   runningSession: string | null;
   revision: number;
   directories: Record<string, DirectoryState>;
-  modelCatalog: Record<string, ModelInfo[] | { error: string }>;
+  modelCatalog: Record<string, ModelCatalogEntry>;
+  modelCatalogAfterSave: Record<string, ModelCatalogEntry>;
+  modelProbes: Record<string, ModelCatalogEntry>;
+  modelProbeDefault?: ModelCatalogEntry;
+  draftProbeByBase: Record<string, ModelCatalogEntry>;
+  probeSeq = 0;
+  probeLatest: Record<string, number> = {};
+  probeCalls: Array<{ key: string; draft: Record<string, unknown> }> = [];
   actionErrors: Partial<
     Record<
       "trustProject" | "selectProject" | "forgetProject" | "renameSession" | "deleteSession",
@@ -596,6 +621,10 @@ class FakeWorkbench implements WorkbenchClient {
     this.runningSession =
       fixture.snapshot.busy && fixture.snapshot.activeId ? fixture.snapshot.activeId : null;
     this.modelCatalog = fixture.modelCatalog ?? {};
+    this.modelCatalogAfterSave = fixture.modelCatalogAfterSave ?? {};
+    this.modelProbes = fixture.modelProbes ?? {};
+    this.modelProbeDefault = fixture.modelProbeDefault;
+    this.draftProbeByBase = fixture.draftProbeByBase ?? {};
     this.actionErrors = fixture.actionErrors ?? {};
     this.newSessionEvents = (fixture.newSessionEvents ?? []).map(copyEvent);
     this.sessionMeta = fixture.sessionMeta ?? {};
@@ -1303,27 +1332,115 @@ class FakeWorkbench implements WorkbenchClient {
       return false;
     }
     const entry = this.modelCatalog[name];
-    if (entry && !Array.isArray(entry)) {
+    const profile = this.current.profiles.find((item) => item.name === name);
+    const withoutProbe = (): Record<string, ModelProbe> => {
+      const next = { ...this.current.modelProbes };
+      delete next[name];
+      return next;
+    };
+    const finish = (models: ModelInfo[], error: string | null) => {
       this.current = {
         ...this.current,
-        models: { connection: name, loading: false, models: [], error: entry.error },
+        modelProbes: withoutProbe(),
+        models: {
+          connection: name,
+          loading: false,
+          models: models.map((model) => ({ ...model })),
+          error,
+        },
       };
       this.publish();
+    };
+    if (entry && !Array.isArray(entry)) {
+      if (typeof entry.delayMs === "number" && entry.delayMs > 0) {
+        this.current = {
+          ...this.current,
+          modelProbes: withoutProbe(),
+          models: { connection: name, loading: true, models: [], error: null },
+        };
+        this.publish();
+        setTimeout(() => {
+          finish(Array.isArray(entry.models) ? entry.models : [], entry.error ?? null);
+        }, entry.delayMs);
+        return true;
+      }
+      finish(Array.isArray(entry.models) ? entry.models : [], entry.error ?? null);
       return true;
     }
-    const profile = this.current.profiles.find((item) => item.name === name);
     const models = entry ?? (profile ? [{ id: profile.model }] : []);
+    finish(models, profile || entry ? null : `unknown connection: ${name}`);
+    return true;
+  }
+
+  probeModels(key: string, draftJson: string): string {
+    const trimmedKey = key.trim();
+    if (!trimmedKey) {
+      return "0";
+    }
+    let draft: Record<string, unknown>;
+    try {
+      draft = JSON.parse(draftJson) as Record<string, unknown>;
+    } catch {
+      return "0";
+    }
+    this.probeCalls.push({ key: trimmedKey, draft });
+    const request = ++this.probeSeq;
+    this.probeLatest[trimmedKey] = request;
+    const base = typeof draft.apiBase === "string" ? draft.apiBase.trim() : "";
+    const entry =
+      this.draftProbeByBase[base] ??
+      this.modelProbes[trimmedKey] ??
+      this.modelProbeDefault;
+    const resolved = (() => {
+      if (!entry) {
+        return { models: [] as ModelInfo[], error: null as string | null, delayMs: 0 };
+      }
+      if (Array.isArray(entry)) {
+        return { models: entry, error: null as string | null, delayMs: 0 };
+      }
+      return {
+        models: Array.isArray(entry.models) ? entry.models : [],
+        error: entry.error ?? null,
+        delayMs: entry.delayMs ?? 0,
+      };
+    })();
+    const loading = {
+      key: trimmedKey,
+      request,
+      loading: true,
+      models: [],
+      error: null,
+    };
     this.current = {
       ...this.current,
-      models: {
-        connection: name,
-        loading: false,
-        models: models.map((model) => ({ ...model })),
-        error: profile || entry ? null : `unknown connection: ${name}`,
-      },
+      modelProbes: { ...this.current.modelProbes, [trimmedKey]: loading },
     };
     this.publish();
-    return true;
+    const finish = () => {
+      if (this.probeLatest[trimmedKey] !== request) {
+        return;
+      }
+      this.current = {
+        ...this.current,
+        modelProbes: {
+          ...this.current.modelProbes,
+          [trimmedKey]: {
+            key: trimmedKey,
+            request,
+            loading: false,
+            models: resolved.models.map((model) => ({ ...model })),
+            error: resolved.error,
+          },
+        },
+      };
+      this.publish();
+    };
+    if (resolved.delayMs > 0) {
+      setTimeout(finish, resolved.delayMs);
+    } else {
+      finish();
+    }
+    return String(request);
   }
 
   saveApiKey(service: string, key: string): string {
@@ -2198,6 +2315,9 @@ class FakeWorkbench implements WorkbenchClient {
       profiles,
       connection: makeDefault ? name : this.current.connection,
     };
+    if (this.modelCatalogAfterSave[name] !== undefined) {
+      this.modelCatalog[name] = this.modelCatalogAfterSave[name];
+    }
     this.publish();
     return JSON.stringify({ ok: true, message: "Connection saved" });
   }
