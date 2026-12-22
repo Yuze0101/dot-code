@@ -22,6 +22,12 @@ mount(() => (
     <Text testID="host-approval">
       {localizeHostMessage("Allow this command?")}
     </Text>
+    <Text testID="host-trash">
+      {localizeHostMessage("Moved session s1 to trash")}
+    </Text>
+    <Text testID="host-invalid-request">
+      {localizeHostMessage("invalid request: bad payload")}
+    </Text>
     <Text testID="host-passthrough">
       {localizeHostMessage("model authored content stays raw")}
     </Text>
