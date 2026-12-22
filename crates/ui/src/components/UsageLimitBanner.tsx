@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import {
   AsciiMeter,
   Badge,
@@ -55,8 +56,10 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
   const limit = () => read(props.limit);
   const autoResume = () => limit().autoResumeSupported === true;
   const waitReason = () =>
-    limit().autoResumeReason ??
-    t("components.usage_limit_banner.wait_reason_unavailable");
+    localizeHostMessage(
+      limit().autoResumeReason,
+      t("components.usage_limit_banner.wait_reason_unavailable"),
+    );
   const countdown = () => {
     const formatted = formatCountdown(limit().remainingSeconds);
     return formatted.length > 0
@@ -119,6 +122,7 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       props.onExtraTime?.();
     }
   };
+
   const nearBody = () =>
     limit().modelLabel
       ? t("components.usage_limit_banner.near_body_with_model", {
@@ -127,8 +131,10 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
         })
       : resetLine();
   const switchUnavailableReason = () =>
-    limit().switchModelReason ??
-    t("components.usage_limit_banner.switch_unavailable_short");
+    localizeHostMessage(
+      limit().switchModelReason,
+      t("components.usage_limit_banner.switch_unavailable_short"),
+    );
   const exhaustedBody = () => {
     const reset = resetLine();
     if (!autoResume() && !switchAvailable()) {
@@ -169,8 +175,10 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
       </If>
       <If when={limit().state === "near" && !switchAvailable()}>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          {limit().switchModelReason ??
-            t("components.usage_limit_banner.switch_unavailable_default_reason")}
+          {localizeHostMessage(
+            limit().switchModelReason,
+            t("components.usage_limit_banner.switch_unavailable_default_reason"),
+          )}
         </Text>
       </If>
 
@@ -188,7 +196,9 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
         <NoticeBanner
           tone="warning"
           title={t("components.usage_limit_banner.unsupported_title")}
-          body={limit().message ?? waitReason()}
+          body={limit().message
+            ? localizeHostMessage(limit().message)
+            : waitReason()}
           actions={actions()}
           onAction={(event) => handleAction(event.id)}
         />
@@ -248,8 +258,9 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
           <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-            {limit().message ??
-              t("components.usage_limit_banner.resumed_default")}
+            {limit().message
+              ? localizeHostMessage(limit().message)
+              : t("components.usage_limit_banner.resumed_default")}
           </Text>
           <Kbd label={t("components.usage_limit_banner.auto_resume_label")} />
         </View>

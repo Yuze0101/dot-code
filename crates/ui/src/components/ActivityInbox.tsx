@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -17,6 +17,7 @@ export interface ActivityItem {
   id: string;
   title: string;
   project: string;
+  body?: string | null;
   kind: ActivityKind;
   meta?: string | null;
   read?: boolean;
@@ -47,12 +48,24 @@ function isFailed(item: ActivityItem): boolean {
   return item.kind === "failed";
 }
 
+function oneLine(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function hasBody(item: ActivityItem): boolean {
+  return (item.body ?? "").trim().length > 0;
+}
+
 export function ActivityInbox(props: ActivityInboxProps) {
   const items = () => read(props.items);
   const canAct = () => read(props.canAct ?? true);
   const running = () => items().filter(isRunning);
   const unread = () => items().filter(isUnread);
   const failed = () => items().filter(isFailed);
+  const expanded = signal<Record<string, boolean>>({});
+  const toggleExpanded = (id: string) => {
+    expanded.set({ ...expanded(), [id]: expanded()[id] !== true });
+  };
 
   const visible = (filter: "all" | "running" | "unread" | "failed") => {
     switch (filter) {
@@ -79,7 +92,11 @@ export function ActivityInbox(props: ActivityInboxProps) {
     return (
       <View class="flex w-full min-w-0 flex-col">
         {list.map((item) => (
-          <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0">
+          <View
+            class={`flex w-full min-w-0 flex-col gap-1 border-b border-l-2 border-border px-3 py-2 last:border-b-0 ${
+              isUnread(item) ? "border-l-primary" : "border-l-transparent"
+            }`}
+          >
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
               {isRunning(item) ? (
                 <Spinner
@@ -133,6 +150,56 @@ export function ActivityInbox(props: ActivityInboxProps) {
             <Text class="truncate font-mono text-[11px] text-muted-foreground">
               {item.project}
             </Text>
+            <If when={hasBody(item)}>
+              <View class="flex w-full min-w-0 flex-row items-start gap-2">
+                <Text
+                  testID={`activity-body-${item.id}`}
+                  class={
+                    expanded()[item.id] === true
+                      ? "min-w-0 flex-1 font-mono text-[13px] leading-relaxed text-foreground"
+                      : "min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+                  }
+                >
+                  {expanded()[item.id] === true
+                    ? (item.body ?? "").trim()
+                    : oneLine(item.body ?? "")}
+                </Text>
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={
+                    expanded()[item.id] === true
+                      ? t("components.activity_inbox.body_collapse_accessible", {
+                          title: item.title,
+                        })
+                      : t("components.activity_inbox.body_expand_accessible", {
+                          title: item.title,
+                        })
+                  }
+                  accessibilityState={{ expanded: expanded()[item.id] === true }}
+                  captureKeys="all"
+                  onPress={() => toggleExpanded(item.id)}
+                  onKeyDown={(event) => {
+                    if (event.isComposing) {
+                      return;
+                    }
+                    if (event.key === "Enter" || event.key === " ") {
+                      toggleExpanded(item.id);
+                    }
+                  }}
+                  class="flex min-h-6 shrink-0 cursor-pointer flex-row items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {expanded()[item.id] === true ? "▾" : "▸"}
+                  </Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {expanded()[item.id] === true
+                      ? t("components.activity_inbox.body_collapse")
+                      : t("components.activity_inbox.body_expand")}
+                  </Text>
+                </View>
+              </View>
+            </If>
             <If when={(item.reason ?? "").length > 0}>
               <Text class="font-mono text-[11px] text-destructive">
                 {item.reason ?? ""}
@@ -263,7 +330,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
         <TabsContent value="all">
           <View class="flex w-full min-w-0 flex-col gap-1 pt-2">
             <If when={running().length > 0}>
-              <Text class="px-3 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 font-mono text-[11px] font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.running", {
                   count: running().length,
                 })}
@@ -271,7 +338,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               {renderItems("running")}
             </If>
             <If when={unread().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.unread", {
                   count: unread().length,
                 })}
@@ -279,7 +346,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               {renderItems("unread")}
             </If>
             <If when={failed().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[10px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.failed", {
                   count: failed().length,
                 })}

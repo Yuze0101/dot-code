@@ -36,6 +36,10 @@ impl Home {
         self.root.join("config.json")
     }
 
+    pub fn config_backup_path(&self) -> PathBuf {
+        self.root.join("config.json.bak")
+    }
+
     pub fn auth_path(&self) -> PathBuf {
         self.root.join("auth.json")
     }
@@ -46,6 +50,14 @@ impl Home {
 
     pub fn session_dir(&self, id: &str) -> PathBuf {
         self.sessions_dir().join(id)
+    }
+
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+
+    pub fn workspace_dir(&self, id: &str) -> PathBuf {
+        self.workspaces_dir().join(id)
     }
 
     pub fn trace_dir(&self) -> PathBuf {

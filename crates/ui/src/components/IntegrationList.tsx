@@ -246,7 +246,7 @@ export function IntegrationList(props: IntegrationListProps) {
                         : t("components.integration_list.tools_button")
                     }
                     variant="ghost"
-                    size="icon-xs"
+                    size="xs"
                     icon={isOpen ? "chevron-up" : "chevron-down"}
                     accessibilityLabel={
                       isOpen

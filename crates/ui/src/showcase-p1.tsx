@@ -99,12 +99,12 @@ function Case(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="flex min-w-0 flex-1 flex-col gap-2 bg-card p-3">
-      <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
+    <View class="flex min-w-[280px] flex-1 flex-col gap-2 bg-card p-3">
+      <View class="flex w-full min-w-0 flex-col gap-0.5">
         <Text class="font-mono text-[11px] font-bold text-foreground">
           {props.label}
         </Text>
-        <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -115,7 +115,7 @@ function Case(props: {
 
 function Grid(props: { children?: JSX.Element }) {
   return (
-    <View class="flex w-full min-w-0 flex-col gap-3 md:flex-row">
+    <View class="flex w-full min-w-0 flex-row flex-wrap items-start gap-3">
       {props.children}
     </View>
   );
@@ -235,7 +235,7 @@ function SideQuestionSheetDemo() {
   const openWith = (next: SideQuestionState) => {
     state.set(next);
     error.set(
-      next === "failed" ? "上下文读取超时（未写入会话历史）" : null,
+      next === "failed" ? t("showcase.p1.side_question.error.timeout") : null,
     );
     open.set(true);
     log.set(t("showcase.p1.side_question.log.open", { state: next }));
@@ -527,7 +527,7 @@ function PermissionRuleRowDemo() {
           size="xs"
           accessibilityLabel={t("showcase.p1.permission_rules.accessibility.simulate_save_failure")}
           onPress={() => {
-            listError.set("保存失败：配置写入被拒绝，已回滚");
+            listError.set(t("showcase.p1.permission_rules.error.save_failed"));
             log.set(t("showcase.p1.permission_rules.log.save_failed"));
           }}
         />
@@ -544,7 +544,7 @@ function PermissionRuleRowDemo() {
                 action: "shell",
                 pattern: "",
                 effect: "deny",
-                invalidReason: "规则文本不能为空",
+                invalidReason: t("components.permission_rule_row.validation.pattern_required"),
               },
             ]);
             log.set(t("showcase.p1.permission_rules.log.invalid"));
@@ -576,7 +576,7 @@ function PermissionRuleRowDemo() {
             (rule) => rule.pattern.trim().length === 0 && rule.invalidReason,
           );
           if (invalid) {
-            return invalid.invalidReason ?? "规则非法";
+            return invalid.invalidReason ?? t("showcase.p1.permission_rules.error.invalid_rule");
           }
           return null;
         }}
@@ -647,7 +647,7 @@ function AutoApproveRowDemo() {
             items.set(
               items().map((item) =>
                 item.id === "write"
-                  ? { ...item, saving: false, error: "写入配置失败" }
+                  ? { ...item, saving: false, error: t("showcase.p1.auto_approve.error.write_failed") }
                   : item,
               ),
             );
@@ -1556,7 +1556,7 @@ function CheckpointTimelineDemo() {
           size="xs"
           accessibilityLabel={t("showcase.p1.checkpoints.accessibility.preview_failed")}
           onPress={() => {
-            previewError.set("该轮 patch 已被清理，无法生成预览");
+            previewError.set(t("showcase.p1.checkpoints.error.patch_missing"));
             log.set(t("showcase.p1.checkpoints.log.preview_error"));
           }}
         />
@@ -1865,7 +1865,11 @@ function BranchSelectorDemo() {
           size="xs"
           accessibilityLabel={t("showcase.p1.branch_selector.accessibility.simulate_failure")}
           onPress={() => {
-            error.set("无法切换到 fix/e2e-desktop：工作树存在未跟踪文件");
+            error.set(
+              t("showcase.p1.branch_selector.error.switch_untracked", {
+                branch: "fix/e2e-desktop",
+              }),
+            );
             log.set(
               t("showcase.p1.branch_selector.log.failed", {
                 branch: branch() ?? t("showcase.p1.home_start.no_branch"),
@@ -1904,7 +1908,11 @@ function BranchSelectorDemo() {
         canCreateWorktree={true}
         onSwitch={(next) => {
           if (next === "fix/e2e-desktop") {
-            error.set("无法切换到 fix/e2e-desktop：远端已拒绝");
+            error.set(
+              t("showcase.p1.branch_selector.error.switch_rejected", {
+                branch: "fix/e2e-desktop",
+              }),
+            );
             log.set(
               t("showcase.p1.branch_selector.log.failed", {
                 branch: branch() ?? t("showcase.p1.home_start.no_branch"),
@@ -1928,7 +1936,7 @@ function BranchSelectorDemo() {
 }
 
 const SAMPLE_LINES = Array.from(
-  { length: 260 },
+  { length: 32 },
   (_, index) =>
     `export const row${index + 1} = "${index % 3 === 0 ? "settings" : "workspace"} · ${index + 1}";`,
 ).join("\n");
@@ -1939,11 +1947,11 @@ function fileViews(): Record<string, FilePreviewView> {
       path: "/work/dot-code/crates/ui/src/workspace.tsx",
       projectRoot: "/work/dot-code",
       name: "workspace.tsx",
-      bytes: 106496,
+      bytes: 4096,
       kind: "code",
       status: "ready",
       text: SAMPLE_LINES,
-      lines: 260,
+      lines: 32,
       language: "tsx",
     },
     markdown: {
@@ -2567,7 +2575,7 @@ function IntegrationListDemo() {
         onToggle={(id, enabled) => {
           if (id === "frontend-design") {
             log.set(t("showcase.p1.integrations.log.toggle_failed"));
-            return "无法写入配置：permission denied (api_key=sk-live-{{SECRET_c60d4a4b}})";
+            return t("showcase.p1.integrations.error.write_failed", { detail: "permission denied (api_key=sk-live-{{SECRET_c60d4a4b}})" });
           }
           items.set(
             items().map((item) =>
@@ -2953,7 +2961,10 @@ function SettingsWindowDemo() {
         }}
         onThemeSelect={(id) => {
           if (fail("appearance.theme")) {
-            return { ok: false, error: "保存失败：主题写入被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.theme_save_failed"),
+            };
           }
           if (id === "auto") {
             setColorScheme("system");
@@ -2979,7 +2990,10 @@ function SettingsWindowDemo() {
         }}
         onColorSchemeChange={(next) => {
           if (fail("appearance.scheme")) {
-            return { ok: false, error: "保存失败：配色写入被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.scheme_save_failed"),
+            };
           }
           setColorScheme(next);
           schemeChoice.set(next);
@@ -2988,7 +3002,10 @@ function SettingsWindowDemo() {
         }}
         onApprovalPolicyChange={(policy) => {
           if (fail("tools.approval_policy")) {
-            return { ok: false, error: "保存失败：审批策略写入被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.approval_policy_save_failed"),
+            };
           }
           base.set({ ...base(), approvalPolicy: policy });
           log.set(t("showcase.p1.settings.log.approval", { policy }));
@@ -3004,7 +3021,10 @@ function SettingsWindowDemo() {
         }}
         onModelSelect={(connection, model) => {
           if (fail("models.model")) {
-            return { ok: false, error: "保存失败：模型切换被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.model_save_failed"),
+            };
           }
           const models = (modelSets[connection] ?? []).map((entry) => ({
             ...entry,
@@ -3021,7 +3041,10 @@ function SettingsWindowDemo() {
         }}
         onDefaultModel={(connection, model) => {
           if (fail("models.default_model")) {
-            return { ok: false, error: "保存失败：默认模型写入被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.default_model_save_failed"),
+            };
           }
           base.set({
             ...base(),
@@ -3035,7 +3058,10 @@ function SettingsWindowDemo() {
         }}
         onDefaultConnection={(connection) => {
           if (fail("models.profile")) {
-            return { ok: false, error: "保存失败：默认连接写入被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.default_connection_save_failed"),
+            };
           }
           base.set({
             ...base(),
@@ -3050,7 +3076,10 @@ function SettingsWindowDemo() {
         }}
         onSaveApiKey={(connection, key) => {
           if (fail("models.api_key")) {
-            return { ok: false, error: "保存失败：凭据被拒绝（已回滚）" };
+            return {
+              ok: false,
+              error: t("showcase.p1.settings.error.credential_save_failed"),
+            };
           }
           base.set({
             ...base(),

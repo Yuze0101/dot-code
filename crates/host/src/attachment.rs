@@ -16,6 +16,7 @@ pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub resized: bool,
+    pub data_url: String,
 }
 
 pub struct Attachment {
@@ -67,6 +68,7 @@ pub fn prepare(path: &Path) -> Result<Attachment, HostError> {
         width: prepared.width,
         height: prepared.height,
         resized: prepared.resized,
+        data_url: prepared.data_url(),
     };
     Ok(Attachment {
         data_url: prepared.data_url(),

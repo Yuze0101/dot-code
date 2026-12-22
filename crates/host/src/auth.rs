@@ -92,6 +92,21 @@ pub fn credential_status(
             oauth_expires_at: None,
         };
     }
+    if connection
+        .api_key_env
+        .as_deref()
+        .map_or(true, |name| name.trim().is_empty())
+        && local_endpoint(&connection.api_base)
+    {
+        return CredentialStatus {
+            credential: "local endpoint".to_string(),
+            kind: "local".to_string(),
+            ready: true,
+            guidance: None,
+            oauth_account: None,
+            oauth_expires_at: None,
+        };
+    }
     CredentialStatus {
         credential: "no key".to_string(),
         kind: "none".to_string(),
@@ -102,6 +117,21 @@ pub fn credential_status(
         oauth_account: None,
         oauth_expires_at: None,
     }
+}
+
+fn local_endpoint(api_base: &str) -> bool {
+    let Ok(url) = url::Url::parse(api_base) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|address| address.is_loopback())
 }
 
 pub fn service_env_name(service: &str) -> String {

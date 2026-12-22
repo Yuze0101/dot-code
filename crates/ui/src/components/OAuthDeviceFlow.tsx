@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -11,9 +11,11 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  ElapsedTimer,
   NoticeBanner,
   ShimmerLabel,
 } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { formatClock, read, type Readable } from "./shared";
 
 export type OAuthFlowState =
@@ -52,29 +54,6 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
   const account = () => read(props.account ?? null);
   const expiresAt = () => read(props.expiresAt ?? null);
   const error = () => read(props.error ?? null);
-  const now = signal(Date.now());
-  effect(() => {
-    const deadline = expiresAt();
-    const current = state();
-    if (
-      deadline === null ||
-      current === "success" ||
-      current === "denied" ||
-      current === "expired"
-    ) {
-      return;
-    }
-    const timer = setInterval(() => now.set(Date.now()), 1000);
-    return () => clearInterval(timer);
-  });
-
-  const remaining = () => {
-    const deadline = expiresAt();
-    if (deadline === null) {
-      return null;
-    }
-    return Math.max(0, Math.ceil((deadline - now()) / 1000));
-  };
 
   const statusBadge = () => {
     switch (state()) {
@@ -152,14 +131,15 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           </Text>
           <Badge label={badge.label} variant={badge.variant} dot={badge.dot} />
           <View class="flex-1" />
-          <If when={remaining() !== null}>
-            <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {remaining()! > 0
-                ? t("components.oauth_device_flow.countdown.expires_in", {
-                    seconds: remaining() ?? 0,
-                  })
-                : t("components.oauth_device_flow.countdown.expired")}
-            </Text>
+          <If when={expiresAt() !== null}>
+            <ElapsedTimer
+              endsAtMs={expiresAt()}
+              compact={true}
+              label={t("components.oauth_device_flow.elapsed.label")}
+              accessibilityLabel={t(
+                "components.oauth_device_flow.elapsed.accessibility",
+              )}
+            />
           </If>
         </View>
 
@@ -234,6 +214,13 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                     variant="outline"
                     size="xs"
                     icon="copy"
+                    copyValue={code()}
+                    copiedLabel={t(
+                      "components.oauth_device_flow.action.copy_code_copied",
+                    )}
+                    copiedAccessibilityLabel={t(
+                      "components.oauth_device_flow.action.copy_code_copied_accessibility",
+                    )}
                     accessibilityLabel={t(
                       "components.oauth_device_flow.action.copy_code_accessibility",
                     )}
@@ -297,7 +284,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           <NoticeBanner
             tone="danger"
             title={t("components.oauth_device_flow.error.title")}
-            body={error() ?? ""}
+            body={localizeHostMessage(error())}
             accessibilityLabel={t(
               "components.oauth_device_flow.error.accessibility",
             )}

@@ -31,6 +31,9 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
   const startedAtMs = () => read(props.startedAtMs ?? null);
   const interrupted = () => read(props.interrupted ?? false);
 
+  const hasTimer = () =>
+    elapsedMs() !== null || startedAtMs() !== null;
+
   const windowed = () => {
     const lines = text().split("\n");
     const limit = Math.max(1, props.maxLines ?? 200);
@@ -96,7 +99,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           })}
         >
           <View class="flex min-w-0 flex-row items-center gap-2">
-            <If when={running()}>
+            <If when={running() && !hasTimer()}>
               <Text class="font-mono text-[11px] text-primary">⠋</Text>
             </If>
             {duration()}

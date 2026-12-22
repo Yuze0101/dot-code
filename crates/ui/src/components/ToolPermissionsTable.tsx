@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import {
   Badge,
   Checkbox,
@@ -58,9 +59,9 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
   const rows = () => read(props.rows);
   const disabledReason = (row: ToolPermissionRow) => {
     if (row.locked === true) {
-      return (
-        row.lockedReason ??
-        t("components.tool_permissions_table.locked_by_policy")
+      return localizeHostMessage(
+        row.lockedReason,
+        t("components.tool_permissions_table.locked_by_policy"),
       );
     }
     if (row.saving === true) {
@@ -108,7 +109,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_allow")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [OK]
                     </Text>
                   </TableHead>
@@ -116,7 +117,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_ask")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [?]
                     </Text>
                   </TableHead>
@@ -124,7 +125,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_deny")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[10px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
                       [!]
                     </Text>
                   </TableHead>
@@ -160,14 +161,16 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                         </If>
                         <If when={row.saving === true}>
                           <Text class="font-mono text-[11px] text-primary">
-                            {t("components.tool_permissions_table.saving_indicator")}
+                            {t(
+                              "components.tool_permissions_table.saving_indicator",
+                            )}
                           </Text>
                         </If>
                         <If when={(row.error ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-destructive">
                             {t(
                               "components.tool_permissions_table.error_rolled_back",
-                              { error: row.error ?? "" },
+                              { error: localizeHostMessage(row.error) },
                             )}
                           </Text>
                         </If>
@@ -184,7 +187,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     {EFFECTS.map((effect) => (
                       <TableCell style={{ borderRightWidth: 0 }}>
                         <View class="flex min-h-9 min-w-[88px] flex-row items-center gap-1.5">
-                          <Text class="font-mono text-[10px] text-muted-foreground">
+                          <Text class="font-mono text-[11px] text-muted-foreground">
                             {effectSymbol(effect)}
                           </Text>
                           <Checkbox

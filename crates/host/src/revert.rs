@@ -128,7 +128,7 @@ pub fn preview(
     })
 }
 
-fn patch_sections(bytes: &[u8]) -> Vec<&[u8]> {
+pub(crate) fn patch_sections(bytes: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut offset = 0;
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -147,7 +147,7 @@ fn patch_sections(bytes: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-fn section_path(section: &[u8]) -> Option<String> {
+pub(crate) fn section_path(section: &[u8]) -> Option<String> {
     let first = section.split(|byte| *byte == b'\n').next()?;
     let first = std::str::from_utf8(first)
         .ok()?

@@ -1,11 +1,17 @@
-use crate::model::{SessionData, State};
+use crate::model::{ReviewState, SessionData, State};
 use crate::run::{ActiveRun, run_blocking};
-use dot_code_host::{Host, OAuthOptions, ProfileInfo, ProjectInfo, SessionMeta, clean_title};
+use dot_code_host::{
+    CancelToken, CommitSummary, GitStatus, Host, OAuthOptions, ProfileInfo, ProjectInfo,
+    ReviewStatus, SessionMeta, WorktreeList, clean_title,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) fn project_for(host: &Result<Host, String>, cwd: &str) -> Option<ProjectInfo> {
     let host = host.as_ref().ok()?;
+    if cwd.is_empty() || host.is_workspace_dir(Path::new(cwd)) {
+        return None;
+    }
     host.inspect_project(Path::new(cwd)).ok()
 }
 
@@ -44,43 +50,141 @@ pub(crate) fn refresh_metadata(host: &Host, state: &mut State) {
     state.default_model = default_model;
     state.profiles = profiles;
     refresh_projects(host, state);
+    refresh_capabilities(host, state);
+}
+
+pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
+    let cwd_text = state.current_project.clone();
+    if cwd_text.is_empty() {
+        let reason = Some("No project is selected.".to_string());
+        state.git = GitStatus {
+            reason: reason.clone(),
+            ..GitStatus::default()
+        };
+        state.commit = CommitSummary {
+            reason: reason.clone(),
+            ..CommitSummary::default()
+        };
+        state.worktrees = WorktreeList {
+            reason: reason.clone(),
+            ..WorktreeList::default()
+        };
+        state.skills.clear();
+        if !state.review.cwd.is_empty() {
+            state.review = ReviewState {
+                status: ReviewStatus {
+                    reason,
+                    ..ReviewStatus::default()
+                },
+                ..ReviewState::default()
+            };
+        }
+    } else {
+        let cwd = Path::new(&cwd_text);
+        state.git = host.git_status(cwd);
+        state.commit = host.commit_summary(cwd);
+        state.worktrees = host.worktrees(cwd);
+        state.skills = host.skills(cwd);
+        if state.review.cwd != cwd_text {
+            state.review = ReviewState {
+                cwd: cwd_text,
+                ..ReviewState::default()
+            };
+        }
+    }
+    state.tool_permissions = host.tool_permissions();
+    state.recovery = host.recovery_status();
+    state.highlights = host.highlights_status();
+    state.inbox = host.inbox(state.active.as_deref());
+    state.usage = host.usage_summary(state.active.as_deref());
+    state.usage_limit = host.usage_limit(state.active.as_deref());
+    state.turn_stats = host.turn_stats(state.active.as_deref());
+    state.recap = host.recap_status(state.active.as_deref());
+    state.approval_policy = host.approval_policy().unwrap_or(state.approval_policy);
 }
 
 pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
     let mut projects = std::collections::BTreeMap::new();
     let mut recent_dirs = Vec::new();
     for dir in host.recent_dirs().unwrap_or_default() {
+        if host.is_workspace_dir(Path::new(&dir)) {
+            continue;
+        }
         let info = host.inspect_project(Path::new(&dir)).ok();
         let key = info
             .as_ref()
             .filter(|project| project.exists)
             .map(|project| project.cwd.clone())
             .unwrap_or(dir);
-        if !key.is_empty() && !recent_dirs.contains(&key) {
+        if !key.is_empty() && !host.is_workspace_dir(Path::new(&key)) && !recent_dirs.contains(&key)
+        {
             recent_dirs.push(key);
         }
-        if let Some(info) = info {
+        if let Some(info) = info
+            && !host.is_workspace_dir(Path::new(&info.cwd))
+        {
             projects.insert(info.cwd.clone(), info);
         }
     }
     for session in &state.sessions {
+        if session.no_project || host.is_workspace_dir(Path::new(&session.cwd)) {
+            continue;
+        }
         if let Ok(info) = host.inspect_project(Path::new(&session.cwd)) {
             projects.insert(info.cwd.clone(), info);
         }
     }
-    if !state.current_project.is_empty()
-        && let Ok(info) = host.inspect_project(Path::new(&state.current_project))
-    {
-        let key = if info.exists {
-            info.cwd.clone()
-        } else {
-            state.current_project.clone()
-        };
-        state.current_project = key.clone();
-        projects.insert(key, info);
+    if !state.current_project.is_empty() {
+        if host.is_workspace_dir(Path::new(&state.current_project)) {
+            state.current_project.clear();
+        } else if let Ok(info) = host.inspect_project(Path::new(&state.current_project)) {
+            let key = if info.exists {
+                info.cwd.clone()
+            } else {
+                state.current_project.clone()
+            };
+            state.current_project = key.clone();
+            projects.insert(key, info);
+        }
     }
     state.recent_dirs = recent_dirs;
     state.project_meta = projects;
+}
+
+pub(crate) fn open_workspace_session(
+    host: &Host,
+    state: &Mutex<State>,
+    title: Option<&str>,
+) -> Result<SessionMeta, String> {
+    let mut meta = host
+        .create_session_without_project()
+        .map_err(|error| error.to_string())?;
+    if let Some(title) = title {
+        meta.title = clean_title(title);
+    }
+    let (default_connection, default_model, profiles) = host_metadata(host);
+    let mut state = lock_state(state);
+    let id = meta.id.clone();
+    state
+        .cache
+        .insert(id.clone(), SessionData::from_meta(&meta));
+    state.sessions.insert(0, meta.clone());
+    state.active = Some(id);
+    state.current_project.clear();
+    state.archived_view = false;
+    state.cwd = meta.cwd.clone();
+    state.project_root.clear();
+    state.trusted = false;
+    state.default_connection = default_connection;
+    state.default_model = default_model;
+    state.profiles = profiles;
+    refresh_projects(host, &mut state);
+    refresh_capabilities(host, &mut state);
+    state.error = None;
+    state.loading = false;
+    state.initialized = true;
+    state.revision = state.revision.wrapping_add(1);
+    Ok(meta)
 }
 
 pub(crate) fn open_session(
@@ -113,6 +217,7 @@ pub(crate) fn open_session(
     if let Some(project) = state.project_meta.get(&meta.cwd).cloned() {
         apply_project(&mut state, project);
     }
+    refresh_capabilities(host, &mut state);
     state.error = None;
     state.loading = false;
     state.initialized = true;
@@ -225,4 +330,84 @@ pub(crate) fn resolve_image_path(state: &State, raw: &str) -> PathBuf {
                 .unwrap_or_default()
         });
     PathBuf::from(base).join(path)
+}
+
+pub(crate) fn spawn_shell(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    session_id: String,
+    command: String,
+    share: bool,
+    cancel: CancelToken,
+    run_id: u64,
+) {
+    run_blocking(move || {
+        let result = host.run_shell(&session_id, &command, share, &cancel);
+        let mut state = lock_state(&state);
+        match result {
+            Ok(outcome) => {
+                state.apply_stored(&session_id, &outcome.started, true);
+                state.apply_stored(&session_id, &outcome.finished, true);
+                if state.active.as_deref() == Some(session_id.as_str()) {
+                    state.error = None;
+                }
+            }
+            Err(error) => {
+                if state.active.as_deref() == Some(session_id.as_str()) {
+                    state.error = Some(error.to_string());
+                }
+            }
+        }
+        if state
+            .shell
+            .as_ref()
+            .is_some_and(|shell| shell.run_id == run_id)
+        {
+            state.shell = None;
+        }
+        state.revision = state.revision.wrapping_add(1);
+    });
+}
+
+pub(crate) fn spawn_suggestion(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    session_id: String,
+    turn: u32,
+) {
+    run_blocking(move || {
+        let result = host.suggest_next(&session_id, turn);
+        let mut state = lock_state(&state);
+        let key = (session_id.clone(), turn);
+        let updated = match state.suggestion_cache.get_mut(&key) {
+            Some(entry) => {
+                if entry.status == "cancelled" {
+                    return;
+                }
+                match result {
+                    Ok(text) => {
+                        entry.status = "ready".to_string();
+                        entry.text = text;
+                        entry.error = None;
+                    }
+                    Err(error) => {
+                        entry.status = "failed".to_string();
+                        entry.text.clear();
+                        entry.error = Some(error.to_string());
+                    }
+                }
+                Some(entry.clone())
+            }
+            None => None,
+        };
+        if let Some(updated) = updated {
+            let current = state.suggestion_last.as_ref().is_some_and(|suggestion| {
+                suggestion.session_id == session_id && suggestion.turn == turn
+            });
+            if current || state.active.as_deref() == Some(session_id.as_str()) {
+                state.suggestion_last = Some(updated);
+            }
+            state.revision = state.revision.wrapping_add(1);
+        }
+    });
 }

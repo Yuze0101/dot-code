@@ -1,12 +1,12 @@
 import { effect, signal, Text, View } from "nsh";
-import { t } from "nsh/i18n";
+import { t, type TranslationKey } from "nsh/i18n";
 import {
   Badge,
   Button,
   Input,
   NativeSelect,
-  type SelectItem,
 } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export type PermissionRuleAction = "shell" | "read" | "write";
@@ -58,30 +58,26 @@ function actionLabel(action: PermissionRuleAction): string {
   }
 }
 
-function actionOptions(): SelectItem[] {
-  return [
-    { value: "shell", title: actionLabel("shell") },
-    { value: "read", title: actionLabel("read") },
-    { value: "write", title: actionLabel("write") },
-  ];
-}
+const ACTION_OPTIONS: { value: PermissionRuleAction; labelKey: TranslationKey }[] = [
+  { value: "shell", labelKey: "components.permission_rule_row.action.shell" },
+  { value: "read", labelKey: "components.permission_rule_row.action.read" },
+  { value: "write", labelKey: "components.permission_rule_row.action.write" },
+];
 
-function effectOptions(): SelectItem[] {
-  return [
-    {
-      value: "allow",
-      title: t("components.permission_rule_row.effect_option.allow"),
-    },
-    {
-      value: "ask",
-      title: t("components.permission_rule_row.effect_option.ask"),
-    },
-    {
-      value: "deny",
-      title: t("components.permission_rule_row.effect_option.deny"),
-    },
-  ];
-}
+const EFFECT_OPTIONS: { value: PermissionRuleEffect; labelKey: TranslationKey }[] = [
+  {
+    value: "allow",
+    labelKey: "components.permission_rule_row.effect_option.allow",
+  },
+  {
+    value: "ask",
+    labelKey: "components.permission_rule_row.effect_option.ask",
+  },
+  {
+    value: "deny",
+    labelKey: "components.permission_rule_row.effect_option.deny",
+  },
+];
 
 function effectLabel(effect: PermissionRuleEffect): string {
   switch (effect) {
@@ -243,7 +239,10 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             </Text>
             <View class="w-28 shrink-0">
               <NativeSelect
-                options={actionOptions()}
+                options={ACTION_OPTIONS.map((option) => ({
+                  value: option.value,
+                  title: t(option.labelKey),
+                }))}
                 value={draftAction()}
                 accessibilityLabel={t(
                   "components.permission_rule_row.accessibility.rule_action",
@@ -270,7 +269,10 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
             <View class="w-32 shrink-0">
               <NativeSelect
-                options={effectOptions()}
+                options={EFFECT_OPTIONS.map((option) => ({
+                  value: option.value,
+                  title: t(option.labelKey),
+                }))}
                 value={draftEffect()}
                 accessibilityLabel={t(
                   "components.permission_rule_row.accessibility.rule_effect",
@@ -303,7 +305,9 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={localInvalid() !== null || (rule().invalidReason ?? "").length > 0}>
             <Text class="font-mono text-[11px] font-bold text-destructive">
               {t("components.permission_rule_row.invalid_reason", {
-                reason: localInvalid() ?? rule().invalidReason ?? "",
+                reason: localizeHostMessage(
+                  localInvalid() ?? rule().invalidReason ?? "",
+                ),
               })}
             </Text>
           </If>
@@ -355,7 +359,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onMove !== undefined}>
             <Button
               label={t("components.permission_rule_row.action.move_up")}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="chevron-up"
               disabled={props.canMoveUp === false || rule().saving === true}
@@ -367,7 +371,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
             <Button
               label={t("components.permission_rule_row.action.move_down")}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="chevron-down"
               disabled={props.canMoveDown === false || rule().saving === true}
@@ -381,7 +385,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onEdit !== undefined}>
             <Button
               label={t("components.permission_rule_row.action.edit")}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="pencil"
               disabled={rule().saving === true}
@@ -399,7 +403,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
                   ? t("components.permission_rule_row.action.enable")
                   : t("components.permission_rule_row.action.disable")
               }
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon={rule().disabled ? "eye" : "eye-off"}
               accessibilityLabel={
@@ -417,7 +421,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onRemove !== undefined}>
             <Button
               label={t("components.permission_rule_row.action.remove")}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="trash"
               disabled={rule().saving === true}
@@ -435,13 +439,17 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
                   ? t("components.permission_rule_row.action.hide_details")
                   : t("components.permission_rule_row.action.details")
               }
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon={detailOpen() ? "chevron-up" : "chevron-down"}
               accessibilityLabel={
                 detailOpen()
-                  ? t("components.permission_rule_row.accessibility.hide_details")
-                  : t("components.permission_rule_row.accessibility.show_details")
+                  ? t(
+                      "components.permission_rule_row.accessibility.hide_details",
+                    )
+                  : t(
+                      "components.permission_rule_row.accessibility.show_details",
+                    )
               }
               onPress={() => detailOpen.set(!detailOpen())}
             />
@@ -458,7 +466,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
         <View class="flex w-full min-w-0 flex-row items-center gap-1.5 border-l-2 border-l-primary bg-card px-2 py-1 pl-3">
           <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">[!]</Text>
           <Text class="min-w-0 flex-1 font-mono text-[11px] text-primary">
-            {rule().conflictReason}
+            {localizeHostMessage(rule().conflictReason)}
           </Text>
         </View>
       </If>
@@ -621,7 +629,7 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
       <If when={error() !== null}>
         <Text class="border-b border-border bg-card px-2 py-1.5 font-mono text-[11px] font-bold text-destructive">
           {t("components.permission_rule_row.list.error_prefix", {
-            error: error() ?? "",
+            error: localizeHostMessage(error() ?? ""),
           })}
         </Text>
       </If>

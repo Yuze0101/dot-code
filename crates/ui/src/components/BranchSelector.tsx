@@ -1,5 +1,5 @@
-import { t } from "nsh/i18n";
 import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
 import {
   Badge,
   Button,
@@ -24,11 +24,16 @@ export interface BranchSelectorProps {
   branch: Readable<string | null>;
   branches?: Readable<BranchInfo[]>;
   dirty?: Readable<boolean>;
+  ahead?: Readable<number | null>;
+  behind?: Readable<number | null>;
   switching?: Readable<boolean>;
   error?: Readable<string | null>;
   canCreateBranch?: Readable<boolean>;
   canCreateWorktree?: Readable<boolean>;
   disabledReason?: Readable<string | null>;
+  branchListReason?: Readable<string | null>;
+  newBranchReason?: Readable<string | null>;
+  newWorktreeReason?: Readable<string | null>;
   newBranchLabel?: string | null;
   newWorktreeLabel?: string | null;
   onSwitch?: (branch: string) => void;
@@ -78,27 +83,42 @@ export function BranchSelector(props: BranchSelectorProps) {
     return [{ name: current, current: true }, ...list];
   };
   const dirty = () => read(props.dirty ?? false);
+  const ahead = () => read(props.ahead ?? null);
+  const behind = () => read(props.behind ?? null);
   const switching = () => read(props.switching ?? false);
   const error = () => read(props.error ?? null);
   const disabledReason = () => read(props.disabledReason ?? null);
+  const branchListReason = () => read(props.branchListReason ?? null);
+  const newBranchReason = () => read(props.newBranchReason ?? null);
+  const newWorktreeReason = () => read(props.newWorktreeReason ?? null);
   const canCreateBranch = () => read(props.canCreateBranch ?? true);
   const canCreateWorktree = () => read(props.canCreateWorktree ?? true);
+  const aheadCount = () => ahead() ?? 0;
+  const behindCount = () => behind() ?? 0;
+  const showNewBranch = () =>
+    props.onCreateBranch !== undefined || newBranchReason() !== null;
+  const showNewWorktree = () =>
+    props.onCreateWorktree !== undefined || newWorktreeReason() !== null;
   const items = () =>
     branches().map((entry) => {
       const isCurrent = entry.name === branch();
       const conflict = entry.conflict === true;
       const dirtyBlocked = dirty() && !isCurrent;
       const noCallback = !isCurrent && props.onSwitch === undefined;
-      const blocked = conflict || dirtyBlocked || switching() || noCallback;
-      const reason = conflict
-        ? t("components.branch_selector.reason_conflict")
-        : dirtyBlocked
-          ? t("components.branch_selector.reason_dirty")
-          : switching()
-            ? t("components.branch_selector.reason_switching")
-            : noCallback
-              ? t("components.branch_selector.reason_no_callback")
-              : null;
+      const hostBlocked = branchListReason() !== null;
+      const blocked =
+        conflict || dirtyBlocked || switching() || noCallback || hostBlocked;
+      const reason =
+        branchListReason() ??
+        (conflict
+          ? t("components.branch_selector.reason_conflict")
+          : dirtyBlocked
+            ? t("components.branch_selector.reason_dirty")
+            : switching()
+              ? t("components.branch_selector.reason_switching")
+              : noCallback
+                ? t("components.branch_selector.reason_no_callback")
+                : null);
       return {
         id: entry.name,
         label: entry.name,
@@ -118,7 +138,7 @@ export function BranchSelector(props: BranchSelectorProps) {
       };
     });
   const switchTo = (name: string) => {
-    if (name === branch() || switching()) {
+    if (name === branch() || switching() || branchListReason() !== null) {
       return;
     }
     const entry = branches().find((item) => item.name === name);
@@ -154,16 +174,26 @@ export function BranchSelector(props: BranchSelectorProps) {
                 {branch() ?? ""}
               </Text>
               <If when={dirty()}>
-                <Text class="shrink-0 font-mono text-[10px] font-bold text-primary">
+                <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
                   [!]
                 </Text>
               </If>
+              <If when={aheadCount() > 0}>
+                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {`↑${aheadCount()}`}
+                </Text>
+              </If>
+              <If when={behindCount() > 0}>
+                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {`↓${behindCount()}`}
+                </Text>
+              </If>
               <If when={switching()}>
-                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                   [~]
                 </Text>
               </If>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                 ▾
               </Text>
             </View>
@@ -172,7 +202,9 @@ export function BranchSelector(props: BranchSelectorProps) {
             <View class="flex w-full min-w-0 flex-col gap-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                  {t("components.branch_selector.header")}
+                  {branchListReason() === null
+                    ? t("components.branch_selector.header")
+                    : t("components.branch_selector.header_unavailable")}
                 </Text>
                 <If when={dirty()}>
                   <Badge
@@ -185,15 +217,14 @@ export function BranchSelector(props: BranchSelectorProps) {
                 items={items()}
                 value={branch()}
                 loading={switching()}
-                disabled={switching()}
+                disabled={switching() || branchListReason() !== null}
                 filterable
                 favoritesEnabled={false}
                 placeholder={t("components.branch_selector.search_placeholder")}
                 emptyLabel={t("components.branch_selector.empty_label")}
-                noResultsLabel={t(
-                  "components.branch_selector.no_results",
-                  { query: "{query}" },
-                )}
+                noResultsLabel={t("components.branch_selector.no_results", {
+                  query: "{query}",
+                })}
                 accessibilityLabel={t(
                   "components.branch_selector.list_accessible",
                 )}
@@ -204,7 +235,12 @@ export function BranchSelector(props: BranchSelectorProps) {
                   {t("components.branch_selector.dirty_hint")}
                 </Text>
               </If>
-              <If when={props.onCreateBranch !== undefined}>
+              <If when={branchListReason() !== null}>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {branchListReason() ?? ""}
+                </Text>
+              </If>
+              <If when={showNewBranch()}>
                 <Button
                   label={
                     props.newBranchLabel ??
@@ -213,19 +249,30 @@ export function BranchSelector(props: BranchSelectorProps) {
                   variant="ghost"
                   size="xs"
                   icon="plus"
-                  disabled={!canCreateBranch() || switching()}
+                  disabled={
+                    !canCreateBranch() ||
+                    newBranchReason() !== null ||
+                    switching()
+                  }
                   accessibilityLabel={t(
                     "components.branch_selector.new_branch_accessible",
                   )}
+                  accessibilityHint={
+                    newBranchReason() ??
+                    (!canCreateBranch()
+                      ? t("components.branch_selector.new_branch_no_capability")
+                      : undefined)
+                  }
                   onPress={props.onCreateBranch}
                 />
-                <If when={!canCreateBranch()}>
+                <If when={newBranchReason() !== null || !canCreateBranch()}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {t("components.branch_selector.new_branch_unavailable")}
+                    {newBranchReason() ??
+                      t("components.branch_selector.new_branch_unavailable")}
                   </Text>
                 </If>
               </If>
-              <If when={props.onCreateWorktree !== undefined}>
+              <If when={showNewWorktree()}>
                 <Button
                   label={
                     props.newWorktreeLabel ??
@@ -234,15 +281,30 @@ export function BranchSelector(props: BranchSelectorProps) {
                   variant="ghost"
                   size="xs"
                   icon="git-branch"
-                  disabled={!canCreateWorktree() || switching()}
+                  disabled={
+                    !canCreateWorktree() ||
+                    newWorktreeReason() !== null ||
+                    switching()
+                  }
                   accessibilityLabel={t(
                     "components.branch_selector.new_worktree_accessible",
                   )}
+                  accessibilityHint={
+                    newWorktreeReason() ??
+                    (!canCreateWorktree()
+                      ? t("components.branch_selector.new_worktree_no_capability")
+                      : undefined)
+                  }
                   onPress={props.onCreateWorktree}
                 />
-                <If when={!canCreateWorktree()}>
+                <If
+                  when={
+                    newWorktreeReason() !== null || !canCreateWorktree()
+                  }
+                >
                   <Text class="font-mono text-[11px] text-muted-foreground">
-                    {t("components.branch_selector.new_worktree_unavailable")}
+                    {newWorktreeReason() ??
+                      t("components.branch_selector.new_worktree_unavailable")}
                   </Text>
                 </If>
               </If>

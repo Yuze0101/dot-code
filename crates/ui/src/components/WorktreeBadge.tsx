@@ -1,5 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -24,6 +25,8 @@ export interface WorktreeView {
   runningSessions?: number;
   merging?: boolean;
   removing?: boolean;
+  canMerge?: boolean;
+  mergeReason?: string | null;
   canRemove?: boolean;
   removeReason?: string | null;
   notice?: string | null;
@@ -62,6 +65,12 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
   const busy = () =>
     worktree()?.merging === true || worktree()?.removing === true;
   const mergeReason = () => {
+    if (worktree()?.canMerge === false) {
+      return localizeHostMessage(
+        worktree()?.mergeReason,
+        t("components.worktree_badge.cannot_merge"),
+      );
+    }
     if (worktree()?.dirty === true) {
       return t("components.worktree_badge.merge_dirty_reason");
     }
@@ -87,9 +96,9 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
       return t("components.worktree_badge.operation_in_progress");
     }
     if (worktree()?.canRemove === false) {
-      return (
-        worktree()?.removeReason ??
-        t("components.worktree_badge.cannot_remove")
+      return localizeHostMessage(
+        worktree()?.removeReason,
+        t("components.worktree_badge.cannot_remove"),
       );
     }
     if (props.onRemove === undefined) {
@@ -133,11 +142,11 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
                 {worktree()?.branch ?? ""}
               </Text>
-              <Text class="min-w-0 max-w-[150px] truncate font-mono text-[10px] text-muted-foreground">
+              <Text class="min-w-0 max-w-[150px] truncate font-mono text-[11px] text-muted-foreground">
                 {shortPath()}
               </Text>
               <If when={worktree()?.dirty === true}>
-                <Text class="shrink-0 font-mono text-[10px] font-bold text-destructive">
+                <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
                   {t("components.worktree_badge.dirty_badge")}
                 </Text>
               </If>
@@ -151,10 +160,10 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
                 </Text>
                 <If when={worktree()?.dirty === true}>
                   <Text class="font-mono text-[11px] font-bold text-destructive">
-                    {`[!] ${
-                      worktree()?.dirtyLabel ??
-                      t("components.worktree_badge.dirty_fallback")
-                    }`}
+                    {`[!] ${localizeHostMessage(
+                      worktree()?.dirtyLabel,
+                      t("components.worktree_badge.dirty_fallback"),
+                    )}`}
                   </Text>
                 </If>
               </View>
@@ -200,12 +209,12 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
               </If>
               <If when={(worktree()?.notice ?? "").length > 0}>
                 <Text class="font-mono text-[11px] font-bold text-primary">
-                  {`[OK] ${worktree()?.notice ?? ""}`}
+                  {`[OK] ${localizeHostMessage(worktree()?.notice)}`}
                 </Text>
               </If>
               <If when={(worktree()?.error ?? "").length > 0}>
                 <Text class="font-mono text-[11px] text-destructive">
-                  {`[ERR] ${worktree()?.error ?? ""}`}
+                  {`[ERR] ${localizeHostMessage(worktree()?.error)}`}
                 </Text>
               </If>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">

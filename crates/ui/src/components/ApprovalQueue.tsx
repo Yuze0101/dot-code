@@ -174,7 +174,7 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
                     kind: kindLabel(approval.request.kind),
                   })}
                 </Text>
-                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
                   {approval.request.tool}
                 </Text>
               </View>

@@ -25,6 +25,7 @@ export interface CommitBoxProps {
   onMessageChange?: (value: string) => void;
   onSubmit?: (message: string) => void;
   onUndo?: () => void;
+  onUnstage?: () => void;
   onViewUnstaged?: () => void;
 }
 
@@ -39,9 +40,7 @@ export function CommitBox(props: CommitBoxProps) {
   const isRepo = () => view().isRepo !== false;
   const blockedReason = () => {
     if (!isRepo()) {
-      return (
-        view().notRepoReason ?? t("components.commit_box.not_repo")
-      );
+      return view().notRepoReason ?? t("components.commit_box.not_repo");
     }
     if (view().conflict === true) {
       return t("components.commit_box.conflict_reason");
@@ -121,6 +120,16 @@ export function CommitBox(props: CommitBoxProps) {
             <Text class="font-mono text-[11px] tabular-nums text-destructive">
               {`−${view().deletions}`}
             </Text>
+            <If when={props.onUnstage !== undefined && view().stagedCount > 0}>
+              <Button
+                label={t("components.commit_box.unstage")}
+                variant="ghost"
+                size="xs"
+                disabled={submitting()}
+                accessibilityLabel={t("components.commit_box.unstage_accessible")}
+                onPress={props.onUnstage}
+              />
+            </If>
           </View>
 
           <Textarea
@@ -189,7 +198,7 @@ export function CommitBox(props: CommitBoxProps) {
                 onPress={props.onViewUnstaged}
               />
               <If when={props.onViewUnstaged === undefined}>
-                <Text class="font-mono text-[10px] text-muted-foreground">
+                <Text class="font-mono text-[11px] text-muted-foreground">
                   {t("components.commit_box.view_unavailable")}
                 </Text>
               </If>

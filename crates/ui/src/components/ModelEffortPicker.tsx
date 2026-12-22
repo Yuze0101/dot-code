@@ -91,7 +91,7 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
             <If when={effort() !== null}>
               <Badge label={effort()?.toUpperCase() ?? ""} variant="outline" />
             </If>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
           </View>
         </PopoverTrigger>
         <PopoverContent contentClass="w-[360px]">
@@ -196,7 +196,7 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
                     onPress={() => props.onSetDefault?.(model())}
                   />
                 </If>
-                <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
                   {model() === defaultModel()
                     ? t("components.model_effort_picker.default.note_is_default")
                     : t("components.model_effort_picker.default.note_session_only")}

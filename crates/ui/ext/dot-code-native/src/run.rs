@@ -1,5 +1,5 @@
 use crate::model::State;
-use crate::sync::{lock_run, lock_state};
+use crate::sync::{lock_run, lock_state, refresh_capabilities};
 use dot_code_host::{CancelToken, Host, RunOptions, RunSelection};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,7 @@ pub(crate) struct ActiveRun {
     pub session_id: String,
     pub run_id: u64,
     pub cancel: CancelToken,
+    pub steer: Arc<Mutex<Vec<String>>>,
 }
 
 pub(crate) struct RunJob {
@@ -19,6 +20,7 @@ pub(crate) struct RunJob {
     pub text: String,
     pub images: Vec<PathBuf>,
     pub cancel: CancelToken,
+    pub steer: Arc<Mutex<Vec<String>>>,
     pub run_id: u64,
 }
 
@@ -33,6 +35,7 @@ pub(crate) fn spawn_run(job: RunJob) {
         text,
         images,
         cancel,
+        steer,
         run_id,
     } = job;
     run_blocking(move || {
@@ -50,6 +53,7 @@ pub(crate) fn spawn_run(job: RunJob) {
             max_turns: None,
             interactive: true,
             cancel,
+            steer: Some(Arc::clone(&steer)),
         };
         let result = host.run(options, &mut |stored| {
             let mut state = lock_state(&state);
@@ -91,8 +95,15 @@ pub(crate) fn spawn_run(job: RunJob) {
         }
         state.cancelling = false;
         state.loading = false;
+        if state.active.as_deref() == Some(session_id.as_str()) {
+            let _ = host.mark_session_read(&session_id);
+        }
+        refresh_capabilities(&host, &mut state);
         state.revision = state.revision.wrapping_add(1);
         drop(state);
+        if let Ok(mut queue) = steer.lock() {
+            queue.clear();
+        }
         let mut run = lock_run(&active_run);
         if run.as_ref().is_some_and(|active| active.run_id == run_id) {
             *run = None;

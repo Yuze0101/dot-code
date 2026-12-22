@@ -1,13 +1,16 @@
 use crate::attachment;
 use crate::auth::AuthStore;
 use crate::catalog::context_window as catalog_context_window;
-use crate::changes::ChangeTracker;
+use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
+use crate::magpie::{self, Gateway};
 use crate::oauth;
+use crate::permissions::{bash_denied, effective_bash_permission, PermissionEffect};
 use crate::project::{initial_message, project_root};
+use crate::rewind;
 use crate::session_store::DiskContextStore;
 use crate::session_store::{
     canonical_string, clean_title, context_image_count, find_session, fork_session, latest_for_cwd,
@@ -32,10 +35,11 @@ use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, Provider, ProviderConfig, ProviderKind};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -60,6 +64,7 @@ pub struct RunOptions {
     pub max_turns: Option<u32>,
     pub interactive: bool,
     pub cancel: CancelToken,
+    pub steer: Option<Arc<Mutex<Vec<String>>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +149,17 @@ pub struct ProfileInfo {
     pub oauth_account: Option<String>,
     pub oauth_expires_at: Option<i64>,
     pub guidance: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u32>,
+    pub request_timeout_s: Option<u64>,
+    pub stream_timeout_s: Option<u64>,
+    pub stream_idle_timeout_ms: Option<u64>,
+    pub request_max_retries: Option<u32>,
+    pub stream_max_retries: Option<u32>,
+    pub headers: BTreeMap<String, String>,
+    pub request_extra: Option<Value>,
+    pub models: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -171,9 +187,24 @@ pub struct TraceReport {
 }
 
 #[derive(Clone, Debug)]
+enum MagpieMode {
+    Disabled,
+    Discover,
+    Fixed(String),
+}
+
+#[derive(Clone, Debug, Default)]
+struct MagpieCache {
+    checked: Option<Instant>,
+    gateway: Option<Gateway>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Host {
     pub(crate) home: Home,
     pub(crate) interactions: InteractionBroker,
+    magpie_mode: MagpieMode,
+    magpie_cache: Arc<Mutex<MagpieCache>>,
 }
 
 struct RuntimeResolved {
@@ -188,6 +219,8 @@ impl Host {
         let host = Self {
             home: Home::from_env(),
             interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Discover,
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -197,6 +230,19 @@ impl Host {
         let host = Self {
             home: Home::at(root),
             interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Disabled,
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
+        };
+        host.home.ensure()?;
+        Ok(host)
+    }
+
+    pub fn at_with_magpie(root: PathBuf, api_base: impl Into<String>) -> Result<Self, HostError> {
+        let host = Self {
+            home: Home::at(root),
+            interactions: InteractionBroker::default(),
+            magpie_mode: MagpieMode::Fixed(api_base.into()),
+            magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -206,6 +252,79 @@ impl Host {
         &self.home
     }
 
+    pub(crate) fn magpie_gateway(&self) -> Option<Gateway> {
+        if matches!(self.magpie_mode, MagpieMode::Disabled) {
+            return None;
+        }
+        let mut cache = self
+            .magpie_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(checked) = cache.checked {
+            if checked.elapsed() < Duration::from_secs(2) {
+                return cache.gateway.clone();
+            }
+        }
+        let gateway = match &self.magpie_mode {
+            MagpieMode::Disabled => None,
+            MagpieMode::Discover => magpie::discover(),
+            MagpieMode::Fixed(api_base) => magpie::probe(api_base),
+        };
+        cache.checked = Some(Instant::now());
+        cache.gateway = gateway.clone();
+        gateway
+    }
+
+    pub fn ensure_detected_default(&self) -> Result<bool, HostError> {
+        let mut config = Config::load(&self.home)?;
+        if config.default_connection.is_some() || !config.connections.is_empty() {
+            return Ok(false);
+        }
+        let Some(gateway) = self.magpie_gateway() else {
+            return Ok(false);
+        };
+        let Some(model) = gateway.first_model() else {
+            return Ok(false);
+        };
+        config
+            .connections
+            .insert("magpie".to_string(), gateway.connection(model));
+        config.default_connection = Some("magpie".to_string());
+        config.save(&self.home)?;
+        Ok(true)
+    }
+
+    pub(crate) fn resolve_named_connection(
+        &self,
+        config: &Config,
+        name: &str,
+    ) -> Result<Connection, HostError> {
+        let mut connection = if let Some(connection) = config.connections.get(name) {
+            connection.clone()
+        } else if name == "magpie" {
+            let gateway = self.magpie_gateway().ok_or_else(|| {
+                HostError::message("Magpie gateway is not running or not detected.")
+            })?;
+            gateway.connection(gateway.first_model().unwrap_or_default())
+        } else {
+            crate::config::resolve_connection(config, name)?
+        };
+        if name == "magpie" {
+            if let Some(gateway) = self.magpie_gateway() {
+                connection.provider = ProviderKind::Chat;
+                connection.api_base = gateway.api_base.clone();
+                connection.api_key_env = None;
+                connection.oauth = None;
+                if connection.model.trim().is_empty() {
+                    if let Some(model) = gateway.first_model() {
+                        connection.model = model;
+                    }
+                }
+            }
+        }
+        Ok(connection)
+    }
+
     pub fn approval_policy(&self) -> Result<ApprovalPolicy, HostError> {
         Ok(Config::load(&self.home)?.approval_policy)
     }
@@ -213,6 +332,7 @@ impl Host {
     pub fn set_approval_policy(&self, policy: ApprovalPolicy) -> Result<(), HostError> {
         let mut config = Config::load(&self.home)?;
         config.approval_policy = policy;
+        config.tool_permissions.remove("bash");
         config.save(&self.home)
     }
 
@@ -339,9 +459,21 @@ impl Host {
             .iter()
             .map(|attachment| attachment.data_url.clone())
             .collect();
+        let checkpoint_id = format!("checkpoint-{}", Uuid::new_v4().simple());
+        let checkpoint_title = clean_title(title_source);
+        let git_backed = changes::repository_root(&cwd).is_some();
+        let mut context_snapshot = None;
         if fresh_context {
             let trusted = config.project_trusted(&project_root(&cwd));
-            let mut context = ContextFile::empty();
+            let snapshot = ContextFile::empty();
+            if git_backed {
+                context_snapshot = Some(rewind::save_context_snapshot(
+                    &session_dir,
+                    &checkpoint_id,
+                    &snapshot,
+                )?);
+            }
+            let mut context = snapshot;
             context.items.push(user_message_with_images(
                 &initial_message(&self.home, &cwd, &task, trusted),
                 &image_urls,
@@ -374,6 +506,13 @@ impl Host {
                     attachments.len()
                 )));
             }
+            if git_backed {
+                context_snapshot = Some(rewind::save_context_snapshot(
+                    &session_dir,
+                    &checkpoint_id,
+                    &context,
+                )?);
+            }
             context
                 .items
                 .push(user_message_with_images(&task, &image_urls));
@@ -381,6 +520,7 @@ impl Host {
                 .save(&context)
                 .map_err(|error| HostError::message(format!("failed to save context: {error}")))?;
         }
+        let turn_number = meta.user_turns + 1;
         let mut log = EventLog::open(&session_dir)?;
         let session_event = log.append(Event::Session {
             session_id: meta.id.clone(),
@@ -397,25 +537,38 @@ impl Host {
             });
             emit(note);
         }
+        let user_images = attachments
+            .iter()
+            .map(|attachment| {
+                let mut summary = attachment.summary.clone();
+                summary.data_url = Some(attachment.data_url.clone());
+                summary
+            })
+            .collect();
         let user_event = log.append(Event::UserMessage {
             session_id: meta.id.clone(),
             text: task.clone(),
-            images: attachments
-                .iter()
-                .map(|attachment| attachment.summary.clone())
-                .collect(),
+            images: user_images,
+            turn: Some(turn_number),
         });
         emit(user_event);
         let trace_sink = Arc::new(FileTraceSink::new(self.home.trace_dir().join(&meta.id))?);
         let absolute_session_dir = session_dir
             .canonicalize()
             .unwrap_or_else(|_| session_dir.clone());
-        let progress_updates = config.progress_updates.unwrap_or(options.interactive);
+        let progress_updates = meta
+            .progress_updates
+            .or(config.progress_updates)
+            .unwrap_or(options.interactive);
         let instructions =
             interactive_system_prompt(&absolute_session_dir.join("context.json"), progress_updates);
-        let turn_number = meta.user_turns + 1;
-        let approval_policy = if options.interactive {
-            config.approval_policy
+        let bash_denied = bash_denied(&config);
+        let effective_permission = effective_bash_permission(&config);
+        let approval_policy = if bash_denied || options.interactive {
+            match effective_permission {
+                PermissionEffect::Allow => ApprovalPolicy::AllowAll,
+                PermissionEffect::Ask | PermissionEffect::Deny => ApprovalPolicy::Ask,
+            }
         } else {
             ApprovalPolicy::AllowAll
         };
@@ -432,12 +585,18 @@ impl Host {
             request_max_retries: resolved
                 .connection
                 .request_max_retries
+                .or(config.request_max_retries)
                 .unwrap_or(4)
                 .min(100),
-            stream_max_retries: resolved.connection.stream_max_retries.unwrap_or(5).min(100),
+            stream_max_retries: resolved
+                .connection
+                .stream_max_retries
+                .or(config.stream_max_retries)
+                .unwrap_or(5)
+                .min(100),
             context_window,
             preview_bytes: 40_000,
-            bash_default_timeout_s: 120,
+            bash_default_timeout_s: config.bash_timeout_s.unwrap_or(120).clamp(1, 86_400),
             bash_max_timeout_s: 86_400,
             interactive: options.interactive,
             progress_updates,
@@ -447,6 +606,9 @@ impl Host {
             shell_environment_policy: config.shell_environment_policy.clone(),
             price: price_for(&resolved.connection.model),
             trace: Some(trace_sink),
+            steer: options.steer.clone(),
+            retry_budget_s: config.retry_budget_s,
+            unbounded_connection_retries: config.unbounded_connection_retries.unwrap_or(false),
         };
         let mut agent = Agent::new(agent_options)?;
         let mut tracker = ChangeTracker::start(&cwd, &session_dir, self.home.root());
@@ -497,9 +659,11 @@ impl Host {
             let mut input = HostInput {
                 interactions: self.interactions.clone(),
                 session_id: meta.id.clone(),
+                deny_bash: bash_denied,
             };
             agent.run_turn(&options.cancel, &mut callback, &mut input)
         };
+        let mut checkpoint_written = false;
         if checkpoint_tracking && (result.is_ok() || !checkpoint_steps.is_empty()) {
             let file_count = checkpoint_files
                 .iter()
@@ -511,19 +675,25 @@ impl Host {
                 Err(_) => "error".to_string(),
             };
             let checkpoint = Checkpoint {
-                id: format!("checkpoint-{}", Uuid::new_v4().simple()),
+                id: checkpoint_id.clone(),
                 turn: turn_number,
+                title: checkpoint_title,
                 created_at: now_string(),
                 turn_status,
                 steps: checkpoint_steps,
                 files: checkpoint_files,
                 file_count,
+                context_path: context_snapshot.clone(),
             };
             let stored = log.append(Event::CheckpointCreated {
                 session_id: meta.id.clone(),
                 checkpoint,
             });
             emit(stored);
+            checkpoint_written = true;
+        }
+        if !checkpoint_written && context_snapshot.is_some() {
+            rewind::remove_context_snapshot(&session_dir, &checkpoint_id);
         }
         match result {
             Ok(outcome) => {
@@ -560,6 +730,7 @@ impl Host {
                 emit(stored);
                 meta.status = "error".to_string();
                 meta.updated_at = now_string();
+                meta.user_turns += 1;
                 let _ = save_session(&session_dir, &meta);
                 Err(HostError::Agent(error))
             }
@@ -592,6 +763,12 @@ impl Host {
         } else {
             None
         };
+        let config = Config::load(&self.home).ok();
+        let stream_idle_timeout_ms = connection.stream_idle_timeout_ms.or_else(|| {
+            config
+                .as_ref()
+                .and_then(|config| config.stream_idle_timeout_ms)
+        });
         Ok(ProviderConfig {
             kind: connection.provider,
             model: connection.model.clone(),
@@ -605,8 +782,7 @@ impl Host {
             max_output_tokens: connection.max_output_tokens,
             reasoning_effort: connection.reasoning_effort.clone(),
             request_timeout: Duration::from_secs(connection.request_timeout_s.unwrap_or(60)),
-            stream_timeout: connection
-                .stream_idle_timeout_ms
+            stream_timeout: stream_idle_timeout_ms
                 .map(Duration::from_millis)
                 .unwrap_or_else(|| Duration::from_secs(connection.stream_timeout_s.unwrap_or(300))),
             extra: connection.request_extra.clone(),
@@ -655,6 +831,11 @@ impl Host {
             options.model.clone(),
         ) {
             (None, Connection::new(provider, api_base, model))
+        } else if let Some(gateway) = self.magpie_gateway() {
+            let model = gateway
+                .first_model()
+                .ok_or_else(|| HostError::message("Magpie gateway exposes no models"))?;
+            (Some("magpie".to_string()), gateway.connection(model))
         } else {
             return Err(HostError::message(
                 "no connection configured; run `dot-code login` or pass --provider, --api-base, and --model",
@@ -705,6 +886,7 @@ impl Host {
 struct HostInput {
     interactions: InteractionBroker,
     session_id: String,
+    deny_bash: bool,
 }
 
 impl UserInput for HostInput {
@@ -714,6 +896,23 @@ impl UserInput for HostInput {
         cancel: &CancelToken,
         emit: &mut dyn FnMut(Event),
     ) -> ApprovalResolution {
+        if self.deny_bash && request.tool == "bash" {
+            emit(Event::Note {
+                session_id: self.session_id.clone(),
+                message: "Bash is disabled by the tool permission policy.".to_string(),
+                error: true,
+            });
+            return ApprovalResolution {
+                request_id: request.id.clone(),
+                outcome: ApprovalOutcome::Denied,
+                option_id: request
+                    .options
+                    .iter()
+                    .find(|option| option.action == ApprovalAction::Deny)
+                    .map(|option| option.id.clone()),
+                note: Some("Bash is disabled by the tool permission policy.".to_string()),
+            };
+        }
         if let Err(error) = self
             .interactions
             .register_approval(&self.session_id, request.clone())

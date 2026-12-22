@@ -93,7 +93,7 @@ export function ContextMeter(props: ContextMeterProps) {
     <View testID="context-meter" class="relative flex min-w-0 max-w-full flex-row items-center">
       <Popover placement="bottom" align="end">
         <PopoverTrigger
-          label={label()}
+          label={null}
           accessibilityLabel={t("components.context_meter.trigger.accessibility", {
             label: label(),
           })}
@@ -111,7 +111,7 @@ export function ContextMeter(props: ContextMeterProps) {
               <Text class={`font-mono text-[11px] font-bold ${tone()}`}>{label()}</Text>
             </If>
           </View>
-          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
         </PopoverTrigger>
         <PopoverContent contentClass="w-80">
           <View testID="context-popover" class="flex w-full min-w-0 flex-col gap-2">

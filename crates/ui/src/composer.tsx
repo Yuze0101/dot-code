@@ -1,0 +1,1972 @@
+import {
+  cleanup,
+  Clipboard,
+  effect,
+  Image,
+  keymap,
+  platform,
+  Scroll,
+  signal,
+  Storage,
+  Text,
+  View,
+} from "nsh";
+import { writeFile } from "fs/promises";
+import { t } from "nsh/i18n";
+import {
+  Attachment,
+  Badge,
+  Button,
+  Composer,
+  Input,
+  NativeSelect,
+  PixelIcon,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+  Spinner,
+  ToggleGroup,
+  ToggleGroupItem,
+  type ComposerRef,
+} from "nsh-glyph";
+import type { AppModel, AttachmentDraft } from "./app-model";
+import { ApprovalQueue } from "./components/ApprovalQueue";
+import { QuestionCard, type QuestionCardResponse } from "./components/QuestionCard";
+import {
+  Divider,
+  IconButton,
+  MenuHeading,
+  MenuPanel,
+  MenuRow,
+  NoticeBanner,
+  WithTooltip,
+} from "./ui-kit";
+import type { ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
+import { compactUi } from "./i18n";
+import {
+  BUILTIN_COMMANDS,
+  BUILTIN_MESSAGE_COMMANDS,
+  expandMessageCommand,
+  type MessageCommand,
+} from "./commands";
+import {
+  formatBytes,
+  formatTokens,
+  parseActionResult,
+  parseJson,
+} from "./workspace-state";
+
+const FAVORITES_KEY = "dotcode.modelFavorites";
+const EFFORTS = ["default", "low", "medium", "high", "max"] as const;
+
+function attachmentGlyph(attachment: AttachmentDraft): string {
+  if (attachment.kind === "image") {
+    return "IMG";
+  }
+  if (attachment.kind === "text") {
+    return "TXT";
+  }
+  return "FILE";
+}
+
+function attachmentMeta(attachment: AttachmentDraft): string {
+  const size =
+    attachment.resized && attachment.originalBytes
+      ? `${formatBytes(attachment.originalBytes)} -> ${formatBytes(attachment.size)}`
+      : formatBytes(attachment.size);
+  const type = attachment.mime || attachment.kind;
+  return attachment.truncated
+    ? t("composer.attachment_meta_truncated", { type, size })
+    : t("composer.attachment_meta", { type, size });
+}
+
+function modelLabel(id: string): string {
+  const name = String(id || "").split("/").pop() ?? "";
+  return name || id || t("composer.model_unknown");
+}
+
+function currentConnection(snapshot: Snapshot): string {
+  return (
+    snapshot.connection ||
+    snapshot.profiles.find((profile) => profile.default)?.name ||
+    snapshot.profiles[0]?.name ||
+    ""
+  );
+}
+
+function ModelChip(props: { model: AppModel }) {
+  const model = props.model;
+  const open = signal(false);
+  const pickedConnection = signal("");
+  const query = signal("");
+  const favorites = signal<Record<string, string[]>>({});
+  const handledPanel = signal(0);
+  let favoritesLoaded = false;
+
+  effect(() => {
+    if (favoritesLoaded) {
+      return;
+    }
+    favoritesLoaded = true;
+    Promise.resolve(Storage.getItem(FAVORITES_KEY))
+      .then((raw) => {
+        if (!raw) {
+          return;
+        }
+        const parsed = parseJson<Record<string, string[]>>(raw, {});
+        favorites.set(parsed);
+      })
+      .catch(() => {});
+  });
+
+  const snapshot = () => model.state();
+  const profiles = () => snapshot().profiles;
+  const connection = () => pickedConnection() || currentConnection(snapshot());
+  const profile = (): ProfileInfo | null =>
+    profiles().find((item) => item.name === connection()) ?? null;
+  const catalog = () => snapshot().models;
+  const loading = () => catalog().loading;
+  const error = () =>
+    catalog().connection && catalog().connection !== connection()
+      ? null
+      : catalog().error;
+  const favoriteIds = () => favorites()[connection()] ?? [];
+  const toggleFavorite = (modelId: string) => {
+    const current = favorites()[connection()] ?? [];
+    const next = current.includes(modelId)
+      ? current.filter((item) => item !== modelId)
+      : [...current, modelId];
+    const map = { ...favorites(), [connection()]: next };
+    favorites.set(map);
+    Promise.resolve(Storage.setItem(FAVORITES_KEY, JSON.stringify(map))).catch(() => {});
+  };
+  const availableModels = () => {
+    const ids = catalog().models.map((item) => item.id);
+    const fallback = profile()?.model;
+    if (fallback && !ids.includes(fallback)) {
+      ids.unshift(fallback);
+    }
+    const current = snapshot().model;
+    if (current && current !== "NO MODEL" && !ids.includes(current)) {
+      ids.unshift(current);
+    }
+    return ids;
+  };
+  const filteredModels = () => {
+    const q = query().trim().toLowerCase();
+    const ids = availableModels();
+    if (!q) {
+      return ids;
+    }
+    return ids.filter((id) => id.toLowerCase().includes(q));
+  };
+  const favoriteModels = () => {
+    const filtered = new Set(filteredModels());
+    return favoriteIds().filter((id) => filtered.has(id));
+  };
+  const otherModels = () => {
+    const stars = new Set(favoriteIds());
+    return filteredModels().filter((id) => !stars.has(id));
+  };
+  const exactMatch = () => {
+    const q = query().trim().toLowerCase();
+    return availableModels().some((id) => id.toLowerCase() === q);
+  };
+
+  const loadFor = (conn: string) => {
+    pickedConnection.set(conn);
+    if (conn) {
+      model.client.loadModels(conn);
+    }
+  };
+
+  const close = () => open.set(false);
+
+  effect(() => {
+    const request = model.composerPanel();
+    if (!request || request.seq === handledPanel()) {
+      return;
+    }
+    handledPanel.set(request.seq);
+    if (snapshot().model === "NO MODEL") {
+      model.toast(t("composer.choose_connection_and_model_first"), undefined, "danger");
+      model.openSettings("models");
+      return;
+    }
+    const conn = currentConnection(snapshot());
+    pickedConnection.set(conn);
+    query.set("");
+    if (conn && !snapshot().models.loading) {
+      model.client.loadModels(conn);
+    }
+    open.set(true);
+  });
+
+  const chooseModel = (modelId: string) => {
+    const conn = connection();
+    if (!conn) {
+      model.toast(t("composer.choose_connection_first"), undefined, "danger");
+      return;
+    }
+    if (snapshot().running) {
+      model.toast(
+        t("composer.wait_turn_before_switch_model"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    if (snapshot().activeId) {
+      const raw = model.client.selectModel(conn, modelId);
+      const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
+      if (!result.ok) {
+        model.toast(
+          result.error ?? t("composer.select_model_failed"),
+          undefined,
+          "danger",
+        );
+        return;
+      }
+    } else {
+      const saved = parseJson<{ ok: boolean; error?: string }>(
+        model.client.setDefaultModel(conn, modelId),
+        { ok: false },
+      );
+      if (!saved.ok) {
+        model.toast(
+          saved.error ?? t("composer.set_default_model_failed"),
+          undefined,
+          "danger",
+        );
+        return;
+      }
+      const connectionResult = parseJson<{ ok: boolean; error?: string }>(
+        model.client.setDefaultConnection(conn),
+        { ok: false },
+      );
+      if (!connectionResult.ok) {
+        model.toast(
+          connectionResult.error ?? t("composer.select_connection_failed"),
+          undefined,
+          "danger",
+        );
+      }
+    }
+    model.refresh();
+    close();
+  };
+
+  const setEffort = (value: string) => {
+    if (snapshot().running) {
+      return;
+    }
+    const effort = value === "default" ? null : value;
+    const raw = model.client.setReasoningEffort?.(effort) ?? "";
+    if (!model.client.setReasoningEffort) {
+      model.toast(
+        t("composer.reasoning_effort_unavailable"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
+    if (!result.ok) {
+      model.toast(
+        result.error ?? t("composer.change_effort_failed"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    model.refresh();
+  };
+
+  const effortValue = () => snapshot().reasoningEffort ?? "default";
+  const effortOptions = () => {
+    const current = snapshot().reasoningEffort;
+    if (current && !EFFORTS.includes(current as (typeof EFFORTS)[number])) {
+      return ["default", "low", "medium", "high", "max", current];
+    }
+    return [...EFFORTS];
+  };
+
+  const modelText = () => {
+    const current = snapshot().model;
+    return current === "NO MODEL" ? t("composer.no_model") : modelLabel(current);
+  };
+
+  const hasReadyProfile = () =>
+    snapshot().profiles.some((profile) => profile.credentialReady);
+
+  const effortHint = () => {
+    const effort = snapshot().reasoningEffort;
+    return effort ? effort.toUpperCase() : "";
+  };
+
+  return (
+    <Popover
+      placement="top"
+      align="end"
+      open={open()}
+      onOpenChange={({ open: next }) => {
+        open.set(next);
+        if (next) {
+          const conn = currentConnection(snapshot());
+          pickedConnection.set(conn);
+          query.set("");
+          if (conn && !snapshot().models.loading) {
+            model.client.loadModels(conn);
+          }
+        }
+      }}
+    >
+      <PopoverTrigger
+        label={null}
+        accessibilityLabel={t("composer.model_picker_accessibility", {
+          model: snapshot().model,
+        })}
+        disabled={
+          snapshot().running || (snapshot().model === "NO MODEL" && !hasReadyProfile())
+        }
+        class={`cursor-pointer border bg-background ${
+          platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2.5 py-1"
+        } ${
+          snapshot().model === "NO MODEL" ? "border-border" : "border-border hover:border-primary"
+        }`}
+      >
+        <View class="flex min-w-0 flex-row items-center gap-1.5">
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="sparkles" size="sm" tone="muted" />
+          </If>
+          <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
+            {snapshot().model === "NO MODEL" ? t("composer.no_model") : modelText()}
+          </Text>
+          <If when={effortHint().length > 0}>
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              {effortHint()}
+            </Text>
+          </If>
+          <If when={platform.idiom === "terminal"}>
+            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="chevron-down" size="xs" tone="muted" />
+          </If>
+        </View>
+      </PopoverTrigger>
+      <PopoverContent contentClass="w-[360px] p-0">
+        <MenuPanel class="w-full max-w-[360px]">
+          <View class="flex w-full min-w-0 flex-col gap-2 p-2">
+            <If when={!snapshot().activeId && profiles().length > 0}>
+              <NativeSelect
+                options={profiles().map((item) => ({
+                  value: item.name,
+                  title: item.credentialReady
+                    ? item.label
+                    : t("composer.connection_needs_setup", { label: item.label }),
+                }))}
+                value={connection()}
+                accessibilityLabel={t("composer.connection_accessibility")}
+                size="sm"
+                onChange={(event) => loadFor(event.value)}
+              />
+            </If>
+            <Input
+              value={query()}
+              placeholder={t("composer.search_placeholder")}
+              accessibilityLabel={t("composer.search_models_accessibility")}
+              autoFocus
+              autoCorrect={false}
+              class="h-8 w-full"
+              onChange={(event) => query.set(event.value)}
+              onKeyPress={(event) => {
+                if (event.key === "Enter") {
+                  const first = filteredModels()[0];
+                  if (first) {
+                    chooseModel(first);
+                  } else if (query().trim().length > 0) {
+                    chooseModel(query().trim());
+                  }
+                } else if (event.key === "Escape") {
+                  close();
+                }
+              }}
+            />
+          </View>
+          <Scroll class="max-h-[280px] w-full min-w-0">
+            <View class="flex w-full min-w-0 flex-col">
+            <If when={loading()}>
+              <View class="flex flex-row items-center gap-2 px-2.5 py-2">
+                <Spinner
+                  variant="matrix"
+                  size="sm"
+                  accessibilityLabel={t("composer.loading_models_accessibility")}
+                />
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("composer.loading_models")}
+                </Text>
+              </View>
+            </If>
+            <If when={!loading() && (error() ?? "").length > 0}>
+              <Text class="px-2.5 py-2 font-mono text-[11px] text-destructive">
+                {error() ?? ""}
+              </Text>
+            </If>
+            <If when={!loading() && favoriteModels().length > 0 && query().trim().length === 0}>
+              <MenuHeading text={t("composer.favorites_heading")} />
+            </If>
+            {favoriteModels().map((id) => (
+              <View class="flex w-full min-w-0 flex-row items-center gap-1">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
+                  onPress={() => chooseModel(id)}
+                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
+                >
+                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    {modelLabel(id)}
+                  </Text>
+                  <If when={id === snapshot().model}>
+                    <PixelIcon name="check" size="xs" tone="primary" />
+                  </If>
+                </View>
+                <IconButton
+                  icon="star"
+                  terminalGlyph="★"
+                  label={t("composer.remove_favorite_label", { model: id })}
+                  onPress={() => toggleFavorite(id)}
+                />
+              </View>
+            ))}
+            <If when={!loading() && otherModels().length > 0 && query().trim().length === 0}>
+              <MenuHeading
+                text={
+                  favoriteModels().length > 0
+                    ? t("composer.all_models_heading")
+                    : connection() || t("composer.models_heading")
+                }
+              />
+            </If>
+            {otherModels().map((id) => (
+              <View class="flex w-full min-w-0 flex-row items-center gap-1">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
+                  onPress={() => chooseModel(id)}
+                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
+                >
+                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    {modelLabel(id)}
+                  </Text>
+                  <If when={id === snapshot().model}>
+                    <PixelIcon name="check" size="xs" tone="primary" />
+                  </If>
+                </View>
+                <IconButton
+                  icon="star"
+                  terminalGlyph="☆"
+                  label={t("composer.add_favorite_label", { model: id })}
+                  onPress={() => toggleFavorite(id)}
+                />
+              </View>
+            ))}
+            <If when={!loading() && query().trim().length > 0 && !exactMatch()}>
+              <MenuRow
+                label={t("composer.use_query_label", { query: query().trim() })}
+                icon="plus-box"
+                onPress={() => chooseModel(query().trim())}
+              />
+            </If>
+            <If when={!loading() && filteredModels().length === 0 && query().trim().length === 0}>
+              <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+                {t("composer.connection_no_models")}
+              </Text>
+            </If>
+            </View>
+          </Scroll>
+          <Divider />
+          <View class="flex w-full flex-col gap-1 p-2">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              {t("composer.reasoning_effort_title")}
+            </Text>
+            <ToggleGroup
+              type="single"
+              variant="segmented"
+              size="xs"
+              value={[effortValue()]}
+              disabled={snapshot().running}
+              onValueChange={(event) => {
+                const next = event.value[0];
+                if (next) {
+                  setEffort(next);
+                }
+              }}
+            >
+              {effortOptions().map((effort) => (
+                <ToggleGroupItem
+                  value={effort}
+                  label={
+                    effort === "default"
+                      ? t("composer.effort_auto")
+                      : effort.toUpperCase()
+                  }
+                  accessibilityLabel={t("composer.effort_accessibility", { effort })}
+                />
+              ))}
+            </ToggleGroup>
+          </View>
+          <Divider />
+          <MenuRow
+            label={t("composer.manage_connections")}
+            icon="settings-2"
+            onPress={() => {
+              close();
+              model.openSettings("models");
+            }}
+          />
+        </MenuPanel>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function AttachButton(props: { model: AppModel }) {
+  const model = props.model;
+  const open = signal(false);
+  const snapshot = () => model.state();
+  const close = () => open.set(false);
+  const imageCount = () =>
+    model.attachments().filter((item) => item.kind === "image").length;
+  const pasteImage = async () => {
+    try {
+      const clipboard = await Clipboard.readImage();
+      if (!clipboard) {
+        model.toast(t("composer.clipboard_no_image"));
+        return;
+      }
+      const response = await fetch(clipboard.url);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const target = `/tmp/dotcode-paste-${Date.now()}.png`;
+      await writeFile(target, bytes);
+      await model.attachPaths([target]);
+    } catch {
+      model.toast(t("composer.paste_image_failed"), undefined, "danger");
+    }
+  };
+  return (
+    <Popover
+      placement="top"
+      align="start"
+      open={open()}
+      onOpenChange={({ open: next }) => open.set(next)}
+    >
+      <WithTooltip
+        label={t("composer.attach_images_files")}
+        placement="top"
+        align="start"
+      >
+        <PopoverTrigger
+          label={null}
+          accessibilityLabel={t("composer.attach_images_files")}
+          disabled={snapshot().status === "waiting"}
+          class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
+        >
+          <If when={platform.idiom === "terminal"}>
+            <Text class="font-mono text-xs text-muted-foreground">+</Text>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="plus" size="sm" tone="muted" />
+          </If>
+        </PopoverTrigger>
+      </WithTooltip>
+      <PopoverContent contentClass="min-w-[220px] p-0">
+        <MenuPanel>
+          <If when={platform.idiom !== "terminal"}>
+            <MenuRow
+              label={t("composer.choose_images")}
+              icon="attachment"
+              disabled={imageCount() >= 8}
+              onPress={() => {
+                close();
+                void model.attachImages();
+              }}
+            />
+            <MenuRow
+              label={t("composer.paste_image")}
+              icon="copy"
+              disabled={imageCount() >= 8}
+              onPress={() => {
+                close();
+                void pasteImage();
+              }}
+            />
+          </If>
+          <MenuRow
+            label={t("composer.attach_file_by_path")}
+            icon="file-text"
+            onPress={() => {
+              close();
+              model.prompt({
+                title: t("composer.attach_file_title"),
+                body: t("composer.attach_file_body"),
+                placeholder: t("composer.attach_file_placeholder"),
+                confirmLabel: t("composer.attach_file_confirm"),
+                onConfirm: (value) => {
+                  void model.attachPaths([value]);
+                },
+              });
+            }}
+          />
+        </MenuPanel>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function BranchChip(props: { model: AppModel }) {
+  const model = props.model;
+  const open = signal(false);
+  const snapshot = () => model.state();
+  const branch = () => snapshot().git.branch ?? "";
+  const close = () => open.set(false);
+  const changedCount = () =>
+    snapshot().git.stagedCount +
+    snapshot().git.unstagedCount +
+    snapshot().git.untrackedCount;
+  const createBranch = () => {
+    close();
+    model.prompt({
+      title: t("composer.new_branch_title"),
+      body: t("composer.new_branch_body"),
+      placeholder: t("composer.new_branch_placeholder"),
+      confirmLabel: t("composer.new_branch_confirm"),
+      onConfirm: (value) => {
+        const name = value.trim();
+        if (!name) {
+          return;
+        }
+        if (!model.client.gitBranchAction) {
+          model.toast(
+            t("composer.branch_create_unavailable"),
+            undefined,
+            "danger",
+          );
+          return;
+        }
+        const result = parseJson<{ ok: boolean; error?: string }>(
+          model.client.gitBranchAction(snapshot().cwd, "create", name),
+          { ok: false, error: t("composer.create_branch_failed") },
+        );
+        model.refresh();
+        if (!result.ok) {
+          model.toast(
+            result.error ?? t("composer.create_branch_failed"),
+            undefined,
+            "danger",
+          );
+        } else {
+          model.toast(t("composer.switched_to_branch", { name }));
+        }
+      },
+    });
+  };
+  const createWorktree = () => {
+    close();
+    model.prompt({
+      title: t("composer.new_worktree_title"),
+      body: t("composer.new_worktree_body"),
+      placeholder: t("composer.new_worktree_placeholder"),
+      confirmLabel: t("composer.create_worktree_confirm"),
+      onConfirm: (value) => {
+        const name = value.trim();
+        if (!name) {
+          return;
+        }
+        const raw = model.client.createWorktree(snapshot().cwd, name, null);
+        const result = parseJson<{ ok: boolean; error?: string; message?: string }>(
+          raw,
+          { ok: false, error: t("composer.create_worktree_failed") },
+        );
+        model.refresh();
+        if (result.ok) {
+          model.toast(result.message ?? t("composer.worktree_created"));
+        } else {
+          model.toast(
+            result.error ?? t("composer.create_worktree_failed"),
+            undefined,
+            "danger",
+          );
+        }
+      },
+    });
+  };
+  return (
+    <If when={snapshot().git.isRepo && branch().length > 0}>
+      <Popover
+        placement="top"
+        align="start"
+        open={open()}
+        onOpenChange={({ open: next }) => open.set(next)}
+      >
+        <PopoverTrigger
+          label={null}
+          accessibilityLabel={t("composer.branch_menu_accessibility", {
+            branch: branch(),
+          })}
+          class={`cursor-pointer border border-border bg-background hover:border-primary ${
+            platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2 py-1"
+          }`}
+        >
+          <View class="flex flex-row items-center gap-1">
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="git-branch" size="sm" tone="muted" />
+            </If>
+            <Text class="max-w-[130px] truncate font-mono text-xs text-foreground">
+              {branch()}
+            </Text>
+            <If when={platform.idiom === "terminal"}>
+              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="chevron-down" size="xs" tone="muted" />
+            </If>
+          </View>
+        </PopoverTrigger>
+        <PopoverContent contentClass="min-w-[230px] p-0">
+          <MenuPanel>
+            <MenuHeading text={t("composer.on_branch_heading")} />
+            <MenuRow
+              label={t("composer.branch_changed_summary", {
+                branch: branch(),
+                count: changedCount(),
+              })}
+              disabled
+            />
+            <Divider />
+            <MenuRow
+              label={t("composer.new_branch_menu")}
+              icon="git-branch"
+              disabled={snapshot().busy}
+              onPress={createBranch}
+            />
+            <If when={snapshot().worktrees.available}>
+              <MenuRow
+                label={t("composer.new_worktree_menu")}
+                icon="git-merge"
+                disabled={snapshot().busy}
+                onPress={createWorktree}
+              />
+            </If>
+            <Divider />
+            <MenuRow
+              label={t("composer.open_git_panel")}
+              icon="git-commit"
+              onPress={() => {
+                close();
+                model.openDrawer("git");
+              }}
+            />
+          </MenuPanel>
+        </PopoverContent>
+      </Popover>
+    </If>
+  );
+}
+
+export function InteractionGate(props: { model: AppModel }) {
+  const model = props.model;
+  const submitting = signal(false);
+  const pendingApprovals = () =>
+    model.state().approvals.filter((approval) => approval.resolution === null);
+  const pendingQuestions = () =>
+    model.state().questions.filter((question) => question.response === null);
+  const pendingCount = () => pendingApprovals().length + pendingQuestions().length;
+
+  const finish = (raw: string, fallback: string) => {
+    const result = parseActionResult(raw);
+    if (!result.ok) {
+      model.setNotice(result.error ?? fallback);
+      return;
+    }
+    model.setNotice(null);
+    model.refresh();
+  };
+
+  const decide = (requestId: string, optionId: string, note: string | null) => {
+    const sessionId = model.state().activeId;
+    if (!sessionId || submitting()) {
+      return;
+    }
+    submitting.set(true);
+    const raw = model.client.resolveApproval(sessionId, requestId, optionId, note);
+    submitting.set(false);
+    finish(raw, t("composer.approval_decision_failed"));
+  };
+
+  const answer = (requestId: string, response: QuestionCardResponse) => {
+    const sessionId = model.state().activeId;
+    if (!sessionId || submitting()) {
+      return;
+    }
+    submitting.set(true);
+    const raw = model.client.resolveQuestion(
+      sessionId,
+      JSON.stringify({
+        requestId,
+        outcome: response.outcome,
+        answers: response.answers,
+      }),
+    );
+    submitting.set(false);
+    finish(raw, t("composer.answer_failed"));
+  };
+
+  return (
+    <If when={pendingCount() > 0}>
+      <View
+        testID="interaction-gate"
+        class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-3 py-2"
+      >
+        <Scroll
+          class={`w-full min-w-0 ${
+            platform.idiom === "terminal" ? "max-h-[320px]" : "max-h-[480px]"
+          }`}
+        >
+          <View class="flex w-full min-w-0 flex-col gap-2">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              {t("composer.waiting_for_decision", { count: pendingCount() })}
+            </Text>
+            <ApprovalQueue
+              approvals={() => model.state().approvals}
+              submitting={submitting}
+              onDecide={(decision) => decide(decision.requestId, decision.optionId, decision.note)}
+            />
+            {pendingQuestions().map((question) => (
+              <QuestionCard
+                question={() => question}
+                submitting={submitting}
+                onSubmit={(response) => answer(question.request.id, response)}
+                onSkip={(response) => answer(question.request.id, response)}
+                onCancel={(response) => answer(question.request.id, response)}
+              />
+            ))}
+          </View>
+        </Scroll>
+      </View>
+    </If>
+  );
+}
+
+function NoticeStack(props: { model: AppModel }) {
+  const model = props.model;
+  const dismissedError = signal<string | null>(null);
+  const snapshot = () => model.state();
+  const waiting = () =>
+    snapshot().approvals.some((approval) => approval.resolution === null) ||
+    snapshot().questions.some((question) => question.response === null);
+  const reconnect = () => snapshot().reconnect;
+  const retryText = () => snapshot().retryText;
+  const limitBanner = () => {
+    const limit = snapshot().usageLimit;
+    return limit.available && ["near", "exhausted", "waiting"].includes(limit.state)
+      ? limit
+      : null;
+  };
+  return (
+    <View class="flex w-full shrink-0 flex-col gap-1.5">
+      <If when={snapshot().error !== null && snapshot().error !== dismissedError()}>
+        <NoticeBanner
+          tone="danger"
+          title={t("composer.host_error_title")}
+          body={snapshot().error ?? ""}
+          dismissible
+          onDismiss={() => {
+            dismissedError.set(snapshot().error);
+          }}
+        />
+      </If>
+      <If when={reconnect() !== null}>
+        <NoticeBanner
+          tone={
+            reconnect()?.phase === "recovered"
+              ? "success"
+              : reconnect()?.phase === "failed" || reconnect()?.phase === "cancelled"
+                ? "danger"
+                : "warning"
+          }
+          title={
+            reconnect()?.phase === "recovered"
+              ? t("composer.reconnected_title")
+              : reconnect()?.phase === "failed"
+                ? t("composer.connection_failed_title")
+                : reconnect()?.phase === "cancelled"
+                  ? t("composer.reconnect_stopped_title")
+                  : t("composer.reconnecting_title")
+          }
+          body={reconnect()?.message ?? ""}
+        />
+      </If>
+      <If when={model.notice() !== null}>
+        <NoticeBanner
+          tone="warning"
+          title={t("composer.notice_title")}
+          body={model.notice() ?? ""}
+          dismissible
+          onDismiss={() => model.setNotice(null)}
+        />
+      </If>
+      <If when={!waiting() && retryText() !== null}>
+        <NoticeBanner
+          tone="warning"
+          title={t("composer.turn_cancelled_title")}
+          body={t("composer.turn_cancelled_body", {
+            message: retryText() ?? "",
+          })}
+          actions={[
+            { id: "retry", label: t("composer.retry") },
+          ]}
+          onAction={(event) => {
+            if (event.id === "retry") {
+              model.retryRun();
+            }
+          }}
+        />
+      </If>
+      <If when={limitBanner() !== null}>
+        <NoticeBanner
+          tone={limitBanner()?.state === "exhausted" ? "danger" : "warning"}
+          title={
+            limitBanner()?.state === "exhausted"
+              ? t("composer.usage_limit_reached_title")
+              : t("composer.usage_limit_near_title")
+          }
+          body={limitBanner()?.message ?? limitBanner()?.remainingLabel ?? ""}
+          actions={[{ id: "model", label: t("composer.switch_model") }]}
+          onAction={() => model.openSettings("models")}
+        />
+      </If>
+    </View>
+  );
+}
+
+interface CommandOption {
+  name: string;
+  description: string;
+  builtin: boolean;
+  command?: MessageCommand;
+}
+
+function parseMention(text: string): { start: number; query: string } | null {
+  const index = text.lastIndexOf("@");
+  if (index < 0) {
+    return null;
+  }
+  if (index > 0 && !/\s/.test(text[index - 1])) {
+    return null;
+  }
+  const query = text.slice(index + 1);
+  if (/\s/.test(query) || query.includes("@")) {
+    return null;
+  }
+  return { start: index, query };
+}
+
+function slashQuery(text: string): string | null {
+  const trimmed = text.trimStart();
+  if (trimmed !== text || !text.startsWith("/") || /\s/.test(text)) {
+    return null;
+  }
+  return text.slice(1).toLowerCase();
+}
+
+export function ComposerDock(props: { model: AppModel }) {
+  const model = props.model;
+  const snapshot = () => model.state();
+  const composerRef = signal<ComposerRef | undefined>(undefined);
+  const lastFocusTick = signal(0);
+  const popupIndex = signal(0);
+  const popupSuppressed = signal<string | null>(null);
+  const mention = signal<{ start: number; query: string } | null>(null);
+  const fileMatches = signal<string[]>([]);
+  const dynamicCommands = signal<MessageCommand[]>([]);
+  const dismissedKey = signal<string | null>(null);
+  const expandedQueue = signal<Record<number, true>>({});
+  const dragActive = signal(false);
+  const requestedSuggestion = signal<Record<string, true>>({});
+  let lastCommandsKey = "";
+  let lastSearchKey = "";
+
+  const mod = platform.os === "macos" ? "⌘" : "Ctrl+";
+  const waiting = () =>
+    snapshot().approvals.some((approval) => approval.resolution === null) ||
+    snapshot().questions.some((question) => question.response === null);
+  const activeQueued = () =>
+    model.queued().filter((entry) => entry.sessionId === snapshot().activeId);
+  const canStop = () => snapshot().running || snapshot().shellRunning !== null;
+  const shellMode = () => model.draft().trimStart().startsWith("!");
+  const busyModal = () =>
+    model.settingsOpen() ||
+    model.paletteOpen() ||
+    model.confirmRequest() !== null ||
+    model.promptRequest() !== null ||
+    model.rewindState() !== null ||
+    model.helpOpen() ||
+    model.lightbox() !== null;
+
+  const commands = () => dynamicCommands();
+  const commandQuery = () => slashQuery(model.draft());
+  const fileQuery = () => {
+    if (commandQuery() !== null || shellMode()) {
+      return null;
+    }
+    return mention();
+  };
+  const commandItems = (): CommandOption[] => {
+    const query = commandQuery();
+    if (query === null) {
+      return [];
+    }
+    const items: CommandOption[] = [];
+    for (const command of BUILTIN_COMMANDS) {
+      const name = command.name.slice(1).toLowerCase();
+      if (
+        name.includes(query) ||
+        command.description.toLowerCase().includes(query)
+      ) {
+        items.push({ name: command.name, description: command.description, builtin: true });
+      }
+    }
+    for (const command of commands()) {
+      const label = `/${command.name}`;
+      const description =
+        command.description ||
+        (command.kind === "skill" ? t("composer.skill_default_description") : "");
+      if (
+        command.name.toLowerCase().includes(query) ||
+        description.toLowerCase().includes(query)
+      ) {
+        items.push({
+          name: label,
+          description,
+          builtin: false,
+          command,
+        });
+      }
+    }
+    return items;
+  };
+  const popupKind = (): "command" | "file" | null => {
+    if (popupSuppressed() === model.draft()) {
+      return null;
+    }
+    if (commandQuery() !== null && commandItems().length > 0) {
+      return "command";
+    }
+    if (fileQuery() !== null && model.client.searchFiles) {
+      return "file";
+    }
+    return null;
+  };
+  const popupOpen = () => popupKind() !== null;
+  const popupCount = () =>
+    popupKind() === "command" ? commandItems().length : fileQuery() !== null ? fileMatches().length : 0;
+
+  const lastTurn = () => {
+    let value = 0;
+    for (const event of snapshot().events) {
+      if (event.kind === "user" && typeof event.turn === "number" && event.turn > value) {
+        value = event.turn;
+      }
+    }
+    return value;
+  };
+  const suggestionKeyFor = (sessionId: string | null, turn: number) =>
+    sessionId && turn > 0 ? `${sessionId}:${turn}` : "";
+
+  effect(() => {
+    const tick = model.composerFocus();
+    if (tick !== lastFocusTick()) {
+      lastFocusTick.set(tick);
+      setTimeout(() => composerRef()?.focus(), 0);
+    }
+  });
+
+  effect(() => {
+    const current = snapshot();
+    const cwd = current.cwd;
+    const key = `${cwd}|${current.skills
+      .map((skill) => `${skill.path}:${skill.description}:${skill.content?.length ?? 0}`)
+      .join("|")}`;
+    if (key === lastCommandsKey) {
+      return;
+    }
+    lastCommandsKey = key;
+    let parsed: UserCommandRow[] = [];
+    const raw = model.client.getCommands?.(cwd);
+    if (raw) {
+      const result = parseJson<{ ok: boolean; commands?: UserCommandRow[] }>(raw, {
+        ok: false,
+      });
+      parsed = result.ok && Array.isArray(result.commands) ? result.commands : [];
+    }
+    const seen: Record<string, true> = {};
+    const list: MessageCommand[] = [];
+    const add = (name: string, description: string, body: string, kind: string) => {
+      const normalized = name.replace(/^\//, "").trim().toLowerCase();
+      if (!normalized || seen[normalized] || BUILTIN_COMMANDS.some((builtin) => builtin.name === `/${normalized}`)) {
+        return;
+      }
+      seen[normalized] = true;
+      list.push({ name: normalized, description, body, kind });
+    };
+    for (const command of parsed) {
+      add(command.name, command.description, command.body, command.kind || "command");
+    }
+    for (const command of BUILTIN_MESSAGE_COMMANDS) {
+      add(command.name, command.description, command.body, "message");
+    }
+    for (const skill of current.skills) {
+      add(skill.name, skill.description || "", skill.content ?? "", "skill");
+    }
+    dynamicCommands.set(list);
+  });
+
+  effect(() => {
+    const current = snapshot();
+    const text = model.draft();
+    const query = commandQuery();
+    if (query !== null || shellMode()) {
+      lastSearchKey = "";
+      mention.set(null);
+      fileMatches.set([]);
+      return;
+    }
+    const found = parseMention(text);
+    if (!found) {
+      lastSearchKey = "";
+      mention.set(null);
+      fileMatches.set([]);
+      return;
+    }
+    const key = `${current.cwd}|${found.query}`;
+    mention.set(found);
+    if (key === lastSearchKey) {
+      return;
+    }
+    lastSearchKey = key;
+    if (!model.client.searchFiles || !current.cwd) {
+      fileMatches.set([]);
+      return;
+    }
+    const raw = model.client.searchFiles(current.cwd, found.query);
+    const result = parseJson<{ ok?: boolean; files?: string[] }>(raw, { ok: false });
+    fileMatches.set(result.ok && Array.isArray(result.files) ? result.files.slice(0, 20) : []);
+  });
+
+  effect(() => {
+    const current = snapshot();
+    const key = suggestionKeyFor(current.activeId, lastTurn());
+    if (
+      !current.activeId ||
+      !key ||
+      current.running ||
+      waiting() ||
+      !model.nextQuestion() ||
+      dismissedKey() === key ||
+      current.retryText !== null ||
+      ["error", "failed", "cancelled", "refused", "stopped_max_cost"].includes(current.status)
+    ) {
+      return;
+    }
+    const requested = requestedSuggestion();
+    if (requested[key]) {
+      return;
+    }
+    requestedSuggestion.set({ ...requested, [key]: true });
+    model.requestSuggestion(lastTurn());
+  });
+
+  effect(() => {
+    const text = model.draft();
+    fileMatches();
+    text;
+    popupIndex.set(0);
+  });
+
+  effect(() => {
+    const unbind = keymap.bind(
+      "mod+enter",
+      () => {
+        if (busyModal()) {
+          return;
+        }
+        model.sendMode("queue");
+      },
+      { when: "always", overFocused: true },
+    );
+    cleanup(unbind);
+  });
+
+  const focus = () => {
+    setTimeout(() => composerRef()?.focus(), 0);
+  };
+
+  const closePopup = () => {
+    popupSuppressed.set(model.draft());
+  };
+
+  const executeBuiltin = (name: string, args: string): boolean => {
+    const current = snapshot();
+    const id = current.activeId;
+    model.draft.set("");
+    switch (name) {
+      case "/new":
+        model.newChat();
+        return true;
+      case "/model":
+        model.openComposerPanel("model");
+        return true;
+      case "/effort":
+        model.openComposerPanel("effort");
+        return true;
+      case "/diff":
+        model.openDrawer("changes");
+        return true;
+      case "/undo":
+        model.undoAllChanges();
+        return true;
+      case "/rewind":
+        model.requestLatestRewind();
+        return true;
+      case "/context":
+        model.openDrawer("context");
+        return true;
+      case "/rename": {
+        if (!id) {
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
+          return true;
+        }
+        const title = args.trim();
+        if (title.length > 0) {
+          model.renameSession(id, title);
+        } else {
+          model.prompt({
+            title: t("composer.rename_conversation_title"),
+            body: t("composer.rename_conversation_body"),
+            value: current.title,
+            placeholder: t("composer.rename_conversation_placeholder"),
+            confirmLabel: t("composer.rename_conversation_confirm"),
+            onConfirm: (value) => {
+              model.renameSession(id, value.trim());
+            },
+          });
+        }
+        return true;
+      }
+      case "/export":
+        model.exportActive("html");
+        return true;
+      case "/copy":
+        model.copyLastReply();
+        return true;
+      case "/pin": {
+        if (!id) {
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
+          return true;
+        }
+        const row = current.sessions.find((item) => item.id === id);
+        model.pinSession(id, !row?.pinned);
+        return true;
+      }
+      case "/archive": {
+        if (!id) {
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
+          return true;
+        }
+        model.archiveSession(id, true);
+        return true;
+      }
+      case "/mcp":
+        model.openSettings("mcp");
+        return true;
+      case "/skills":
+        model.openSettings("skills");
+        return true;
+      case "/login":
+        model.openSettings("models");
+        return true;
+      case "/settings":
+        model.openSettings("general");
+        return true;
+      case "/help":
+        model.openHelp();
+        return true;
+      default:
+        return false;
+    }
+  };
+
+  const replaceMentionWith = (path: string) => {
+    const text = model.draft();
+    const found = mention();
+    if (!found) {
+      return;
+    }
+    model.draft.set(`${text.slice(0, found.start)}@${path} `);
+    focus();
+  };
+
+  const choosePopup = (index: number, viaTab: boolean) => {
+    const kind = popupKind();
+    if (kind === "command") {
+      const item = commandItems()[Math.max(0, Math.min(index, commandItems().length - 1))];
+      if (!item) {
+        return;
+      }
+      if (item.builtin) {
+        popupSuppressed.set(null);
+        executeBuiltin(item.name, "");
+        focus();
+        return;
+      }
+      if (item.command) {
+        model.draft.set(`/${item.command.name} `);
+        popupSuppressed.set(null);
+        focus();
+      }
+      return;
+    }
+    if (kind === "file") {
+      const files = fileMatches();
+      if (files.length === 0) {
+        popupSuppressed.set(model.draft());
+        if (!viaTab) {
+          submitText(model.draft());
+        }
+        return;
+      }
+      const path = files[Math.max(0, Math.min(index, files.length - 1))];
+      if (path) {
+        replaceMentionWith(path);
+      }
+    }
+  };
+
+  effect(() => {
+    if (!popupOpen() || busyModal()) {
+      return;
+    }
+    const bindings = [
+      keymap.bind(
+        "down",
+        () => {
+          const count = popupCount();
+          if (count > 0) {
+            popupIndex.update((value) => Math.min(count - 1, value + 1));
+          }
+        },
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "up",
+        () => {
+          const count = popupCount();
+          if (count > 0) {
+            popupIndex.update((value) => Math.max(0, value - 1));
+          }
+        },
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "tab",
+        () => choosePopup(popupIndex(), true),
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "enter",
+        () => choosePopup(popupIndex(), false),
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "escape",
+        () => closePopup(),
+        { when: "always", overFocused: true },
+      ),
+    ];
+    cleanup(() => {
+      for (const unbind of bindings) {
+        unbind();
+      }
+    });
+  });
+
+  const submitText = (value: string) => {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("!")) {
+      const share = !trimmed.startsWith("!!");
+      const command = share ? trimmed.slice(1).trim() : trimmed.slice(2).trim();
+      if (command.length === 0) {
+        model.runShell("", share);
+        return;
+      }
+      if (model.runShell(command, share)) {
+        model.draft.set("");
+        popupSuppressed.set(null);
+        focus();
+      }
+      return;
+    }
+    if (trimmed.startsWith("/")) {
+      const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+      if (match) {
+        const token = `/${match[1].toLowerCase()}`;
+        const args = (match[2] ?? "").trim();
+        if (BUILTIN_COMMANDS.some((command) => command.name === token)) {
+          executeBuiltin(token, args);
+          focus();
+          return;
+        }
+        const dynamic = commands().find((command) => `/${command.name}` === token);
+        if (dynamic) {
+          const original = model.draft();
+          model.draft.set(expandMessageCommand(dynamic, args));
+          if (!model.send()) {
+            model.draft.set(original);
+            focus();
+          }
+          return;
+        }
+      }
+    }
+    if (!trimmed && model.attachments().length === 0) {
+      return;
+    }
+    if (snapshot().running) {
+      model.sendMode("steer");
+    } else {
+      model.send();
+    }
+  };
+
+  const pasteImage = async () => {
+    try {
+      const clipboard = await Clipboard.readImage();
+      if (!clipboard) {
+        model.toast(t("composer.clipboard_no_image"));
+        return;
+      }
+      const response = await fetch(clipboard.url);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const target = `/tmp/dotcode-paste-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
+      await writeFile(target, bytes);
+      await model.attachPaths([target]);
+    } catch {
+      model.toast(t("composer.paste_image_failed"), undefined, "danger");
+    }
+  };
+
+  const handleDrop = async (event: {
+    uris: string[];
+    files: { file: File | null; name: string; type: string; size: number; status: string }[];
+  }) => {
+    const paths: string[] = [];
+    if (event.uris.length > 0) {
+      for (const uri of event.uris) {
+        if (uri.startsWith("file://")) {
+          try {
+            paths.push(decodeURIComponent(uri.replace(/^file:\/\/(localhost)?/, "")));
+          } catch {
+            // Ignore malformed file URI.
+          }
+        }
+      }
+    } else {
+      for (const item of event.files) {
+        const file = item.file;
+        if (!file) {
+          model.toast(
+            t("composer.attachment_too_large", { name: item.name }),
+            undefined,
+            "danger",
+          );
+          continue;
+        }
+        try {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const safe = item.name.replace(/[^A-Za-z0-9._-]/g, "_") || "file";
+          const target = `/tmp/dotcode-drop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safe}`;
+          await writeFile(target, bytes);
+          paths.push(target);
+        } catch {
+          model.toast(
+            t("composer.attachment_read_failed", { name: item.name }),
+            undefined,
+            "danger",
+          );
+        }
+      }
+    }
+    if (paths.length > 0) {
+      await model.attachPaths(paths);
+    }
+  };
+
+  const hint = () => {
+    if (snapshot().cancelling) {
+      return t("composer.hint_stopping");
+    }
+    if (shellMode()) {
+      return t("composer.hint_shell_mode");
+    }
+    if (snapshot().running) {
+      if (model.draft().trim().length > 0 || model.attachments().length > 0) {
+        return t("composer.hint_running_with_draft", { mod });
+      }
+      return t("composer.hint_running_idle", { mod });
+    }
+    if (snapshot().shellRunning) {
+      return t("composer.hint_shell_running");
+    }
+    return mod === "⌘"
+      ? t("composer.hint_send_mac")
+      : t("composer.hint_send_other");
+  };
+  const placeholder = () => {
+    if (waiting()) {
+      return t("composer.placeholder_waiting");
+    }
+    if (shellMode()) {
+      return t("composer.placeholder_shell");
+    }
+    return t("composer.placeholder_default");
+  };
+
+  const attachmentsHeader = () => {
+    const list = model.attachments();
+    if (list.length === 0) {
+      return undefined;
+    }
+    const previewItems = () =>
+      list
+        .filter((item) => item.kind === "image" && item.image?.dataUrl)
+        .map((item) => ({
+          src: item.image?.dataUrl ?? "",
+          title: item.name,
+          path: item.path,
+        }));
+    return (
+      <View
+        testID="composer-attachments"
+        class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 pb-1"
+      >
+        {list.map((attachment) => {
+          if (platform.idiom === "terminal") {
+            return (
+              <View class="flex min-w-0 max-w-full flex-row items-center gap-2 border border-border bg-background px-2 py-1">
+                <View
+                  role="group"
+                  accessibilityLabel={t("composer.attached_accessibility", {
+                    kind: attachment.kind,
+                    name: attachment.name,
+                  })}
+                  class="flex min-w-0 flex-1 flex-row items-center gap-1.5"
+                >
+                  <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
+                    {attachmentGlyph(attachment)}
+                  </Text>
+                  <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
+                    {attachment.name}
+                  </Text>
+                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    {attachmentMeta(attachment)}
+                  </Text>
+                </View>
+                <Button
+                  label={t("composer.remove_label")}
+                  variant="ghost"
+                  size="xs"
+                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                    name: attachment.name,
+                  })}
+                  onPress={() => model.removeAttachment(attachment.key)}
+                />
+              </View>
+            );
+          }
+          const dataUrl =
+            attachment.kind === "image" ? attachment.image?.dataUrl ?? null : null;
+          if (dataUrl) {
+            return (
+              <View class="flex min-w-0 flex-row items-center gap-2 border border-border bg-background p-1.5">
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={t("composer.attached_image_accessibility", {
+                    name: attachment.name,
+                  })}
+                  onPress={() => {
+                    const items = previewItems();
+                    const index = items.findIndex((item) => item.src === dataUrl);
+                    model.openLightbox(items, index < 0 ? 0 : index);
+                  }}
+                  class="cursor-pointer"
+                >
+                  <Image src={dataUrl} class="h-10 w-10 object-cover" />
+                </View>
+                <View class="flex min-w-0 flex-col gap-0.5">
+                  <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
+                    {attachment.name}
+                  </Text>
+                  <Text class="max-w-[180px] truncate font-mono text-[11px] text-muted-foreground">
+                    {attachmentMeta(attachment)}
+                  </Text>
+                </View>
+                <Button
+                  label={t("composer.remove_label")}
+                  variant="ghost"
+                  size="xs"
+                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                    name: attachment.name,
+                  })}
+                  onPress={() => model.removeAttachment(attachment.key)}
+                />
+              </View>
+            );
+          }
+          return (
+            <Attachment
+              name={attachment.name}
+              meta={attachmentMeta(attachment)}
+              glyph={attachmentGlyph(attachment)}
+              status="ready"
+              size="xs"
+              accessibilityLabel={t("composer.attached_accessibility", {
+                kind: attachment.kind,
+                name: attachment.name,
+              })}
+            >
+              <Button
+                label={t("composer.remove_label")}
+                variant="ghost"
+                size="xs"
+                accessibilityLabel={t("composer.remove_attachment_accessibility", {
+                  name: attachment.name,
+                })}
+                onPress={() => model.removeAttachment(attachment.key)}
+              />
+            </Attachment>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const queueSlot = () => {
+    const queued = activeQueued();
+    if (queued.length === 0) {
+      return undefined;
+    }
+    const toggle = (id: number) => {
+      expandedQueue.update((current) => {
+        const next = { ...current };
+        if (next[id]) {
+          delete next[id];
+        } else {
+          next[id] = true;
+        }
+        return next;
+      });
+    };
+    return (
+      <View class="flex w-full min-w-0 flex-col gap-1 pb-1">
+        {queued.map((entry) => {
+          const expanded = expandedQueue()[entry.id] === true;
+          const long =
+            entry.text.length > 160 ||
+            entry.text.includes("\n") ||
+            entry.attachments.length > 0;
+          const heading =
+            entry.kind === "shell"
+              ? entry.share === false
+                ? t("composer.queue_waiting_shell_no_share")
+                : t("composer.queue_waiting_shell_share")
+              : entry.attachments.length > 0
+                ? entry.attachments.length === 1
+                  ? t("composer.queue_waiting_attachments_one", {
+                      count: entry.attachments.length,
+                    })
+                  : t("composer.queue_waiting_attachments_many", {
+                      count: entry.attachments.length,
+                    })
+                : t("composer.queue_waiting");
+          return (
+            <View class="flex w-full min-w-0 flex-row items-start gap-2 border border-border bg-background px-2 py-1.5">
+              <View class="flex min-w-0 flex-1 flex-col gap-0.5">
+                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  {heading}
+                </Text>
+                <Text class="min-w-0 font-mono text-xs text-foreground">
+                  {expanded || !long
+                    ? entry.text || t("composer.queue_attachments_only")
+                    : `${entry.text.slice(0, 160)}…`}
+                </Text>
+                <If when={expanded && entry.attachments.length > 0}>
+                  <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1 pt-1">
+                    {entry.attachments.map((attachment) => (
+                      <Badge
+                        label={`${attachmentGlyph(attachment)} ${attachment.name}`}
+                        variant="secondary"
+                      />
+                    ))}
+                  </View>
+                </If>
+              </View>
+              <If when={long}>
+                <Button
+                  label={
+                    expanded
+                      ? t("composer.hide_full_message")
+                      : t("composer.show_full_message")
+                  }
+                  variant="ghost"
+                  size="xs"
+                  onPress={() => toggle(entry.id)}
+                />
+              </If>
+              <Button
+                label={t("composer.take_back")}
+                variant="ghost"
+                size="xs"
+                onPress={() => model.takeBackQueued(entry.id)}
+              />
+            </View>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const suggestionHeader = () => {
+    const kind = popupKind();
+    if (!kind) {
+      return attachmentsHeader();
+    }
+    const commandMode = kind === "command";
+    const items = commandMode ? commandItems() : fileMatches();
+    const selected = Math.max(0, Math.min(popupIndex(), Math.max(0, items.length - 1)));
+    return (
+      <View class="flex w-full min-w-0 flex-col gap-1 pb-1">
+        {attachmentsHeader()}
+        <View
+          testID="composer-popup"
+          class="flex w-full min-w-0 flex-col border border-border bg-popover"
+        >
+          <Text class="px-2 py-1 font-mono text-[11px] font-bold text-muted-foreground">
+            {commandMode ? t("composer.commands_heading") : t("composer.files_heading")}
+          </Text>
+          <Scroll class="max-h-[220px] w-full min-w-0">
+            <View class="flex w-full min-w-0 flex-col">
+              {items.length === 0
+                ? (
+                    <Text class="px-2 py-1.5 font-mono text-xs text-muted-foreground">
+                      {t("composer.no_files_match")}
+                    </Text>
+                  )
+                : commandMode
+                  ? commandItems().map((item, index) => (
+                      <View
+                        role="button"
+                        focusable
+                        accessibilityLabel={t("composer.command_accessibility", {
+                          name: item.name,
+                        })}
+                        onMouseEnter={() => popupIndex.set(index)}
+                        onPress={() => choosePopup(index, false)}
+                        class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
+                          index === selected ? "bg-secondary" : "hover:bg-secondary"
+                        }`}
+                      >
+                        <Text class="w-28 shrink-0 truncate font-mono text-xs font-bold text-foreground">
+                          {item.name}
+                        </Text>
+                        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                          {item.description}
+                        </Text>
+                      </View>
+                    ))
+                  : fileMatches().map((path, index) => (
+                      <View
+                        role="button"
+                        focusable
+                        accessibilityLabel={t("composer.use_file_accessibility", {
+                          path,
+                        })}
+                        onMouseEnter={() => popupIndex.set(index)}
+                        onPress={() => choosePopup(index, false)}
+                        class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
+                          index === selected ? "bg-secondary" : "hover:bg-secondary"
+                        }`}
+                      >
+                        <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                          {`@${path}`}
+                        </Text>
+                      </View>
+                    ))}
+            </View>
+          </Scroll>
+        </View>
+      </View>
+    );
+  };
+
+  const historyList = () => {
+    const list: string[] = [];
+    for (const event of snapshot().events) {
+      if (event.kind === "user" && event.text.trim().length > 0 && !event.text.trimStart().startsWith("!")) {
+        list.push(event.text);
+      }
+    }
+    return list;
+  };
+
+  const ghostSuggestion = () => {
+    if (!model.nextQuestion() || snapshot().running || waiting()) {
+      return null;
+    }
+    if (model.draft().trim().length > 0 || model.attachments().length > 0) {
+      return null;
+    }
+    if (popupOpen()) {
+      return null;
+    }
+    const sid = snapshot().activeId;
+    const turn = lastTurn();
+    if (!sid || turn === 0) {
+      return null;
+    }
+    if (dismissedKey() === suggestionKeyFor(sid, turn)) {
+      return null;
+    }
+    const suggestion = model.suggestion();
+    if (
+      suggestion &&
+      suggestion.sessionId === sid &&
+      suggestion.turn === turn &&
+      suggestion.status === "ready" &&
+      suggestion.text.trim().length > 0
+    ) {
+      return suggestion.text.trim();
+    }
+    return null;
+  };
+
+  const stopRunning = () => canStop() && model.draft().trim().length === 0 && model.attachments().length === 0;
+
+  const trailing = () => (
+    <View class="flex flex-row items-center gap-1.5">
+      <AttachButton model={model} />
+      <BranchChip model={model} />
+      <ModelChip model={model} />
+    </View>
+  );
+
+  return (
+    <View
+      testID="composer-dock"
+      class={`flex w-full min-w-0 shrink-0 flex-col border-t ${
+        platform.idiom === "terminal" ? "px-2" : "px-0"
+      } ${
+        compactUi() ? "py-2" : "py-3"
+      } ${dragActive() ? "border-primary bg-secondary" : "border-border bg-card"}`}
+      onFileDragEnter={() => dragActive.set(true)}
+      onFileDragLeave={() => dragActive.set(false)}
+      onFileDrop={(event) => {
+        dragActive.set(false);
+        void handleDrop(event);
+      }}
+    >
+      <View
+        class={`flex w-full min-w-0 flex-col gap-2 ${
+          platform.idiom === "terminal" ? "" : "mx-auto max-w-[880px] px-5"
+        }`}
+      >
+        <NoticeStack model={model} />
+        <InteractionGate model={model} />
+        <Composer
+          ref={(node) => composerRef.set(node)}
+          fieldTestID="composer-input"
+          value={model.draft()}
+          placeholder={placeholder()}
+          prompt=""
+          submitLabel={
+            snapshot().running ? t("composer.steer") : t("composer.send")
+          }
+          stopLabel={
+            snapshot().cancelling
+              ? t("composer.hint_stopping")
+              : t("composer.stop")
+          }
+          hint=""
+          running={stopRunning()}
+          cancelling={snapshot().cancelling}
+          disabled={waiting()}
+          accessibilityLabel={t("composer.message_accessibility")}
+          ghostSuggestion={ghostSuggestion()}
+          history={historyList()}
+          historySearch
+          header={suggestionHeader()}
+          queue={queueSlot()}
+          trailing={trailing()}
+          footer={
+            <View
+              class={`flex w-full flex-row items-center justify-between ${
+                platform.idiom === "terminal" ? "gap-1" : "gap-2"
+              }`}
+            >
+              <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
+                {waiting() ? t("composer.answer_to_continue") : hint()}
+              </Text>
+              <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
+                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  {platform.idiom === "terminal" && model.drawer() !== null
+                    ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
+                    : t("composer.context_usage", {
+                        used: formatTokens(snapshot().contextTokens),
+                        total: formatTokens(snapshot().contextWindow ?? 0),
+                      })}
+                </Text>
+              </If>
+            </View>
+          }
+          onChange={(event) => {
+            const before = model.draft();
+            const next = event.value;
+            model.draft.set(next);
+            const sid = snapshot().activeId;
+            const turn = lastTurn();
+            const key = suggestionKeyFor(sid, turn);
+            if (key && before.trim().length === 0 && next.trim().length > 0) {
+              const suggestion = model.suggestion();
+              if (
+                suggestion &&
+                suggestion.sessionId === sid &&
+                suggestion.turn === turn &&
+                (suggestion.status === "pending" || suggestion.status === "ready")
+              ) {
+                model.cancelSuggestion(turn);
+              }
+              dismissedKey.set(key);
+            }
+          }}
+          onSubmit={(event) => {
+            submitText(event.value ?? model.draft());
+          }}
+          onStop={() => model.cancelRun()}
+        />
+      </View>
+    </View>
+  );
+}

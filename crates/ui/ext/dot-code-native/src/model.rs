@@ -1,7 +1,9 @@
 use crate::view::*;
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ChangeStatus, Event, FileChange, ImageSummary, ModelInfo,
-    ProfileInfo, ProjectInfo, SessionMeta, StoredEvent,
+    ApprovalOutcome, ApprovalPolicy, CancelToken, ChangeStatus, CommitSummary, Event, FileChange,
+    GitStatus, HighlightsStatus, ImageSummary, InboxStatus, ModelInfo, ProfileInfo, ProjectInfo,
+    RecapStatus, RecoveryStatus, ReviewStatus, SessionMeta, SkillInfo, StoredEvent,
+    ToolPermissionMatrix, TurnStats, UsageLimitStatus, UsageSummary, WorktreeList,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -79,10 +81,13 @@ impl SessionData {
                     self.events.push(thinking);
                 }
             }
-            Event::UserMessage { text, images, .. } => {
+            Event::UserMessage {
+                text, images, turn, ..
+            } => {
                 self.finish_thinking();
                 let mut event = UiEvent::user(text);
                 event.images = images.iter().map(UiImage::from).collect();
+                event.turn = *turn;
                 self.events.push(event);
             }
             Event::TextDelta { delta, .. } => {
@@ -263,6 +268,26 @@ impl SessionData {
             Event::CheckpointCreated { checkpoint, .. } => {
                 self.checkpoints.push(UiCheckpoint::from(checkpoint));
             }
+            Event::RewindApplied {
+                turn,
+                reverted_checkpoint_ids,
+                restored_context_tokens,
+                ..
+            } => {
+                for checkpoint in &mut self.checkpoints {
+                    if reverted_checkpoint_ids.contains(&checkpoint.id) {
+                        checkpoint.reverted = true;
+                    }
+                }
+                self.context_tokens = u64::from(*restored_context_tokens);
+                if let Some(index) = self
+                    .events
+                    .iter()
+                    .rposition(|event| event.kind == "user" && event.turn == Some(*turn))
+                {
+                    self.events.truncate(index);
+                }
+            }
             Event::TurnFinished {
                 status,
                 usage,
@@ -334,6 +359,17 @@ impl SessionData {
             .find(|event| event.kind == "user")
             .map(|event| event.text.clone())
     }
+
+    fn checkpoints_snapshot(&self) -> Vec<UiCheckpoint> {
+        let mut checkpoints = self.checkpoints.clone();
+        let current = checkpoints
+            .iter()
+            .rposition(|checkpoint| !checkpoint.reverted);
+        for (index, checkpoint) in checkpoints.iter_mut().enumerate() {
+            checkpoint.current = Some(index) == current;
+        }
+        checkpoints
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -352,6 +388,29 @@ pub(crate) struct OAuthState {
     pub(crate) url: Option<String>,
     pub(crate) message: Option<String>,
     pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReviewState {
+    pub(crate) loading: bool,
+    pub(crate) cwd: String,
+    pub(crate) status: ReviewStatus,
+    pub(crate) error: Option<String>,
+}
+
+impl Default for ReviewState {
+    fn default() -> Self {
+        Self {
+            loading: false,
+            cwd: String::new(),
+            status: ReviewStatus {
+                reason: Some("PR status has not been loaded.".to_string()),
+                ..ReviewStatus::default()
+            },
+            error: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -380,6 +439,22 @@ pub(crate) struct State {
     pub(crate) models: ModelCatalog,
     pub(crate) oauth: OAuthState,
     pub(crate) approval_policy: ApprovalPolicy,
+    pub(crate) git: GitStatus,
+    pub(crate) commit: CommitSummary,
+    pub(crate) worktrees: WorktreeList,
+    pub(crate) skills: Vec<SkillInfo>,
+    pub(crate) review: ReviewState,
+    pub(crate) tool_permissions: ToolPermissionMatrix,
+    pub(crate) recovery: RecoveryStatus,
+    pub(crate) highlights: HighlightsStatus,
+    pub(crate) inbox: InboxStatus,
+    pub(crate) usage: UsageSummary,
+    pub(crate) usage_limit: UsageLimitStatus,
+    pub(crate) turn_stats: TurnStats,
+    pub(crate) recap: RecapStatus,
+    pub(crate) suggestion_cache: BTreeMap<(String, u32), UiSuggestion>,
+    pub(crate) suggestion_last: Option<UiSuggestion>,
+    pub(crate) shell: Option<ShellState>,
 }
 
 impl State {
@@ -453,10 +528,32 @@ impl State {
             cwd: meta.cwd.clone(),
             branch: branch_for(&meta.cwd),
             archived: meta.archived,
+            pinned: meta.pinned,
+            no_project: meta.no_project,
         };
+        let conversation_cwds: Vec<&str> = self
+            .sessions
+            .iter()
+            .filter(|meta| meta.no_project)
+            .map(|meta| meta.cwd.as_str())
+            .collect();
+        let is_conversation_cwd = |cwd: &str| conversation_cwds.contains(&cwd);
+        let conversations = self
+            .sessions
+            .iter()
+            .filter(|meta| {
+                meta.no_project
+                    && meta.archived == self.archived_view
+                    && session_matches(meta, &self.default_model, &query, "")
+            })
+            .map(&session_row)
+            .collect::<Vec<_>>();
         let mut scope_cwds = Vec::new();
         let mut push_cwd = |value: &str| {
-            if !value.is_empty() && !scope_cwds.iter().any(|existing| existing == value) {
+            if !value.is_empty()
+                && !is_conversation_cwd(value)
+                && !scope_cwds.iter().any(|existing| existing == value)
+            {
                 scope_cwds.push(value.to_string());
             }
         };
@@ -465,20 +562,21 @@ impl State {
                 push_cwd(dir);
             }
             for meta in &self.sessions {
-                if meta.archived == self.archived_view {
+                if meta.archived == self.archived_view && !meta.no_project {
                     push_cwd(&meta.cwd);
                 }
             }
             push_cwd(&self.current_project);
         } else if !self.current_project.is_empty() {
-            scope_cwds.push(self.current_project.clone());
+            push_cwd(&self.current_project);
         }
         let mut projects = Vec::new();
         for cwd in scope_cwds {
             let sessions = self
                 .sessions
                 .iter()
-                .filter(|meta| meta.cwd == cwd && meta.archived == self.archived_view)
+                .filter(|meta| meta.cwd == cwd && !meta.no_project)
+                .filter(|meta| meta.archived == self.archived_view)
                 .filter(|meta| {
                     session_matches(meta, &self.default_model, &query, &branch_for(&meta.cwd))
                 })
@@ -488,23 +586,28 @@ impl State {
                 projects.push(self.project_row(&cwd, sessions));
             }
         }
-        let sessions = projects
+        let mut sessions = projects
             .iter()
             .flat_map(|project| project.sessions.iter().cloned())
             .collect::<Vec<_>>();
-        let current_project = if self.current_project.is_empty() {
-            ProjectRow::empty()
-        } else {
-            let mut row = self.project_row(&self.current_project, Vec::new());
-            if !self.project_meta.contains_key(&self.current_project) {
-                row.root = self.project_root.clone();
-                row.trusted = self.trusted;
-            }
-            row
-        };
+        sessions.extend(conversations.iter().cloned());
+        let current_project =
+            if self.current_project.is_empty() || is_conversation_cwd(&self.current_project) {
+                ProjectRow::empty()
+            } else {
+                let mut row = self.project_row(&self.current_project, Vec::new());
+                if !self.project_meta.contains_key(&self.current_project) {
+                    row.root = self.project_root.clone();
+                    row.trusted = self.trusted;
+                }
+                row
+            };
         let mut catalog_cwds = Vec::new();
         let mut push_catalog = |value: &str| {
-            if !value.is_empty() && !catalog_cwds.iter().any(|existing| existing == value) {
+            if !value.is_empty()
+                && !is_conversation_cwd(value)
+                && !catalog_cwds.iter().any(|existing| existing == value)
+            {
                 catalog_cwds.push(value.to_string());
             }
         };
@@ -512,13 +615,35 @@ impl State {
             push_catalog(dir);
         }
         for meta in &self.sessions {
-            push_catalog(&meta.cwd);
+            if !meta.no_project {
+                push_catalog(&meta.cwd);
+            }
         }
         push_catalog(&self.current_project);
         let project_catalog = catalog_cwds
             .iter()
             .map(|cwd| self.project_row(cwd, Vec::new()))
             .collect();
+        let suggestion = match &self.active {
+            Some(active) => self
+                .suggestion_cache
+                .iter()
+                .filter(|((session, _), _)| session == active)
+                .max_by_key(|((_, turn), _)| *turn)
+                .map(|(_, suggestion)| suggestion.clone())
+                .or_else(|| {
+                    self.suggestion_last
+                        .as_ref()
+                        .filter(|suggestion| &suggestion.session_id == active)
+                        .cloned()
+                }),
+            None => self.suggestion_last.clone(),
+        };
+        let shell_running = self.shell.as_ref().map(|shell| ShellRunning {
+            session_id: shell.session_id.clone(),
+            command: shell.command.clone(),
+            share: shell.share,
+        });
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -529,6 +654,7 @@ impl State {
             running: active_running,
             cancelling: self.cancelling,
             sessions,
+            conversations,
             total_sessions: self.sessions.len(),
             query: self.query.clone(),
             active_id: self.active.clone(),
@@ -543,7 +669,12 @@ impl State {
                 .unwrap_or_else(|| current_project.cwd.clone()),
             project_root: current_project.root.clone(),
             trusted: current_project.trusted,
-            recent_dirs: self.recent_dirs.clone(),
+            recent_dirs: self
+                .recent_dirs
+                .iter()
+                .filter(|dir| !is_conversation_cwd(dir))
+                .cloned()
+                .collect(),
             current_project,
             projects,
             project_catalog,
@@ -585,12 +716,27 @@ impl State {
                 .unwrap_or_default(),
             context_details: active_data.and_then(|data| data.context_details.clone()),
             checkpoints: active_data
-                .map(|data| data.checkpoints.clone())
+                .map(|data| data.checkpoints_snapshot())
                 .unwrap_or_default(),
             reconnect: active_data.and_then(|data| data.reconnect.clone()),
             events: active_data
                 .map(|data| data.events.clone())
                 .unwrap_or_default(),
+            git: self.git.clone(),
+            commit: self.commit.clone(),
+            worktrees: self.worktrees.clone(),
+            skills: self.skills.iter().map(UiSkill::from).collect(),
+            review: self.review.clone(),
+            tool_permissions: self.tool_permissions.clone(),
+            recovery: self.recovery.clone(),
+            highlights: self.highlights.clone(),
+            inbox: self.inbox.clone(),
+            usage: self.usage.clone(),
+            usage_limit: self.usage_limit.clone(),
+            turn_stats: self.turn_stats.clone(),
+            recap: self.recap.clone(),
+            suggestion,
+            shell_running,
         }
     }
 
@@ -651,6 +797,34 @@ fn session_matches(meta: &SessionMeta, default_model: &str, query: &str, branch:
     .any(|value| value.to_lowercase().contains(query))
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiSuggestion {
+    pub(crate) session_id: String,
+    pub(crate) turn: u32,
+    pub(crate) status: String,
+    pub(crate) text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ShellRunning {
+    pub(crate) session_id: String,
+    pub(crate) command: String,
+    pub(crate) share: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShellState {
+    pub(crate) session_id: String,
+    pub(crate) command: String,
+    pub(crate) share: bool,
+    pub(crate) run_id: u64,
+    pub(crate) cancel: CancelToken,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot {
@@ -661,6 +835,7 @@ struct Snapshot {
     running: bool,
     cancelling: bool,
     sessions: Vec<SessionRow>,
+    conversations: Vec<SessionRow>,
     total_sessions: usize,
     query: String,
     active_id: Option<String>,
@@ -695,6 +870,21 @@ struct Snapshot {
     checkpoints: Vec<UiCheckpoint>,
     reconnect: Option<UiReconnect>,
     events: Vec<UiEvent>,
+    git: GitStatus,
+    commit: CommitSummary,
+    worktrees: WorktreeList,
+    skills: Vec<UiSkill>,
+    review: ReviewState,
+    tool_permissions: ToolPermissionMatrix,
+    recovery: RecoveryStatus,
+    highlights: HighlightsStatus,
+    inbox: InboxStatus,
+    usage: UsageSummary,
+    usage_limit: UsageLimitStatus,
+    turn_stats: TurnStats,
+    recap: RecapStatus,
+    suggestion: Option<UiSuggestion>,
+    shell_running: Option<ShellRunning>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -709,6 +899,8 @@ struct SessionRow {
     cwd: String,
     branch: String,
     archived: bool,
+    pinned: bool,
+    no_project: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -736,6 +928,7 @@ impl ProjectRow {
 #[serde(rename_all = "camelCase")]
 struct UiEvent {
     kind: &'static str,
+    turn: Option<u32>,
     text: String,
     images: Vec<UiImage>,
     streaming: bool,
@@ -758,6 +951,7 @@ impl UiEvent {
     fn new(kind: &'static str) -> Self {
         Self {
             kind,
+            turn: None,
             text: String::new(),
             images: Vec::new(),
             streaming: false,
@@ -815,12 +1009,37 @@ impl UiEvent {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct UiSkill {
+    name: String,
+    description: String,
+    path: String,
+    scope: String,
+    model_invocation: bool,
+    content: String,
+}
+
+impl From<&SkillInfo> for UiSkill {
+    fn from(skill: &SkillInfo) -> Self {
+        Self {
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            path: skill.path.display().to_string(),
+            scope: skill.scope.clone(),
+            model_invocation: skill.model_invocation,
+            content: skill.content.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UiImage {
     name: String,
     mime: String,
     bytes: u64,
     original_bytes: u64,
     resized: bool,
+    data_url: Option<String>,
 }
 
 impl From<&ImageSummary> for UiImage {
@@ -831,6 +1050,7 @@ impl From<&ImageSummary> for UiImage {
             bytes: image.bytes,
             original_bytes: image.original_bytes,
             resized: image.resized,
+            data_url: image.data_url.clone(),
         }
     }
 }
@@ -870,7 +1090,7 @@ mod tests {
     use super::*;
     use dot_code_host::{
         ApprovalAction, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalResolution,
-        ApprovalRisk, Usage,
+        ApprovalRisk, Checkpoint, Usage,
     };
 
     #[test]
@@ -1049,6 +1269,7 @@ mod tests {
                 session_id: "session".to_string(),
                 text: "Retry this turn".to_string(),
                 images: Vec::new(),
+                turn: Some(1),
             },
             true,
         );
@@ -1104,6 +1325,41 @@ mod tests {
         assert!(state.snapshot().sessions.is_empty());
         state.query.clear();
         assert_eq!(state.snapshot().sessions.len(), 2);
+    }
+
+    #[test]
+    fn projectless_sessions_group_as_conversations_not_projects() {
+        let mut state = State::default();
+        let mut project = SessionMeta::new("project-session".to_string(), "/work".to_string());
+        project.cwd = "/work".to_string();
+        let mut conversation = SessionMeta::new(
+            "conversation".to_string(),
+            "/home/user/.dot-code/workspaces/conversation".to_string(),
+        );
+        conversation.no_project = true;
+        state.sessions = vec![project, conversation.clone()];
+        state.recent_dirs = vec!["/work".to_string(), conversation.cwd.clone()];
+        state.current_project = "/work".to_string();
+        state.all_sessions = true;
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].cwd, "/work");
+        assert_eq!(snapshot.conversations.len(), 1);
+        assert_eq!(snapshot.conversations[0].id, "conversation");
+        assert!(snapshot.conversations[0].no_project);
+        assert!(snapshot.sessions.iter().any(|row| row.id == "conversation"));
+        assert!(
+            snapshot
+                .project_catalog
+                .iter()
+                .all(|project| project.cwd != conversation.cwd)
+        );
+        assert!(
+            snapshot
+                .recent_dirs
+                .iter()
+                .all(|dir| dir != &conversation.cwd)
+        );
     }
 
     #[test]
@@ -1177,5 +1433,226 @@ mod tests {
         );
         state.cache.insert("session".to_string(), data);
         assert_eq!(state.snapshot().status, "running");
+    }
+
+    fn checkpoint(id: &str, turn: u32, title: &str, context_path: Option<&str>) -> Checkpoint {
+        Checkpoint {
+            id: id.to_string(),
+            turn,
+            title: title.to_string(),
+            created_at: "2026-12-21T00:00:00Z".to_string(),
+            turn_status: "completed".to_string(),
+            steps: Vec::new(),
+            files: Vec::new(),
+            file_count: 0,
+            context_path: context_path.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn snapshot_replays_rewind_and_trims_active_transcript() {
+        let mut meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        meta.status = "completed".to_string();
+        let stored = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "first".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "one".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 3,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-1",
+                        1,
+                        "First",
+                        Some("checkpoints/checkpoint-1/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 4,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "second".to_string(),
+                    images: Vec::new(),
+                    turn: Some(2),
+                },
+            },
+            StoredEvent {
+                seq: 5,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "two".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 6,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-2",
+                        2,
+                        "Second",
+                        Some("checkpoints/checkpoint-2/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 7,
+                timestamp: String::new(),
+                event: Event::RewindApplied {
+                    session_id: "session".to_string(),
+                    checkpoint_id: "checkpoint-2".to_string(),
+                    turn: 2,
+                    reverted_checkpoint_ids: vec!["checkpoint-2".to_string()],
+                    restored_context: true,
+                    restored_context_tokens: 77,
+                    overwrite_confirmed: false,
+                },
+            },
+        ];
+        let data = SessionData::from_events(&meta, &stored);
+        assert_eq!(data.context_tokens, 77);
+        assert_eq!(data.events.len(), 2);
+        assert_eq!(data.events[0].turn, Some(1));
+        assert_eq!(data.events[0].text, "first");
+        assert!(data.events.iter().all(|event| event.turn != Some(2)));
+        assert_eq!(data.checkpoints.len(), 2);
+        assert!(!data.checkpoints[0].reverted);
+        assert!(data.checkpoints[1].reverted);
+
+        let mut state = State {
+            active: Some("session".to_string()),
+            ..State::default()
+        };
+        state.sessions.push(meta);
+        state.cache.insert("session".to_string(), data);
+        let value: serde_json::Value = serde_json::from_str(&snapshot_json(&state)).unwrap();
+        assert_eq!(value["contextTokens"], 77);
+        let checkpoints = value["checkpoints"].as_array().unwrap();
+        assert_eq!(checkpoints[0]["title"], "First");
+        assert_eq!(checkpoints[0]["createdAt"], "2026-12-21T00:00:00Z");
+        assert_eq!(checkpoints[0]["turnStatus"], "completed");
+        assert_eq!(checkpoints[0]["fileCount"], 0);
+        assert_eq!(checkpoints[0]["contextAvailable"], true);
+        assert_eq!(checkpoints[0]["reverted"], false);
+        assert_eq!(checkpoints[0]["current"], true);
+        assert_eq!(checkpoints[1]["title"], "Second");
+        assert_eq!(checkpoints[1]["reverted"], true);
+        assert_eq!(checkpoints[1]["current"], false);
+        let events = value["events"].as_array().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["turn"], 1);
+        assert_eq!(events[0]["text"], "first");
+    }
+
+    #[test]
+    fn snapshot_rewind_trims_legacy_duplicate_turn_at_last_user_message() {
+        let meta = SessionMeta::new("session".to_string(), "/tmp".to_string());
+        let stored = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "first attempt".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "partial".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 3,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-legacy-1",
+                        1,
+                        "First attempt",
+                        Some("checkpoints/checkpoint-legacy-1/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 4,
+                timestamp: String::new(),
+                event: Event::UserMessage {
+                    session_id: "session".to_string(),
+                    text: "second attempt".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 5,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: "session".to_string(),
+                    text: "done".to_string(),
+                },
+            },
+            StoredEvent {
+                seq: 6,
+                timestamp: String::new(),
+                event: Event::CheckpointCreated {
+                    session_id: "session".to_string(),
+                    checkpoint: checkpoint(
+                        "checkpoint-legacy-2",
+                        1,
+                        "Second attempt",
+                        Some("checkpoints/checkpoint-legacy-2/context.before.json"),
+                    ),
+                },
+            },
+            StoredEvent {
+                seq: 7,
+                timestamp: String::new(),
+                event: Event::RewindApplied {
+                    session_id: "session".to_string(),
+                    checkpoint_id: "checkpoint-legacy-2".to_string(),
+                    turn: 1,
+                    reverted_checkpoint_ids: vec!["checkpoint-legacy-2".to_string()],
+                    restored_context: true,
+                    restored_context_tokens: 12,
+                    overwrite_confirmed: false,
+                },
+            },
+        ];
+        let data = SessionData::from_events(&meta, &stored);
+        let texts: Vec<&str> = data
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["first attempt", "partial"]);
+        assert!(!data.checkpoints[0].reverted);
+        assert!(data.checkpoints[1].reverted);
     }
 }

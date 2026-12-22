@@ -138,7 +138,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
             <Button
               label={t("components.terminal_tabs.new_terminal")}
               variant="ghost"
-              size="icon-xs"
+              size="xs"
               icon="plus"
               disabled={props.onNewTab === undefined}
               accessibilityLabel={t(

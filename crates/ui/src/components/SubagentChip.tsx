@@ -1,6 +1,7 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import { Badge, PixelIcon } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export type SubagentChipStatus = "running" | "completed" | "failed" | "stopped";
@@ -77,7 +78,9 @@ export function SubagentChip(props: SubagentChipProps) {
               status: statusWord(status()),
             })
       }
-      accessibilityHint={reason() ?? undefined}
+      accessibilityHint={
+        reason() === null ? undefined : localizeHostMessage(reason())
+      }
       captureKeys="all"
       onPress={interactive() ? props.onOpen : undefined}
       onKeyDown={(event) => {
@@ -109,7 +112,7 @@ export function SubagentChip(props: SubagentChipProps) {
         <PixelIcon name="external-link" size="xs" tone="muted" />
       </If>
       <If when={interactive()}>
-        <Text class="shrink-0 text-[10px] text-muted-foreground">
+        <Text class="shrink-0 text-[11px] text-muted-foreground">
           {t("components.subagent_chip.open")}
         </Text>
       </If>
@@ -127,7 +130,7 @@ export function SubagentChip(props: SubagentChipProps) {
       </If>
       <If when={(reason() ?? "").length > 0}>
         <Text class="min-w-0 max-w-[220px] truncate text-[11px] text-destructive">
-          {reason() ?? ""}
+          {localizeHostMessage(reason())}
         </Text>
       </If>
     </View>

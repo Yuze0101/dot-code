@@ -549,6 +549,7 @@ name = "dot-code-native"
 version = "0.1.0"
 dependencies = [
  "dot-code-host",
+ "nix 0.29.0",
  "nsh-core",
  "serde",
  "serde_json",

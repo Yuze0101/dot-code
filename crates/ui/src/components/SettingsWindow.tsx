@@ -27,10 +27,10 @@ import {
   type IntegrationListProps,
 } from "./IntegrationList";
 import {
-  chooseLanguagePreference,
-  languageOptions,
-  languagePreference,
-} from "../i18n";
+  ToolPermissionsTable,
+  type PermissionEffect,
+  type ToolPermissionRow,
+} from "./ToolPermissionsTable";
 import { formatTokens, read, type Readable } from "./shared";
 import { localizeCredential, localizeHostMessage } from "../host-messages";
 
@@ -193,6 +193,12 @@ export interface SettingsWindowProps {
   onIntegrationConnect?: (id: string) => void;
   onIntegrationRetry?: (id: string) => void;
   onIntegrationAdd?: () => void;
+  toolPermissions?: Readable<ToolPermissionRow[]>;
+  toolPermissionsReason?: Readable<string | null>;
+  onToolPermissionChange?: (
+    tool: string,
+    effect: PermissionEffect,
+  ) => void;
   onCopy?: (text: string) => SettingsApplyResult | Promise<SettingsApplyResult>;
 }
 
@@ -473,12 +479,6 @@ export function SettingsWindow(props: SettingsWindowProps) {
       props.onOpenProject?.();
       return;
     }
-    if (id === "general.locale") {
-      if (value === "system" || value === "en" || value === "zh-CN") {
-        runApply(id, () => chooseLanguagePreference(value));
-      }
-      return;
-    }
     if (id === "appearance.density" || id === "appearance.motion") {
       return;
     }
@@ -650,17 +650,6 @@ export function SettingsWindow(props: SettingsWindowProps) {
               "settings.general.restore_workspace.unavailable_reason",
             ),
           }),
-          row({
-            id: "general.locale",
-            label: t("settings.language.label"),
-            description: t("settings.language.description"),
-            keywords: [t("settings.language.label"), "language", "locale", "中文"],
-            control: {
-              kind: "segmented",
-              value: languagePreference(),
-              options: languageOptions(),
-            },
-          }),
         ],
       },
     ];
@@ -730,6 +719,14 @@ export function SettingsWindow(props: SettingsWindowProps) {
               <ThemeSwatches
                 themes={localizeThemes(themes)}
                 value={current.themeId}
+                labels={{
+                  current: t("settings.appearance.theme_swatch.current"),
+                  auto: t("settings.appearance.theme_swatch.auto"),
+                  unavailable: t("settings.appearance.theme_swatch.unavailable"),
+                  group: t("settings.appearance.theme_swatch.group"),
+                  currentSpoken: t("settings.appearance.theme_swatch.current_spoken"),
+                  unavailableSpoken: t("settings.appearance.theme_swatch.unavailable_spoken"),
+                }}
                 onPreview={(event) => previewThemeId.set(event.id)}
                 onSelect={(event) => {
                   if (props.onThemeSelect) {
@@ -1498,6 +1495,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
   const renderTools = () => {
     const current = snapshot();
     const integrations = current.integrations ?? [];
+    const toolPermissions = () => read(props.toolPermissions ?? []);
+    const toolPermissionsReason = () =>
+      read(props.toolPermissionsReason ?? null);
     const groups: SettingsGroup[] = [
       {
         title: t("settings.tools.groups.approval"),
@@ -1587,6 +1587,24 @@ export function SettingsWindow(props: SettingsWindowProps) {
     ];
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
+        <If when={props.toolPermissions !== undefined}>
+          <View class="flex w-full min-w-0 flex-col gap-1">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              {t("settings.tools.permissions.section")}
+            </Text>
+            <If when={toolPermissionsReason() !== null}>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("settings.tools.permissions.unavailable", {
+                  reason: toolPermissionsReason() ?? "",
+                })}
+              </Text>
+            </If>
+            <ToolPermissionsTable
+              rows={toolPermissions}
+              onChange={props.onToolPermissionChange}
+            />
+          </View>
+        </If>
         <SettingsList
           title={null}
           purpose={null}
@@ -1595,22 +1613,27 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onSearchChange={(event) => search.set(event.query)}
           onChange={handlePageChange}
         />
-        <If when={integrations.length > 0}>
-          <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              {t("settings.tools.integrations.section")}
-            </Text>
-            <IntegrationList
-              items={integrations}
-              canAdd={props.onIntegrationAdd !== undefined}
-              addReason={t("settings.tools.integrations.add_unavailable")}
-              onToggle={props.onIntegrationToggle}
-              onConnect={props.onIntegrationConnect}
-              onRetry={props.onIntegrationRetry}
-              onAdd={props.onIntegrationAdd}
-            />
-          </View>
-        </If>
+        <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
+          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            {t("settings.tools.integrations.section")}
+          </Text>
+          <Text
+            testID="integration-readonly-reason"
+            class="font-mono text-[11px] text-muted-foreground"
+          >
+            {t("settings.tools.integrations.readonly_reason")}
+          </Text>
+          <IntegrationList
+            items={integrations}
+            canEdit={props.onIntegrationToggle !== undefined}
+            canAdd={props.onIntegrationAdd !== undefined}
+            addReason={t("settings.tools.integrations.add_unavailable")}
+            onToggle={props.onIntegrationToggle}
+            onConnect={props.onIntegrationConnect}
+            onRetry={props.onIntegrationRetry}
+            onAdd={props.onIntegrationAdd}
+          />
+        </View>
       </View>
     );
   };
@@ -2012,7 +2035,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               );
             })}
             <View class="hidden md:flex md:flex-1" />
-            <Text class="hidden font-mono text-[10px] text-muted-foreground md:block">
+            <Text class="hidden font-mono text-[11px] text-muted-foreground md:block">
               {t("settings.nav.escape_hint")}
             </Text>
           </View>

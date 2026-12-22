@@ -1,6 +1,7 @@
 use crate::catalog::{preset, Preset};
 use crate::error::HostError;
 use crate::home::{write_atomic, Home};
+use crate::permissions::PermissionEffect;
 use dot_code_core::interaction::ApprovalPolicy;
 use dot_code_core::provider::ProviderKind;
 use dot_code_core::shellenv::ShellEnvironmentPolicy;
@@ -32,6 +33,28 @@ pub struct Config {
     pub approval_policy: ApprovalPolicy,
     #[serde(default)]
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
+    #[serde(default)]
+    pub tool_permissions: BTreeMap<String, PermissionEffect>,
+    #[serde(default)]
+    pub session_reads: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub hidden_release_versions: Vec<String>,
+    #[serde(default)]
+    pub bash_timeout_s: Option<u64>,
+    #[serde(default)]
+    pub request_max_retries: Option<u32>,
+    #[serde(default)]
+    pub stream_max_retries: Option<u32>,
+    #[serde(default)]
+    pub stream_idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub retry_budget_s: Option<u64>,
+    #[serde(default)]
+    pub unbounded_connection_retries: Option<bool>,
+    #[serde(default)]
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+    #[serde(default)]
+    pub project_scripts: BTreeMap<String, Vec<ProjectScript>>,
 }
 
 impl Default for Config {
@@ -46,6 +69,17 @@ impl Default for Config {
             progress_updates: None,
             approval_policy: ApprovalPolicy::AllowAll,
             shell_environment_policy: None,
+            tool_permissions: BTreeMap::new(),
+            session_reads: BTreeMap::new(),
+            hidden_release_versions: Vec::new(),
+            bash_timeout_s: None,
+            request_max_retries: None,
+            stream_max_retries: None,
+            stream_idle_timeout_ms: None,
+            retry_budget_s: None,
+            unbounded_connection_retries: None,
+            mcp_servers: BTreeMap::new(),
+            project_scripts: BTreeMap::new(),
         }
     }
 }
@@ -83,6 +117,8 @@ pub struct Connection {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub request_extra: Option<Value>,
+    #[serde(default)]
+    pub models: Vec<String>,
 }
 
 impl Connection {
@@ -107,6 +143,7 @@ impl Connection {
             stream_max_retries: None,
             headers: BTreeMap::new(),
             request_extra: None,
+            models: Vec::new(),
         }
     }
 }
@@ -142,9 +179,15 @@ impl Config {
     }
 
     pub fn save(&self, home: &Home) -> Result<(), HostError> {
+        let path = home.config_path();
+        if let Ok(text) = fs::read_to_string(&path) {
+            if serde_json::from_str::<Config>(&text).is_ok() {
+                write_atomic(&home.config_backup_path(), text.as_bytes(), true)?;
+            }
+        }
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
-        write_atomic(&home.config_path(), &bytes, true)?;
+        write_atomic(&path, &bytes, true)?;
         Ok(())
     }
 
@@ -189,4 +232,27 @@ impl Config {
     pub fn forget_dir(&mut self, dir: &str) {
         self.recent_dirs.retain(|existing| existing != dir);
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub name: String,
+    pub target: String,
+    #[serde(default)]
+    pub env_pairs: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScript {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub setup: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScripts {
+    pub items: Vec<ProjectScript>,
 }

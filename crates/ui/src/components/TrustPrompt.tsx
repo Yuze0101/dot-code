@@ -1,5 +1,6 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import { Badge, Button, NoticeBanner } from "nsh-glyph";
 import { read, type Readable } from "./shared";
 
@@ -10,6 +11,7 @@ export interface TrustPromptProps {
   projectName?: Readable<string | null>;
   state?: Readable<TrustPromptState>;
   error?: Readable<string | null>;
+  compact?: boolean;
   onTrust?: () => void;
   onDecline?: () => void;
   onCancel?: () => void;
@@ -21,6 +23,7 @@ export function TrustPrompt(props: TrustPromptProps) {
   const state = () => read(props.state ?? "pending");
   const name = () => read(props.projectName ?? null) || read(props.projectPath);
   const error = () => read(props.error ?? null);
+  const compact = props.compact === true;
 
   return (
     <View testID="trust-prompt" class="flex w-full min-w-0 flex-col gap-2">
@@ -34,15 +37,17 @@ export function TrustPrompt(props: TrustPromptProps) {
           <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
             {t("components.trust_prompt.trusted.detail", { name: name() })}
           </Text>
-          <Button
-            label={t("components.trust_prompt.trusted.action")}
-            variant="ghost"
-            size="xs"
-            accessibilityLabel={t(
-              "components.trust_prompt.trusted.action_accessibility",
-            )}
-            onPress={props.onRevoke}
-          />
+          <If when={props.onRevoke !== undefined}>
+            <Button
+              label={t("components.trust_prompt.trusted.action")}
+              variant="ghost"
+              size="xs"
+              accessibilityLabel={t(
+                "components.trust_prompt.trusted.action_accessibility",
+              )}
+              onPress={props.onRevoke}
+            />
+          </If>
         </View>
       </If>
 
@@ -64,7 +69,41 @@ export function TrustPrompt(props: TrustPromptProps) {
         </View>
       </If>
 
-      <If when={state() === "pending" || state() === "submitting"}>
+      <If when={compact && (state() === "pending" || state() === "submitting")}>
+        <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
+          <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+            {t("components.trust_prompt.pending.title", { name: name() })}
+          </Text>
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
+            <Button
+              label={
+                state() === "submitting"
+                  ? t("components.trust_prompt.compact.submitting")
+                  : t("components.trust_prompt.compact.trust")
+              }
+              size="xs"
+              loading={state() === "submitting"}
+              disabled={state() === "submitting"}
+              accessibilityLabel={t(
+                "components.trust_prompt.pending.trust_accessibility",
+              )}
+              onPress={props.onTrust}
+            />
+            <Button
+              label={t("components.trust_prompt.pending.decline")}
+              variant="outline"
+              size="xs"
+              disabled={state() === "submitting"}
+              accessibilityLabel={t(
+                "components.trust_prompt.pending.decline_accessibility",
+              )}
+              onPress={props.onDecline}
+            />
+          </View>
+        </View>
+      </If>
+
+      <If when={!compact && (state() === "pending" || state() === "submitting")}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <Text class="font-mono text-xs font-bold text-foreground">
@@ -135,7 +174,7 @@ export function TrustPrompt(props: TrustPromptProps) {
         <NoticeBanner
           tone="danger"
           title={t("components.trust_prompt.error.title")}
-          body={error() ?? ""}
+          body={localizeHostMessage(error())}
           accessibilityLabel={t("components.trust_prompt.error.accessibility")}
         />
       </If>

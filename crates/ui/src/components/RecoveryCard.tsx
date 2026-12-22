@@ -11,6 +11,7 @@ import {
   KeyValueList,
   type KeyValueItem,
 } from "nsh-glyph";
+import { localizeHostMessage } from "../host-messages";
 import { read, type Readable } from "./shared";
 
 export type RecoveryState =
@@ -29,7 +30,9 @@ export interface RecoveryView {
   backupAvailable?: boolean;
   backupReason?: string | null;
   dataDirAvailable?: boolean;
+  dataDirReason?: string | null;
   diagnosticsAvailable?: boolean;
+  diagnosticsReason?: string | null;
   error?: string | null;
   recoveredLabel?: string | null;
 }
@@ -50,7 +53,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
   const tone = () => view()?.tone ?? "warning";
   const backupAvailable = () => view()?.backupAvailable !== false;
   const backupReason = () =>
-    view()?.backupReason ?? t("components.recovery_card.backup_unavailable");
+    localizeHostMessage(
+      view()?.backupReason ?? t("components.recovery_card.backup_unavailable"),
+    );
   const dataDirAvailable = () => view()?.dataDirAvailable !== false;
   const diagnosticsAvailable = () => view()?.diagnosticsAvailable !== false;
   const busy = () => state() === "recovering" || state() === "exporting";
@@ -60,13 +65,24 @@ export function RecoveryCard(props: RecoveryCardProps) {
       parts.push(backupReason());
     }
     if (!dataDirAvailable()) {
-      parts.push(t("components.recovery_card.data_dir_unreadable"));
+      parts.push(
+        localizeHostMessage(
+          view()?.dataDirReason ?? t("components.recovery_card.data_dir_unreadable"),
+        ),
+      );
     }
     if (!diagnosticsAvailable()) {
-      parts.push(t("components.recovery_card.diagnostics_unavailable"));
+      parts.push(
+        localizeHostMessage(
+          view()?.diagnosticsReason ??
+            t("components.recovery_card.diagnostics_unavailable"),
+        ),
+      );
     }
     if (props.onViewDiagnostics === undefined && state() === "recovered") {
-      parts.push(t("components.recovery_card.diagnostics_no_callback_reason"));
+      parts.push(
+        t("components.recovery_card.diagnostics_no_callback_reason"),
+      );
     }
     return parts;
   };
@@ -82,7 +98,7 @@ export function RecoveryCard(props: RecoveryCardProps) {
             <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
               {(view()?.recoveredLabel ?? "").length > 0
                 ? t("components.recovery_card.recovered_with_label", {
-                    label: view()?.recoveredLabel ?? "",
+                    label: localizeHostMessage(view()?.recoveredLabel),
                   })
                 : t("components.recovery_card.recovered")}
             </Text>
@@ -127,11 +143,11 @@ export function RecoveryCard(props: RecoveryCardProps) {
                   {tone() === "danger" ? "[!]" : "[~]"}
                 </Text>
                 <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold text-foreground">
-                  {view()?.title ?? ""}
+                  {localizeHostMessage(view()?.title)}
                 </Text>
               </View>
               <Text class="w-full font-mono text-[11px] leading-relaxed text-muted-foreground">
-                {view()?.detail ?? ""}
+                {localizeHostMessage(view()?.detail)}
               </Text>
             </View>
 
@@ -145,7 +161,10 @@ export function RecoveryCard(props: RecoveryCardProps) {
                   [ERR]
                 </Text>
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-destructive">
-                  {view()?.error ?? t("components.recovery_card.recover_failed_fallback")}
+                  {localizeHostMessage(
+                    view()?.error ??
+                      t("components.recovery_card.recover_failed_fallback"),
+                  )}
                 </Text>
               </View>
             </If>
@@ -161,7 +180,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
                 size="sm"
                 icon="refresh"
                 disabled={busy() || !backupAvailable()}
-                accessibilityLabel={t("components.recovery_card.recover_from_backup")}
+                accessibilityLabel={t(
+                  "components.recovery_card.recover_from_backup",
+                )}
                 accessibilityHint={
                   !backupAvailable() ? backupReason() : undefined
                 }
@@ -173,7 +194,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
                 size="sm"
                 icon="trash"
                 disabled={busy()}
-                accessibilityLabel={t("components.recovery_card.reset_to_defaults")}
+                accessibilityLabel={t(
+                  "components.recovery_card.reset_to_defaults",
+                )}
                 onPress={() => confirmReset.set(true)}
               />
               <Button
@@ -186,7 +209,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
                 size="sm"
                 icon="download"
                 disabled={busy() || !diagnosticsAvailable()}
-                accessibilityLabel={t("components.recovery_card.export_diagnostics")}
+                accessibilityLabel={t(
+                  "components.recovery_card.export_diagnostics",
+                )}
                 accessibilityHint={
                   !diagnosticsAvailable()
                     ? t("components.recovery_card.diagnostics_unavailable")
@@ -200,7 +225,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
                 size="sm"
                 icon="folder"
                 disabled={busy() || !dataDirAvailable()}
-                accessibilityLabel={t("components.recovery_card.open_data_dir")}
+                accessibilityLabel={t(
+                  "components.recovery_card.open_data_dir",
+                )}
                 accessibilityHint={
                   !dataDirAvailable()
                     ? t("components.recovery_card.data_dir_unreadable")
@@ -247,7 +274,9 @@ export function RecoveryCard(props: RecoveryCardProps) {
               label={t("components.recovery_card.cancel")}
               variant="ghost"
               size="sm"
-              accessibilityLabel={t("components.recovery_card.cancel_reset_accessible")}
+              accessibilityLabel={t(
+                "components.recovery_card.cancel_reset_accessible",
+              )}
               onPress={() => confirmReset.set(false)}
             />
             <Button

@@ -30,6 +30,7 @@ export interface GitMenuView {
   pullReason?: string | null;
   running?: GitAction | null;
   readOnly?: boolean;
+  readOnlyReason?: string | null;
   pushCommits?: number;
   stashOverwrite?: boolean;
   notice?: string | null;
@@ -65,7 +66,7 @@ function MenuNote(props: { text: string; badge?: string | null }) {
       <If when={(props.badge ?? "").length > 0}>
         <Badge label={props.badge ?? ""} variant="outline" />
       </If>
-      <Text class="font-mono text-[10px] text-muted-foreground">
+      <Text class="font-mono text-[11px] text-muted-foreground">
         {props.text}
       </Text>
     </View>
@@ -80,7 +81,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   const remote = () => view().remoteLabel ?? "origin";
   const fetchReason = () => {
     if (readOnly()) {
-      return t("components.git_action_menu.read_only");
+      return view().readOnlyReason ?? t("components.git_action_menu.read_only");
     }
     if (!view().hasRemote) {
       return t("components.git_action_menu.no_remote");
@@ -95,7 +96,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const pullReason = () => {
     if (readOnly()) {
-      return t("components.git_action_menu.read_only");
+      return view().readOnlyReason ?? t("components.git_action_menu.read_only");
     }
     if (!view().hasRemote) {
       return t("components.git_action_menu.no_remote");
@@ -119,7 +120,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const pushReason = () => {
     if (readOnly()) {
-      return t("components.git_action_menu.read_only");
+      return view().readOnlyReason ?? t("components.git_action_menu.read_only");
     }
     if (!view().hasRemote) {
       return t("components.git_action_menu.no_remote");
@@ -134,7 +135,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
   };
   const stashReason = () => {
     if (readOnly()) {
-      return t("components.git_action_menu.read_only");
+      return view().readOnlyReason ?? t("components.git_action_menu.read_only");
     }
     if (running() !== null) {
       return t("components.git_action_menu.in_progress");

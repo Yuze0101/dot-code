@@ -1,24 +1,32 @@
 mod model;
 mod run;
 mod sync;
+mod terminal;
 mod view;
 
 use dot_code_host::{
-    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Host, HostError,
-    QuestionAnswer, QuestionOutcome, QuestionResponse,
+    ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, GitAction, Host,
+    HostError, PermissionEffect, ProjectScript, ProviderKind, QuestionAnswer, QuestionOutcome,
+    QuestionResponse, ReviewStatus, workspace_files,
 };
-use model::{ModelCatalog, OAuthState, SessionData, State, snapshot_json};
+use model::{
+    ModelCatalog, OAuthState, ReviewState, SessionData, ShellState, State, UiSuggestion,
+    snapshot_json,
+};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
-use run::{ActiveRun, RunJob, spawn_run};
-use serde::Deserialize;
-use serde_json::json;
+use run::{ActiveRun, RunJob, run_blocking, spawn_run};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sync::{
-    apply_project, host_metadata, lock_run, lock_state, open_session, project_for, read_session,
-    refresh_metadata, refresh_projects, resolve_image_path, spawn_models, spawn_oauth,
+    apply_project, host_metadata, lock_run, lock_state, open_session, open_workspace_session,
+    project_for, read_session, refresh_capabilities, refresh_metadata, refresh_projects,
+    resolve_image_path, spawn_models, spawn_oauth, spawn_shell, spawn_suggestion,
 };
+use terminal::TerminalRegistry;
 
 #[native_module("dot-code-native")]
 fn native(registry: &mut Registry) {
@@ -30,6 +38,7 @@ pub struct Workbench {
     host: Result<Host, String>,
     state: Arc<Mutex<State>>,
     active_run: Arc<Mutex<Option<ActiveRun>>>,
+    terminals: Arc<Mutex<TerminalRegistry>>,
     next_run: u64,
     oauth_base: Option<String>,
 }
@@ -59,10 +68,49 @@ struct QuestionAnswerInput {
     skipped: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConnectionConfigInput {
+    provider: String,
+    #[serde(default)]
+    api_base: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    api_key_env: Option<String>,
+    #[serde(default)]
+    oauth: Option<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    max_output_tokens: Option<u32>,
+    #[serde(default)]
+    request_timeout_s: Option<u64>,
+    #[serde(default)]
+    stream_timeout_s: Option<u64>,
+    #[serde(default)]
+    stream_idle_timeout_ms: Option<u64>,
+    #[serde(default)]
+    context_window: Option<u64>,
+    #[serde(default)]
+    request_max_retries: Option<u32>,
+    #[serde(default)]
+    stream_max_retries: Option<u32>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    request_extra: Option<Value>,
+    #[serde(default)]
+    models: Vec<String>,
+}
+
 #[class]
 impl Workbench {
     pub fn new() -> Self {
         let host = Host::open().map_err(|error| error.to_string());
+        if let Ok(host) = &host {
+            let _ = host.ensure_detected_default();
+        }
         if let Ok(host) = &host
             && host.sessions().is_ok_and(|sessions| sessions.is_empty())
             && host.recent_dirs().is_ok_and(|dirs| dirs.is_empty())
@@ -78,6 +126,7 @@ impl Workbench {
             host,
             state: Arc::new(Mutex::new(State::default())),
             active_run: Arc::new(Mutex::new(None)),
+            terminals: Arc::new(Mutex::new(TerminalRegistry::new())),
             next_run: 0,
             oauth_base: None,
         }
@@ -112,30 +161,39 @@ impl Workbench {
     }
 
     pub fn cancel(&mut self) -> bool {
-        let running = lock_state(&self.state).running.clone();
-        let Some(session_id) = running else {
-            return false;
+        let (running, shell) = {
+            let state = lock_state(&self.state);
+            (state.running.clone(), state.shell.clone())
         };
-        let cancelled = {
+        let mut cancelled = false;
+        let mut model_cancelled = false;
+        if let Some(session_id) = running.as_deref() {
             let run = lock_run(&self.active_run);
             if let Some(active) = run.as_ref().filter(|run| run.session_id == session_id) {
                 active.cancel.cancel();
-                true
-            } else {
-                false
+                if let Ok(mut queue) = active.steer.lock() {
+                    queue.clear();
+                }
+                cancelled = true;
+                model_cancelled = true;
             }
-        };
+        }
+        if let Some(shell) = shell {
+            shell.cancel.cancel();
+            cancelled = true;
+        }
         if !cancelled {
             return false;
         }
         let mut state = lock_state(&self.state);
-        if state.running.as_deref() == Some(session_id.as_str()) {
+        if model_cancelled
+            && state.running.is_some()
+            && state.running.as_deref() == running.as_deref()
+        {
             state.cancelling = true;
-            state.revision = state.revision.wrapping_add(1);
-            true
-        } else {
-            false
         }
+        state.revision = state.revision.wrapping_add(1);
+        true
     }
 
     pub fn rename_session(&mut self, id: String, title: String) -> bool {
@@ -177,6 +235,15 @@ impl Workbench {
         if lock_state(&self.state).running.as_deref() == Some(id.as_str()) {
             return false;
         }
+        if lock_terminals(&self.terminals).has_running(&id) {
+            let mut state = lock_state(&self.state);
+            state.error = Some(
+                "Close this conversation's integrated terminals before deleting it.".to_string(),
+            );
+            state.revision = state.revision.wrapping_add(1);
+            return false;
+        }
+        lock_terminals(&self.terminals).close_session(&id);
         let host = match &self.host {
             Ok(host) => host.clone(),
             Err(error) => {
@@ -213,8 +280,18 @@ impl Workbench {
         let mut state = lock_state(&self.state);
         match loaded {
             Some(Ok((meta, data))) => {
+                let no_project = meta.no_project || host.is_workspace_dir(Path::new(&meta.cwd));
                 state.active = Some(meta.id.clone());
-                state.current_project = meta.cwd.clone();
+                state.current_project = if no_project {
+                    String::new()
+                } else {
+                    meta.cwd.clone()
+                };
+                state.cwd = meta.cwd.clone();
+                if no_project {
+                    state.project_root.clear();
+                    state.trusted = false;
+                }
                 state.cache.insert(meta.id.clone(), data);
                 state.error = None;
             }
@@ -224,6 +301,9 @@ impl Workbench {
             None => {
                 state.error = None;
             }
+        }
+        if let Ok(host) = &self.host {
+            refresh_capabilities(host, &mut state);
         }
         state.revision = state.revision.wrapping_add(1);
         true
@@ -414,6 +494,59 @@ impl Workbench {
         }
     }
 
+    pub fn preview_rewind_to_checkpoint(
+        &self,
+        session_id: String,
+        checkpoint_id: String,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.preview_rewind_to_checkpoint(&session_id, &checkpoint_id) {
+            Ok(preview) => json!({"ok": true, "preview": preview}).to_string(),
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn rewind_to_checkpoint(
+        &mut self,
+        session_id: String,
+        checkpoint_id: String,
+        overwrite_confirmed: bool,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.rewind_to_checkpoint(&session_id, &checkpoint_id, overwrite_confirmed) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn rewind_to_turn(
+        &mut self,
+        session_id: String,
+        turn: u32,
+        overwrite_confirmed: bool,
+    ) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.rewind_to_turn(&session_id, turn, overwrite_confirmed) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
     pub fn set_approval_policy(&mut self, policy: String) -> String {
         let parsed: ApprovalPolicy = match policy.parse() {
             Ok(policy) => policy,
@@ -436,6 +569,516 @@ impl Workbench {
         .to_string()
     }
 
+    pub fn git_action(&mut self, cwd: String, action: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot run git actions while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let action: GitAction = match action.parse() {
+            Ok(action) => action,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_action(&cwd, action) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_files(&mut self, cwd: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot read git files while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_files(&cwd) {
+            Ok(files) => json!({"ok": true, "files": files}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_diff(&mut self, cwd: String, path: String, staged: bool) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot read a git diff while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_diff(&cwd, &path, staged) {
+            Ok(diff) => json!({"ok": true, "patch": diff.patch, "cut": diff.cut}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn stage_paths(&mut self, cwd: String, paths: Vec<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot stage paths while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.stage_paths(&cwd, &paths) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn discard_paths(&mut self, cwd: String, paths: Vec<String>, confirmed: bool) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot discard changes while a session is running.");
+        }
+        if !confirmed {
+            return json!({
+                "ok": false,
+                "code": "confirm_required",
+                "error": "Discarding changes needs confirmation."
+            })
+            .to_string();
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.discard_paths(&cwd, &paths, confirmed) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_log(&mut self, cwd: String, limit: u32) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot read git log while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_log(&cwd, limit) {
+            Ok(entries) => json!({"ok": true, "entries": entries}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_branches(&mut self, cwd: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot read git branches while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_branches(&cwd) {
+            Ok(branches) => json!({"ok": true, "branches": branches}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_branch_action(&mut self, cwd: String, action: String, branch: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot run branch actions while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_branch_action(&cwd, &action, &branch) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_remotes(&mut self, cwd: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot read git remotes while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_remotes(&cwd) {
+            Ok(remotes) => json!({"ok": true, "remotes": remotes}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_remote_action(
+        &mut self,
+        cwd: String,
+        action: String,
+        name: String,
+        url: Option<String>,
+    ) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot run remote actions while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_remote_action(&cwd, &action, &name, url.as_deref()) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn commit(&mut self, cwd: String, message: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot commit while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.commit(&cwd, &message) {
+            Ok(commit) => {
+                self.reload_capabilities();
+                json!({
+                    "ok": true,
+                    "message": format!("Committed {}: {}", commit.short_hash, commit.subject),
+                    "commit": commit,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn unstage(&mut self, cwd: String, paths: Vec<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot unstage while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.unstage(&cwd, &paths) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn undo_commit(&mut self, cwd: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot undo a commit while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.undo_last_commit(&cwd) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn create_worktree(&mut self, cwd: String, branch: String, path: Option<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot create a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let target = path.and_then(|path| {
+            let path = path.trim();
+            (!path.is_empty()).then(|| PathBuf::from(path))
+        });
+        match host.create_worktree(&cwd, &branch, target.as_deref()) {
+            Ok(worktree) => {
+                self.reload_capabilities();
+                json!({
+                    "ok": true,
+                    "message": format!("Created worktree at {}", worktree.path),
+                    "worktree": worktree,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn merge_worktree(&mut self, cwd: String, worktree_path: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot merge a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.merge_worktree(&cwd, Path::new(&worktree_path)) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn remove_worktree(&mut self, cwd: String, worktree_path: String) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Cannot remove a worktree while a session is running.");
+        }
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.remove_worktree(&cwd, Path::new(&worktree_path)) {
+            Ok(message) => {
+                self.reload_capabilities();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn load_review(&mut self, cwd: String) -> bool {
+        let cwd_text = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd.canonicalize().unwrap_or(cwd).display().to_string(),
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.review = ReviewState {
+                    status: ReviewStatus {
+                        reason: Some(error),
+                        ..ReviewStatus::default()
+                    },
+                    ..ReviewState::default()
+                };
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.review = ReviewState {
+                    cwd: cwd_text,
+                    status: ReviewStatus {
+                        reason: Some(error),
+                        ..ReviewStatus::default()
+                    },
+                    ..ReviewState::default()
+                };
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        {
+            let mut state = lock_state(&self.state);
+            state.review = ReviewState {
+                loading: true,
+                cwd: cwd_text.clone(),
+                status: ReviewStatus {
+                    reason: Some("Loading PR status...".to_string()),
+                    ..ReviewStatus::default()
+                },
+                error: None,
+            };
+            state.revision = state.revision.wrapping_add(1);
+        }
+        let state = Arc::clone(&self.state);
+        run_blocking(move || {
+            let status = host.review_status(Path::new(&cwd_text));
+            let mut state = lock_state(&state);
+            if state.review.cwd != cwd_text {
+                return;
+            }
+            state.review = ReviewState {
+                loading: false,
+                cwd: cwd_text,
+                status,
+                error: None,
+            };
+            state.revision = state.revision.wrapping_add(1);
+        });
+        true
+    }
+
+    pub fn set_tool_permission(&mut self, tool: String, effect: String) -> String {
+        let parsed: PermissionEffect = match effect.parse() {
+            Ok(effect) => effect,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_tool_permission(&tool, parsed) {
+            Ok(()) => {
+                self.refresh();
+                json!({
+                    "ok": true,
+                    "message": format!("Permission for {tool} set to {}.", parsed.as_str()),
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn mark_message_read(&mut self, session_id: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.mark_session_read(&session_id) {
+            Ok(()) => {
+                self.reload_capabilities();
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn recover_from_backup(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.recover_from_backup() {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn reset_config(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.reset_config() {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn export_diagnostics(&mut self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.export_diagnostics() {
+            Ok(path) => json!({"ok": true, "path": path, "message": format!("Exported diagnostics to {path}")}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn open_data_dir(&mut self) -> bool {
+        self.host_or_error()
+            .is_ok_and(|host| host.open_data_dir().is_ok())
+    }
+
+    pub fn set_highlights_hidden(&mut self, version: String, hidden: bool) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_highlights_hidden(&version, hidden) {
+            Ok(()) => {
+                self.refresh();
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn select(&mut self, id: String) -> bool {
         let already_live = {
             let state = lock_state(&self.state);
@@ -444,28 +1087,49 @@ impl Workbench {
                 && state.sessions.iter().any(|meta| meta.id == id)
         };
         if already_live {
-            let cwd = {
+            let (cwd, meta_no_project) = {
                 let state = lock_state(&self.state);
                 state
                     .sessions
                     .iter()
                     .find(|meta| meta.id == id)
-                    .map(|meta| meta.cwd.clone())
+                    .map(|meta| (meta.cwd.clone(), meta.no_project))
                     .unwrap_or_default()
             };
+            let no_project = meta_no_project
+                || self
+                    .host
+                    .as_ref()
+                    .is_ok_and(|host| host.is_workspace_dir(Path::new(&cwd)));
             let project = project_for(&self.host, &cwd);
             let mut state = lock_state(&self.state);
-            state.active = Some(id);
-            state.current_project = cwd;
+            state.active = Some(id.clone());
+            state.current_project = if no_project {
+                String::new()
+            } else {
+                cwd.clone()
+            };
+            state.cwd = cwd;
             state.loading = false;
             state.initialized = true;
-            if let Some(project) = project {
+            if no_project {
+                state.project_root.clear();
+                state.trusted = false;
+            } else if let Some(project) = project {
                 state
                     .project_meta
                     .insert(project.cwd.clone(), project.clone());
                 apply_project(&mut state, project);
             }
+            if let Ok(host) = &self.host {
+                refresh_capabilities(host, &mut state);
+            }
             state.revision = state.revision.wrapping_add(1);
+            drop(state);
+            if let Ok(host) = &self.host {
+                let _ = host.mark_session_read(&id);
+            }
+            self.reload_capabilities();
             return true;
         }
         let result = match &self.host {
@@ -477,10 +1141,20 @@ impl Workbench {
             .ok()
             .and_then(|(meta, _)| project_for(&self.host, &meta.cwd));
         let mut state = lock_state(&self.state);
-        match result {
+        let selected = match result {
             Ok((meta, data)) => {
+                let no_project = meta.no_project
+                    || self
+                        .host
+                        .as_ref()
+                        .is_ok_and(|host| host.is_workspace_dir(Path::new(&meta.cwd)));
                 state.active = Some(meta.id.clone());
-                state.current_project = meta.cwd.clone();
+                state.current_project = if no_project {
+                    String::new()
+                } else {
+                    meta.cwd.clone()
+                };
+                state.cwd = meta.cwd.clone();
                 state.initialized = true;
                 state.cache.insert(meta.id.clone(), data);
                 if let Some(existing) = state
@@ -492,11 +1166,17 @@ impl Workbench {
                 } else {
                     state.sessions.insert(0, meta);
                 }
-                if let Some(project) = project {
+                if no_project {
+                    state.project_root.clear();
+                    state.trusted = false;
+                } else if let Some(project) = project {
                     state
                         .project_meta
                         .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
+                }
+                if let Ok(host) = &self.host {
+                    refresh_capabilities(host, &mut state);
                 }
                 state.error = None;
                 state.loading = false;
@@ -508,7 +1188,15 @@ impl Workbench {
                 state.revision = state.revision.wrapping_add(1);
                 false
             }
+        };
+        drop(state);
+        if selected {
+            if let Ok(host) = &self.host {
+                let _ = host.mark_session_read(&id);
+            }
+            self.reload_capabilities();
         }
+        selected
     }
 
     pub fn set_all_sessions(&mut self, enabled: bool) -> bool {
@@ -530,18 +1218,35 @@ impl Workbench {
             return false;
         }
         let cwd = cwd.trim();
-        if cwd.is_empty() {
-            return false;
-        }
         let host = match &self.host {
             Ok(host) => host,
             Err(_) => return false,
         };
+        let (default_connection, default_model, profiles) = host_metadata(host);
+        if cwd.is_empty() {
+            let mut state = lock_state(&self.state);
+            state.current_project.clear();
+            state.active = None;
+            state.archived_view = false;
+            state.initialized = true;
+            state.loading = false;
+            state.cancelling = false;
+            state.cwd.clear();
+            state.project_root.clear();
+            state.trusted = false;
+            state.default_connection = default_connection;
+            state.default_model = default_model;
+            state.profiles = profiles;
+            refresh_projects(host, &mut state);
+            refresh_capabilities(host, &mut state);
+            state.error = None;
+            state.revision = state.revision.wrapping_add(1);
+            return true;
+        }
         let project = match host.remember_dir(Path::new(cwd)) {
             Ok(project) if project.exists => project,
             _ => return false,
         };
-        let (default_connection, default_model, profiles) = host_metadata(host);
         let mut state = lock_state(&self.state);
         state.current_project = project.cwd.clone();
         state.active = None;
@@ -557,6 +1262,7 @@ impl Workbench {
         state.profiles = profiles;
         state.project_meta.insert(project.cwd.clone(), project);
         refresh_projects(host, &mut state);
+        refresh_capabilities(host, &mut state);
         state.error = None;
         state.revision = state.revision.wrapping_add(1);
         true
@@ -629,6 +1335,7 @@ impl Workbench {
         state.cwd = project.cwd.clone();
         state.project_root = project.root.clone();
         state.trusted = project.trusted;
+        refresh_capabilities(&host, &mut state);
         state.revision = state.revision.wrapping_add(1);
         json!({"ok": true, "cwd": project.cwd}).to_string()
     }
@@ -699,6 +1406,7 @@ impl Workbench {
             }
         }
         apply_project(&mut state, project);
+        refresh_capabilities(&host, &mut state);
         let branch = state
             .project_meta
             .get(&state.current_project)
@@ -735,24 +1443,35 @@ impl Workbench {
                 state
                     .sessions
                     .iter()
-                    .find(|session| session.id == id)
+                    .find(|session| session.id == id && !session.no_project)
                     .map(|session| session.cwd.clone())
             });
             let replacement = active_cwd
-                .filter(|cwd| !cwd.is_empty() && cwd != &key)
+                .filter(|cwd| {
+                    !cwd.is_empty() && cwd != &key && !host.is_workspace_dir(Path::new(cwd))
+                })
                 .or_else(|| recents.iter().find(|dir| !dir.is_empty()).cloned())
                 .or_else(|| {
                     state
                         .sessions
                         .iter()
-                        .find(|session| !session.archived && session.cwd != key)
+                        .find(|session| {
+                            !session.archived
+                                && !session.no_project
+                                && !host.is_workspace_dir(Path::new(&session.cwd))
+                                && session.cwd != key
+                        })
                         .map(|session| session.cwd.clone())
                 })
                 .or_else(|| {
                     state
                         .sessions
                         .iter()
-                        .find(|session| session.cwd != key)
+                        .find(|session| {
+                            !session.no_project
+                                && !host.is_workspace_dir(Path::new(&session.cwd))
+                                && session.cwd != key
+                        })
                         .map(|session| session.cwd.clone())
                 })
                 .unwrap_or_default();
@@ -770,6 +1489,7 @@ impl Workbench {
             state.trusted = false;
             state.active = None;
         }
+        refresh_capabilities(&host, &mut state);
         state.error = None;
         state.revision = state.revision.wrapping_add(1);
         json!({"ok": true, "cwd": state.current_project}).to_string()
@@ -843,6 +1563,47 @@ impl Workbench {
         self.set_session_archived(&id, false)
     }
 
+    pub fn set_session_pinned(&mut self, id: String, pinned: bool) -> bool {
+        if lock_state(&self.state).running.as_deref() == Some(id.as_str()) {
+            return false;
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.error = Some(error.clone());
+                state.revision = state.revision.wrapping_add(1);
+                return false;
+            }
+        };
+        match host.set_session_pinned(&id, pinned) {
+            Ok(meta) => {
+                let mut state = lock_state(&self.state);
+                if let Some(existing) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|existing| existing.id == meta.id)
+                {
+                    *existing = meta.clone();
+                } else {
+                    state.sessions.insert(0, meta.clone());
+                }
+                if let Ok(host) = &self.host {
+                    refresh_capabilities(host, &mut state);
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                true
+            }
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.error = Some(error.to_string());
+                state.revision = state.revision.wrapping_add(1);
+                false
+            }
+        }
+    }
+
     fn set_session_archived(&mut self, id: &str, archived: bool) -> bool {
         if lock_state(&self.state).running.as_deref() == Some(id) {
             return false;
@@ -889,6 +1650,279 @@ impl Workbench {
         }
     }
 
+    pub fn search_sessions(&mut self, query: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.search_sessions(&query) {
+            Ok(results) => ok_json(results),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn browse_files(&mut self, root: String, path: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let label = root.trim().to_string();
+        let root_path = match self.workspace_root(&label, &host) {
+            Ok(root_path) => root_path,
+            Err(error) => return error_json(error),
+        };
+        match workspace_files::browse(&label, &root_path, &path) {
+            Ok(result) => ok_json(result),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn read_file(&mut self, root: String, path: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let label = root.trim().to_string();
+        let root_path = match self.workspace_root(&label, &host) {
+            Ok(root_path) => root_path,
+            Err(error) => return error_json(error),
+        };
+        match workspace_files::read_file(&label, &root_path, &path) {
+            Ok(result) => ok_json(result),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn inspect_attachment(&mut self, path: String) -> String {
+        let resolved = {
+            let state = lock_state(&self.state);
+            resolve_image_path(&state, &path)
+        };
+        match workspace_files::inspect_attachment(&resolved) {
+            Ok(info) => json!({"ok": true, "attachment": info}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn file_action(
+        &mut self,
+        root: String,
+        path: String,
+        action: String,
+        editor: Option<String>,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let label = root.trim().to_string();
+        let action_label = action.trim().to_lowercase();
+        if action_label == "editor" && label != "work" {
+            return error_json("the editor action is only available for the working folder");
+        }
+        let root_path = match self.workspace_root(&label, &host) {
+            Ok(root_path) => root_path,
+            Err(error) => return error_json(error),
+        };
+        match workspace_files::file_action(&root_path, &path, &action_label, editor.as_deref()) {
+            Ok(message) => json!({"ok": true, "message": message}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn export_session(
+        &mut self,
+        id: String,
+        format: String,
+        destination: Option<String>,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let format = format.trim().to_lowercase();
+        if format != "md" && format != "markdown" && format != "html" {
+            return error_json(format!("unsupported export format: {format}"));
+        }
+        let markdown = match host.export_session(&id) {
+            Ok(text) => text,
+            Err(error) => return error_json(error.to_string()),
+        };
+        let meta = host
+            .sessions()
+            .ok()
+            .and_then(|sessions| sessions.into_iter().find(|meta| meta.id == id));
+        let title = meta
+            .as_ref()
+            .map(|meta| meta.title.clone())
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        let (extension, content) = if format == "html" {
+            ("html", html_document(&title, &markdown))
+        } else {
+            ("md", markdown)
+        };
+        let filename = export_filename(&title, &id, extension);
+        match destination {
+            Some(destination) if !destination.trim().is_empty() => {
+                let path = PathBuf::from(destination);
+                if let Err(error) = write_atomic_file(&path, content.as_bytes()) {
+                    return error_json(format!("could not write {}: {error}", path.display()));
+                }
+                json!({
+                    "ok": true,
+                    "filename": filename,
+                    "path": path.display().to_string(),
+                })
+                .to_string()
+            }
+            _ => json!({
+                "ok": true,
+                "filename": filename,
+                "text": content,
+            })
+            .to_string(),
+        }
+    }
+
+    pub fn list_trash(&self) -> String {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.list_trash() {
+            Ok(items) => json!({"ok": true, "items": items}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn restore_trash(&mut self, id: String) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.restore_trash(&id) {
+            Ok(meta) => {
+                let _ = self.refresh();
+                json!({"ok": true, "id": meta.id}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn purge_trash(&mut self, id: String) -> String {
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.purge_trash(&id) {
+            Ok(()) => json!({"ok": true}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn get_settings(&self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.settings() {
+            Ok(settings) => ok_json(settings),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_progress_updates(&mut self, enabled: bool) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_progress_updates(enabled) {
+            Ok(()) => {
+                let mut state = lock_state(&self.state);
+                state.revision = state.revision.wrapping_add(1);
+                json!({
+                    "ok": true,
+                    "message": if enabled {
+                        "Progress updates enabled."
+                    } else {
+                        "Progress updates disabled."
+                    },
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_max_cost_usd(&mut self, value: Option<f64>) -> String {
+        if value.is_some_and(|limit| !limit.is_finite() || limit < 0.0) {
+            return error_json("maximum cost must be a non-negative number");
+        }
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_max_cost_usd(value) {
+            Ok(()) => {
+                let mut state = lock_state(&self.state);
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_reasoning_effort(&mut self, effort: Option<String>) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("cannot change reasoning effort while a run is active");
+        }
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let normalized = effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let active = lock_state(&self.state).active.clone();
+        match active {
+            Some(active_id) => match host.set_session_effort(&active_id, normalized) {
+                Ok(meta) => {
+                    let message = match &meta.reasoning_effort {
+                        Some(value) => format!("Reasoning effort set to {value} for this session."),
+                        None => "Reasoning effort cleared for this session.".to_string(),
+                    };
+                    let mut state = lock_state(&self.state);
+                    if let Some(existing) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|existing| existing.id == meta.id)
+                    {
+                        *existing = meta.clone();
+                    } else {
+                        state.sessions.insert(0, meta.clone());
+                    }
+                    state.error = None;
+                    state.revision = state.revision.wrapping_add(1);
+                    json!({"ok": true, "message": message}).to_string()
+                }
+                Err(error) => error_json(error.to_string()),
+            },
+            None => match host.set_default_effort(normalized) {
+                Ok(message) => {
+                    let mut state = lock_state(&self.state);
+                    refresh_metadata(&host, &mut state);
+                    state.error = None;
+                    state.revision = state.revision.wrapping_add(1);
+                    json!({"ok": true, "message": message}).to_string()
+                }
+                Err(error) => error_json(error.to_string()),
+            },
+        }
+    }
+
     pub fn inspect_dir(&self, path: String) -> String {
         let path = path.trim();
         if path.is_empty() {
@@ -928,13 +1962,24 @@ impl Workbench {
                         .active
                         .as_deref()
                         .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                        .filter(|meta| !meta.no_project)
                         .map(|meta| meta.cwd.clone())
                         .filter(|cwd| !cwd.is_empty())
                         .unwrap_or_else(|| state.current_project.clone())
                 };
+                let current_cwd =
+                    if current_cwd.is_empty() || host.is_workspace_dir(Path::new(&current_cwd)) {
+                        String::new()
+                    } else {
+                        current_cwd
+                    };
                 let root_text = root.display().to_string();
                 let target = host.inspect_project(Path::new(path)).ok();
-                let current = host.inspect_project(Path::new(&current_cwd)).ok();
+                let current = if current_cwd.is_empty() {
+                    None
+                } else {
+                    host.inspect_project(Path::new(&current_cwd)).ok()
+                };
                 let mut state = lock_state(&self.state);
                 for project in state.project_meta.values_mut() {
                     if project.root == root_text {
@@ -950,6 +1995,7 @@ impl Workbench {
                         .insert(project.cwd.clone(), project.clone());
                     apply_project(&mut state, project);
                 }
+                refresh_capabilities(&host, &mut state);
                 state.error = None;
                 state.revision = state.revision.wrapping_add(1);
                 json!({"ok": true, "root": root.display().to_string()}).to_string()
@@ -1159,19 +2205,117 @@ impl Workbench {
     }
 
     pub fn shutdown(&mut self) -> bool {
+        let closed = lock_terminals(&self.terminals).close_all();
         let token = lock_run(&self.active_run)
             .as_ref()
             .map(|run| run.cancel.clone());
-        let Some(token) = token else {
-            return false;
-        };
-        token.cancel();
+        let shell_token = lock_state(&self.state)
+            .shell
+            .as_ref()
+            .map(|shell| shell.cancel.clone());
+        let mut any = false;
+        if let Some(token) = token {
+            token.cancel();
+            any = true;
+        }
+        if let Some(token) = shell_token {
+            token.cancel();
+            any = true;
+        }
+        if !any {
+            return closed;
+        }
         let mut state = lock_state(&self.state);
         if state.running.is_some() {
             state.cancelling = true;
-            state.revision = state.revision.wrapping_add(1);
         }
+        state.revision = state.revision.wrapping_add(1);
         true
+    }
+
+    pub fn terminal_list(&self, session_id: String) -> String {
+        let items = if terminal::supported() {
+            lock_terminals(&self.terminals).list(&session_id)
+        } else {
+            Vec::new()
+        };
+        ok_json(json!({ "items": items }))
+    }
+
+    pub fn terminal_start(
+        &mut self,
+        session_id: String,
+        cols: u32,
+        rows: u32,
+        command: Option<String>,
+        name: Option<String>,
+    ) -> String {
+        if !terminal::supported() {
+            return error_json(terminal::PLATFORM_ERROR);
+        }
+        let sessions = match &self.host {
+            Ok(host) => match host.sessions() {
+                Ok(sessions) => sessions,
+                Err(error) => return error_json(error.to_string()),
+            },
+            Err(error) => return error_json(error.clone()),
+        };
+        let Some(meta) = sessions.into_iter().find(|meta| meta.id == session_id) else {
+            return error_json("Session not found.");
+        };
+        let cwd = if meta.cwd.trim().is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            meta.cwd.clone()
+        };
+        let cwd = cwd.trim().to_string();
+        if cwd.is_empty() || !Path::new(&cwd).is_dir() {
+            return error_json("Terminal working directory does not exist.");
+        }
+        match lock_terminals(&self.terminals).start(
+            &session_id,
+            PathBuf::from(cwd),
+            cols,
+            rows,
+            command,
+            name,
+        ) {
+            Ok(terminal) => ok_json(json!({ "terminal": terminal })),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn terminal_read(&self, session_id: String, id: String, after: u64) -> String {
+        if !terminal::supported() {
+            return error_json(terminal::PLATFORM_ERROR);
+        }
+        match lock_terminals(&self.terminals).read(&session_id, &id, after) {
+            Ok(item) => ok_json(json!({ "item": item })),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn terminal_write(&self, session_id: String, id: String, data: String) -> String {
+        if !terminal::supported() {
+            return error_json(terminal::PLATFORM_ERROR);
+        }
+        match lock_terminals(&self.terminals).write(&session_id, &id, &data) {
+            Ok(()) => ok_json(json!({})),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn terminal_resize(&self, session_id: String, id: String, cols: u32, rows: u32) -> bool {
+        terminal::supported()
+            && lock_terminals(&self.terminals).resize(&session_id, &id, cols, rows)
+    }
+
+    pub fn terminal_close(&mut self, session_id: String, id: String) -> bool {
+        terminal::supported() && lock_terminals(&self.terminals).close(&session_id, &id)
+    }
+
+    pub fn terminal_close_session(&mut self, session_id: String) -> bool {
+        terminal::supported() && lock_terminals(&self.terminals).close_session(&session_id)
     }
 
     pub fn send(&mut self, text: String, images: Vec<String>) -> bool {
@@ -1190,18 +2334,17 @@ impl Workbench {
         };
         if lock_state(&self.state).active.is_none() {
             let project = lock_state(&self.state).current_project.clone();
-            if project.is_empty() {
-                let mut state = lock_state(&self.state);
-                state.error = Some("add or select a project before starting a chat".to_string());
-                state.revision = state.revision.wrapping_add(1);
-                return false;
-            }
             let title = if text.is_empty() {
                 "Image attachment"
             } else {
                 text.as_str()
             };
-            if let Err(error) = open_session(&host, &self.state, Path::new(&project), Some(title)) {
+            let created = if project.is_empty() {
+                open_workspace_session(&host, &self.state, Some(title))
+            } else {
+                open_session(&host, &self.state, Path::new(&project), Some(title))
+            };
+            if let Err(error) = created {
                 let mut state = lock_state(&self.state);
                 state.error = Some(error);
                 state.revision = state.revision.wrapping_add(1);
@@ -1260,12 +2403,14 @@ impl Workbench {
         }
         self.next_run = self.next_run.wrapping_add(1);
         let run_id = self.next_run;
+        let steer = Arc::new(Mutex::new(Vec::new()));
         {
             let mut run = lock_run(&self.active_run);
             *run = Some(ActiveRun {
                 session_id: session_id.clone(),
                 run_id,
                 cancel: token.clone(),
+                steer: Arc::clone(&steer),
             });
         }
         spawn_run(RunJob {
@@ -1277,15 +2422,640 @@ impl Workbench {
             text,
             images: image_paths,
             cancel: token,
+            steer,
             run_id,
         });
         true
+    }
+
+    pub fn create_session(&mut self, cwd: String) -> String {
+        let cwd = cwd.trim();
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let created = if cwd.is_empty() {
+            open_workspace_session(&host, &self.state, None)
+        } else {
+            open_session(&host, &self.state, Path::new(cwd), None)
+        };
+        match created {
+            Ok(meta) => json!({
+                "ok": true,
+                "id": meta.id,
+                "title": meta.title,
+                "cwd": meta.cwd,
+            })
+            .to_string(),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn rewind_to_checkpoint_mode(
+        &mut self,
+        session_id: String,
+        checkpoint_id: String,
+        overwrite_confirmed: bool,
+        revert_files: bool,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.rewind_to_checkpoint_mode(
+            &session_id,
+            &checkpoint_id,
+            overwrite_confirmed,
+            revert_files,
+        ) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn rewind_to_turn_mode(
+        &mut self,
+        session_id: String,
+        turn: u32,
+        overwrite_confirmed: bool,
+        revert_files: bool,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.rewind_to_turn_mode(&session_id, turn, overwrite_confirmed, revert_files) {
+            Ok(result) => {
+                self.refresh();
+                json!({"ok": true, "result": result}).to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn put_back_rewind(&mut self, session_id: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.put_back_rewind(&session_id) {
+            Ok(outcome) => {
+                self.refresh();
+                let mut value = json!({"ok": true, "restored": outcome.restored});
+                if let Some(message) = outcome.message {
+                    value["message"] = json!(message);
+                }
+                value.to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn revert_files(&mut self, session_id: String, paths: Vec<String>) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.revert_files(&session_id, paths) {
+            Ok(reverted) => {
+                self.refresh();
+                json!({
+                    "ok": true,
+                    "reverted": reverted,
+                    "message": format!("Reverted {} file(s).", reverted.len()),
+                })
+                .to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn branch_session(
+        &mut self,
+        session_id: String,
+        turn: u32,
+        name: Option<String>,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.branch_session(&session_id, turn, name) {
+            Ok(meta) => {
+                self.refresh();
+                json!({
+                    "ok": true,
+                    "id": meta.id,
+                    "title": meta.title,
+                    "cwd": meta.cwd,
+                })
+                .to_string()
+            }
+            Err(error) => host_error_json(error),
+        }
+    }
+
+    pub fn search_files(&self, cwd: String, query: String) -> String {
+        let cwd = if cwd.trim().is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            cwd.trim().to_string()
+        };
+        if cwd.is_empty() {
+            return error_json("working directory is required");
+        }
+        match Host::search_files(Path::new(&cwd), &query, 30) {
+            Ok(files) => ok_json(json!({"files": files})),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn run_shell(&mut self, session_id: String, command: String, share: bool) -> bool {
+        let command = command.trim().to_string();
+        if command.is_empty() {
+            return false;
+        }
+        let session_id = if session_id.trim().is_empty() {
+            match lock_state(&self.state).active.clone() {
+                Some(id) => id,
+                None => return false,
+            }
+        } else {
+            session_id.trim().to_string()
+        };
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(_) => return false,
+        };
+        let (already_shell, missing, busy_share) = {
+            let state = lock_state(&self.state);
+            (
+                state.shell.is_some(),
+                !state.sessions.iter().any(|meta| meta.id == session_id),
+                share && state.running.as_deref() == Some(session_id.as_str()),
+            )
+        };
+        if already_shell || missing {
+            return false;
+        }
+        if busy_share {
+            let mut state = lock_state(&self.state);
+            if state.active.as_deref() == Some(session_id.as_str()) {
+                state.error = Some(
+                    "Wait for the current turn to finish before sharing this shell command."
+                        .to_string(),
+                );
+                state.revision = state.revision.wrapping_add(1);
+            }
+            return false;
+        }
+        let token = CancelToken::new();
+        self.next_run = self.next_run.wrapping_add(1);
+        let run_id = self.next_run;
+        {
+            let mut state = lock_state(&self.state);
+            state.shell = Some(ShellState {
+                session_id: session_id.clone(),
+                command: command.clone(),
+                share,
+                run_id,
+                cancel: token.clone(),
+            });
+            if state.active.as_deref() == Some(session_id.as_str()) {
+                state.error = None;
+            }
+            state.revision = state.revision.wrapping_add(1);
+        }
+        spawn_shell(
+            host,
+            Arc::clone(&self.state),
+            session_id,
+            command,
+            share,
+            token,
+            run_id,
+        );
+        true
+    }
+
+    pub fn steer(&mut self, text: String, images: Vec<String>) -> bool {
+        let text = text.trim().to_string();
+        if text.is_empty() || !images.is_empty() {
+            return false;
+        }
+        let Some(active) = lock_state(&self.state).active.clone() else {
+            return false;
+        };
+        let run = lock_run(&self.active_run);
+        let Some(active_run) = run.as_ref().filter(|run| run.session_id == active) else {
+            return false;
+        };
+        let mut queue = active_run
+            .steer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.push(text);
+        true
+    }
+
+    pub fn request_suggestion(&mut self, session_id: String, turn: u32) -> bool {
+        let session_id = session_id.trim().to_string();
+        if session_id.is_empty() || turn == 0 {
+            return false;
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(_) => return false,
+        };
+        let key = (session_id.clone(), turn);
+        {
+            let mut state = lock_state(&self.state);
+            if state.suggestion_cache.contains_key(&key) {
+                return false;
+            }
+            if !state.sessions.iter().any(|meta| meta.id == session_id) {
+                return false;
+            }
+            let entry = UiSuggestion {
+                session_id: session_id.clone(),
+                turn,
+                status: "pending".to_string(),
+                text: String::new(),
+                error: None,
+            };
+            state.suggestion_cache.insert(key, entry.clone());
+            state.suggestion_last = Some(entry);
+            state.revision = state.revision.wrapping_add(1);
+        }
+        spawn_suggestion(host, Arc::clone(&self.state), session_id, turn);
+        true
+    }
+
+    pub fn cancel_suggestion(&mut self, session_id: String, turn: u32) -> bool {
+        let session_id = session_id.trim().to_string();
+        let key = (session_id.clone(), turn);
+        let mut state = lock_state(&self.state);
+        let Some(entry) = state.suggestion_cache.get_mut(&key) else {
+            return false;
+        };
+        if !matches!(entry.status.as_str(), "pending" | "ready") {
+            return false;
+        }
+        entry.status = "cancelled".to_string();
+        entry.text.clear();
+        entry.error = None;
+        let updated = entry.clone();
+        let current = state.suggestion_last.as_ref().is_some_and(|suggestion| {
+            suggestion.session_id == session_id && suggestion.turn == turn
+        });
+        if current || state.active.as_deref() == Some(session_id.as_str()) {
+            state.suggestion_last = Some(updated);
+        }
+        state.revision = state.revision.wrapping_add(1);
+        true
+    }
+
+    pub fn save_skill(&mut self, name: String, text: String, replace: bool) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.save_skill(&name, &text, replace) {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn remove_skill(&mut self, path: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.remove_skill(&path) {
+            Ok(message) => {
+                self.refresh();
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn usage_history(&self) -> String {
+        match self.host_or_error() {
+            Ok(host) => ok_json(host.usage_history()),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn save_connection(
+        &mut self,
+        name: String,
+        config_json: String,
+        api_key: Option<String>,
+        remove_key: bool,
+        make_default: bool,
+    ) -> String {
+        let parsed: ConnectionConfigInput = match serde_json::from_str(&config_json) {
+            Ok(parsed) => parsed,
+            Err(error) => return error_json(format!("invalid connection JSON: {error}")),
+        };
+        let provider: ProviderKind = match parsed.provider.parse() {
+            Ok(provider) => provider,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let mut connection = Connection::new(provider, parsed.api_base, parsed.model);
+        connection.api_key_env = parsed.api_key_env;
+        connection.oauth = parsed.oauth;
+        connection.reasoning_effort = parsed.reasoning_effort;
+        connection.max_output_tokens = parsed.max_output_tokens;
+        connection.request_timeout_s = parsed.request_timeout_s;
+        connection.stream_timeout_s = parsed.stream_timeout_s;
+        connection.stream_idle_timeout_ms = parsed.stream_idle_timeout_ms;
+        connection.context_window = parsed.context_window;
+        connection.request_max_retries = parsed.request_max_retries;
+        connection.stream_max_retries = parsed.stream_max_retries;
+        connection.headers = parsed.headers;
+        connection.request_extra = parsed.request_extra;
+        connection.models = parsed.models;
+        match host.save_connection(
+            &name,
+            connection,
+            api_key.as_deref(),
+            remove_key,
+            make_default,
+        ) {
+            Ok(message) => {
+                let sessions = host.sessions().ok();
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                if let Some(sessions) = sessions {
+                    state.sessions = sessions;
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn delete_connection(&mut self, name: String, confirm: bool) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.delete_connection(&name, confirm) {
+            Ok(message) => {
+                let sessions = host.sessions().ok();
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                if let Some(sessions) = sessions {
+                    state.sessions = sessions;
+                }
+                if state.models.connection == name.trim() {
+                    state.models = ModelCatalog::default();
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_connection_models(&mut self, name: String, models: Vec<String>) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_connection_models(&name, models) {
+            Ok(message) => {
+                let sessions = host.sessions().ok();
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                if let Some(sessions) = sessions {
+                    state.sessions = sessions;
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_advanced(&mut self, values_json: String) -> String {
+        let value: Value = match serde_json::from_str(&values_json) {
+            Ok(value) => value,
+            Err(error) => return error_json(format!("invalid advanced settings JSON: {error}")),
+        };
+        if !value.is_object() {
+            return error_json("advanced settings must be a JSON object");
+        }
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_advanced(&value) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn set_session_progress_updates(
+        &mut self,
+        session_id: String,
+        enabled: Option<bool>,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.set_session_progress_updates(&session_id, enabled) {
+            Ok(meta) => {
+                let message = match meta.progress_updates {
+                    Some(true) => "Progress updates enabled for this session.",
+                    Some(false) => "Progress updates disabled for this session.",
+                    None => "Session progress update override cleared.",
+                };
+                let mut state = lock_state(&self.state);
+                if let Some(existing) = state.sessions.iter_mut().find(|item| item.id == meta.id) {
+                    *existing = meta;
+                } else {
+                    state.sessions.insert(0, meta);
+                }
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn get_mcp_servers(&self) -> String {
+        match self.host_or_error() {
+            Ok(host) => ok_json(json!({"items": host.mcp_servers()})),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn add_mcp_server(
+        &mut self,
+        name: String,
+        target: String,
+        pairs: String,
+        replace: bool,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let pairs = match parse_mcp_pairs(&pairs) {
+            Ok(pairs) => pairs,
+            Err(error) => return error_json(error),
+        };
+        let name = name.trim();
+        if replace && host.mcp_servers().iter().any(|server| server.name == name) {
+            let removal = host.remove_mcp_server(name).err();
+            if let Some(error) = removal {
+                return error_json(error.to_string());
+            }
+        }
+        match host.add_mcp_server(name, &target, pairs) {
+            Ok(message) => {
+                let items = host.mcp_servers();
+                let mut state = lock_state(&self.state);
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message, "items": items}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn remove_mcp_server(&mut self, name: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.remove_mcp_server(&name) {
+            Ok(message) => {
+                let items = host.mcp_servers();
+                let mut state = lock_state(&self.state);
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                json!({"ok": true, "message": message, "items": items}).to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn check_mcp_server(&self, name: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.check_mcp_server(&name) {
+            Ok(tools) => json!({
+                "ok": true,
+                "tools": tools,
+                "message": format!("Connected to {} ({} tools).", name.trim(), tools.len()),
+            })
+            .to_string(),
+            Err(error) => json!({"ok": false, "tools": [], "error": error.to_string()}).to_string(),
+        }
+    }
+
+    pub fn get_project_scripts(&self, cwd: String) -> String {
+        let cwd = if cwd.trim().is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            cwd.trim().to_string()
+        };
+        if cwd.is_empty() {
+            return error_json("working directory is required");
+        }
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.project_scripts(Path::new(&cwd)) {
+            Ok(result) => ok_json(result),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn save_project_scripts(&mut self, cwd: String, items_json: String) -> String {
+        let cwd = if cwd.trim().is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            cwd.trim().to_string()
+        };
+        if cwd.is_empty() {
+            return error_json("working directory is required");
+        }
+        let items = match parse_project_scripts(&items_json) {
+            Ok(items) => items,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.save_project_scripts(Path::new(&cwd), items) {
+            Ok(result) => {
+                let mut state = lock_state(&self.state);
+                state.error = None;
+                state.revision = state.revision.wrapping_add(1);
+                ok_json(result)
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn get_commands(&self, cwd: String) -> String {
+        let cwd = if cwd.trim().is_empty() {
+            lock_state(&self.state).current_project.clone()
+        } else {
+            cwd.trim().to_string()
+        };
+        if cwd.is_empty() {
+            return error_json("working directory is required");
+        }
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let commands = host.user_commands(Path::new(&cwd));
+        ok_json(json!({"commands": commands}))
     }
 
     fn load(&self, host: &Host) -> Result<(), String> {
         let mut sessions = host.sessions().map_err(|error| error.to_string())?;
         let (default_connection, default_model, profiles) = host_metadata(host);
         for meta in &mut sessions {
+            if host.is_workspace_dir(Path::new(&meta.cwd)) {
+                meta.no_project = true;
+                continue;
+            }
+            if meta.no_project {
+                continue;
+            }
             if let Ok(project) = host.inspect_project(Path::new(&meta.cwd))
                 && project.exists
             {
@@ -1308,17 +3078,21 @@ impl Workbench {
                 .find(|meta| !meta.archived)
                 .map(|meta| meta.id.clone())
         };
+        let active_meta = active
+            .as_deref()
+            .and_then(|id| sessions.iter().find(|meta| meta.id == id));
+        let active_cwd = active_meta.map(|meta| meta.cwd.clone());
+        let active_no_project = active_meta.is_some_and(|meta| meta.no_project);
         let mut current_project = if initialized {
             previous_project
         } else {
             String::new()
         };
-        if current_project.is_empty() {
-            current_project = active
-                .as_deref()
-                .and_then(|id| sessions.iter().find(|meta| meta.id == id))
-                .map(|meta| meta.cwd.clone())
-                .unwrap_or_default();
+        if active_no_project || host.is_workspace_dir(Path::new(&current_project)) {
+            current_project.clear();
+        }
+        if current_project.is_empty() && !active_no_project {
+            current_project = active_cwd.clone().unwrap_or_default();
         }
         if current_project.is_empty() {
             current_project = host
@@ -1330,7 +3104,8 @@ impl Workbench {
         }
         if current_project.is_empty() {
             current_project = sessions
-                .first()
+                .iter()
+                .find(|meta| !meta.no_project)
                 .map(|meta| meta.cwd.clone())
                 .unwrap_or_default();
         }
@@ -1360,11 +3135,78 @@ impl Workbench {
         if let Some(project) = state.project_meta.get(&state.current_project).cloned() {
             apply_project(&mut state, project);
         } else {
-            state.cwd = state.current_project.clone();
+            state.cwd = active_cwd.unwrap_or_else(|| state.current_project.clone());
             state.project_root.clear();
             state.trusted = false;
         }
+        refresh_capabilities(host, &mut state);
         Ok(())
+    }
+}
+
+impl Workbench {
+    fn resolved_cwd(&self, raw: &str) -> Result<PathBuf, String> {
+        let raw = raw.trim();
+        let value = if raw.is_empty() {
+            let state = lock_state(&self.state);
+            if !state.current_project.is_empty() {
+                state.current_project.clone()
+            } else {
+                state
+                    .active
+                    .as_deref()
+                    .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                    .map(|meta| meta.cwd.clone())
+                    .unwrap_or_default()
+            }
+        } else {
+            raw.to_string()
+        };
+        if value.is_empty() {
+            return Err("Select a project before using this action.".to_string());
+        }
+        Ok(PathBuf::from(value))
+    }
+
+    fn host_or_error(&self) -> Result<Host, String> {
+        self.host.clone().map_err(|error| error.clone())
+    }
+
+    fn workspace_root(&self, root: &str, host: &Host) -> Result<PathBuf, String> {
+        match root.trim() {
+            "work" => {
+                let state = lock_state(&self.state);
+                let cwd = state
+                    .active
+                    .as_deref()
+                    .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                    .map(|meta| meta.cwd.clone())
+                    .filter(|cwd| !cwd.is_empty())
+                    .unwrap_or_else(|| state.current_project.clone());
+                if cwd.is_empty() {
+                    Err("select a project or session before browsing files".to_string())
+                } else {
+                    Ok(PathBuf::from(cwd))
+                }
+            }
+            "session" => {
+                let state = lock_state(&self.state);
+                let id = state
+                    .active
+                    .clone()
+                    .ok_or_else(|| "select a session before browsing session files".to_string())?;
+                Ok(host.home().session_dir(&id))
+            }
+            other => Err(format!("unknown file root: {other}")),
+        }
+    }
+
+    fn reload_capabilities(&mut self) {
+        if let Ok(host) = &self.host {
+            let mut state = lock_state(&self.state);
+            refresh_capabilities(host, &mut state);
+            state.revision = state.revision.wrapping_add(1);
+        }
     }
 }
 
@@ -1376,14 +3218,211 @@ impl Default for Workbench {
 
 impl Drop for Workbench {
     fn drop(&mut self) {
+        lock_terminals(&self.terminals).close_all();
         if let Some(run) = lock_run(&self.active_run).as_ref() {
             run.cancel.cancel();
         }
     }
 }
 
+fn parse_mcp_pairs(raw: &str) -> Result<Vec<(String, String)>, String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    if raw.starts_with('[') || raw.starts_with('{') {
+        let value: Value = serde_json::from_str(raw)
+            .map_err(|error| format!("invalid environment pairs JSON: {error}"))?;
+        let mut pairs = Vec::new();
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    match item {
+                        Value::Array(parts) if parts.len() == 2 => {
+                            let name = parts[0].as_str().ok_or_else(|| {
+                                "environment pair name must be a string".to_string()
+                            })?;
+                            let value = parts[1].as_str().ok_or_else(|| {
+                                "environment pair value must be a string".to_string()
+                            })?;
+                            pairs.push((name.to_string(), value.to_string()));
+                        }
+                        Value::String(text) => {
+                            let (name, value) = text.split_once('=').ok_or_else(|| {
+                                format!("environment pair must be NAME=VALUE: {text}")
+                            })?;
+                            pairs.push((name.trim().to_string(), value.to_string()));
+                        }
+                        Value::Object(object) => {
+                            let name = object
+                                .get("name")
+                                .or_else(|| object.get("key"))
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "environment pair name is required".to_string())?;
+                            let value = object
+                                .get("value")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| "environment pair value is required".to_string())?;
+                            pairs.push((name.to_string(), value.to_string()));
+                        }
+                        _ => {
+                            return Err(
+                                "environment pairs must be [name, value] entries".to_string()
+                            );
+                        }
+                    }
+                }
+            }
+            Value::Object(object) => {
+                for (name, value) in object {
+                    let value = value
+                        .as_str()
+                        .ok_or_else(|| format!("environment value for {name} must be a string"))?;
+                    pairs.push((name, value.to_string()));
+                }
+            }
+            _ => return Err("environment pairs must be a JSON array or object".to_string()),
+        }
+        return Ok(pairs);
+    }
+    let mut pairs = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (name, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("environment pair must be NAME=VALUE: {line}"))?;
+        pairs.push((name.trim().to_string(), value.to_string()));
+    }
+    Ok(pairs)
+}
+
+fn parse_project_scripts(raw: &str) -> Result<Vec<ProjectScript>, String> {
+    let value: Value = serde_json::from_str(raw)
+        .map_err(|error| format!("invalid project scripts JSON: {error}"))?;
+    let array = match value {
+        Value::Array(items) => items,
+        Value::Object(mut object) => match object.remove("items") {
+            Some(Value::Array(items)) => items,
+            _ => return Err("project scripts must be an array or an object with items".to_string()),
+        },
+        _ => return Err("project scripts must be an array".to_string()),
+    };
+    serde_json::from_value::<Vec<ProjectScript>>(Value::Array(array))
+        .map_err(|error| format!("invalid project script: {error}"))
+}
+
+fn lock_terminals(
+    terminals: &Mutex<TerminalRegistry>,
+) -> std::sync::MutexGuard<'_, TerminalRegistry> {
+    terminals
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn error_json(message: impl Into<String>) -> String {
     json!({"ok": false, "error": message.into()}).to_string()
+}
+
+fn ok_json<T: Serialize>(value: T) -> String {
+    match serde_json::to_value(value) {
+        Ok(mut value) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("ok".to_string(), json!(true));
+            }
+            value.to_string()
+        }
+        Err(error) => error_json(error.to_string()),
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn html_document(title: &str, markdown: &str) -> String {
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{}</title>\n<style>body{{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem;line-height:1.5;color:#1f2328;background:#fff}}pre{{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9rem}}</style>\n</head>\n<body>\n<h1>{}</h1>\n<pre>{}</pre>\n</body>\n</html>\n",
+        escape_html(title),
+        escape_html(title),
+        escape_html(markdown)
+    )
+}
+
+fn export_filename(title: &str, id: &str, extension: &str) -> String {
+    let base: String = title
+        .trim()
+        .chars()
+        .take(60)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = base.trim_matches('-');
+    let base = if base.is_empty() { id } else { base };
+    format!("{base}.{extension}")
+}
+
+fn write_atomic_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "destination has no file name",
+            )
+        })?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".{name}.{}-{nanos}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes)?;
+    if let Err(error) = std::fs::rename(&temp, path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn host_error_json(error: HostError) -> String {
+    let (code, details) = match &error {
+        HostError::SessionNotFound(_) => (Some("session_not_found"), None),
+        HostError::AmbiguousSession(_) => (Some("ambiguous_session"), None),
+        HostError::SessionBusy(_) => (Some("session_busy"), None),
+        HostError::Rewind(error) => (Some(error.code), error.details.clone()),
+        _ => (None, None),
+    };
+    let mut value = json!({"ok": false, "error": error.to_string()});
+    if let Some(code) = code {
+        value["code"] = json!(code);
+    }
+    if let Some(details) = details {
+        value["details"] = details;
+    }
+    value.to_string()
 }
 
 #[cfg(test)]
@@ -1724,6 +3763,66 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn projectless_conversations_use_workspaces_and_stay_out_of_projects() {
+        let (api_base, server) = start_text_server();
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-test-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(String::new()));
+        let draft = read_snapshot(&workbench);
+        assert!(draft["activeId"].is_null());
+        assert_eq!(draft["currentProject"]["cwd"], "");
+        assert!(draft["recentDirs"].as_array().unwrap().is_empty());
+        assert!(workbench.send("Projectless task".to_string(), Vec::new()));
+        let sent = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false && snapshot["sessions"].as_array().unwrap().len() == 1
+        });
+        server.join().unwrap();
+        let id = sent["activeId"].as_str().unwrap().to_string();
+        let expected = home.path().join("workspaces").join(&id);
+        assert_eq!(
+            sent["sessions"][0]["cwd"].as_str().unwrap(),
+            expected.canonicalize().unwrap().display().to_string()
+        );
+        assert!(expected.is_dir());
+        assert_eq!(sent["sessions"][0]["noProject"], true);
+        assert_eq!(sent["conversations"].as_array().unwrap().len(), 1);
+        assert_eq!(sent["conversations"][0]["id"], id);
+        assert!(sent["projects"].as_array().unwrap().is_empty());
+        assert!(sent["projectCatalog"].as_array().unwrap().is_empty());
+        assert!(sent["recentDirs"].as_array().unwrap().is_empty());
+        assert_eq!(sent["currentProject"]["cwd"], "");
+
+        let marker = expected.join("marker.txt");
+        fs::write(&marker, "keep").unwrap();
+        assert!(workbench.delete_session(id.clone()));
+        assert!(home.path().join("trash").join(&id).is_dir());
+        assert!(marker.is_file());
+        let after_delete = read_snapshot(&workbench);
+        assert!(after_delete["conversations"].as_array().unwrap().is_empty());
+        assert!(after_delete["sessions"].as_array().unwrap().is_empty());
+
+        let raw = workbench.create_session(String::new());
+        let created: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(created["ok"], true);
+        let after_create = read_snapshot(&workbench);
+        assert_eq!(after_create["conversations"].as_array().unwrap().len(), 1);
+        assert!(after_create["projects"].as_array().unwrap().is_empty());
+        assert!(after_create["recentDirs"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -2590,6 +4689,288 @@ mod tests {
         token_server.join().unwrap();
     }
 
+    #[test]
+    fn snapshot_exposes_capabilities_and_git_commands_refresh_state() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["commit", "-m", "initial"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(added["ok"], true);
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(snapshot["git"]["available"], true);
+        assert_eq!(snapshot["git"]["isRepo"], true);
+        assert_eq!(snapshot["git"]["branch"], "main");
+        assert_eq!(snapshot["commit"]["available"], true);
+        assert_eq!(snapshot["worktrees"]["available"], true);
+        assert_eq!(
+            snapshot["worktrees"]["worktrees"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(snapshot["review"]["status"]["available"], false);
+        assert!(
+            snapshot["toolPermissions"]["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["tool"] == "bash")
+        );
+        assert_eq!(snapshot["recovery"]["available"], true);
+        assert_eq!(snapshot["highlights"]["available"], false);
+        assert_eq!(snapshot["inbox"]["available"], true);
+        assert_eq!(snapshot["usage"]["available"], false);
+        assert_eq!(snapshot["usageLimit"]["available"], false);
+        assert_eq!(snapshot["turnStats"]["available"], false);
+        assert_eq!(snapshot["recap"]["available"], false);
+
+        fs::write(work.path().join("a.txt"), "changed\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        workbench.refresh();
+        assert_eq!(read_snapshot(&workbench)["commit"]["stagedCount"], 1);
+        let committed: Value = serde_json::from_str(
+            &workbench.commit(work.path().display().to_string(), "second".to_string()),
+        )
+        .unwrap();
+        assert_eq!(committed["ok"], true);
+        let after = read_snapshot(&workbench);
+        assert_eq!(after["commit"]["lastCommit"]["subject"], "second");
+        assert_eq!(after["git"]["dirty"], false);
+
+        let denied: Value = serde_json::from_str(
+            &workbench.set_tool_permission("bash".to_string(), "deny".to_string()),
+        )
+        .unwrap();
+        assert_eq!(denied["ok"], true);
+        let after_deny = read_snapshot(&workbench);
+        assert_eq!(after_deny["toolPermissions"]["rows"][0]["effect"], "deny");
+        assert_eq!(after_deny["toolPermissions"]["rows"][1]["locked"], true);
+    }
+
+    #[test]
+    fn snapshot_exposes_discovered_skills_after_project_trust() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::create_dir_all(work.path().join(".git")).unwrap();
+        let user = home.path().join("skills").join("review");
+        fs::create_dir_all(&user).unwrap();
+        fs::write(
+            user.join("SKILL.md"),
+            "---\nname: review\ndescription: User review\n---\n",
+        )
+        .unwrap();
+        let project = work.path().join(".dot-code").join("skills").join("deploy");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join("SKILL.md"),
+            "---\nname: deploy\ndescription: Project deploy\n---\n",
+        )
+        .unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(added["ok"], true);
+        let before = read_snapshot(&workbench);
+        let before_skills = before["skills"].as_array().unwrap();
+        assert_eq!(before_skills.len(), 1);
+        assert_eq!(before_skills[0]["name"], "review");
+        assert_eq!(before_skills[0]["scope"], "user");
+        assert_eq!(before_skills[0]["modelInvocation"], true);
+
+        let trusted: Value =
+            serde_json::from_str(&workbench.trust_project(work.path().display().to_string()))
+                .unwrap();
+        assert_eq!(trusted["ok"], true);
+        let after = read_snapshot(&workbench);
+        let after_skills = after["skills"].as_array().unwrap();
+        assert_eq!(after_skills.len(), 2);
+        let project_skill = after_skills
+            .iter()
+            .find(|skill| skill["name"] == "deploy")
+            .unwrap();
+        assert_eq!(project_skill["scope"], "project");
+        assert_eq!(project_skill["description"], "Project deploy");
+        assert_eq!(project_skill["modelInvocation"], true);
+    }
+
+    #[test]
+    fn rewind_commands_return_envelopes_and_refresh_the_snapshot() {
+        let (api_base, server) = start_text_server();
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "a.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["commit", "-q", "-m", "initial"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("rewind me".to_string(), Vec::new()));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["checkpoints"]
+                    .as_array()
+                    .is_some_and(|checkpoints| checkpoints.len() == 1)
+        });
+        let session_id = done["activeId"].as_str().unwrap().to_string();
+        let checkpoint_id = done["checkpoints"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(done["checkpoints"][0]["title"], "rewind me");
+        assert_eq!(done["checkpoints"][0]["contextAvailable"], true);
+        assert_eq!(done["checkpoints"][0]["reverted"], false);
+        assert_eq!(done["checkpoints"][0]["current"], true);
+        let revision = done["revision"].as_u64().unwrap();
+
+        let preview: Value = serde_json::from_str(
+            &workbench.preview_rewind_to_checkpoint(session_id.clone(), checkpoint_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["preview"]["sessionId"], session_id);
+        assert_eq!(preview["preview"]["checkpointId"], checkpoint_id);
+        assert_eq!(preview["preview"]["canRewind"], true);
+        assert_eq!(preview["preview"]["contextAvailable"], true);
+        assert_eq!(preview["preview"]["overwriteCount"], 0);
+        let untouched = read_snapshot(&workbench);
+        assert_eq!(untouched["revision"], revision);
+        assert_eq!(untouched["checkpoints"][0]["reverted"], false);
+
+        let rewound: Value = serde_json::from_str(&workbench.rewind_to_checkpoint(
+            session_id.clone(),
+            checkpoint_id.clone(),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rewound["ok"], true);
+        assert_eq!(rewound["result"]["turn"], 1);
+        assert_eq!(rewound["result"]["revertedCheckpointIds"][0], checkpoint_id);
+        assert_eq!(rewound["result"]["restoredContext"], true);
+        let after = read_snapshot(&workbench);
+        assert_ne!(after["revision"], revision);
+        assert_eq!(after["checkpoints"][0]["reverted"], true);
+        assert_eq!(after["checkpoints"][0]["current"], false);
+        assert!(after["events"].as_array().unwrap().is_empty());
+        let restored_tokens = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .events(&session_id)
+            .unwrap()
+            .into_iter()
+            .find_map(|stored| match stored.event {
+                dot_code_host::Event::RewindApplied {
+                    restored_context_tokens,
+                    ..
+                } => Some(restored_context_tokens),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            after["contextTokens"].as_u64().unwrap(),
+            restored_tokens as u64
+        );
+
+        let already: Value = serde_json::from_str(&workbench.rewind_to_checkpoint(
+            session_id.clone(),
+            checkpoint_id,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(already["ok"], false);
+        assert_eq!(already["code"], "already_reverted");
+        let missing: Value =
+            serde_json::from_str(&workbench.rewind_to_turn(session_id, 99, false)).unwrap();
+        assert_eq!(missing["ok"], false);
+        assert_eq!(missing["code"], "turn_not_found");
+        server.join().unwrap();
+    }
+
     fn decode_query(value: &str) -> String {
         let bytes = value.as_bytes();
         let mut decoded = Vec::new();
@@ -2611,5 +4992,785 @@ mod tests {
             index += 1;
         }
         String::from_utf8_lossy(&decoded).into_owned()
+    }
+
+    #[test]
+    fn pinning_sessions_updates_snapshot_rows() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id.clone()));
+        let initial = read_snapshot(&workbench);
+        assert_eq!(initial["sessions"][0]["pinned"], false);
+        assert_eq!(initial["projects"][0]["sessions"][0]["pinned"], false);
+        assert!(workbench.set_session_pinned(created.id.clone(), true));
+        let pinned = read_snapshot(&workbench);
+        assert_eq!(pinned["sessions"][0]["pinned"], true);
+        assert_eq!(pinned["projects"][0]["sessions"][0]["pinned"], true);
+        assert!(workbench.host.as_ref().unwrap().sessions().unwrap()[0].pinned);
+        assert!(workbench.set_session_pinned(created.id.clone(), false));
+        let unpinned = read_snapshot(&workbench);
+        assert_eq!(unpinned["sessions"][0]["pinned"], false);
+        assert!(!workbench.host.as_ref().unwrap().sessions().unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn search_sessions_returns_metadata_and_event_hits() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let project = work.path().join("needle-project");
+        fs::create_dir_all(&project).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let created = host.create_session(&project).unwrap();
+        let event = json!({
+            "seq": 1,
+            "timestamp": "2026-12-21T00:00:00Z",
+            "event": {
+                "type": "user_message",
+                "session_id": created.id,
+                "text": "please find the secret phrase",
+                "images": [],
+                "turn": 1
+            }
+        });
+        fs::write(
+            home.path()
+                .join("sessions")
+                .join(&created.id)
+                .join("events.jsonl"),
+            format!("{}\n", event),
+        )
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        let result: Value =
+            serde_json::from_str(&workbench.search_sessions("secret".to_string())).unwrap();
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["query"], "secret");
+        let hits = result["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["id"], created.id);
+        assert_eq!(hits[0]["title"], "New chat");
+        assert_eq!(hits[0]["cwd"], created.cwd);
+        assert_eq!(hits[0]["project"], "needle-project");
+        assert_eq!(hits[0]["archived"], false);
+        assert_eq!(hits[0]["updatedAt"], created.updated_at);
+        assert!(hits[0]["line"].as_str().unwrap().contains("secret phrase"));
+        assert!(result["projects"].as_array().unwrap().is_empty());
+
+        let by_project: Value =
+            serde_json::from_str(&workbench.search_sessions("needle-project".to_string())).unwrap();
+        let projects = by_project["projects"].as_array().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0]["name"], "needle-project");
+        assert_eq!(projects[0]["count"], 1);
+        assert_eq!(projects[0]["exists"], true);
+        assert_eq!(by_project["hits"].as_array().unwrap().len(), 1);
+
+        let empty: Value =
+            serde_json::from_str(&workbench.search_sessions("   ".to_string())).unwrap();
+        assert_eq!(empty["ok"], true);
+        assert!(empty["hits"].as_array().unwrap().is_empty());
+        assert!(empty["projects"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn workspace_files_browse_read_inspect_and_action_errors() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::create_dir_all(work.path().join("src")).unwrap();
+        fs::write(work.path().join("notes.txt"), "alpha beta\n").unwrap();
+        fs::write(work.path().join("doc.md"), "# Doc\n").unwrap();
+        fs::write(work.path().join("shot.png"), PNG_BYTES).unwrap();
+        fs::write(work.path().join("data.bin"), [0_u8, 1, 2, 255]).unwrap();
+        fs::write(work.path().join("src").join("lib.rs"), "pub fn x() {}\n").unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let cwd = work.path().canonicalize().unwrap().display().to_string();
+        let listing: Value =
+            serde_json::from_str(&workbench.browse_files("work".to_string(), ".".to_string()))
+                .unwrap();
+        assert_eq!(listing["ok"], true);
+        assert_eq!(listing["root"], "work");
+        assert_eq!(listing["rootPath"], cwd);
+        assert_eq!(listing["folder"], cwd);
+        assert_eq!(listing["relative"], ".");
+        let items = listing["items"].as_array().unwrap();
+        let names: Vec<&str> = items
+            .iter()
+            .map(|item| item["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"notes.txt"));
+        assert!(names.contains(&"src"));
+        let src = items.iter().find(|item| item["name"] == "src").unwrap();
+        assert_eq!(src["directory"], true);
+        assert_eq!(src["path"], "src");
+        assert_eq!(src["relative"], "src/");
+        let nested: Value =
+            serde_json::from_str(&workbench.browse_files("work".to_string(), "src".to_string()))
+                .unwrap();
+        assert_eq!(nested["items"][0]["path"], "src/lib.rs");
+        let escape: Value =
+            serde_json::from_str(&workbench.browse_files("work".to_string(), "../".to_string()))
+                .unwrap();
+        assert_eq!(escape["ok"], false);
+        let session_missing: Value =
+            serde_json::from_str(&workbench.browse_files("session".to_string(), ".".to_string()))
+                .unwrap();
+        assert_eq!(session_missing["ok"], false);
+
+        let text: Value =
+            serde_json::from_str(&workbench.read_file("work".to_string(), "notes.txt".to_string()))
+                .unwrap();
+        assert_eq!(text["ok"], true);
+        assert_eq!(text["kind"], "text");
+        assert_eq!(text["content"], "alpha beta\n");
+        assert_eq!(text["root"], "work");
+        assert_eq!(text["path"], "notes.txt");
+        assert!(text["absPath"].as_str().unwrap().ends_with("notes.txt"));
+        let markdown: Value =
+            serde_json::from_str(&workbench.read_file("work".to_string(), "doc.md".to_string()))
+                .unwrap();
+        assert_eq!(markdown["kind"], "markdown");
+        let image: Value =
+            serde_json::from_str(&workbench.read_file("work".to_string(), "shot.png".to_string()))
+                .unwrap();
+        assert_eq!(image["kind"], "image");
+        assert!(
+            image["dataUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        let binary: Value =
+            serde_json::from_str(&workbench.read_file("work".to_string(), "data.bin".to_string()))
+                .unwrap();
+        assert_eq!(binary["kind"], "binary");
+        assert!(binary.get("content").is_none());
+        let read_escape: Value = serde_json::from_str(
+            &workbench.read_file("work".to_string(), "../outside".to_string()),
+        )
+        .unwrap();
+        assert_eq!(read_escape["ok"], false);
+
+        let attached: Value =
+            serde_json::from_str(&workbench.inspect_attachment("notes.txt".to_string())).unwrap();
+        assert_eq!(attached["ok"], true);
+        assert_eq!(attached["attachment"]["kind"], "text");
+        assert_eq!(attached["attachment"]["text"], "alpha beta\n");
+        assert_eq!(attached["attachment"]["chars"], 11);
+        let attached_image: Value =
+            serde_json::from_str(&workbench.inspect_attachment("shot.png".to_string())).unwrap();
+        assert_eq!(attached_image["attachment"]["kind"], "image");
+        assert!(attached_image["attachment"].get("text").is_none());
+        let attached_file: Value =
+            serde_json::from_str(&workbench.inspect_attachment("data.bin".to_string())).unwrap();
+        assert_eq!(attached_file["attachment"]["kind"], "file");
+
+        let bad_action: Value = serde_json::from_str(&workbench.file_action(
+            "work".to_string(),
+            "notes.txt".to_string(),
+            "editor".to_string(),
+            Some("bogus".to_string()),
+        ))
+        .unwrap();
+        assert_eq!(bad_action["ok"], false);
+        let bad_editor_root: Value = serde_json::from_str(&workbench.file_action(
+            "session".to_string(),
+            "notes.txt".to_string(),
+            "editor".to_string(),
+            Some("code".to_string()),
+        ))
+        .unwrap();
+        assert_eq!(bad_editor_root["ok"], false);
+        let missing: Value = serde_json::from_str(&workbench.file_action(
+            "work".to_string(),
+            "missing.txt".to_string(),
+            "open".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(missing["ok"], false);
+
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id.clone()));
+        let session_list: Value =
+            serde_json::from_str(&workbench.browse_files("session".to_string(), ".".to_string()))
+                .unwrap();
+        assert_eq!(session_list["ok"], true);
+        assert!(
+            session_list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["name"] == "session.json")
+        );
+    }
+
+    #[test]
+    fn export_session_markdown_and_html_to_text_or_file() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let created = host.create_session(work.path()).unwrap();
+        let event = json!({
+            "seq": 1,
+            "timestamp": "2026-12-21T00:00:00Z",
+            "event": {
+                "type": "user_message",
+                "session_id": created.id,
+                "text": "hello <world> & friends",
+                "images": [],
+                "turn": 1
+            }
+        });
+        fs::write(
+            home.path()
+                .join("sessions")
+                .join(&created.id)
+                .join("events.jsonl"),
+            format!("{}\n", event),
+        )
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        let md: Value = serde_json::from_str(&workbench.export_session(
+            created.id.clone(),
+            "md".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(md["ok"], true);
+        assert!(md["filename"].as_str().unwrap().ends_with(".md"));
+        let text = md["text"].as_str().unwrap();
+        assert!(text.contains("# New chat"));
+        assert!(text.contains("hello <world> & friends"));
+        assert!(md.get("path").is_none());
+        let html: Value = serde_json::from_str(&workbench.export_session(
+            created.id.clone(),
+            "html".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(html["ok"], true);
+        assert!(html["filename"].as_str().unwrap().ends_with(".html"));
+        let html_text = html["text"].as_str().unwrap();
+        assert!(html_text.contains("<!doctype html>"));
+        assert!(html_text.contains("&lt;world&gt; &amp; friends"));
+        assert!(html_text.contains("<pre>"));
+        let destination = work.path().join("exported.md");
+        let written: Value = serde_json::from_str(&workbench.export_session(
+            created.id.clone(),
+            "md".to_string(),
+            Some(destination.display().to_string()),
+        ))
+        .unwrap();
+        assert_eq!(written["ok"], true);
+        assert_eq!(written["path"], destination.display().to_string());
+        assert!(written.get("text").is_none());
+        assert_eq!(fs::read_to_string(&destination).unwrap(), text);
+        let missing_parent = work.path().join("missing").join("out.md");
+        let failed: Value = serde_json::from_str(&workbench.export_session(
+            created.id.clone(),
+            "md".to_string(),
+            Some(missing_parent.display().to_string()),
+        ))
+        .unwrap();
+        assert_eq!(failed["ok"], false);
+        let bad_format: Value = serde_json::from_str(&workbench.export_session(
+            created.id.clone(),
+            "pdf".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(bad_format["ok"], false);
+    }
+
+    #[test]
+    fn trash_list_restore_and_purge_round_trip() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let created = host.create_session(work.path()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert_eq!(read_snapshot(&workbench)["sessions"][0]["id"], created.id);
+        assert!(workbench.delete_session(created.id.clone()));
+        let listed: Value = serde_json::from_str(&workbench.list_trash()).unwrap();
+        assert_eq!(listed["ok"], true);
+        let items = listed["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], created.id);
+        assert_eq!(items[0]["title"], "New chat");
+        let restored: Value = serde_json::from_str(
+            &workbench.restore_trash(items[0]["id"].as_str().unwrap().to_string()),
+        )
+        .unwrap();
+        assert_eq!(restored["ok"], true);
+        assert_eq!(restored["id"], created.id);
+        let after = read_snapshot(&workbench);
+        assert!(
+            after["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == created.id)
+        );
+        assert!(
+            workbench
+                .host
+                .as_ref()
+                .unwrap()
+                .sessions()
+                .unwrap()
+                .iter()
+                .any(|meta| meta.id == created.id)
+        );
+        let empty: Value = serde_json::from_str(&workbench.list_trash()).unwrap();
+        assert!(empty["items"].as_array().unwrap().is_empty());
+        assert!(workbench.delete_session(created.id.clone()));
+        let again: Value = serde_json::from_str(&workbench.list_trash()).unwrap();
+        let item_id = again["items"][0]["id"].as_str().unwrap().to_string();
+        let purged: Value = serde_json::from_str(&workbench.purge_trash(item_id)).unwrap();
+        assert_eq!(purged["ok"], true);
+        let final_list: Value = serde_json::from_str(&workbench.list_trash()).unwrap();
+        assert!(final_list["items"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_and_reasoning_effort_persist_and_update_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some("http://127.0.0.1:1/v1".to_string()),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_NATIVE_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let settings: Value = serde_json::from_str(&workbench.get_settings()).unwrap();
+        assert_eq!(settings["ok"], true);
+        assert_eq!(settings["approvalPolicy"], "allow_all");
+        assert_eq!(settings["progressUpdates"], true);
+        assert!(settings["maxCostUsd"].is_null());
+        assert_eq!(settings["dataDir"], home.path().display().to_string());
+        assert_eq!(settings["home"], home.path().display().to_string());
+        assert_eq!(
+            settings["configPath"],
+            home.path().join("config.json").display().to_string()
+        );
+        assert_eq!(
+            settings["sessionsPath"],
+            home.path().join("sessions").display().to_string()
+        );
+        assert_eq!(
+            settings["trashPath"],
+            home.path().join("trash").display().to_string()
+        );
+        assert_eq!(settings["defaultConnection"], "local");
+        assert_eq!(settings["defaultModel"], "test-model");
+
+        let progress: Value = serde_json::from_str(&workbench.set_progress_updates(false)).unwrap();
+        assert_eq!(progress["ok"], true);
+        let cost: Value = serde_json::from_str(&workbench.set_max_cost_usd(Some(4.5))).unwrap();
+        assert_eq!(cost["ok"], true);
+        let updated: Value = serde_json::from_str(&workbench.get_settings()).unwrap();
+        assert_eq!(updated["progressUpdates"], false);
+        assert_eq!(updated["maxCostUsd"], 4.5);
+        let negative: Value =
+            serde_json::from_str(&workbench.set_max_cost_usd(Some(-1.0))).unwrap();
+        assert_eq!(negative["ok"], false);
+        let cost_nan: Value =
+            serde_json::from_str(&workbench.set_max_cost_usd(Some(f64::NAN))).unwrap();
+        assert_eq!(cost_nan["ok"], false);
+        let cleared: Value = serde_json::from_str(&workbench.set_max_cost_usd(None)).unwrap();
+        assert_eq!(cleared["ok"], true);
+
+        let default_effort: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("medium".to_string())))
+                .unwrap();
+        assert_eq!(default_effort["ok"], true);
+        assert!(
+            default_effort["message"]
+                .as_str()
+                .unwrap()
+                .contains("medium")
+        );
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        assert_eq!(created.reasoning_effort.as_deref(), Some("medium"));
+        workbench.refresh();
+        assert!(workbench.select(created.id.clone()));
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "medium");
+        let session_effort: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some(" high ".to_string())))
+                .unwrap();
+        assert_eq!(session_effort["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "high");
+        assert_eq!(
+            workbench.host.as_ref().unwrap().sessions().unwrap()[0]
+                .reasoning_effort
+                .as_deref(),
+            Some("high")
+        );
+        let cleared_effort: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(None)).unwrap();
+        assert_eq!(cleared_effort["ok"], true);
+        assert!(read_snapshot(&workbench)["reasoningEffort"].is_null());
+    }
+
+    #[test]
+    fn git_panel_methods_return_json_and_refresh_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-m", "initial"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        let cwd = work.path().display().to_string();
+        let added: Value = serde_json::from_str(&workbench.add_project(cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        fs::write(work.path().join("a.txt"), "changed\n").unwrap();
+        fs::write(work.path().join("b.txt"), "new\n").unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(work.path())
+                .args(["add", "b.txt"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(work.path().join("c.txt"), "one\ntwo\n").unwrap();
+        let files: Value = serde_json::from_str(&workbench.git_files(cwd.clone())).unwrap();
+        assert_eq!(files["ok"], true);
+        let rows = files["files"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        let a = rows.iter().find(|row| row["path"] == "a.txt").unwrap();
+        assert_eq!(a["index"], " ");
+        assert_eq!(a["worktree"], "M");
+        assert_eq!(a["staged"], false);
+        assert_eq!(a["unstaged"], true);
+        assert_eq!(a["untracked"], false);
+        assert_eq!(a["added"], 1);
+        assert_eq!(a["removed"], 1);
+        let b = rows.iter().find(|row| row["path"] == "b.txt").unwrap();
+        assert_eq!(b["index"], "A");
+        assert_eq!(b["worktree"], " ");
+        assert_eq!(b["staged"], true);
+        assert_eq!(b["unstaged"], false);
+        assert_eq!(b["added"], 1);
+        let c = rows.iter().find(|row| row["path"] == "c.txt").unwrap();
+        assert_eq!(c["index"], "?");
+        assert_eq!(c["worktree"], "?");
+        assert_eq!(c["untracked"], true);
+        assert_eq!(c["staged"], false);
+        assert_eq!(c["unstaged"], false);
+        assert_eq!(c["added"], 2);
+        let diff: Value =
+            serde_json::from_str(&workbench.git_diff(cwd.clone(), "a.txt".to_string(), false))
+                .unwrap();
+        assert_eq!(diff["ok"], true);
+        assert!(diff["patch"].as_str().unwrap().contains("+changed"));
+        assert_eq!(diff["cut"], false);
+        let untracked_diff: Value =
+            serde_json::from_str(&workbench.git_diff(cwd.clone(), "c.txt".to_string(), false))
+                .unwrap();
+        assert_eq!(untracked_diff["ok"], true);
+        assert!(
+            untracked_diff["patch"]
+                .as_str()
+                .unwrap()
+                .contains("new file mode")
+        );
+        let denied: Value = serde_json::from_str(&workbench.discard_paths(
+            cwd.clone(),
+            vec!["c.txt".to_string()],
+            false,
+        ))
+        .unwrap();
+        assert_eq!(denied["ok"], false);
+        assert_eq!(denied["code"], "confirm_required");
+        assert_eq!(denied["error"], "Discarding changes needs confirmation.");
+        let staged: Value =
+            serde_json::from_str(&workbench.stage_paths(cwd.clone(), vec!["b.txt".to_string()]))
+                .unwrap();
+        assert_eq!(staged["ok"], true);
+        let discarded: Value = serde_json::from_str(&workbench.discard_paths(
+            cwd.clone(),
+            vec!["a.txt".to_string(), "c.txt".to_string()],
+            true,
+        ))
+        .unwrap();
+        assert_eq!(discarded["ok"], true);
+        assert_eq!(
+            fs::read_to_string(work.path().join("a.txt")).unwrap(),
+            "hello\n"
+        );
+        assert!(!work.path().join("c.txt").exists());
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(snapshot["commit"]["stagedCount"], 1);
+        assert_eq!(snapshot["git"]["unstagedCount"], 0);
+        let log: Value = serde_json::from_str(&workbench.git_log(cwd.clone(), 10)).unwrap();
+        assert_eq!(log["ok"], true);
+        let entries = log["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["subject"], "initial");
+        assert!(entries[0]["shortHash"].as_str().unwrap().len() > 3);
+        let branches: Value = serde_json::from_str(&workbench.git_branches(cwd.clone())).unwrap();
+        assert_eq!(branches["ok"], true);
+        let rows = branches["branches"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|row| row["name"] == "main" && row["current"] == true)
+        );
+        let created_branch: Value = serde_json::from_str(&workbench.git_branch_action(
+            cwd.clone(),
+            "create".to_string(),
+            "feature".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(created_branch["ok"], true);
+        let branches: Value = serde_json::from_str(&workbench.git_branches(cwd.clone())).unwrap();
+        assert!(
+            branches["branches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "feature" && row["current"] == true)
+        );
+        let switched: Value = serde_json::from_str(&workbench.git_branch_action(
+            cwd.clone(),
+            "switch".to_string(),
+            "main".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(switched["ok"], true);
+        let remotes: Value = serde_json::from_str(&workbench.git_remotes(cwd.clone())).unwrap();
+        assert_eq!(remotes["ok"], true);
+        assert!(remotes["remotes"].as_array().unwrap().is_empty());
+        let added_remote: Value = serde_json::from_str(&workbench.git_remote_action(
+            cwd.clone(),
+            "add".to_string(),
+            "origin".to_string(),
+            Some("https://example.com/org/repo.git".to_string()),
+        ))
+        .unwrap();
+        assert_eq!(added_remote["ok"], true);
+        let remotes: Value = serde_json::from_str(&workbench.git_remotes(cwd.clone())).unwrap();
+        assert_eq!(
+            remotes["remotes"][0]["url"],
+            "https://example.com/org/repo.git"
+        );
+        let removed_remote: Value = serde_json::from_str(&workbench.git_remote_action(
+            cwd.clone(),
+            "remove".to_string(),
+            "origin".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(removed_remote["ok"], true);
+        fs::write(work.path().join("a.txt"), "changed2\n").unwrap();
+        let stashed: Value =
+            serde_json::from_str(&workbench.git_action(cwd.clone(), "stash".to_string())).unwrap();
+        assert_eq!(stashed["ok"], true);
+        let popped: Value =
+            serde_json::from_str(&workbench.git_action(cwd.clone(), "stash-pop".to_string()))
+                .unwrap();
+        assert_eq!(popped["ok"], true);
+        assert_eq!(
+            fs::read_to_string(work.path().join("a.txt")).unwrap(),
+            "changed2\n"
+        );
+        let stashed: Value =
+            serde_json::from_str(&workbench.git_action(cwd.clone(), "stash".to_string())).unwrap();
+        assert_eq!(stashed["ok"], true);
+        let popped: Value =
+            serde_json::from_str(&workbench.git_action(cwd.clone(), "stash_pop".to_string()))
+                .unwrap();
+        assert_eq!(popped["ok"], true);
+        assert_eq!(
+            fs::read_to_string(work.path().join("a.txt")).unwrap(),
+            "changed2\n"
+        );
+        let no_repo = tempfile::tempdir().unwrap();
+        let failed: Value =
+            serde_json::from_str(&workbench.git_files(no_repo.path().display().to_string()))
+                .unwrap();
+        assert_eq!(failed["ok"], false);
+        assert!(
+            failed["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a Git repository")
+        );
+    }
+
+    #[test]
+    fn integrated_terminals_are_owned_by_session_and_cleaned_up() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let created = host.create_session(work.path()).unwrap();
+        let mut workbench = Workbench::with_host(Ok(host));
+        workbench.refresh();
+
+        let started: Value = serde_json::from_str(&workbench.terminal_start(
+            created.id.clone(),
+            0,
+            0,
+            None,
+            Some("  work  ".to_string()),
+        ))
+        .unwrap();
+        assert_eq!(started["ok"], true);
+        let terminal = &started["terminal"];
+        assert_eq!(terminal["sessionId"], created.id);
+        assert_eq!(terminal["name"], "work");
+        assert_eq!(terminal["cols"], 100);
+        assert_eq!(terminal["rows"], 30);
+        assert_eq!(terminal["running"], true);
+        assert_eq!(terminal["reset"], false);
+        assert!(terminal["exit"].is_null());
+        assert!(terminal["output"].is_string());
+        let id = terminal["id"].as_str().unwrap().to_string();
+
+        let listed: Value =
+            serde_json::from_str(&workbench.terminal_list(created.id.clone())).unwrap();
+        assert_eq!(listed["ok"], true);
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["items"][0]["id"], id);
+        let other_list: Value =
+            serde_json::from_str(&workbench.terminal_list("other".to_string())).unwrap();
+        assert!(other_list["items"].as_array().unwrap().is_empty());
+
+        let wrong_owner: Value =
+            serde_json::from_str(&workbench.terminal_read("other".to_string(), id.clone(), 0))
+                .unwrap();
+        assert_eq!(wrong_owner["ok"], false);
+        let wrong_write: Value = serde_json::from_str(&workbench.terminal_write(
+            "other".to_string(),
+            id.clone(),
+            "echo no\r".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(wrong_write["ok"], false);
+        assert!(!workbench.terminal_resize("other".to_string(), id.clone(), 80, 24));
+
+        let write: Value = serde_json::from_str(&workbench.terminal_write(
+            created.id.clone(),
+            id.clone(),
+            "echo hello-terminal\r".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(write["ok"], true);
+        let mut cursor = started["terminal"]["cursor"].as_u64().unwrap();
+        let mut gathered = String::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let read: Value = serde_json::from_str(&workbench.terminal_read(
+                created.id.clone(),
+                id.clone(),
+                cursor,
+            ))
+            .unwrap();
+            assert_eq!(read["ok"], true);
+            let item = &read["item"];
+            let delta = item["output"].as_str().unwrap();
+            if item["reset"] == true {
+                gathered.clear();
+            }
+            gathered.push_str(delta);
+            cursor = item["cursor"].as_u64().unwrap();
+            if gathered.contains("hello-terminal") {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for terminal output: {gathered}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(workbench.terminal_resize(created.id.clone(), id.clone(), 120, 40));
+        let resized: Value =
+            serde_json::from_str(&workbench.terminal_read(created.id.clone(), id.clone(), cursor))
+                .unwrap();
+        assert_eq!(resized["item"]["cols"], 120);
+        assert_eq!(resized["item"]["rows"], 40);
+
+        assert!(!workbench.delete_session(created.id.clone()));
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(
+            snapshot["error"],
+            "Close this conversation's integrated terminals before deleting it."
+        );
+        assert_eq!(snapshot["sessions"].as_array().unwrap().len(), 1);
+
+        assert!(workbench.shutdown());
+        let after_shutdown: Value =
+            serde_json::from_str(&workbench.terminal_list(created.id.clone())).unwrap();
+        assert!(after_shutdown["items"].as_array().unwrap().is_empty());
+        assert!(workbench.delete_session(created.id.clone()));
+        assert!(
+            read_snapshot(&workbench)["sessions"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 }

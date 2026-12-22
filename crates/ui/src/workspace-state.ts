@@ -1,5 +1,9 @@
 import { t } from "nsh/i18n";
-import { localizeHostMessage } from "./host-messages";
+import {
+  localizeCredential,
+  localizeGuidance,
+  localizeHostMessage,
+} from "./host-messages";
 import type {
   ActionResult,
   ContextView,
@@ -34,6 +38,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   running: false,
   cancelling: false,
   sessions: [],
+  conversations: [],
   totalSessions: 0,
   query: "",
   activeId: null,
@@ -49,6 +54,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   allSessions: false,
   archivedView: false,
   profiles: [],
+  skills: [],
   models: {
     connection: "",
     loading: false,
@@ -78,6 +84,198 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   checkpoints: [],
   reconnect: null,
   events: [],
+  git: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.git_unloaded");
+    },
+    isRepo: false,
+    root: null,
+    branch: null,
+    detached: false,
+    head: null,
+    ahead: 0,
+    behind: 0,
+    dirty: false,
+    stagedCount: 0,
+    unstagedCount: 0,
+    untrackedCount: 0,
+    conflictCount: 0,
+    hasRemote: false,
+    remote: null,
+    remoteUrl: null,
+    upstream: null,
+    canFastForwardPull: null,
+    pullReason: null,
+    stashCount: 0,
+  },
+  commit: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.commit_unloaded");
+    },
+    isRepo: false,
+    stagedCount: 0,
+    unstagedCount: 0,
+    untrackedCount: 0,
+    additions: 0,
+    deletions: 0,
+    binaryCount: 0,
+    conflict: false,
+    canCommit: false,
+    commitReason: null,
+    canUndo: false,
+    undoExpired: false,
+    undoReason: null,
+    lastCommit: null,
+  },
+  worktrees: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.worktrees_unloaded");
+    },
+    repositoryRoot: null,
+    mainPath: null,
+    currentPath: null,
+    worktrees: [],
+  },
+  review: {
+    loading: false,
+    cwd: "",
+    status: {
+      available: false,
+      get reason() {
+        return t("workspace.defaults.reason.pr_unloaded");
+      },
+      noPrReason: null,
+      repository: null,
+      pr: null,
+    },
+    error: null,
+  },
+  toolPermissions: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.tool_permissions_unloaded");
+    },
+    rows: [],
+  },
+  recovery: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.recovery_unloaded");
+    },
+    needsRecovery: false,
+    state: "idle",
+    tone: null,
+    title: "",
+    detail: "",
+    summary: [],
+    backupAvailable: false,
+    backupReason: null,
+    backupPath: null,
+    configBackupAvailable: false,
+    configBackupPath: null,
+    dataDirAvailable: false,
+    diagnosticsAvailable: false,
+    recoveredLabel: null,
+    error: null,
+    issues: [],
+  },
+  highlights: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.highlights_unloaded");
+    },
+    currentVersion: "",
+    source: null,
+    releases: [],
+    hiddenVersions: [],
+    hideCurrent: false,
+  },
+  inbox: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.inbox_unloaded");
+    },
+    unreadCount: 0,
+    messages: [],
+  },
+  usage: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.no_active_session");
+    },
+    sessionId: null,
+    model: null,
+    userTurns: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cachedTokens: 0,
+    cacheHitPercent: null,
+    costUsd: null,
+    contextTokens: 0,
+    contextWindow: null,
+    lastElapsedMs: 0,
+    maxCostUsd: null,
+  },
+  usageLimit: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.usage_limits_unavailable");
+    },
+    state: "unsupported",
+    source: null,
+    modelLabel: null,
+    costUsd: null,
+    limitUsd: null,
+    remainingUsd: null,
+    remainingLabel: null,
+    remainingPercent: null,
+    resetAt: null,
+    remainingSeconds: null,
+    autoResumeSupported: false,
+    autoResumeReason: null,
+    canSwitchModel: false,
+    switchModelReason: null,
+    extraTimeSupported: false,
+    message: null,
+  },
+  suggestion: null,
+  shellRunning: null,
+  turnStats: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.no_turn_recorded");
+    },
+    state: "done",
+    elapsedMs: null,
+    steps: null,
+    failedSteps: null,
+    inputTokens: null,
+    outputTokens: null,
+    cacheHitPercent: null,
+    costUsd: null,
+    testsPassed: null,
+    testsFailed: null,
+    toolCalls: null,
+    hasData: false,
+  },
+  recap: {
+    available: false,
+    get reason() {
+      return t("workspace.defaults.reason.recaps_unavailable");
+    },
+    eligible: false,
+    state: "unavailable",
+    agoLabel: "",
+    summary: "",
+    detail: null,
+    notificationWake: false,
+    regenerating: false,
+    userTurns: 0,
+    requiredTurns: 3,
+  },
 };
 
 export function emptyToolOutput(): ToolOutputView {
@@ -122,6 +320,25 @@ export function emptyContextView(): ContextView {
   };
 }
 
+function localizeNullable(value: string | null | undefined): string | null {
+  return value === null || value === undefined || value.length === 0
+    ? null
+    : localizeHostMessage(value);
+}
+
+function localizeReasonFields<T extends object>(value: T): T {
+  const next: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+  for (const key of Object.keys(next)) {
+    if (
+      (key === "reason" || key.endsWith("Reason")) &&
+      typeof next[key] === "string"
+    ) {
+      next[key] = localizeHostMessage(next[key] as string);
+    }
+  }
+  return next as T;
+}
+
 export function parseSnapshot(raw: string): Snapshot {
   try {
     const value = JSON.parse(raw) as Partial<Snapshot>;
@@ -131,6 +348,7 @@ export function parseSnapshot(raw: string): Snapshot {
     return {
       ...EMPTY_SNAPSHOT,
       ...value,
+      error: localizeNullable(value.error),
       totalSessions: value.totalSessions ?? value.sessions.length,
       query: value.query ?? "",
       cancelling: value.cancelling ?? false,
@@ -145,10 +363,56 @@ export function parseSnapshot(raw: string): Snapshot {
       recentDirs: Array.isArray(value.recentDirs) ? value.recentDirs : [],
       currentProject: value.currentProject ?? EMPTY_PROJECT,
       projects: Array.isArray(value.projects) ? value.projects : [],
+      conversations: Array.isArray(value.conversations)
+        ? value.conversations.map((session) => ({
+            ...session,
+            cwd: session.cwd ?? "",
+            branch: session.branch ?? "",
+            archived: session.archived ?? false,
+            pinned: session.pinned ?? false,
+            noProject: session.noProject ?? true,
+          }))
+        : [],
       projectCatalog: Array.isArray(value.projectCatalog) ? value.projectCatalog : [],
-      profiles: Array.isArray(value.profiles) ? value.profiles : [],
-      models: value.models ?? EMPTY_SNAPSHOT.models,
-      oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
+      profiles: Array.isArray(value.profiles)
+        ? value.profiles.map((profile) => ({
+            ...profile,
+            credential: profile.credential
+              ? localizeCredential(profile.credential)
+              : profile.credential,
+            guidance: localizeGuidance(profile.guidance),
+          }))
+        : [],
+      skills: Array.isArray(value.skills)
+        ? value.skills.map((skill) => ({
+            name: skill.name ?? "",
+            description: skill.description ?? "",
+            path: skill.path ?? "",
+            scope: skill.scope ?? "",
+            modelInvocation: skill.modelInvocation ?? true,
+            content: typeof skill.content === "string" ? skill.content : "",
+          }))
+        : [],
+      suggestion: value.suggestion
+        ? {
+            ...value.suggestion,
+            error: localizeNullable(value.suggestion.error),
+          }
+        : null,
+      shellRunning: value.shellRunning ?? null,
+      models: value.models
+        ? {
+            ...value.models,
+            error: localizeNullable(value.models.error),
+          }
+        : EMPTY_SNAPSHOT.models,
+      oauth: value.oauth
+        ? {
+            ...value.oauth,
+            message: localizeNullable(value.oauth.message),
+            error: localizeNullable(value.oauth.error),
+          }
+        : EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",
       reasoningEffort: value.reasoningEffort ?? null,
       approvals: Array.isArray(value.approvals) ? value.approvals : [],
@@ -156,25 +420,131 @@ export function parseSnapshot(raw: string): Snapshot {
       tasks: value.tasks ?? null,
       plans: Array.isArray(value.plans) ? value.plans : [],
       contextDetails: value.contextDetails ?? null,
-      checkpoints: Array.isArray(value.checkpoints) ? value.checkpoints : [],
-      reconnect: value.reconnect ?? null,
+      checkpoints: Array.isArray(value.checkpoints)
+        ? value.checkpoints.map((checkpoint) => ({
+            id: checkpoint.id ?? "",
+            turn: checkpoint.turn ?? 0,
+            title: checkpoint.title ?? "",
+            createdAt: checkpoint.createdAt ?? "",
+            turnStatus: checkpoint.turnStatus ?? "",
+            steps: Array.isArray(checkpoint.steps) ? checkpoint.steps : [],
+            files: Array.isArray(checkpoint.files) ? checkpoint.files : [],
+            fileCount: checkpoint.fileCount ?? 0,
+            contextAvailable: checkpoint.contextAvailable ?? false,
+            reverted: checkpoint.reverted ?? false,
+            current: checkpoint.current ?? false,
+          }))
+        : [],
+      reconnect: value.reconnect
+        ? {
+            ...value.reconnect,
+            message: localizeHostMessage(value.reconnect.message),
+          }
+        : null,
       retryText: value.retryText ?? null,
       sessions: value.sessions.map((session) => ({
         ...session,
         cwd: session.cwd ?? value.cwd ?? "",
         branch: session.branch ?? "",
         archived: session.archived ?? false,
+        pinned: session.pinned ?? false,
+        noProject: session.noProject ?? false,
       })),
       events: value.events.map((event) => ({
         ...event,
+        turn: event.turn ?? null,
         images: Array.isArray(event.images) ? event.images : [],
         step: event.step ?? 0,
         patchPath: event.patchPath ?? "",
         files: Array.isArray(event.files) ? event.files : [],
       })),
+      git: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.git,
+        ...(value.git ?? {}),
+      }),
+      commit: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.commit,
+        ...(value.commit ?? {}),
+      }),
+      worktrees: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.worktrees,
+        ...(value.worktrees ?? {}),
+        worktrees: Array.isArray(value.worktrees?.worktrees)
+          ? value.worktrees.worktrees
+          : [],
+      }),
+      review: {
+        ...EMPTY_SNAPSHOT.review,
+        ...(value.review ?? {}),
+        error: localizeNullable(value.review?.error),
+        status: localizeReasonFields({
+          ...EMPTY_SNAPSHOT.review.status,
+          ...(value.review?.status ?? {}),
+        }),
+      },
+      toolPermissions: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.toolPermissions,
+        ...(value.toolPermissions ?? {}),
+        rows: Array.isArray(value.toolPermissions?.rows)
+          ? value.toolPermissions.rows
+          : [],
+      }),
+      recovery: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.recovery,
+        ...(value.recovery ?? {}),
+        error: localizeNullable(value.recovery?.error),
+        summary: Array.isArray(value.recovery?.summary)
+          ? value.recovery.summary
+          : [],
+        issues: Array.isArray(value.recovery?.issues)
+          ? value.recovery.issues
+          : [],
+      }),
+      highlights: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.highlights,
+        ...(value.highlights ?? {}),
+        releases: Array.isArray(value.highlights?.releases)
+          ? value.highlights.releases
+          : [],
+        hiddenVersions: Array.isArray(value.highlights?.hiddenVersions)
+          ? value.highlights.hiddenVersions
+          : [],
+      }),
+      inbox: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.inbox,
+        ...(value.inbox ?? {}),
+        messages: Array.isArray(value.inbox?.messages)
+          ? value.inbox.messages
+          : [],
+      }),
+      usage: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.usage,
+        ...(value.usage ?? {}),
+      }),
+      usageLimit: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.usageLimit,
+        ...(value.usageLimit ?? {}),
+        message: localizeNullable(value.usageLimit?.message),
+      }),
+      turnStats: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.turnStats,
+        ...(value.turnStats ?? {}),
+      }),
+      recap: localizeReasonFields({
+        ...EMPTY_SNAPSHOT.recap,
+        ...(value.recap ?? {}),
+      }),
     };
   } catch {
     return EMPTY_SNAPSHOT;
+  }
+}
+
+export function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
 }
 

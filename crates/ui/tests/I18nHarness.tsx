@@ -1,39 +1,54 @@
 import { mount, signal } from "nsh";
 import { Window } from "nsh/desktop";
-import {
-  SettingsWindow,
-  type SettingsSnapshot,
-} from "../src/components/SettingsWindow";
+import type { AppModel, AppearancePrefs, SettingsPageId } from "../src/app-model";
 import { restoreLanguagePreference } from "../src/i18n";
+import { SettingsDialog } from "../src/settings";
+import { EMPTY_SNAPSHOT } from "../src/workspace-state";
 
 const open = signal(true);
-const snapshot = signal<SettingsSnapshot>({
-  connection: "",
-  model: "",
-  profiles: [],
-  models: {
-    connection: "",
-    loading: false,
-    models: [],
-    error: null,
-  },
-  approvalPolicy: "allow_all",
-  allSessions: false,
-  archivedView: false,
-  themeId: "ascii-light",
-  colorScheme: "light",
+const page = signal<SettingsPageId>("appearance");
+const appearance = signal<AppearancePrefs>({
+  themeId: "ascii",
+  scheme: "system",
+  font: "system",
+  size: 14,
+  density: "comfortable",
 });
+const shortcutRecording = signal(false);
+
+const model = {
+  state: () => EMPTY_SNAPSHOT,
+  activeId: () => null,
+  settingsOpen: open,
+  settingsPage: page,
+  appearance,
+  setAppearance: (prefs: AppearancePrefs) => appearance.set(prefs),
+  toast: () => {},
+  shortcutRecording,
+  shortcut: () => "",
+  setShortcut: () => {},
+  resetShortcuts: () => {},
+  nextQuestion: () => false,
+  setNextQuestion: () => {},
+  progressUpdates: () => false,
+  setProgressUpdatesScoped: () => {},
+  notifyEnabled: signal(false),
+  setNotify: async () => true,
+  refresh: () => {},
+  openDrawer: () => {},
+  selectProject: () => {},
+  confirm: () => {},
+  client: {
+    getSettings: () => JSON.stringify({ ok: true, configPath: "" }),
+  },
+} as unknown as AppModel;
 
 void restoreLanguagePreference();
 
 function App() {
   return (
     <Window id="main">
-      <SettingsWindow
-        open={open}
-        snapshot={snapshot}
-        initialPage="general"
-      />
+      <SettingsDialog model={model} />
     </Window>
   );
 }

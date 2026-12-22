@@ -399,11 +399,15 @@ pub(crate) struct UiCheckpointFile {
 pub(crate) struct UiCheckpoint {
     pub(crate) id: String,
     pub(crate) turn: u32,
+    pub(crate) title: String,
     pub(crate) created_at: String,
     pub(crate) turn_status: String,
     pub(crate) steps: Vec<UiCheckpointStep>,
     pub(crate) files: Vec<UiCheckpointFile>,
     pub(crate) file_count: u32,
+    pub(crate) context_available: bool,
+    pub(crate) reverted: bool,
+    pub(crate) current: bool,
 }
 
 impl From<&Checkpoint> for UiCheckpoint {
@@ -411,6 +415,7 @@ impl From<&Checkpoint> for UiCheckpoint {
         Self {
             id: checkpoint.id.clone(),
             turn: checkpoint.turn,
+            title: checkpoint.title.clone(),
             created_at: checkpoint.created_at.clone(),
             turn_status: checkpoint.turn_status.clone(),
             steps: checkpoint
@@ -435,6 +440,9 @@ impl From<&Checkpoint> for UiCheckpoint {
                 })
                 .collect(),
             file_count: checkpoint.file_count,
+            context_available: checkpoint.context_path.is_some(),
+            reverted: false,
+            current: false,
         }
     }
 }

@@ -48,6 +48,12 @@ pub struct SessionMeta {
     pub last_elapsed_ms: u64,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub progress_updates: Option<bool>,
+    #[serde(default)]
+    pub no_project: bool,
 }
 
 fn default_session_version() -> u32 {
@@ -81,6 +87,9 @@ impl SessionMeta {
             cost_usd: None,
             last_elapsed_ms: 0,
             archived: false,
+            pinned: false,
+            progress_updates: None,
+            no_project: false,
         }
     }
 }
@@ -230,24 +239,44 @@ pub fn fork_session(
     meta.updated_at = meta.created_at.clone();
     meta.status = "idle".to_string();
     meta.archived = false;
+    meta.pinned = false;
     save_session(&target_dir, &meta)?;
     Ok((meta, target_dir))
 }
 
-fn copy_dir_contents(source: &Path, target: &Path) -> Result<(), HostError> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+pub(crate) fn copy_dir_contents(source: &Path, target: &Path) -> Result<(), HostError> {
+    let entries = fs::read_dir(source).map_err(|error| {
+        HostError::message(format!("cannot read {}: {error}", source.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            HostError::message(format!(
+                "cannot read an entry in {}: {error}",
+                source.display()
+            ))
+        })?;
         let name = entry.file_name();
         if name == ".lock" {
             continue;
         }
-        let file_type = entry.file_type()?;
+        let file_type = entry.file_type().map_err(|error| {
+            HostError::message(format!(
+                "cannot inspect {}: {error}",
+                entry.path().display()
+            ))
+        })?;
         let destination = target.join(&name);
         if file_type.is_dir() {
             ensure_dir(&destination, true)?;
             copy_dir_contents(&entry.path(), &destination)?;
         } else if file_type.is_file() {
-            fs::copy(entry.path(), destination)?;
+            fs::copy(entry.path(), &destination).map_err(|error| {
+                HostError::message(format!(
+                    "cannot copy {} to {}: {error}",
+                    entry.path().display(),
+                    destination.display()
+                ))
+            })?;
         }
     }
     Ok(())

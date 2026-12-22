@@ -69,3 +69,13 @@ export async function chooseLanguagePreference(next: LanguagePreference) {
     throw error;
   }
 }
+
+export const uiDensity = signal<"comfortable" | "compact">("comfortable");
+
+export function setUiDensity(density: "comfortable" | "compact"): void {
+  uiDensity.set(density);
+}
+
+export function compactUi(): boolean {
+  return uiDensity() === "compact";
+}

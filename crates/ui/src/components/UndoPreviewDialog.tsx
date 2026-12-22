@@ -1,5 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { localizeHostMessage } from "../host-messages";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -29,6 +30,8 @@ export interface UndoPreviewFile {
 export interface UndoPreviewView {
   sessionId: string;
   step: number;
+  title?: string;
+  targetLabel?: string;
   files: UndoPreviewFile[];
   canRevert: boolean;
   overwriteCount: number;
@@ -83,12 +86,21 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
 
   let lastKey = "";
   effect(() => {
-    const key = `${open()}:${preview()?.sessionId ?? ""}:${preview()?.step ?? 0}`;
+    const key = `${open()}:${preview()?.sessionId ?? ""}:${
+      preview()?.targetLabel ?? preview()?.step ?? 0
+    }`;
     if (key !== lastKey) {
       lastKey = key;
       overwriteArmed.set(false);
     }
   });
+  const dialogTitle = () =>
+    preview()?.title ??
+    (preview()
+      ? t("components.undo_preview_dialog.title.step", {
+          step: preview()!.step,
+        })
+      : t("components.undo_preview_dialog.title.generic"));
 
   const overwriteCount = () =>
     preview()?.overwriteCount ??
@@ -117,13 +129,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
       <AlertDialogContent class="max-w-[760px]">
         <AlertDialogHeader>
           <AlertDialogTitle
-            text={
-              preview()
-                ? t("components.undo_preview_dialog.title.step", {
-                    step: preview()!.step,
-                  })
-                : t("components.undo_preview_dialog.title.generic")
-            }
+            text={dialogTitle()}
           />
           <AlertDialogDescription
             text={t("components.undo_preview_dialog.description")}
@@ -156,7 +162,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
               <NoticeBanner
                 tone="danger"
                 title={t("components.undo_preview_dialog.error.title")}
-                body={error() ?? ""}
+                body={localizeHostMessage(error())}
                 accessibilityLabel={t(
                   "components.undo_preview_dialog.error.accessibility",
                 )}
@@ -207,7 +213,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
               <NoticeBanner
                 tone={isOverwriteRisk() ? "warning" : "info"}
                 title={t("components.undo_preview_dialog.no_safe.title")}
-                body={preview()?.reason ?? ""}
+                body={localizeHostMessage(preview()?.reason)}
               />
             </If>
 
@@ -236,7 +242,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                       </Text>
                     </View>
                     <Text class="font-mono text-[11px] text-muted-foreground">
-                      {file.detail ?? ""}
+                      {localizeHostMessage(file.detail)}
                     </Text>
                   </View>
                 ))}

@@ -1,1045 +1,531 @@
 import {
   cleanup,
-  colorScheme,
-  computed,
+  Clipboard,
   effect,
   keymap,
+  LayoutAnimation,
+  Notifications,
   platform,
+  reduceMotion,
   setColorScheme,
+  setFontScale,
   signal,
-  Text,
+  Storage,
   View,
-  type ViewRef,
+  windowSize,
 } from "nsh";
 import { t } from "nsh/i18n";
-import { localizeHostMessage } from "./host-messages";
-import {
-  Alert,
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  Button,
-  Command,
-  Dialog,
-  DialogBody,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  Input,
-  Theme,
-  type ComposerRef,
-} from "nsh-glyph";
-import {
-  CheckpointActions,
-  PlanCard,
-  SettingsWindow,
-  UndoPreviewDialog,
-  type CheckpointActionState,
-  type SettingsApplyResult,
-  type SettingsColorScheme,
-  type SettingsPage,
-  type SettingsShortcut,
-  type SettingsSnapshot,
-  type UndoPreviewView,
-} from "./components";
-import {
-  formatTokens,
-  parseActionResult,
-  parseDirInfo,
-  parseSnapshot,
-} from "./workspace-state";
+import { ResizablePanel, ResizablePanelGroup, showToast, Theme } from "nsh-glyph";
 import type {
-  DirInfo,
+  AppModel,
+  AppearancePrefs,
+  AttachmentDraft,
+  ComposerPanelRequest,
+  ConfirmRequest,
+  DrawerKind,
+  FilePreviewTarget,
+  ImageLightboxItem,
+  LightboxState,
+  PromptRequest,
+  QueuedMessage,
+  RewindRequest,
+  RewindState,
+  SettingsPageId,
+  TerminalCommandRequest,
+} from "./app-model";
+import { ComposerDock } from "./composer";
+import { GlobalDialogs, GlobalHelp, ImageLightbox } from "./dialogs";
+import { SideDrawer } from "./drawer";
+import { exportSessionFile, FindBar, MainHeader } from "./header";
+import { QuickSwitcher } from "./palette";
+import { localizeHostMessage } from "./host-messages";
+import { setUiDensity } from "./i18n";
+import { SettingsDialog } from "./settings";
+import { SidebarView } from "./sidebar";
+import {
+  DEFAULT_SHORTCUTS,
+  SESSION_PREFS_KEY,
+  SHORTCUTS_KEY,
+  effectiveShortcuts,
+} from "./shortcuts";
+import { TerminalDock } from "./terminal";
+import { DEFAULT_THEME_ID, normalizeThemeId } from "./theme";
+import { Toasts } from "./toasts";
+import { TranscriptView } from "./transcript";
+import type {
+  AttachmentInspectRow,
+  ContextView,
   EventRow,
-  PreparedImage,
+  RewindPreviewRow,
+  SettingsInfoRow,
   Snapshot,
+  SuggestionRow,
   ToolDiffView,
   ToolOutputView,
   WorkbenchClient,
 } from "./workspace-types";
 import {
-  AttachDialog,
-  ModelDialog,
-  ProjectDialog,
-  SessionInfoDialog,
-} from "./workspace-dialogs";
-import {
-  ComposerPane,
-  InteractionGate,
-  SessionRail,
-  StatusBar,
-  Transcript,
-} from "./workspace-parts";
+  parseActionResult,
+  parseJson,
+  parseSnapshot,
+} from "./workspace-state";
 
 export type * from "./workspace-types";
 export { parseActionResult, parseSnapshot } from "./workspace-state";
 
-Theme.selectTheme("ascii");
+Theme.selectTheme(DEFAULT_THEME_ID);
+
+const APPEARANCE_KEY = "dotcode.appearance";
+const NEXT_QUESTION_KEY = "dotcode.next_question";
+const NOTIFY_KEY = "dotcode.notify";
+const DRAFT_LIMIT = 40;
+const SIDEBAR_WIDTH_KEY = "dotcode.sidebar.width";
+const DRAWER_WIDTH_KEY = "dotcode.drawer.width";
+const SIDEBAR_DEFAULT = 264;
+const SIDEBAR_MIN = 200;
+const SIDEBAR_MAX = 420;
+const DRAWER_DEFAULT_DESKTOP = 420;
+const DRAWER_DEFAULT_TERMINAL = 320;
+const DRAWER_MIN_DESKTOP = 300;
+const DRAWER_MAX_DESKTOP = 720;
+const DRAWER_MIN_TERMINAL = 240;
+const DRAWER_MAX_TERMINAL = 520;
+
+function clampPanelWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+const DEFAULT_APPEARANCE: AppearancePrefs = {
+  themeId: DEFAULT_THEME_ID,
+  scheme: "system",
+  font: "system",
+  size: 14,
+  density: "comfortable",
+};
+
+interface SessionPrefs {
+  progressUpdates?: boolean | null;
+  nextQuestion?: boolean | null;
+}
+
+function attachmentImagePaths(attachments: AttachmentDraft[]): string[] {
+  return attachments
+    .filter((attachment) => attachment.kind === "image")
+    .map((attachment) => attachment.path);
+}
+
+function composeOutgoing(text: string, attachments: AttachmentDraft[]): string {
+  let body = text;
+  for (const attachment of attachments) {
+    if (attachment.kind === "text" && attachment.text !== null && attachment.text !== undefined) {
+      const content = attachment.text.endsWith("\n") ? attachment.text : `${attachment.text}\n`;
+      body += `\n\n\`\`\`${attachment.name}\n${content}\`\`\``;
+    } else if (attachment.kind === "file") {
+      body += `\n\n${attachment.path}`;
+    }
+  }
+  return body.trim();
+}
+
+function draftKeyFor(activeId: string | null, cwd: string): string {
+  return activeId ?? `new:${cwd}`;
+}
+
+function modelReady(snapshot: Snapshot): boolean {
+  if (snapshot.model === "NO MODEL") {
+    return false;
+  }
+  return snapshot.profiles.some((profile) => profile.credentialReady) || snapshot.model !== "";
+}
 
 export function WorkspaceView(props: { client: WorkbenchClient }) {
-  const state = signal<Snapshot>(parseSnapshot(props.client.refresh()));
-  const activeId = signal<string | null>(state().activeId);
-  let seen = state().revision;
-  const draft = signal("");
-  const pendingImages = signal<PreparedImage[]>([]);
-  const attachOpen = signal(false);
-  const attachPath = signal("");
-  const attachError = signal<string | null>(null);
-  const query = signal(state().query);
-  const renaming = signal<string | null>(null);
-  const renameDraft = signal("");
-  const renameError = signal<string | null>(null);
-  const pendingDelete = signal<string | null>(null);
-  const deleteError = signal<string | null>(null);
-  const modelOpen = signal(false);
-  const settingsOpen = signal(false);
-  const settingsPage = signal<SettingsPage>("general");
-  const paletteOpen = signal(false);
-  const paletteQuery = signal("");
-  const baseTheme = signal(
-    Theme.currentThemeId() === "monochrome"
-      ? "monochrome"
-      : Theme.currentThemeId() === "amber"
-        ? "amber"
-        : "ascii",
+  let initial = parseSnapshot(props.client.refresh());
+  if (!initial.allSessions) {
+    props.client.setAllSessions(true);
+    initial = parseSnapshot(props.client.refresh());
+  }
+
+  const state = signal<Snapshot>(initial);
+  const activeId = signal<string | null>(initial.activeId);
+
+  const sidebarHidden = signal(false);
+  const sidebarWidth = signal(SIDEBAR_DEFAULT);
+  const drawerWidth = signal(
+    platform.idiom === "terminal" ? DRAWER_DEFAULT_TERMINAL : DRAWER_DEFAULT_DESKTOP,
   );
-  const schemeChoice = signal<SettingsColorScheme>("light");
-  const sessionInfoOpen = signal(false);
-  const projectOpen = signal(false);
-  const projectPath = signal("");
-  const projectInfo = signal<DirInfo | null>(null);
-  const projectError = signal<string | null>(null);
+  const sidebarFilterOpen = signal(false);
+  const sidebarFilter = signal("");
+  const drawer = signal<DrawerKind | null>(null);
+  const filePreview = signal<FilePreviewTarget | null>(null);
+  const fileTabs = signal<FilePreviewTarget[]>([]);
+  const settingsOpen = signal(false);
+  const settingsPage = signal<SettingsPageId>("general");
+  const paletteOpen = signal(false);
+  const findOpen = signal(false);
+  const findQuery = signal("");
+  const findIndex = signal(0);
+  const terminalOpen = signal(false);
+  const terminalCommand = signal<TerminalCommandRequest | null>(null);
+  const composerPanel = signal<ComposerPanelRequest | null>(null);
+  const notice = signal<string | null>(null);
+  const confirmRequest = signal<ConfirmRequest | null>(null);
+  const promptRequest = signal<PromptRequest | null>(null);
+  const rewindState = signal<RewindState | null>(null);
+  const appearance = signal<AppearancePrefs>(DEFAULT_APPEARANCE);
+  const shortcuts = signal<Record<string, string>>({});
+  const settingsInfo = signal<SettingsInfoRow | null>(null);
+  const lightbox = signal<LightboxState | null>(null);
+  const helpOpen = signal(false);
+  const notifyEnabled = signal(false);
+  const shortcutRecording = signal(false);
+  const nextQuestionDefaults = signal(false);
+  const sessionPrefs = signal<Record<string, SessionPrefs>>({});
+
+  const draft = signal("");
+  const attachments = signal<AttachmentDraft[]>([]);
+  const queued = signal<QueuedMessage[]>([]);
+  const composerFocus = signal(0);
+
   const outputs = signal<Record<string, ToolOutputView>>({});
   const diffs = signal<Record<string, ToolDiffView>>({});
-  const searchRef = signal<ViewRef | undefined>(undefined);
-  const composerRef = signal<ComposerRef | undefined>(undefined);
-  const followTick = signal(0);
-  const actionError = signal<string | null>(null);
-  const checkpointResolution = signal<{
-    id: string;
-    state: CheckpointActionState;
-  } | null>(null);
-  const undoOpen = signal(false);
-  const undoPreview = signal<UndoPreviewView | null>(null);
-  const undoError = signal<string | null>(null);
-  const undoStep = signal<number | null>(null);
-  const undoConfirming = signal(false);
+  const contextViews = signal<Record<string, ContextView>>({});
 
-  const pendingApprovals = () =>
-    state().approvals.filter((approval) => approval.resolution === null);
-  const pendingQuestions = () =>
-    state().questions.filter((question) => question.response === null);
-  const waiting = () =>
-    pendingApprovals().length + pendingQuestions().length > 0;
-  const latestPlan = () => {
-    const list = state().plans;
-    return list.length > 0 ? list[list.length - 1] : null;
-  };
-  const latestCheckpoint = () => {
-    const list = state().checkpoints;
-    return list.length > 0 ? list[list.length - 1] : null;
-  };
-  const checkpointActionState = (): CheckpointActionState => {
-    const checkpoint = latestCheckpoint();
-    if (!checkpoint) {
-      return "pending";
-    }
-    const resolution = checkpointResolution();
-    return resolution && resolution.id === checkpoint.id
-      ? resolution.state
-      : "pending";
-  };
-  const reconnect = () => state().reconnect;
-  const reconnectTitle = () => {
-    const current = reconnect();
-    if (!current) {
-      return "";
-    }
-    switch (current.phase) {
-      case "disconnected":
-        return t("workspace.coordinator.reconnect.title.disconnected");
-      case "reconnecting":
-        return t("workspace.coordinator.reconnect.title.reconnecting", {
-          attempt: Math.max(1, current.attempt),
-          max: Math.max(1, current.maxAttempts),
-        });
-      case "recovered":
-        return t("workspace.coordinator.reconnect.title.recovered");
-      case "failed":
-        return t("workspace.coordinator.reconnect.title.failed");
-      case "cancelled":
-        return t("workspace.coordinator.reconnect.title.cancelled");
-    }
-  };
-  const reconnectMessage = () => {
-    const current = reconnect();
-    if (!current) {
-      return "";
-    }
-    const parts = [localizeHostMessage(current.message)];
-    if (current.resumesTurn) {
-      parts.push(t("workspace.coordinator.reconnect.turn_continues"));
-    } else if (current.phase === "failed" || current.phase === "cancelled") {
-      parts.push(t("workspace.coordinator.reconnect.turn_paused"));
-    }
-    if (!current.canRetryNow) {
-      parts.push(t("workspace.coordinator.reconnect.manual_retry_unavailable"));
-    }
-    return parts.filter((part) => part.trim().length > 0).join(" ");
+  const draftStore = new Map<string, string>();
+  const attachmentStore = new Map<string, AttachmentDraft[]>();
+  let attachmentSeq = 0;
+  let queueSeq = 0;
+  let terminalSeq = 0;
+  let composerPanelSeq = 0;
+
+  const applyAppearance = (prefs: AppearancePrefs) => {
+    const next: AppearancePrefs = { ...prefs, themeId: normalizeThemeId(prefs.themeId) };
+    Theme.selectTheme(next.themeId);
+    setColorScheme(next.scheme);
+    const scale = Math.max(0.75, Math.min(1.5, next.size / 14));
+    setFontScale(scale);
+    setUiDensity(next.density);
+    appearance.set(next);
+    return next;
   };
 
-  const focusComposer = (defer = false) => {
-    if (!defer) {
-      composerRef()?.focus();
-      return;
-    }
-    setTimeout(() => composerRef()?.focus(), 0);
-  };
-  const focusSearch = () => {
-    searchRef()?.focus();
-  };
+  const drawerMinWidth = () =>
+    platform.idiom === "terminal" ? DRAWER_MIN_TERMINAL : DRAWER_MIN_DESKTOP;
+  const drawerMaxWidth = () =>
+    platform.idiom === "terminal" ? DRAWER_MAX_TERMINAL : DRAWER_MAX_DESKTOP;
 
-  const applySnapshot = (next: Snapshot) => {
-    seen = next.revision;
-    state.set(next);
-    query.set(next.query);
-    if (activeId() !== next.activeId) {
-      activeId.set(next.activeId);
-    }
+  const setSidebarWidth = (size: number) => {
+    const next = clampPanelWidth(size, SIDEBAR_MIN, SIDEBAR_MAX);
+    sidebarWidth.set(next);
+    Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(next))).catch(() => {});
   };
 
-  const timer = setInterval(() => {
-    const raw = props.client.poll(seen);
-    if (raw !== null) {
-      applySnapshot(parseSnapshot(raw));
-    }
-  }, 80);
-  cleanup(() => {
-    clearInterval(timer);
-    props.client.shutdown();
-  });
+  const setDrawerWidth = (size: number) => {
+    const next = clampPanelWidth(size, drawerMinWidth(), drawerMaxWidth());
+    drawerWidth.set(next);
+    Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(next))).catch(() => {});
+  };
 
-  const refresh = () => applySnapshot(parseSnapshot(props.client.refresh()));
-  const openUndoPreview = (step: number) => {
-    const sessionId = state().activeId;
-    if (!sessionId || step <= 0) {
-      actionError.set(t("workspace.coordinator.error.no_undo_step"));
-      return;
-    }
-    undoStep.set(step);
-    undoPreview.set(null);
-    undoError.set(null);
-    undoConfirming.set(false);
-    undoOpen.set(true);
-    const raw = props.client.previewRevert(sessionId, step);
-    try {
-      const parsed = JSON.parse(raw) as {
-        ok?: boolean;
-        preview?: UndoPreviewView;
-        error?: string;
-      };
-      if (!parsed.ok || !parsed.preview) {
-        undoError.set(
-          localizeHostMessage(
-            parsed.error,
-            t("workspace.coordinator.error.undo_preview_failed"),
-          ),
-        );
+  Promise.resolve(Storage.getItem(APPEARANCE_KEY))
+    .then((raw) => {
+      if (!raw) {
         return;
       }
-      undoPreview.set(parsed.preview);
-    } catch {
-      undoError.set(t("workspace.coordinator.error.invalid_revert_preview"));
-    }
-  };
-  const confirmUndo = () => {
-    const sessionId = state().activeId;
-    const step = undoStep();
-    if (!sessionId || step === null || undoConfirming()) {
-      return;
-    }
-    undoConfirming.set(true);
-    const result = parseActionResult(props.client.revertStep(sessionId, step));
-    undoConfirming.set(false);
-    if (!result.ok) {
-      undoError.set(result.error ?? t("workspace.coordinator.error.revert_failed"));
-      return;
-    }
-    const checkpoint = latestCheckpoint();
-    if (checkpoint) {
-      checkpointResolution.set({ id: checkpoint.id, state: "discarded" });
-    }
-    undoOpen.set(false);
-    undoPreview.set(null);
-    undoError.set(null);
-    actionError.set(null);
-    refresh();
-    focusComposer(true);
-  };
-  const keepCheckpoint = () => {
-    const checkpoint = latestCheckpoint();
-    if (checkpoint) {
-      checkpointResolution.set({ id: checkpoint.id, state: "kept" });
-    }
-  };
-  const discardCheckpoint = () => {
-    const checkpoint = latestCheckpoint();
-    const step = checkpoint?.steps[checkpoint.steps.length - 1]?.step ?? 0;
-    if (!checkpoint || step <= 0) {
-      actionError.set(t("workspace.coordinator.error.no_checkpoint_undo_step"));
-      return;
-    }
-    openUndoPreview(step);
-  };
-  const reviseCheckpoint = (note: string) => {
-    const checkpoint = latestCheckpoint();
-    if (checkpoint) {
-      checkpointResolution.set({ id: checkpoint.id, state: "kept" });
-    }
-    const text = note.trim();
-    if (text) {
-      const current = draft().trimEnd();
-      draft.set(current.length > 0 ? `${current}\n${text}` : text);
-    }
-    focusComposer(true);
-  };
-  const select = (id: string) => {
-    if (props.client.select(id)) {
-      actionError.set(null);
-    }
-  };
-  const inspectProjectPath = (raw: string) => {
-    const target = raw.trim();
-    if (!target) {
-      projectInfo.set(null);
-      projectError.set(t("workspace.coordinator.error.project_directory_required"));
-      return;
-    }
-    const result = parseDirInfo(props.client.inspectDir(target));
-    if (!result.ok) {
-      projectInfo.set(null);
-      projectError.set(result.error ?? t("workspace.coordinator.error.inspect_directory_failed"));
-      return;
-    }
-    projectError.set(null);
-    projectInfo.set({
-      cwd: result.cwd ?? target,
-      root: result.root ?? result.cwd ?? target,
-      branch: result.branch ?? "",
-      trusted: result.trusted ?? false,
-      exists: result.exists ?? true,
-    });
-  };
-  const openProjectDialog = () => {
-    if (state().busy) {
-      return;
-    }
-    const initial = state().currentProject.cwd || state().cwd || "";
-    projectPath.set(initial);
-    projectInfo.set(null);
-    projectError.set(null);
-    if (initial) {
-      inspectProjectPath(initial);
-    }
-    projectOpen.set(true);
-  };
-  const addProject = (target: string) => {
-    if (!target || state().busy) {
-      return;
-    }
-    const result = parseActionResult(props.client.addProject(target));
-    if (!result.ok) {
-      projectError.set(result.error ?? t("workspace.coordinator.error.add_project_failed"));
-      return;
-    }
-    projectError.set(null);
-    projectOpen.set(false);
-    draft.set("");
-    pendingImages.set([]);
-    refresh();
-    focusComposer(true);
-  };
-  const switchProject = (cwd: string) => {
-    const target = cwd.trim();
-    if (!target) {
-      return;
-    }
-    const result = parseActionResult(props.client.selectProject(target));
-    if (!result.ok) {
-      actionError.set(
-        result.error ?? t("workspace.coordinator.error.switch_project_failed", { target }),
-      );
-      return;
-    }
-    actionError.set(null);
-    refresh();
-  };
-  const removeProject = (cwd: string) => {
-    if (!cwd) {
-      return;
-    }
-    const result = parseActionResult(props.client.forgetProject(cwd));
-    if (!result.ok) {
-      actionError.set(
-        result.error ?? t("workspace.coordinator.error.remove_project_failed", { cwd }),
-      );
-      return;
-    }
-    actionError.set(null);
-    refresh();
-  };
-  const chooseProjectFolder = () => {
-    const initial = projectPath().trim() || state().currentProject.cwd || state().cwd;
-    Promise.resolve(props.client.chooseFolder(initial))
-      .then((raw) => {
-        if (!projectOpen()) {
-          return;
-        }
-        const result = parseActionResult(raw);
-        if (!result.ok) {
-          projectError.set(
-            result.error ?? t("workspace.coordinator.error.open_folder_picker_failed"),
-          );
-          return;
-        }
-        if (result.cancelled || !result.cwd) {
-          return;
-        }
-        projectPath.set(result.cwd);
-        projectInfo.set(null);
-        projectError.set(null);
-        inspectProjectPath(result.cwd);
-      })
-      .catch((error) => {
-        if (projectOpen()) {
-          projectError.set(error instanceof Error ? error.message : String(error));
-        }
-      });
-  };
-  const newChat = (cwd: string) => {
-    if (state().busy) {
-      return;
-    }
-    if (props.client.newChat(cwd)) {
-      actionError.set(null);
-      draft.set("");
-      pendingImages.set([]);
-      refresh();
-      focusComposer();
-    } else {
-      actionError.set(t("workspace.coordinator.error.new_chat_failed", { cwd }));
-    }
-  };
-  const setAllSessions = (enabled: boolean) => {
-    if (props.client.setAllSessions(enabled)) {
-      actionError.set(null);
-    }
-    refresh();
-  };
-  const setArchivedView = (enabled: boolean) => {
-    if (props.client.setArchivedView(enabled)) {
-      actionError.set(null);
-    }
-    refresh();
-  };
-  const trustProject = (cwd: string) => {
-    if (!cwd) {
-      return;
-    }
-    const result = parseActionResult(props.client.trustProject(cwd));
-    if (!result.ok) {
-      actionError.set(result.error ?? t("workspace.coordinator.error.trust_project_failed", { cwd }));
-      return;
-    }
-    actionError.set(null);
-    refresh();
-  };
-  const openModelDialog = () => {
-    const snapshot = state();
-    const name =
-      snapshot.connection ||
-      snapshot.profiles.find((item) => item.default)?.name ||
-      snapshot.profiles[0]?.name;
-    if (name) {
-      props.client.loadModels(name);
-    }
-    modelOpen.set(true);
-  };
-  const effectiveScheme = (): SettingsColorScheme =>
-    schemeChoice() === "system"
-      ? "system"
-      : colorScheme() === "dark"
-        ? "dark"
-        : "light";
-  const settingsThemeKey = () =>
-    schemeChoice() === "system"
-      ? "auto"
-      : `${baseTheme()}-${effectiveScheme()}`;
-  const applySettingsTheme = (id: string): SettingsApplyResult => {
-    switch (id) {
-      case "auto":
-        setColorScheme("system");
-        schemeChoice.set("system");
-        return { ok: true };
-      case "ascii-light":
-        Theme.selectTheme("ascii");
-        baseTheme.set("ascii");
-        setColorScheme("light");
-        schemeChoice.set("light");
-        return { ok: true };
-      case "ascii-dark":
-        Theme.selectTheme("ascii");
-        baseTheme.set("ascii");
-        setColorScheme("dark");
-        schemeChoice.set("dark");
-        return { ok: true };
-      case "monochrome-light":
-        Theme.selectTheme("monochrome");
-        baseTheme.set("monochrome");
-        setColorScheme("light");
-        schemeChoice.set("light");
-        return { ok: true };
-      case "monochrome-dark":
-        Theme.selectTheme("monochrome");
-        baseTheme.set("monochrome");
-        setColorScheme("dark");
-        schemeChoice.set("dark");
-        return { ok: true };
-      case "amber-light":
-        Theme.selectTheme("amber");
-        baseTheme.set("amber");
-        setColorScheme("light");
-        schemeChoice.set("light");
-        return { ok: true };
-      case "amber-dark":
-        Theme.selectTheme("amber");
-        baseTheme.set("amber");
-        setColorScheme("dark");
-        schemeChoice.set("dark");
-        return { ok: true };
-      default:
-        return { ok: false, error: t("workspace.coordinator.error.unknown_theme", { id }) };
-    }
-  };
-  const applySettingsScheme = (
-    scheme: SettingsColorScheme,
-  ): SettingsApplyResult => {
-    setColorScheme(scheme);
-    schemeChoice.set(scheme);
-    return { ok: true };
-  };
-  const openSettings = (page: SettingsPage = "general") => {
-    settingsPage.set(page);
-    settingsOpen.set(true);
-    if (page === "models") {
-      const current = state();
-      const name =
-        current.models.connection ||
-        current.connection ||
-        current.profiles.find((item) => item.default)?.name ||
-        current.profiles[0]?.name;
-      if (name && current.profiles.length > 0 && !current.models.loading) {
-        props.client.loadModels(name);
+      const parsed = parseJson<Partial<AppearancePrefs> | null>(raw, null);
+      if (parsed && typeof parsed.themeId === "string") {
+        applyAppearance({
+          themeId: normalizeThemeId(parsed.themeId),
+          scheme:
+            parsed.scheme === "light" || parsed.scheme === "dark"
+              ? parsed.scheme
+              : "system",
+          font:
+            parsed.font === "serif" || parsed.font === "mono"
+              ? parsed.font
+              : "system",
+          size:
+            typeof parsed.size === "number" && parsed.size >= 12 && parsed.size <= 22
+              ? parsed.size
+              : 14,
+          density: parsed.density === "compact" ? "compact" : "comfortable",
+        });
       }
-    }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(SIDEBAR_WIDTH_KEY))
+    .then((raw) => {
+      if (!raw) {
+        return;
+      }
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) {
+        sidebarWidth.set(clampPanelWidth(value, SIDEBAR_MIN, SIDEBAR_MAX));
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(DRAWER_WIDTH_KEY))
+    .then((raw) => {
+      if (!raw) {
+        return;
+      }
+      const value = Number(raw);
+      if (Number.isFinite(value) && value > 0) {
+        drawerWidth.set(clampPanelWidth(value, drawerMinWidth(), drawerMaxWidth()));
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(SHORTCUTS_KEY))
+    .then((raw) => {
+      if (!raw) return;
+      const parsed = parseJson<Record<string, string> | null>(raw, null);
+      if (parsed && typeof parsed === "object") {
+        shortcuts.set(parsed);
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(NEXT_QUESTION_KEY))
+    .then((raw) => {
+      if (raw === "true" || raw === "false") {
+        nextQuestionDefaults.set(raw === "true");
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(NOTIFY_KEY))
+    .then((raw) => {
+      if (raw === "true") {
+        notifyEnabled.set(true);
+      }
+    })
+    .catch(() => {});
+
+  Promise.resolve(Storage.getItem(SESSION_PREFS_KEY))
+    .then((raw) => {
+      if (!raw) return;
+      const parsed = parseJson<Record<string, SessionPrefs> | null>(raw, null);
+      if (parsed && typeof parsed === "object") {
+        sessionPrefs.set(parsed);
+      }
+    })
+    .catch(() => {});
+
+  const persistSessionPrefs = (next: Record<string, SessionPrefs>) => {
+    sessionPrefs.set(next);
+    Promise.resolve(Storage.setItem(SESSION_PREFS_KEY, JSON.stringify(next))).catch(() => {});
   };
-  const openSessionInfo = () => {
-    if (state().activeId) {
-      sessionInfoOpen.set(true);
-    }
+
+  const setAppearance = (prefs: AppearancePrefs) => {
+    const next = applyAppearance(prefs);
+    Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(next))).catch(
+      () => {},
+    );
   };
-  const selectSettingsConnection = (connection: string) => {
-    props.client.loadModels(connection);
-    refresh();
+
+  const focusComposer = () => {
+    composerFocus.update((value) => value + 1);
   };
-  const saveSettingsApiKey = (
-    connection: string,
-    key: string,
-  ): SettingsApplyResult => {
-    const result = parseActionResult(props.client.saveApiKey(connection, key));
-    if (result.ok) {
-      refresh();
-      props.client.loadModels(connection);
+
+  let lastSettingsOpen = false;
+  effect(() => {
+    const open = settingsOpen();
+    if (lastSettingsOpen && !open) {
+      setTimeout(() => focusComposer(), 0);
     }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const setSettingsDefaultConnection = (
-    connection: string,
-  ): SettingsApplyResult => {
-    const result = parseActionResult(props.client.setDefaultConnection(connection));
-    if (result.ok) {
-      refresh();
-    }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const selectSettingsModel = (
-    connection: string,
-    model: string,
-  ): SettingsApplyResult => {
-    const result = parseActionResult(props.client.selectModel(connection, model));
-    if (result.ok) {
-      refresh();
-    }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const setSettingsDefaultModel = (
-    connection: string,
-    model: string,
-  ): SettingsApplyResult => {
-    const result = parseActionResult(props.client.setDefaultModel(connection, model));
-    if (result.ok) {
-      refresh();
-    }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const settingsOAuthSignIn = (): SettingsApplyResult => {
-    const started = props.client.startOauth(platform.idiom === "terminal");
-    if (!started && !state().oauth.pending) {
-      return {
-        ok: false,
-        error: localizeHostMessage(
-          state().oauth.error,
-          t("workspace.coordinator.error.oauth_sign_in_failed"),
-        ),
-      };
-    }
-    return { ok: true };
-  };
-  const settingsSignOut = (connection: string): SettingsApplyResult => {
-    const result = parseActionResult(props.client.signOut(connection));
-    if (result.ok) {
-      refresh();
-    }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const settingsApprovalPolicy = (policy: string): SettingsApplyResult => {
-    const result = parseActionResult(props.client.setApprovalPolicy(policy));
-    if (result.ok) {
-      refresh();
-    }
-    return { ok: result.ok, error: result.error ?? null };
-  };
-  const settingsAllSessions = (enabled: boolean): SettingsApplyResult => {
-    if (!props.client.setAllSessions(enabled)) {
-      return { ok: false, error: t("workspace.coordinator.error.all_sessions_toggle_failed") };
-    }
-    refresh();
-    return { ok: true };
-  };
-  const settingsArchivedView = (enabled: boolean): SettingsApplyResult => {
-    if (!props.client.setArchivedView(enabled)) {
-      return { ok: false, error: t("workspace.coordinator.error.archived_view_toggle_failed") };
-    }
-    refresh();
-    return { ok: true };
-  };
-  const settingsArchiveSession = (): SettingsApplyResult => {
-    const id = state().activeId;
-    if (!id || state().busy) {
-      return { ok: false, error: t("workspace.coordinator.error.no_active_session_to_archive") };
-    }
-    if (!props.client.archiveSession(id)) {
-      return { ok: false, error: t("workspace.coordinator.error.archive_session_failed") };
-    }
-    draft.set("");
-    refresh();
-    return { ok: true };
-  };
-  const settingsRestoreSession = (): SettingsApplyResult => {
-    const id = state().activeId;
-    if (!id || state().busy) {
-      return { ok: false, error: t("workspace.coordinator.error.no_archived_session_to_restore") };
-    }
-    if (!props.client.restoreSession(id)) {
-      return { ok: false, error: t("workspace.coordinator.error.restore_session_failed") };
-    }
-    refresh();
-    return { ok: true };
-  };
-  const settingsSnapshot = computed<SettingsSnapshot>(() => {
-    const current = state();
-    const profile =
-      current.profiles.find(
-        (item) => item.name === (current.models.connection || current.connection),
-      ) ??
-      current.profiles.find((item) => item.default) ??
-      current.profiles[0] ??
-      null;
-    const cacheHitPercent =
-      current.contextDetails && current.contextTokens > 0
-        ? Math.min(
-            100,
-            Math.max(
-              0,
-              Math.round(
-                (current.contextDetails.cacheReadTokens / current.contextTokens) *
-                  100,
-              ),
-            ),
-          )
-        : null;
-    const activeSession = current.activeId
-      ? current.sessions.find((session) => session.id === current.activeId) ?? null
-      : null;
-    return {
-      projectName: current.currentProject.name || null,
-      projectPath: current.currentProject.cwd || current.cwd || null,
-      branch: current.currentProject.branch || null,
-      sessionTitle: current.activeId ? current.title : null,
-      sessionId: current.activeId,
-      activeSession: current.activeId !== null,
-      connection: current.connection,
-      model: current.model,
-      reasoningEffort: current.reasoningEffort,
-      defaultConnection:
-        current.profiles.find((item) => item.default)?.name ?? null,
-      defaultModel: profile?.defaultModel ?? null,
-      profiles: current.profiles.map((item) => ({
-        name: item.name,
-        label: item.label,
-        provider: item.provider,
-        apiBase: item.apiBase,
-        model: item.model,
-        defaultModel: item.defaultModel,
-        credential: item.credential,
-        credentialReady: item.credentialReady,
-        oauth: item.oauth,
-        oauthAccount: item.oauthAccount,
-        default: item.default,
-      })),
-      models: {
-        connection: current.models.connection || current.connection,
-        loading: current.models.loading,
-        models: current.models.models.map((model) => ({
-          id: model.id,
-          label: model.display_name ?? model.id,
-          description:
-            model.context_window !== null &&
-            model.context_window !== undefined &&
-            model.context_window > 0
-              ? t("workspace.coordinator.settings.model_context", {
-                  tokens: formatTokens(model.context_window),
-                })
-              : null,
-          meta: model.id === current.model
-            ? t("workspace.coordinator.settings.model_current")
-            : null,
-        })),
-        error: current.models.error,
-      },
-      oauthPending: current.oauth.pending,
-      oauthAccount:
-        current.profiles.find((item) => item.oauth)?.oauthAccount ?? null,
-      contextUsed: current.contextTokens,
-      contextWindow: current.contextWindow ?? null,
-      contextDetails: current.contextDetails,
-      cacheHitPercent,
-      costUsd: current.costUsd,
-      approvalPolicy: current.approvalPolicy,
-      allSessions: current.allSessions,
-      archivedView: current.archivedView,
-      archived: current.activeArchived,
-      archivedAt: activeSession?.updatedAt ?? null,
-      totalSessions: current.totalSessions,
-      themeId: settingsThemeKey(),
-      colorScheme: effectiveScheme(),
-      integrations: [],
-    };
+    lastSettingsOpen = open;
   });
-  const settingsShortcuts = computed<SettingsShortcut[]>(() => [
-    {
-      id: "new_chat",
-      label: t("workspace.coordinator.shortcut.new_chat.label"),
-      keys: keymap.label("mod+n"),
-      description: t("workspace.coordinator.shortcut.new_chat.description"),
-      group: t("workspace.coordinator.group.sessions"),
-    },
-    {
-      id: "search",
-      label: t("workspace.coordinator.shortcut.search.label"),
-      keys: `${keymap.label("mod+f")} / /`,
-      description: t("workspace.coordinator.shortcut.search.description"),
-      group: t("workspace.coordinator.group.navigation"),
-    },
-    {
-      id: "switch_project",
-      label: t("workspace.coordinator.shortcut.switch_project.label"),
-      keys: keymap.label("mod+1").replace(/1$/, "1–9"),
-      description: t("workspace.coordinator.shortcut.switch_project.description"),
-      group: t("workspace.coordinator.group.navigation"),
-    },
-    {
-      id: "commands",
-      label: t("workspace.coordinator.shortcut.commands.label"),
-      keys: keymap.label("mod+k"),
-      description: t("workspace.coordinator.shortcut.commands.description"),
-      group: t("workspace.coordinator.group.global"),
-    },
-    {
-      id: "settings",
-      label: t("workspace.coordinator.shortcut.settings.label"),
-      keys: keymap.label("mod+,"),
-      description: t("workspace.coordinator.shortcut.settings.description"),
-      group: t("workspace.coordinator.group.global"),
-    },
-    {
-      id: "session_info",
-      label: t("workspace.coordinator.shortcut.session_info.label"),
-      keys: keymap.label("mod+i"),
-      description: t("workspace.coordinator.shortcut.session_info.description"),
-      group: t("workspace.coordinator.group.global"),
-    },
-    {
-      id: "escape",
-      label: t("workspace.coordinator.shortcut.escape.label"),
-      keys: keymap.label("escape"),
-      description: t("workspace.coordinator.shortcut.escape.description"),
-      group: t("workspace.coordinator.group.global"),
-    },
-    {
-      id: "send",
-      label: t("workspace.coordinator.shortcut.send.label"),
-      keys: keymap.label("enter"),
-      description: t("workspace.coordinator.shortcut.send.description"),
-      group: t("workspace.coordinator.group.editing"),
-    },
-    {
-      id: "newline",
-      label: t("workspace.coordinator.shortcut.newline.label"),
-      keys: keymap.label("shift+enter"),
-      description: t("workspace.coordinator.shortcut.newline.description"),
-      group: t("workspace.coordinator.group.editing"),
-    },
-  ]);
-  const settingsAbout = computed(() => ({
-    name: "Dot Code",
-    version: "1.0.0",
-    build: "1",
-    glyphVersion: "0.4.0",
-    runtime: "nsh 0.10.1",
-    license: null as string | null,
-  }));
-  const paletteItems = computed(() => [
-    {
-      id: "settings",
-      label: t("workspace.coordinator.palette.label.settings"),
-      keywords: ["settings", "preferences", "配置"],
-      group: t("workspace.coordinator.group.app"),
-      shortcut: "mod+,",
-    },
-    {
-      id: "models",
-      label: t("workspace.coordinator.palette.label.models"),
-      keywords: ["model", "connection", "oauth", "api"],
-      group: t("workspace.coordinator.group.app"),
-    },
-    {
-      id: "appearance",
-      label: t("workspace.coordinator.palette.label.appearance"),
-      keywords: ["theme", "appearance", "主题", "明暗"],
-      group: t("workspace.coordinator.group.app"),
-    },
-    {
-      id: "shortcuts",
-      label: t("workspace.coordinator.palette.label.shortcuts"),
-      keywords: ["keyboard", "shortcut"],
-      group: t("workspace.coordinator.group.app"),
-    },
-    {
-      id: "new_chat",
-      label: t("workspace.coordinator.palette.label.new_chat"),
-      keywords: ["new", "chat", "conversation"],
-      group: t("workspace.coordinator.group.sessions"),
-      shortcut: "mod+n",
-    },
-    {
-      id: "session_info",
-      label: t("workspace.coordinator.palette.label.session_info"),
-      keywords: ["info", "session", "context"],
-      group: t("workspace.coordinator.group.sessions"),
-      shortcut: "mod+i",
-    },
-    {
-      id: "search",
-      label: t("workspace.coordinator.palette.label.search"),
-      keywords: ["search", "find"],
-      group: t("workspace.coordinator.group.navigation"),
-      shortcut: "mod+f",
-    },
-    {
-      id: "open_project",
-      label: t("workspace.coordinator.palette.label.open_project"),
-      keywords: ["project", "folder", "workspace"],
-      group: t("workspace.coordinator.group.project"),
-    },
-  ]);
-  const runPaletteCommand = (id: string) => {
-    paletteOpen.set(false);
-    paletteQuery.set("");
-    switch (id) {
-      case "settings":
-        openSettings("general");
-        break;
-      case "models":
-        openSettings("models");
-        break;
-      case "appearance":
-        openSettings("appearance");
-        break;
-      case "shortcuts":
-        openSettings("shortcuts");
-        break;
-      case "new_chat": {
-        const cwd = state().currentProject.cwd || state().cwd;
-        if (cwd) {
-          newChat(cwd);
-        }
-        break;
+
+  const toast = (
+    message: string,
+    action?: { label: string; run: () => void },
+    tone?: "default" | "danger",
+  ) => {
+    showToast(message, null, tone ?? "default", action ? 8000 : 4200, action?.label ?? null, action?.run ?? null);
+  };
+
+  const confirm = (request: ConfirmRequest) => {
+    confirmRequest.set(request);
+  };
+
+  const prompt = (request: PromptRequest) => {
+    promptRequest.set(request);
+  };
+
+  const setNotice = (text: string | null) => {
+    notice.set(text);
+  };
+
+  const shortcut = (id: string) => effectiveShortcuts(shortcuts())[id] ?? "";
+
+  const setShortcut = (id: string, combo: string | null) => {
+    const next = { ...shortcuts() };
+    if (combo === null || combo === DEFAULT_SHORTCUTS[id]) {
+      delete next[id];
+    } else {
+      next[id] = combo;
+    }
+    shortcuts.set(next);
+    Promise.resolve(Storage.setItem(SHORTCUTS_KEY, JSON.stringify(next))).catch(() => {});
+  };
+
+  const resetShortcuts = () => {
+    shortcuts.set({});
+    Promise.resolve(Storage.setItem(SHORTCUTS_KEY, "{}")).catch(() => {});
+  };
+
+  const refreshSettings = () => {
+    if (!props.client.getSettings) {
+      return;
+    }
+    const parsed = parseJson<SettingsInfoRow | null>(props.client.getSettings(), null);
+    if (parsed?.ok) {
+      settingsInfo.set(parsed);
+    }
+  };
+  refreshSettings();
+
+  const nextQuestion = () => {
+    const sid = activeId();
+    if (sid && sessionPrefs()[sid]?.nextQuestion !== null && sessionPrefs()[sid]?.nextQuestion !== undefined) {
+      return sessionPrefs()[sid]!.nextQuestion === true;
+    }
+    return nextQuestionDefaults();
+  };
+
+  const setNextQuestion = (enabled: boolean, scope: "defaults" | "current") => {
+    if (scope === "current" && activeId()) {
+      const sid = activeId()!;
+      const next = {
+        ...sessionPrefs(),
+        [sid]: { ...sessionPrefs()[sid], nextQuestion: enabled },
+      };
+      persistSessionPrefs(next);
+      nextQuestionDefaults.set(enabled);
+      Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, enabled ? "true" : "false")).catch(() => {});
+    } else {
+      nextQuestionDefaults.set(enabled);
+      Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, enabled ? "true" : "false")).catch(() => {});
+    }
+    toast(
+      enabled
+        ? t("workspace.next_question.saved")
+        : t("workspace.next_question.off"),
+    );
+  };
+
+  const progressUpdates = () => {
+    const sid = activeId();
+    if (sid && sessionPrefs()[sid]?.progressUpdates !== null && sessionPrefs()[sid]?.progressUpdates !== undefined) {
+      return sessionPrefs()[sid]!.progressUpdates === true;
+    }
+    return settingsInfo()?.progressUpdates ?? true;
+  };
+
+  const applyProgressUpdate = (enabled: boolean) => {
+    if (!props.client.setProgressUpdates) {
+      return false;
+    }
+    const parsed = parseActionResult(props.client.setProgressUpdates(enabled));
+    if (!parsed.ok) {
+      toast(
+        parsed.error ?? t("workspace.progress_updates.save_failed"),
+        undefined,
+        "danger",
+      );
+      return false;
+    }
+    refreshSettings();
+    return true;
+  };
+
+  const setProgressUpdatesScoped = (enabled: boolean, scope: "defaults" | "current") => {
+    if (!applyProgressUpdate(enabled)) {
+      return;
+    }
+    if (scope === "current" && activeId()) {
+      const sid = activeId()!;
+      props.client.setSessionProgressUpdates?.(sid, enabled);
+      const next = {
+        ...sessionPrefs(),
+        [sid]: { ...sessionPrefs()[sid], progressUpdates: enabled },
+      };
+      persistSessionPrefs(next);
+      toast(t("workspace.progress_updates.saved_scoped"));
+    } else {
+      toast(t("workspace.progress_updates.saved"));
+    }
+  };
+
+  const setNotify = async (enabled: boolean): Promise<boolean> => {
+    if (!enabled) {
+      notifyEnabled.set(false);
+      Promise.resolve(Storage.setItem(NOTIFY_KEY, "false")).catch(() => {});
+      return true;
+    }
+    try {
+      let permission = await Notifications.permission();
+      if (permission === "default") {
+        permission = await Notifications.requestPermission();
       }
-      case "session_info":
-        openSessionInfo();
-        break;
-      case "search":
-        focusSearch();
-        break;
-      case "open_project":
-        openProjectDialog();
-        break;
-    }
-  };
-  const changeQuery = (value: string) => {
-    query.set(value);
-    props.client.setQuery(value);
-  };
-  const openAttachDialog = () => {
-    if (pendingImages().length >= 8) {
-      actionError.set(t("workspace.coordinator.error.too_many_images"));
-      return;
-    }
-    attachPath.set("");
-    attachError.set(null);
-    attachOpen.set(true);
-  };
-  const addImagePath = (raw: string) => {
-    const target = raw.trim();
-    if (!target) {
-      attachError.set(t("workspace.coordinator.error.image_path_required"));
-      return;
-    }
-    if (pendingImages().length >= 8) {
-      attachError.set(t("workspace.coordinator.error.too_many_images"));
-      return;
-    }
-    const result = parseActionResult(props.client.inspectImage(target));
-    const image = result.image;
-    if (!result.ok || !image) {
-      attachError.set(result.error ?? t("workspace.coordinator.error.attach_image_failed"));
-      return;
-    }
-    if (pendingImages().some((existing) => existing.path === image.path)) {
-      attachError.set(t("workspace.coordinator.error.image_already_attached"));
-      return;
-    }
-    if (pendingImages().length >= 8) {
-      attachError.set(t("workspace.coordinator.error.too_many_images"));
-      return;
-    }
-    pendingImages.update((current) => [...current, image]);
-    attachError.set(null);
-    attachPath.set("");
-  };
-  const removePendingImage = (path: string) => {
-    pendingImages.update((current) => current.filter((image) => image.path !== path));
-  };
-  const chooseImages = () => {
-    const initial = state().cwd || state().currentProject.cwd || "";
-    Promise.resolve(props.client.chooseImages(initial))
-      .then((raw) => {
-        if (!attachOpen()) {
-          return;
-        }
-        const result = parseActionResult(raw);
-        if (!result.ok) {
-          attachError.set(
-            result.error ?? t("workspace.coordinator.error.image_picker_failed"),
-          );
-          return;
-        }
-        if (result.cancelled || !result.paths) {
-          return;
-        }
-        for (const path of result.paths) {
-          addImagePath(path);
-          if (attachError() !== null) {
-            break;
-          }
-        }
-      })
-      .catch((error) => {
-        if (attachOpen()) {
-          attachError.set(error instanceof Error ? error.message : String(error));
-        }
-      });
-  };
-  const send = () => {
-    if (waiting()) {
-      return;
-    }
-    const text = draft().trim();
-    const images = pendingImages();
-    if (!text && images.length === 0) {
-      return;
-    }
-    if (props.client.send(text, images.map((image) => image.path))) {
-      actionError.set(null);
-      draft.set("");
-      pendingImages.set([]);
-      followTick.update((tick) => tick + 1);
-    }
-  };
-  const cancelRun = () => {
-    if (state().running && !state().cancelling) {
-      props.client.cancel();
-    }
-  };
-  const retryRun = () => {
-    if (!state().running && state().retryText !== null) {
-      if (props.client.retry()) {
-        actionError.set(null);
-        followTick.update((tick) => tick + 1);
+      if (permission !== "granted") {
+        toast(
+          permission === "unavailable"
+            ? t("workspace.notifications.unavailable_build")
+            : t("workspace.notifications.blocked"),
+          undefined,
+          "danger",
+        );
+        return false;
       }
+      notifyEnabled.set(true);
+      Promise.resolve(Storage.setItem(NOTIFY_KEY, "true")).catch(() => {});
+      return true;
+    } catch (error) {
+      toast(
+        error instanceof Error
+          ? error.message
+          : t("workspace.notifications.unavailable"),
+        undefined,
+        "danger",
+      );
+      return false;
     }
   };
-  const archiveActive = () => {
-    const id = state().activeId;
-    if (!id || state().busy) {
+
+  const openLightbox = (items: ImageLightboxItem[], index: number) => {
+    if (items.length === 0) {
       return;
     }
-    if (props.client.archiveSession(id)) {
-      draft.set("");
-      refresh();
-    }
+    const safeIndex = Math.max(0, Math.min(items.length - 1, index));
+    lightbox.set({ items, index: safeIndex, zoom: 1, fit: true });
   };
-  const restoreActive = () => {
-    const id = state().activeId;
-    if (!id || state().busy) {
-      return;
-    }
-    if (props.client.restoreSession(id)) {
-      refresh();
-    }
+
+  const closeLightbox = () => {
+    lightbox.set(null);
   };
+
+  const updateLightbox = (patch: Partial<LightboxState>) => {
+    const current = lightbox();
+    if (!current) return;
+    lightbox.set({ ...current, ...patch });
+  };
+
+  const openHelp = () => {
+    helpOpen.set(true);
+  };
+
+  const closeHelp = () => {
+    helpOpen.set(false);
+  };
+
   const pruneSessionCaches = (id: string) => {
+    const prefix = `${id}:`;
     outputs.update((current) => {
       const next: Record<string, ToolOutputView> = {};
       for (const [key, value] of Object.entries(current)) {
-        if (!key.startsWith(`${id}:`)) {
+        if (!key.startsWith(prefix)) {
           next[key] = value;
         }
       }
@@ -1048,673 +534,1460 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     diffs.update((current) => {
       const next: Record<string, ToolDiffView> = {};
       for (const [key, value] of Object.entries(current)) {
-        if (!key.startsWith(`${id}:`)) {
+        if (!key.startsWith(prefix)) {
+          next[key] = value;
+        }
+      }
+      return next;
+    });
+    contextViews.update((current) => {
+      const next: Record<string, ContextView> = {};
+      for (const [key, value] of Object.entries(current)) {
+        if (!key.startsWith(prefix)) {
           next[key] = value;
         }
       }
       return next;
     });
   };
-  const startRename = () => {
-    const id = state().activeId;
-    if (!id) {
-      return;
-    }
-    const session = state().sessions.find((item) => item.id === id);
-    renameDraft.set(session?.title ?? state().title);
-    renameError.set(null);
-    renaming.set(id);
-  };
-  const finishRename = () => {
-    const id = renaming();
-    const title = renameDraft().trim();
-    if (!id) {
-      return;
-    }
-    if (!title) {
-      renameError.set(t("workspace.coordinator.error.session_title_required"));
-      return;
-    }
-    if (props.client.renameSession(id, title)) {
-      renameError.set(null);
-      renaming.set(null);
-      renameDraft.set("");
-      focusComposer(true);
-    } else {
-      renameError.set(t("workspace.coordinator.error.rename_session_failed"));
-    }
-  };
-  const requestDelete = () => {
-    if (state().activeId) {
-      deleteError.set(null);
-      pendingDelete.set(state().activeId);
-    }
-  };
-  const confirmDelete = () => {
-    const id = pendingDelete();
-    if (!id) {
-      return;
-    }
-    if (props.client.deleteSession(id)) {
-      deleteError.set(null);
-      pruneSessionCaches(id);
-      pendingDelete.set(null);
-      if (state().activeId === id) {
-        draft.set("");
-      }
-      focusComposer(true);
-    } else {
-      deleteError.set(t("workspace.coordinator.error.delete_session_failed"));
-    }
-  };
-  const pendingDeleteTitle = () => {
-    const id = pendingDelete();
-    return state().sessions.find((session) => session.id === id)?.title ?? state().title;
-  };
-  const modalOpen = computed(
-    () =>
-      renaming() !== null ||
-      pendingDelete() !== null ||
-      modelOpen() ||
-      settingsOpen() ||
-      paletteOpen() ||
-      sessionInfoOpen() ||
-      projectOpen() ||
-      attachOpen() ||
-      undoOpen(),
-  );
 
-  const closeModal = () => {
-    if (paletteOpen()) {
-      paletteOpen.set(false);
-      paletteQuery.set("");
+  const waiting = () =>
+    state().approvals.some((approval) => approval.resolution === null) ||
+    state().questions.some((question) => question.response === null);
+
+  let queueFlushTimer = 0;
+
+  const flushQueue = () => {
+    const current = state();
+    const sid = current.activeId;
+    if (!sid || current.running || waiting()) {
+      return;
+    }
+    const entry = queued().find((item) => item.sessionId === sid);
+    if (!entry) {
+      return;
+    }
+    if (entry.kind === "shell") {
+      if (props.client.runShell?.(sid, entry.text, entry.share ?? true)) {
+        queued.update((items) => items.filter((item) => item.id !== entry.id));
+        notice.set(null);
+      }
+      return;
+    }
+    const outgoing = composeOutgoing(entry.text, entry.attachments);
+    if (outgoing.trim().length === 0 && attachmentImagePaths(entry.attachments).length === 0) {
+      queued.update((items) => items.filter((item) => item.id !== entry.id));
+      return;
+    }
+    if (
+      props.client.send(outgoing, attachmentImagePaths(entry.attachments))
+    ) {
+      queued.update((items) => items.filter((item) => item.id !== entry.id));
+      notice.set(null);
+    }
+  };
+
+  const notifyTurnDone = (next: Snapshot) => {
+    if (!notifyEnabled()) {
+      return;
+    }
+    const failed = next.status === "error" || next.status === "failed" || next.status === "cancelled";
+    try {
+      Promise.resolve(
+        Notifications.show({
+          id: `dot-code:${next.activeId ?? "session"}`,
+          title: failed
+            ? t("workspace.notifications.title.attention")
+            : t("workspace.notifications.title.ready"),
+          body: next.title || "Dot Code",
+          silent: false,
+        }),
+      ).catch(() => {});
+    } catch {
+      // Notifications unavailable in this build.
+    }
+  };
+
+  const applySnapshot = (next: Snapshot) => {
+    const previous = state();
+    const previousKey = draftKeyFor(previous.activeId, previous.cwd);
+    const nextKey = draftKeyFor(next.activeId, next.cwd);
+    if (previousKey !== nextKey) {
+      draftStore.set(previousKey, draft());
+      attachmentStore.set(previousKey, attachments());
+      draft.set(draftStore.get(nextKey) ?? "");
+      attachments.set(attachmentStore.get(nextKey) ?? []);
+    }
+    if (previous.activeId !== next.activeId) {
+      fileTabs.set([]);
+      filePreview.set(null);
+    }
+    seen = next.revision;
+    state.set(next);
+    activeId.set(next.activeId);
+    if (previous.running && !next.running) {
+      notifyTurnDone(next);
+      if (queued().some((item) => item.sessionId === next.activeId)) {
+        clearTimeout(queueFlushTimer);
+        queueFlushTimer = setTimeout(flushQueue, 40);
+      }
+    }
+  };
+
+  let seen = state().revision;
+  const refresh = () => {
+    applySnapshot(parseSnapshot(props.client.refresh()));
+  };
+
+  let lastTurnRefresh = 0;
+  const timer = setInterval(() => {
+    const raw = props.client.poll(seen);
+    if (raw !== null) {
+      applySnapshot(parseSnapshot(raw));
+    }
+    const current = state();
+    if (!current.running) {
+      lastTurnRefresh = 0;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTurnRefresh >= 500) {
+      lastTurnRefresh = now;
+      refresh();
+    }
+  }, 80);
+  cleanup(() => {
+    clearInterval(timer);
+    clearTimeout(queueFlushTimer);
+    props.client.shutdown();
+  });
+
+  const openSettings = (page?: SettingsPageId) => {
+    const target = page ?? (modelReady(state()) ? "general" : "models");
+    settingsPage.set(target);
+    settingsOpen.set(true);
+    if (target === "models") {
+      const current = state();
+      const name =
+        current.models.connection ||
+        current.connection ||
+        current.profiles.find((profile) => profile.default)?.name ||
+        current.profiles[0]?.name;
+      if (name && current.profiles.length > 0 && !current.models.loading) {
+        props.client.loadModels(name);
+      }
+    }
+  };
+
+  const animateChrome = (change: () => void) => {
+    if (!reduceMotion() && platform.idiom !== "terminal") {
+      LayoutAnimation.configureNext({
+        duration: 220,
+        update: { type: "bezier", bezier: [0.2, 0, 0, 1], duration: 220 },
+        create: {
+          type: "bezier",
+          bezier: [0.2, 0, 0, 1],
+          duration: 160,
+          property: "opacity",
+        },
+        delete: {
+          type: "bezier",
+          bezier: [0.2, 0, 0, 1],
+          duration: 160,
+          property: "opacity",
+        },
+      });
+    }
+    change();
+  };
+
+  const setSidebarHidden = (hidden: boolean) => {
+    if (sidebarHidden() === hidden) {
+      return;
+    }
+    animateChrome(() => sidebarHidden.set(hidden));
+  };
+
+  const toggleSidebar = () => setSidebarHidden(!sidebarHidden());
+
+  const setDrawerKind = (kind: DrawerKind | null) => {
+    if ((drawer() !== null) !== (kind !== null)) {
+      animateChrome(() => drawer.set(kind));
+      return;
+    }
+    drawer.set(kind);
+  };
+
+  const sameFile = (left: FilePreviewTarget, right: FilePreviewTarget) =>
+    left.root === right.root && left.path === right.path;
+
+  const openDrawer = (kind: DrawerKind, file?: FilePreviewTarget | null) => {
+    if (kind === "files" && file) {
+      fileTabs.update((tabs) =>
+        tabs.some((tab) => sameFile(tab, file))
+          ? tabs
+          : [...tabs, file].slice(-12),
+      );
+      filePreview.set(file);
+    } else if (file === null || kind !== "files") {
+      filePreview.set(null);
+    }
+    setDrawerKind(kind);
+  };
+
+  const closeDrawer = () => {
+    setDrawerKind(null);
+    filePreview.set(null);
+  };
+
+  const selectFileTab = (target: FilePreviewTarget) => {
+    filePreview.set(target);
+    drawer.set("files");
+  };
+
+  const closeFileTab = (target: FilePreviewTarget) => {
+    const tabs = fileTabs();
+    const index = tabs.findIndex((tab) => sameFile(tab, target));
+    if (index < 0) {
+      return;
+    }
+    const next = tabs.filter((_, position) => position !== index);
+    fileTabs.set(next);
+    const active = filePreview();
+    if (active && sameFile(active, target)) {
+      const replacement = next[index] ?? next[index - 1] ?? null;
+      filePreview.set(replacement);
+      if (!replacement) {
+        closeDrawer();
+      }
+    }
+  };
+
+  const runInTerminal = (command: string, name?: string) => {
+    terminalOpen.set(true);
+    terminalCommand.set({
+      command,
+      name,
+      seq: ++terminalSeq,
+    });
+  };
+
+  const openComposerPanel = (target: "model" | "effort") => {
+    composerPanel.set({ target, seq: ++composerPanelSeq });
+  };
+
+  const toggleDrawer = (kind?: DrawerKind) => {
+    if (drawer() !== null && (kind === undefined || drawer() === kind)) {
+      closeDrawer();
+      return;
+    }
+    const current = state();
+    const fallback =
+      kind ??
+      (current.activeId
+        ? current.checkpoints.some((checkpoint) => checkpoint.current)
+          ? "changes"
+          : "files"
+        : "files");
+    openDrawer(fallback);
+  };
+
+  const selectSession = (id: string) => {
+    if (!id) {
+      return;
+    }
+    if (props.client.select(id)) {
+      notice.set(null);
+      refresh();
+    } else {
+      notice.set(t("workspace.notice.open_session_failed"));
+    }
+  };
+
+  const newChat = (cwd?: string) => {
+    if (state().busy) {
+      notice.set(t("workspace.notice.stop_before_new_chat"));
+      return;
+    }
+    const target = (
+      cwd !== undefined ? cwd : (state().currentProject.cwd ?? "")
+    ).trim();
+    if (props.client.newChat(target)) {
+      notice.set(null);
+      refresh();
+      focusComposer();
+    } else {
+      notice.set(
+        target
+          ? t("workspace.notice.new_chat_failed_in", { cwd: target })
+          : t("workspace.notice.new_chat_failed"),
+      );
+    }
+  };
+
+  const selectProject = (cwd: string) => {
+    newChat(cwd);
+  };
+
+  const addProject = async (path?: string) => {
+    if (state().busy) {
+      notice.set(t("workspace.notice.stop_before_add_project"));
+      return;
+    }
+    let target = (path ?? "").trim();
+    if (!target) {
+      const initial = state().currentProject.cwd || state().cwd || "";
+      try {
+        const raw = await Promise.resolve(props.client.chooseFolder(initial));
+        const result = parseActionResult(raw);
+        if (!result.ok) {
+          notice.set(
+            result.error ?? t("workspace.notice.open_folder_picker_failed"),
+          );
+          return;
+        }
+        if (result.cancelled || !result.cwd) {
+          return;
+        }
+        target = result.cwd;
+      } catch (error) {
+        notice.set(
+          localizeHostMessage(
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
+        return;
+      }
+    }
+    const result = parseActionResult(props.client.addProject(target));
+    if (!result.ok) {
+      notice.set(
+        result.error ?? t("workspace.notice.add_project_failed", { target }),
+      );
+      return;
+    }
+    const cwd = result.cwd ?? target;
+    notice.set(null);
+    if (!props.client.newChat(cwd)) {
+      refresh();
+    } else {
+      refresh();
+    }
+  };
+
+  const removeProject = (cwd: string) => {
+    if (!cwd) {
+      return;
+    }
+    const result = parseActionResult(props.client.forgetProject(cwd));
+    if (!result.ok) {
+      notice.set(
+        result.error ??
+          t("workspace.coordinator.error.remove_project_failed", { cwd }),
+      );
+      return;
+    }
+    notice.set(null);
+    refresh();
+    toast(t("workspace.toast.project_removed"));
+  };
+
+  const trustProject = (path: string) => {
+    if (!path) {
+      return;
+    }
+    if (state().busy) {
+      notice.set(t("workspace.notice.stop_before_trust"));
+      return;
+    }
+    const result = parseActionResult(props.client.trustProject(path));
+    if (!result.ok) {
+      notice.set(
+        result.error ??
+          t("workspace.coordinator.error.trust_project_failed", { cwd: path }),
+      );
+      return;
+    }
+    notice.set(null);
+    refresh();
+  };
+
+  const renameSession = (id: string, title: string) => {
+    const trimmed = title.trim();
+    if (!id || !trimmed) {
+      return false;
+    }
+    if (props.client.renameSession(id, trimmed)) {
+      refresh();
       return true;
     }
-    if (settingsOpen()) {
-      settingsOpen.set(false);
-      return true;
-    }
-    if (undoOpen()) {
-      undoOpen.set(false);
-      undoPreview.set(null);
-      undoError.set(null);
-      return true;
-    }
-    if (attachOpen()) {
-      attachOpen.set(false);
-      attachError.set(null);
-      return true;
-    }
-    if (projectOpen()) {
-      projectOpen.set(false);
-      return true;
-    }
-    if (sessionInfoOpen()) {
-      sessionInfoOpen.set(false);
-      return true;
-    }
-    if (modelOpen()) {
-      modelOpen.set(false);
-      return true;
-    }
-    if (renaming() !== null) {
-      renaming.set(null);
-      renameDraft.set("");
-      renameError.set(null);
-      return true;
-    }
-    if (pendingDelete() !== null) {
-      pendingDelete.set(null);
-      deleteError.set(null);
-      return true;
-    }
+    notice.set(t("workspace.coordinator.error.rename_session_failed"));
     return false;
   };
 
+  const deleteSession = (id: string) => {
+    const session = state().sessions.find((item) => item.id === id);
+    const title = session?.title || state().title;
+    confirm({
+      title: t("workspace.confirm.delete_session.title"),
+      body: t("workspace.confirm.delete_session.body", { title }),
+      confirmLabel: t("workspace.confirm.delete_session.confirm"),
+      danger: true,
+      onConfirm: () => {
+        if (props.client.deleteSession(id)) {
+          pruneSessionCaches(id);
+          refresh();
+          toast(t("workspace.toast.moved_to_trash"));
+        } else {
+          toast(
+            t("workspace.coordinator.error.delete_session_failed"),
+            undefined,
+            "danger",
+          );
+        }
+      },
+    });
+  };
+
+  const archiveSession = (id: string, archived: boolean) => {
+    const ok = archived
+      ? props.client.archiveSession(id)
+      : props.client.restoreSession(id);
+    if (ok) {
+      refresh();
+      toast(
+        archived
+          ? t("workspace.toast.archived")
+          : t("workspace.toast.restored"),
+      );
+    } else {
+      toast(
+        archived
+          ? t("workspace.toast.archive_failed")
+          : t("workspace.toast.restore_failed"),
+        undefined,
+        "danger",
+      );
+    }
+  };
+
+  const pinSession = (id: string, pinned: boolean) => {
+    if (!props.client.setSessionPinned) {
+      toast(t("workspace.toast.pin_unavailable"), undefined, "danger");
+      return;
+    }
+    if (props.client.setSessionPinned(id, pinned)) {
+      refresh();
+      toast(pinned ? t("workspace.toast.pinned") : t("workspace.toast.unpinned"));
+    } else {
+      toast(t("workspace.toast.pin_failed"), undefined, "danger");
+    }
+  };
+
+  const inspectImageAttachment = (path: string): AttachmentDraft | null => {
+    const result = parseActionResult(props.client.inspectImage(path));
+    if (!result.ok || !result.image) {
+      notice.set(
+        result.error ?? t("workspace.coordinator.error.attach_image_failed"),
+      );
+      return null;
+    }
+    const image = result.image;
+    return {
+      key: `image:${image.path}:${++attachmentSeq}`,
+      kind: "image",
+      name: image.name,
+      path: image.path,
+      mime: image.mime,
+      size: image.bytes,
+      bytes: image.bytes,
+      originalBytes: image.originalBytes,
+      resized: image.resized,
+      image,
+    };
+  };
+
+  const attachImagePath = (path: string) => {
+    const target = path.trim();
+    if (!target) {
+      return;
+    }
+    if (attachments().filter((item) => item.kind === "image").length >= 8) {
+      notice.set(t("workspace.coordinator.error.too_many_images"));
+      return;
+    }
+    const attachment = inspectImageAttachment(target);
+    if (!attachment) {
+      return;
+    }
+    if (attachments().some((item) => item.path === attachment.path)) {
+      notice.set(t("workspace.coordinator.error.image_already_attached"));
+      return;
+    }
+    attachments.update((items) => [...items, attachment]);
+    notice.set(null);
+  };
+
+  const attachImages = async (paths?: string[]) => {
+    let targets = (paths ?? []).map((path) => path.trim()).filter((path) => path.length > 0);
+    if (paths === undefined) {
+      try {
+        const initial = state().cwd || state().currentProject.cwd || "";
+        const raw = await Promise.resolve(props.client.chooseImages(initial));
+        const result = parseActionResult(raw);
+        if (!result.ok) {
+          notice.set(
+            result.error ?? t("workspace.coordinator.error.image_picker_failed"),
+          );
+          return;
+        }
+        if (result.cancelled || !result.paths) {
+          return;
+        }
+        targets = result.paths;
+      } catch (error) {
+        notice.set(
+          localizeHostMessage(
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
+        return;
+      }
+    }
+    for (const target of targets) {
+      attachImagePath(target);
+    }
+  };
+
+  const addAttachment = (attachment: AttachmentDraft) => {
+    attachments.update((items) =>
+      items.some((item) => item.key === attachment.key)
+        ? items
+        : [...items, attachment],
+    );
+  };
+
+  const attachPaths = async (paths: string[]) => {
+    for (const rawPath of paths) {
+      const target = rawPath.trim();
+      if (!target) {
+        continue;
+      }
+      const inspected = parseJson<AttachmentInspectRow | null>(
+        props.client.inspectAttachment?.(target) ?? "",
+        null,
+      );
+      if (inspected?.ok && inspected.attachment) {
+        const info = inspected.attachment;
+        if (info.kind === "image") {
+          attachImagePath(info.path || target);
+          continue;
+        }
+        if (attachments().some((item) => item.path === info.path)) {
+          notice.set(
+            t("workspace.notice.file_already_attached", { name: info.name }),
+          );
+          continue;
+        }
+        addAttachment({
+          key: `${info.kind}:${info.path}:${++attachmentSeq}`,
+          kind: info.kind,
+          name: info.name,
+          path: info.path,
+          mime: info.mime,
+          size: info.size,
+          text: info.text ?? null,
+          truncated: info.truncated,
+        });
+        notice.set(null);
+        continue;
+      }
+      const image = inspectImageAttachment(target);
+      if (image) {
+        if (attachments().some((item) => item.path === image.path)) {
+          notice.set(t("workspace.coordinator.error.image_already_attached"));
+        } else {
+          attachments.update((items) => [...items, image]);
+          notice.set(null);
+        }
+      } else if (inspected?.error) {
+        notice.set(localizeHostMessage(inspected.error));
+      } else {
+        notice.set(t("workspace.notice.attach_file_failed"));
+      }
+    }
+  };
+
+  const removeAttachment = (key: string) => {
+    attachments.update((items) => items.filter((item) => item.key !== key));
+  };
+
+  const clearComposer = () => {
+    draft.set("");
+    attachments.set([]);
+    const key = draftKeyFor(state().activeId, state().cwd);
+    draftStore.set(key, "");
+    attachmentStore.set(key, []);
+    notice.set(null);
+  };
+
+  const appendDraft = (text: string) => {
+    const current = draft();
+    draft.set(current.trim().length > 0 ? `${text}\n\n${current}` : text);
+    const key = draftKeyFor(state().activeId, state().cwd);
+    draftStore.set(key, draft());
+    focusComposer();
+  };
+
+  const steerCurrent = (): boolean => {
+    if (!state().running) {
+      return false;
+    }
+    const text = draft().trim();
+    const currentAttachments = attachments();
+    if (!text && currentAttachments.length === 0) {
+      return false;
+    }
+    if (props.client.steer && currentAttachments.length === 0 && props.client.steer(text, [])) {
+      clearComposer();
+      notice.set(null);
+      return true;
+    }
+    return queueCurrent();
+  };
+
+  const sendMode = (mode: "steer" | "queue"): boolean => {
+    if (waiting()) {
+      notice.set(t("workspace.notice.answer_pending"));
+      return false;
+    }
+    if (!state().running) {
+      return send();
+    }
+    if (mode === "queue") {
+      return queueCurrent();
+    }
+    return steerCurrent();
+  };
+
+  const send = (): boolean => {
+    if (waiting()) {
+      notice.set(t("workspace.notice.answer_pending"));
+      return false;
+    }
+    if (state().running) {
+      return steerCurrent();
+    }
+    const text = draft().trim();
+    const currentAttachments = attachments();
+    if (!text && currentAttachments.length === 0) {
+      return false;
+    }
+    const outgoing = composeOutgoing(text, currentAttachments);
+    if (
+      props.client.send(outgoing, attachmentImagePaths(currentAttachments))
+    ) {
+      clearComposer();
+      return true;
+    }
+    notice.set(t("workspace.notice.send_failed"));
+    return false;
+  };
+
+  const queueCurrent = (): boolean => {
+    if (!state().running) {
+      return send();
+    }
+    const text = draft().trim();
+    const currentAttachments = attachments();
+    if (!text && currentAttachments.length === 0) {
+      return false;
+    }
+    const entry: QueuedMessage = {
+      id: ++queueSeq,
+      sessionId: state().activeId,
+      text,
+      attachments: currentAttachments,
+      kind: "message",
+    };
+    queued.update((items) => [...items, entry]);
+    clearComposer();
+    return true;
+  };
+
+  const runShell = (command: string, share: boolean): boolean => {
+    const trimmed = command.trim();
+    if (!trimmed) {
+      notice.set(t("workspace.notice.shell_usage"));
+      return false;
+    }
+    if (!props.client.runShell) {
+      notice.set(t("workspace.notice.shell_unavailable"));
+      return false;
+    }
+    if (state().running || state().shellRunning) {
+      const entry: QueuedMessage = {
+        id: ++queueSeq,
+        sessionId: state().activeId,
+        text: trimmed,
+        attachments: [],
+        kind: "shell",
+        share,
+      };
+      queued.update((items) => [...items, entry]);
+      toast(
+        share
+          ? t("workspace.toast.shell_queued_after_turn")
+          : t("workspace.toast.shell_queued"),
+      );
+      return true;
+    }
+    let sid = state().activeId;
+    if (!sid) {
+      const raw = props.client.createSession?.(state().cwd || state().currentProject.cwd || "");
+      const parsed = raw ? parseJson<{ ok?: boolean; id?: string; error?: string }>(raw, {}) : {};
+      if (!parsed.ok || !parsed.id) {
+        notice.set(
+          localizeHostMessage(
+            parsed.error,
+            t("workspace.notice.open_conversation_for_shell"),
+          ),
+        );
+        return false;
+      }
+      sid = parsed.id;
+      refresh();
+      props.client.select(sid);
+      refresh();
+    }
+    if (props.client.runShell(sid, trimmed, share)) {
+      notice.set(null);
+      return true;
+    }
+    notice.set(t("workspace.notice.shell_failed"));
+    return false;
+  };
+
+  const takeBackQueued = (id: number) => {
+    const entry = queued().find((item) => item.id === id);
+    if (!entry) {
+      return;
+    }
+    queued.update((items) => items.filter((item) => item.id !== id));
+    if (entry.sessionId === state().activeId) {
+      const restored =
+        entry.kind === "shell"
+          ? `${entry.share === false ? "!!" : "!"}${entry.text}`
+          : entry.text;
+      const current = draft();
+      draft.set(current.trim().length > 0 ? `${restored}\n${current}` : restored);
+      if (entry.attachments.length > 0) {
+        attachments.update((items) => {
+          const known = new Set(items.map((item) => item.key));
+          return [...entry.attachments.filter((item) => !known.has(item.key)), ...items];
+        });
+      }
+      focusComposer();
+    } else {
+      toast(t("workspace.toast.queued_removed_other_session"));
+    }
+  };
+
+  const copyLastReply = () => {
+    const reply = [...state().events]
+      .reverse()
+      .find((event) => event.kind === "assistant" && event.text.trim().length > 0);
+    if (!reply) {
+      toast(t("workspace.toast.no_reply_to_copy"));
+      return;
+    }
+    Promise.resolve(Clipboard.writeText(reply.text))
+      .then((result) => {
+        toast(
+          result === "failed"
+            ? t("workspace.toast.copy_failed")
+            : t("workspace.toast.reply_copied"),
+          undefined,
+          result === "failed" ? "danger" : "default",
+        );
+      })
+      .catch(() => toast(t("workspace.toast.copy_failed"), undefined, "danger"));
+  };
+
+  const exportActive = (format: "md" | "html" = "html") => {
+    const id = state().activeId;
+    if (!id) {
+      toast(t("workspace.toast.open_conversation_to_export"), undefined, "danger");
+      return;
+    }
+    void exportSessionFile(model, format, id);
+  };
+
+  const cancelRun = () => {
+    if ((state().running && !state().cancelling) || state().shellRunning) {
+      props.client.cancel();
+    }
+  };
+
+  const retryRun = () => {
+    if (!state().running && state().retryText !== null) {
+      if (props.client.retry()) {
+        notice.set(null);
+      } else {
+        notice.set(t("workspace.notice.retry_failed"));
+      }
+    }
+  };
+
+  const openRewind = (request: RewindRequest) => {
+    if (state().running) {
+      notice.set(t("workspace.notice.stop_before_rewind"));
+      return;
+    }
+    rewindState.set({
+      request,
+      preview: null,
+      loading: true,
+      error: null,
+      confirming: false,
+      overwriteConfirmed: false,
+      revertFiles: true,
+    });
+    const parsed = parseJson<{ ok: boolean; preview?: RewindPreviewRow; error?: string }>(
+      props.client.previewRewindToCheckpoint(
+        request.sessionId,
+        request.checkpointId,
+      ),
+      { ok: false, error: t("workspace.error.invalid_rewind_preview") },
+    );
+    rewindState.update((current) => {
+      if (!current || current.request.checkpointId !== request.checkpointId) {
+        return current;
+      }
+      return {
+        ...current,
+        loading: false,
+        preview: parsed.ok ? parsed.preview ?? null : null,
+        error: parsed.ok
+          ? null
+          : localizeHostMessage(
+              parsed.error,
+              t("workspace.error.preview_rewind_failed"),
+            ),
+      };
+    });
+  };
+
+  const requestRewind = (event: EventRow) => {
+    const current = state();
+    const sid = current.activeId;
+    if (!sid) {
+      notice.set(t("workspace.notice.open_conversation_for_rewind"));
+      return;
+    }
+    if (state().running) {
+      notice.set(t("workspace.notice.stop_before_rewind"));
+      return;
+    }
+    if (event.turn === null || event.turn === undefined) {
+      notice.set(t("workspace.notice.no_matching_checkpoint"));
+      return;
+    }
+    const checkpoint =
+      current.checkpoints.find((item) => item.turn === event.turn) ?? null;
+    if (!checkpoint) {
+      notice.set(t("workspace.notice.no_checkpoint_for_message"));
+      return;
+    }
+    if (checkpoint.reverted) {
+      notice.set(t("workspace.notice.already_rewound"));
+      return;
+    }
+    openRewind({
+      sessionId: sid,
+      checkpointId: checkpoint.id,
+      turn: checkpoint.turn,
+      messageText: event.text,
+      title: checkpoint.title || event.text.split("\n")[0].slice(0, 80),
+    });
+  };
+
+  const requestLatestRewind = () => {
+    const current = state();
+    const sid = current.activeId;
+    if (!sid) {
+      notice.set(t("workspace.notice.open_conversation_for_rewind"));
+      return;
+    }
+    const checkpoint =
+      current.checkpoints.find((item) => item.current) ??
+      [...current.checkpoints].reverse().find((item) => !item.reverted) ??
+      null;
+    if (!checkpoint) {
+      notice.set(t("workspace.notice.no_checkpoint_for_conversation"));
+      return;
+    }
+    const userEvent = [...current.events]
+      .reverse()
+      .find((event) => event.kind === "user" && event.turn === checkpoint.turn);
+    openRewind({
+      sessionId: sid,
+      checkpointId: checkpoint.id,
+      turn: checkpoint.turn,
+      messageText: userEvent?.text ?? "",
+      title: checkpoint.title || t("workspace.rewind.default_title"),
+    });
+  };
+
+  const refreshRewindPreview = () => {
+    const current = rewindState();
+    if (current) {
+      openRewind(current.request);
+    }
+  };
+
+  const confirmRewind = (overwriteConfirmed: boolean, revertFiles = true) => {
+    const current = rewindState();
+    if (!current) {
+      return;
+    }
+    rewindState.set({
+      ...current,
+      confirming: true,
+      error: null,
+      overwriteConfirmed,
+      revertFiles,
+    });
+    const raw = props.client.rewindToCheckpointMode
+      ? props.client.rewindToCheckpointMode(
+          current.request.sessionId,
+          current.request.checkpointId,
+          overwriteConfirmed,
+          revertFiles,
+        )
+      : revertFiles
+        ? props.client.rewindToCheckpoint(
+            current.request.sessionId,
+            current.request.checkpointId,
+            overwriteConfirmed,
+          )
+        : JSON.stringify({
+            ok: false,
+            error: t("workspace.error.conversation_rewind_unavailable"),
+          });
+    const parsed = parseJson<{ ok: boolean; error?: string; code?: string }>(raw, {
+      ok: false,
+      error: t("workspace.error.invalid_rewind_response"),
+    });
+    if (parsed.ok) {
+      rewindState.set(null);
+      if (current.request.messageText.trim().length > 0) {
+        draft.set(current.request.messageText);
+        draftStore.set(draftKeyFor(state().activeId, state().cwd), draft());
+      }
+      attachments.set([]);
+      refresh();
+      const conflicts = current.preview?.overwriteCount ?? 0;
+      if (revertFiles && conflicts > 0) {
+        toast(
+          conflicts === 1
+            ? t("workspace.toast.rewound_replaced_one", { count: conflicts })
+            : t("workspace.toast.rewound_replaced_many", { count: conflicts }),
+          {
+            label: t("workspace.toast.rewound_replaced_action"),
+            run: () => putBackRewind(),
+          },
+        );
+      } else {
+        toast(
+          revertFiles
+            ? t("workspace.toast.rewound_message_back")
+            : t("workspace.toast.rewound_files_kept"),
+        );
+      }
+      focusComposer();
+      return;
+    }
+    rewindState.set({
+      ...current,
+      confirming: false,
+      error: localizeHostMessage(
+        parsed.error,
+        parsed.code === "conflict"
+          ? t("workspace.error.rewind_conflict")
+          : t("workspace.error.rewind_failed"),
+      ),
+      overwriteConfirmed: parsed.code === "conflict" ? true : overwriteConfirmed,
+    });
+  };
+
+  const putBackRewind = () => {
+    const sid = state().activeId;
+    if (!sid || !props.client.putBackRewind) {
+      toast(t("workspace.toast.put_back_unavailable"), undefined, "danger");
+      return;
+    }
+    const parsed = parseJson<{ ok?: boolean; restored?: string[]; message?: string; error?: string }>(
+      props.client.putBackRewind(sid),
+      { ok: false },
+    );
+    if (parsed.ok) {
+      refresh();
+      const count = parsed.restored?.length ?? 0;
+      toast(
+        count === 1
+          ? t("workspace.toast.put_back_one", { count })
+          : t("workspace.toast.put_back_many", { count }),
+      );
+    } else {
+      toast(
+        localizeHostMessage(
+          parsed.error,
+          t("workspace.toast.put_back_failed"),
+        ),
+        undefined,
+        "danger",
+      );
+    }
+  };
+
+  const revertFiles = (paths: string[]) => {
+    const sid = state().activeId;
+    if (!sid || paths.length === 0) {
+      return;
+    }
+    if (state().running) {
+      toast(t("workspace.toast.revert_wait_model"), undefined, "danger");
+      return;
+    }
+    const target = paths.slice();
+    confirm({
+      title:
+        target.length === 1
+          ? t("workspace.confirm.revert_one_title", { file: target[0] })
+          : t("workspace.confirm.revert_many_title", { count: target.length }),
+      body: t("workspace.confirm.revert_body"),
+      details: target.join("\n"),
+      confirmLabel: t("workspace.confirm.revert_confirm"),
+      danger: true,
+      onConfirm: () => {
+        if (!props.client.revertFiles) {
+          toast(t("workspace.toast.revert_unavailable"), undefined, "danger");
+          return;
+        }
+        const parsed = parseJson<{ ok?: boolean; reverted?: string[]; error?: string }>(
+          props.client.revertFiles(sid, target),
+          { ok: false },
+        );
+        if (parsed.ok) {
+          refresh();
+          const count = parsed.reverted?.length ?? target.length;
+          toast(
+            count > 0
+              ? count === 1
+                ? t("workspace.toast.reverted_one", { count })
+                : t("workspace.toast.reverted_many", { count })
+              : t("workspace.toast.nothing_to_revert"),
+          );
+        } else {
+          toast(
+            localizeHostMessage(
+              parsed.error,
+              t("workspace.toast.revert_failed"),
+            ),
+            undefined,
+            "danger",
+          );
+        }
+      },
+    });
+  };
+
+  const undoAllChanges = () => {
+    const current = state();
+    if (current.running) {
+      toast(t("workspace.toast.revert_wait_model"), undefined, "danger");
+      return;
+    }
+    const checkpoint =
+      current.checkpoints.find((item) => item.current) ??
+      [...current.checkpoints].reverse().find((item) => !item.reverted) ??
+      null;
+    const paths = checkpoint?.files.map((file) => file.path) ?? [];
+    if (paths.length === 0) {
+      toast(t("workspace.toast.no_changed_files"));
+      return;
+    }
+    revertFiles(paths);
+  };
+
+  const branchAtTurn = (turn: number) => {
+    const sid = state().activeId;
+    if (!sid) {
+      return;
+    }
+    if (state().running) {
+      toast(t("workspace.toast.revert_wait_model"));
+      return;
+    }
+    if (!props.client.branchSession) {
+      toast(t("workspace.toast.branch_unavailable"), undefined, "danger");
+      return;
+    }
+    const parsed = parseJson<{ ok?: boolean; id?: string; message?: string; error?: string }>(
+      props.client.branchSession(sid, turn, null),
+      { ok: false },
+    );
+    if (parsed.ok && parsed.id) {
+      if (props.client.select(parsed.id)) {
+        refresh();
+      }
+      toast(t("workspace.toast.branched"));
+    } else {
+      toast(
+        localizeHostMessage(
+          parsed.error,
+          t("workspace.toast.branch_failed"),
+        ),
+        undefined,
+        "danger",
+      );
+    }
+  };
+
+  const requestSuggestion = (turn: number) => {
+    const sid = state().activeId;
+    if (!sid || !props.client.requestSuggestion) {
+      return;
+    }
+    props.client.requestSuggestion(sid, turn);
+  };
+
+  const cancelSuggestion = (turn: number) => {
+    const sid = state().activeId;
+    if (!sid || !props.client.cancelSuggestion) {
+      return;
+    }
+    props.client.cancelSuggestion(sid, turn);
+  };
+
+  const suggestion = (): SuggestionRow | null => state().suggestion ?? null;
+
+  const model: AppModel = {
+    client: props.client,
+    state,
+    refresh,
+    activeId,
+    sidebarHidden,
+    setSidebarHidden,
+    toggleSidebar,
+    sidebarFilterOpen,
+    sidebarFilter,
+    drawer,
+    filePreview,
+    fileTabs,
+    settingsOpen,
+    settingsPage,
+    paletteOpen,
+    findOpen,
+    findQuery,
+    findIndex,
+    terminalOpen,
+    terminalCommand,
+    composerPanel,
+    notice,
+    confirmRequest,
+    promptRequest,
+    rewindState,
+    appearance,
+    shortcuts,
+    settingsInfo,
+    lightbox,
+    helpOpen,
+    notifyEnabled,
+    shortcutRecording,
+    draft,
+    attachments,
+    queued,
+    composerFocus,
+    focusComposer,
+    outputs,
+    diffs,
+    contextViews,
+    toast,
+    confirm,
+    prompt,
+    setNotice,
+    setAppearance,
+    shortcut,
+    setShortcut,
+    resetShortcuts,
+    refreshSettings,
+    nextQuestion,
+    setNextQuestion,
+    progressUpdates,
+    setProgressUpdatesScoped,
+    setNotify,
+    openLightbox,
+    closeLightbox,
+    updateLightbox,
+    openHelp,
+    closeHelp,
+    selectFileTab,
+    closeFileTab,
+    runInTerminal,
+    openComposerPanel,
+    openSettings,
+    openDrawer,
+    closeDrawer,
+    toggleDrawer,
+    selectSession,
+    newChat,
+    selectProject,
+    addProject,
+    removeProject,
+    trustProject,
+    renameSession,
+    deleteSession,
+    archiveSession,
+    pinSession,
+    send,
+    sendMode,
+    steerCurrent,
+    queueCurrent,
+    runShell,
+    takeBackQueued,
+    cancelRun,
+    retryRun,
+    appendDraft,
+    copyLastReply,
+    exportActive,
+    attachImages,
+    attachPaths,
+    removeAttachment,
+    clearDraft: clearComposer,
+    requestRewind,
+    requestLatestRewind,
+    cancelRewind: () => rewindState.set(null),
+    refreshRewindPreview,
+    confirmRewind,
+    putBackRewind,
+    revertFiles,
+    undoAllChanges,
+    branchAtTurn,
+    suggestion,
+    requestSuggestion,
+    cancelSuggestion,
+  };
+
+  const modalOpen = () =>
+    settingsOpen() ||
+    paletteOpen() ||
+    confirmRequest() !== null ||
+    promptRequest() !== null ||
+    rewindState() !== null ||
+    helpOpen() ||
+    lightbox() !== null;
+
   effect(() => {
-    const cleanups: (() => void)[] = [];
-    const guarded = () => !modalOpen();
-    cleanups.push(
+    const bindings: (() => void)[] = [];
+    const action = (id: string) => {
+      switch (id) {
+        case "new":
+          newChat();
+          break;
+        case "switcher":
+          paletteOpen.set(true);
+          break;
+        case "settings":
+          openSettings();
+          break;
+        case "sidebar":
+          toggleSidebar();
+          break;
+        case "terminal":
+          terminalOpen.update((open) => !open);
+          break;
+        case "panel":
+          toggleDrawer();
+          break;
+        case "files":
+          openDrawer("files");
+          break;
+        case "git":
+          openDrawer("git");
+          break;
+        case "tasks":
+          openDrawer("activity");
+          break;
+        case "health":
+          openSettings("about");
+          break;
+        default:
+          break;
+      }
+    };
+    bindings.push(
       keymap.bind(
-        "mod+n",
+        "escape",
         () => {
-          if (!guarded()) {
+          if (shortcutRecording()) {
+            shortcutRecording.set(false);
             return;
           }
-          const cwd = state().currentProject.cwd || state().cwd;
-          if (cwd) {
-            newChat(cwd);
+          if (lightbox() !== null) {
+            closeLightbox();
+            return;
           }
+          if (helpOpen()) {
+            helpOpen.set(false);
+            return;
+          }
+          if (paletteOpen()) {
+            paletteOpen.set(false);
+            return;
+          }
+          if (settingsOpen()) {
+            settingsOpen.set(false);
+            return;
+          }
+          if (confirmRequest() !== null) {
+            confirmRequest.set(null);
+            return;
+          }
+          if (promptRequest() !== null) {
+            promptRequest.set(null);
+            return;
+          }
+          if (rewindState() !== null) {
+            rewindState.set(null);
+            return;
+          }
+          if (findOpen()) {
+            findOpen.set(false);
+            findQuery.set("");
+            return;
+          }
+          if (drawer() !== null) {
+            closeDrawer();
+            return;
+          }
+          if ((state().running && !state().cancelling) || state().shellRunning) {
+            cancelRun();
+            return;
+          }
+          focusComposer();
         },
         { when: "always" },
       ),
     );
-    cleanups.push(
-      keymap.bind(
-        "mod+f",
-        () => {
-          if (guarded()) {
-            focusSearch();
-          }
-        },
-        { when: "always" },
-      ),
-    );
-    cleanups.push(
-      keymap.bind(
-        "/",
-        () => {
-          if (guarded()) {
-            focusSearch();
-          }
-        },
-        { when: "notEditing" },
-      ),
-    );
-    cleanups.push(
-      keymap.bind(
-        "mod+k",
-        () => {
-          if (guarded()) {
-            paletteQuery.set("");
-            paletteOpen.set(true);
-          }
-        },
-        { when: "always" },
-      ),
-    );
-    cleanups.push(
-      keymap.bind(
-        "mod+,",
-        () => {
-          if (guarded()) {
-            openSettings("general");
-          }
-        },
-        { when: "always" },
-      ),
-    );
-    cleanups.push(
-      keymap.bind(
-        "mod+i",
-        () => {
-          if (guarded()) {
-            openSessionInfo();
-          }
-        },
-        { when: "always" },
-      ),
-    );
-    for (let index = 0; index < 9; index += 1) {
-      cleanups.push(
+    if (!modalOpen() && !shortcutRecording()) {
+      const combos = effectiveShortcuts(shortcuts());
+      const seenCombos: Record<string, true> = {};
+      for (const [id, combo] of Object.entries(combos)) {
+        if (!combo || seenCombos[combo]) {
+          continue;
+        }
+        seenCombos[combo] = true;
+        bindings.push(
+          keymap.bind(combo, () => action(id), { when: "always" }),
+        );
+      }
+      bindings.push(
         keymap.bind(
-          `mod+${index + 1}`,
+          "mod+f",
           () => {
-            if (!guarded()) {
-              return;
-            }
-            const project = state().projectCatalog[index];
-            if (project && project.exists) {
-              switchProject(project.cwd);
-            }
+            findOpen.set(true);
+          },
+          { when: "always" },
+        ),
+      );
+      bindings.push(
+        keymap.bind(
+          "mod+/",
+          () => {
+            openHelp();
           },
           { when: "always" },
         ),
       );
     }
-    return () => {
-      for (const cleanup of cleanups) {
-        cleanup();
+    cleanup(() => {
+      for (const unbind of bindings) {
+        unbind();
       }
-    };
+    });
   });
 
-  effect(() => {
-    return keymap.bind(
-      "escape",
-      () => {
-        if (closeModal()) {
-          focusComposer(true);
-          return;
-        }
-        if (state().running && !state().cancelling) {
-          cancelRun();
-          return;
-        }
-        if (query().trim().length > 0) {
-          query.set("");
-          props.client.setQuery("");
-          actionError.set(null);
-          focusComposer(true);
-          return;
-        }
-        focusComposer();
-      },
-      { when: "always" },
-    );
-  });
+  const rootFont = () => {
+    const font = appearance().font;
+    return font === "serif" ? "font-serif" : font === "mono" ? "font-mono" : "font-sans";
+  };
+
+  const showSidebar = () =>
+    !model.sidebarHidden() &&
+    !(platform.idiom === "terminal" && windowSize().width < 960);
 
   return (
     <View
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
-      class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
+      class={`flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground ${rootFont()}`}
     >
-      <StatusBar snapshot={state} onModelPress={openModelDialog} />
-      <View class="flex min-h-0 flex-1 flex-row">
-        <SessionRail
-          snapshot={state}
-          query={query}
-          onQuery={changeQuery}
-          onSelect={select}
-          onNewChat={newChat}
-          onAddProject={openProjectDialog}
-          onSelectProject={switchProject}
-          onRemoveProject={removeProject}
-          onAllSessions={setAllSessions}
-          onArchived={setArchivedView}
-          onTrustProject={trustProject}
-          onInfo={openSessionInfo}
-          onRename={startRename}
-          onArchive={archiveActive}
-          onRestore={restoreActive}
-          onDelete={requestDelete}
-          onSearchRef={(node) => searchRef.set(node)}
-        />
-        <View testID="conversation-pane" class="flex min-h-0 min-w-0 flex-1 flex-col">
-          <If when={reconnect() !== null}>
-            <View
-              testID="reconnect-banner"
-              class="flex w-full min-w-0 shrink-0 flex-col gap-1 px-3 pt-2"
+      <ResizablePanelGroup
+        orientation="horizontal"
+        withHandle
+        step={16}
+        handleAccessibilityLabel={t("workspace.resize.sidebar")}
+        class="min-h-0 min-w-0 w-full flex-1"
+      >
+        <ResizablePanel
+          visible={showSidebar()}
+          size={sidebarWidth()}
+          minSize={SIDEBAR_MIN}
+          maxSize={SIDEBAR_MAX}
+          onResize={({ size }) => setSidebarWidth(size)}
+        >
+          <SidebarView model={model} />
+        </ResizablePanel>
+        <ResizablePanel minSize={280}>
+          <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
+            <MainHeader model={model} />
+            <If when={model.findOpen()}>
+              <FindBar model={model} />
+            </If>
+            <ResizablePanelGroup
+              orientation="horizontal"
+              withHandle
+              step={16}
+              handleAccessibilityLabel={t("workspace.resize.side_panel")}
+              class="min-h-0 min-w-0 w-full flex-1"
             >
-              <Alert
-                tone={
-                  reconnect()?.phase === "recovered"
-                    ? "success"
-                    : reconnect()?.phase === "failed" ||
-                        reconnect()?.phase === "cancelled"
-                      ? "danger"
-                      : "warning"
-                }
-                title={reconnectTitle()}
-                class="w-full"
+              <ResizablePanel minSize={280}>
+                <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
+                  <TranscriptView model={model} />
+                  <ComposerDock model={model} />
+                  <TerminalDock model={model} />
+                </View>
+              </ResizablePanel>
+              <ResizablePanel
+                visible={model.drawer() !== null}
+                size={drawerWidth()}
+                minSize={drawerMinWidth()}
+                maxSize={drawerMaxWidth()}
+                onResize={({ size }) => setDrawerWidth(size)}
               >
-                <Text
-                  testID="reconnect-message"
-                  class="w-full font-mono text-[11px] text-foreground"
-                >
-                  {reconnectMessage()}
-                </Text>
-              </Alert>
-            </View>
-          </If>
-          <If when={latestPlan() !== null}>
-            <View
-              testID="plan-strip"
-              class="flex w-full min-w-0 shrink-0 flex-col border-b border-border"
-            >
-              <PlanCard plan={() => latestPlan()!} />
-            </View>
-          </If>
-          <Transcript
-            snapshot={state}
-            activeId={activeId}
-            followTick={followTick}
-            actionError={actionError}
-            onDismissActionError={() => actionError.set(null)}
-            client={props.client}
-            outputs={outputs}
-            diffs={diffs}
-            onRefresh={refresh}
-          />
-          <If
-            when={
-              latestCheckpoint() !== null &&
-              (latestCheckpoint()?.fileCount ?? 0) > 0
-            }
-          >
-            <View
-              testID="checkpoint-strip"
-              class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-4 py-2"
-            >
-              <CheckpointActions
-                checkpoint={() => {
-                  const checkpoint = latestCheckpoint()!;
-                  return {
-                    id: checkpoint.id,
-                    turn: checkpoint.turn,
-                    fileCount: checkpoint.fileCount,
-                    createdAt: checkpoint.createdAt,
-                    files: checkpoint.files.map((file) => ({
-                      path: file.path,
-                      added: file.added,
-                      removed: file.removed,
-                    })),
-                  };
-                }}
-                state={checkpointActionState}
-                onKeep={keepCheckpoint}
-                onDiscard={discardCheckpoint}
-                onRevise={reviseCheckpoint}
-              />
-            </View>
-          </If>
-          <If when={waiting()}>
-            <InteractionGate
-              snapshot={state}
-              client={props.client}
-              onRefresh={refresh}
-              onError={(message) => actionError.set(message)}
-            />
-          </If>
-          <ComposerPane
-            snapshot={state}
-            draft={draft}
-            images={() => pendingImages()}
-            waiting={waiting}
-            onDraft={(value) => draft.set(value)}
-            onAttach={openAttachDialog}
-            onRemoveImage={removePendingImage}
-            onSend={send}
-            onCancel={cancelRun}
-            onRetry={retryRun}
-            onComposerRef={(node) => composerRef.set(node)}
-          />
-        </View>
-      </View>
-
-      <SettingsWindow
-        open={settingsOpen}
-        onOpenChange={(open) => {
-          settingsOpen.set(open);
-          if (!open) {
-            focusComposer(true);
-          }
-        }}
-        snapshot={settingsSnapshot}
-        shortcuts={settingsShortcuts}
-        about={settingsAbout}
-        page={settingsPage}
-        onPageChange={(page) => settingsPage.set(page)}
-        onThemeSelect={applySettingsTheme}
-        onColorSchemeChange={applySettingsScheme}
-        onApprovalPolicyChange={settingsApprovalPolicy}
-        onSelectConnection={selectSettingsConnection}
-        onModelSelect={selectSettingsModel}
-        onDefaultModel={setSettingsDefaultModel}
-        onDefaultConnection={setSettingsDefaultConnection}
-        onSaveApiKey={saveSettingsApiKey}
-        onOAuthSignIn={settingsOAuthSignIn}
-        onSignOut={settingsSignOut}
-        onAllSessionsChange={settingsAllSessions}
-        onArchivedViewChange={settingsArchivedView}
-        onArchiveSession={settingsArchiveSession}
-        onRestoreSession={settingsRestoreSession}
-        onNewChat={() => {
-          const cwd = state().currentProject.cwd || state().cwd;
-          if (cwd) {
-            newChat(cwd);
-          }
-        }}
-        onOpenProject={openProjectDialog}
-        onOpenConnections={() => {
-          settingsOpen.set(false);
-          openModelDialog();
-        }}
-      />
-
-      <Dialog
-        open={paletteOpen()}
-        onOpenChange={(event) => {
-          paletteOpen.set(event.open);
-          if (!event.open) {
-            paletteQuery.set("");
-          }
-        }}
-      >
-        <DialogContent showCloseButton={false} class="max-w-[560px]">
-          <DialogHeader>
-            <DialogTitle text={t("workspace.coordinator.palette.title")} />
-            <DialogDescription text={t("workspace.coordinator.palette.description")} />
-          </DialogHeader>
-          <DialogBody
-            testID="command-palette"
-            size="md"
-            gutter={false}
-            accessibilityLabel={t("workspace.coordinator.palette.title")}
-          >
-            <Command
-              items={paletteItems()}
-              query={paletteQuery()}
-              onQueryChange={(event) => paletteQuery.set(event.query)}
-              onSelect={(event) => runPaletteCommand(event.id)}
-              onCancel={() => {
-                paletteOpen.set(false);
-                paletteQuery.set("");
-              }}
-              placeholder={t("workspace.coordinator.palette.placeholder")}
-              empty={t("workspace.coordinator.palette.empty")}
-              autoFocus
-              accessibilityLabel={t("workspace.coordinator.palette.title")}
-            />
-          </DialogBody>
-          <DialogFooter>
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {t("workspace.coordinator.palette.hint")}
-            </Text>
-            <View class="flex-1" />
-            <Button
-              label={t("workspace.coordinator.palette.close")}
-              variant="ghost"
-              size="sm"
-              accessibilityLabel={t("workspace.coordinator.palette.close_accessibility")}
-              onPress={() => {
-                paletteOpen.set(false);
-                paletteQuery.set("");
-              }}
-            />
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <ModelDialog
-        open={modelOpen}
-        onOpenChange={(open) => {
-          modelOpen.set(open);
-          if (!open) {
-            focusComposer(true);
-          }
-        }}
-        snapshot={state}
-        client={props.client}
-        onRefresh={refresh}
-      />
-
-      <SessionInfoDialog
-        open={sessionInfoOpen}
-        onOpenChange={(open) => {
-          sessionInfoOpen.set(open);
-          if (!open) {
-            focusComposer(true);
-          }
-        }}
-        snapshot={state}
-        client={props.client}
-      />
-
-      <ProjectDialog
-        open={projectOpen}
-        onOpenChange={(open) => {
-          projectOpen.set(open);
-          if (!open) {
-            focusComposer(true);
-          }
-        }}
-        snapshot={state}
-        path={projectPath}
-        info={projectInfo}
-        error={projectError}
-        onInspect={inspectProjectPath}
-        onAdd={addProject}
-        onChooseFolder={chooseProjectFolder}
-      />
-
-      <AttachDialog
-        open={attachOpen}
-        onOpenChange={(open) => {
-          attachOpen.set(open);
-          if (!open) {
-            attachError.set(null);
-            focusComposer(true);
-          }
-        }}
-        path={attachPath}
-        onPath={(value) => {
-          attachPath.set(value);
-          attachError.set(null);
-        }}
-        error={attachError}
-        images={() => pendingImages()}
-        onAdd={addImagePath}
-        onChoose={chooseImages}
-      />
-
-      <UndoPreviewDialog
-        open={undoOpen}
-        preview={undoPreview}
-        error={undoError}
-        confirming={undoConfirming}
-        onOpenChange={(open) => {
-          undoOpen.set(open);
-          if (!open) {
-            undoPreview.set(null);
-            undoError.set(null);
-            undoConfirming.set(false);
-            focusComposer(true);
-          }
-        }}
-        onConfirm={() => confirmUndo()}
-      />
-
-      <Dialog
-        open={renaming() !== null}
-        onOpenChange={({ open }) => {
-          if (!open) {
-            renaming.set(null);
-            renameDraft.set("");
-            renameError.set(null);
-            focusComposer(true);
-          }
-        }}
-      >
-        <DialogContent showCloseButton={false}>
-          <DialogHeader>
-            <DialogTitle text={t("workspace.coordinator.rename.title")} />
-          </DialogHeader>
-          <DialogBody
-            testID="rename-panel"
-            size="sm"
-            gutter={false}
-            accessibilityLabel={t("workspace.coordinator.rename.session_title")}
-          >
-            <Input
-              testID="rename-input"
-              value={renameDraft()}
-              placeholder={t("workspace.coordinator.rename.session_title")}
-              accessibilityLabel={t("workspace.coordinator.rename.session_title")}
-              autoFocus
-              autoCorrect={false}
-              submitBehavior="submit"
-              class="w-full"
-              onChange={(event) => renameDraft.set(event.value)}
-              onSubmit={() => finishRename()}
-            />
-            <If when={renameError() !== null}>
-              <Alert title={t("workspace.coordinator.rename.failed_title")} tone="danger" class="w-full">
-                <Text testID="rename-error" class="w-full font-mono text-[11px] text-foreground">
-                  {renameError() ?? ""}
-                </Text>
-              </Alert>
-            </If>
-          </DialogBody>
-          <DialogFooter>
-            <Button
-              label={t("workspace.coordinator.action.cancel")}
-              variant="ghost"
-              size="sm"
-              accessibilityLabel={t("workspace.coordinator.rename.cancel_accessibility")}
-              onPress={() => {
-                renaming.set(null);
-                renameDraft.set("");
-                renameError.set(null);
-                focusComposer(true);
-              }}
-            />
-            <Button
-              label={t("workspace.coordinator.action.save")}
-              size="sm"
-              accessibilityLabel={t("workspace.coordinator.rename.save_accessibility")}
-              disabled={renameDraft().trim().length === 0}
-              onPress={finishRename}
-            />
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <AlertDialog
-        open={pendingDelete() !== null}
-        onOpenChange={({ open }) => {
-          if (!open) {
-            pendingDelete.set(null);
-            deleteError.set(null);
-            focusComposer(true);
-          }
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle text={t("workspace.coordinator.delete.title")} />
-            <AlertDialogDescription
-              text={t("workspace.coordinator.delete.description", {
-                title: pendingDeleteTitle(),
-              })}
-            />
-          </AlertDialogHeader>
-          <DialogBody
-            testID="delete-panel"
-            size="sm"
-            gutter={false}
-            accessibilityLabel={t("workspace.coordinator.delete.dialog_accessibility")}
-          >
-            <Text class="w-full font-mono text-[11px] text-muted-foreground">
-              {t("workspace.coordinator.delete.hint")}
-            </Text>
-            <If when={deleteError() !== null}>
-              <Alert title={t("workspace.coordinator.delete.failed_title")} tone="danger" class="w-full">
-                <Text testID="delete-error" class="w-full font-mono text-[11px] text-foreground">
-                  {deleteError() ?? ""}
-                </Text>
-              </Alert>
-            </If>
-          </DialogBody>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              label={t("workspace.coordinator.action.cancel")}
-              accessibilityLabel={t("workspace.coordinator.delete.cancel_accessibility")}
-              onPress={() => {
-                pendingDelete.set(null);
-                deleteError.set(null);
-                focusComposer(true);
-              }}
-            />
-            <Button
-              label={t("workspace.coordinator.action.delete")}
-              variant="destructive"
-              accessibilityLabel={t("workspace.coordinator.delete.confirm_button_accessibility")}
-              onPress={confirmDelete}
-            />
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+                <SideDrawer model={model} />
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+      <SettingsDialog model={model} />
+      <QuickSwitcher model={model} />
+      <GlobalDialogs model={model} />
+      <GlobalHelp model={model} />
+      <ImageLightbox model={model} />
+      <Toasts model={model} />
     </View>
   );
 }

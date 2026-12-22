@@ -46,6 +46,7 @@ pub fn run_task(cli: Cli) -> i32 {
         Ok(host) => host,
         Err(error) => return print_error(error),
     };
+    let _ = host.ensure_detected_default();
     let cancel = dot_code_host::CancelToken::new();
     let signal_cancel = cancel.clone();
     if let Err(error) = ctrlc::set_handler(move || signal_cancel.cancel()) {
@@ -66,6 +67,7 @@ pub fn run_task(cli: Cli) -> i32 {
         max_turns: cli.max_turns,
         interactive: false,
         cancel,
+        steer: None,
     };
     let json = cli.json;
     let mut printed_delta = false;

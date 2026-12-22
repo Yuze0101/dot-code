@@ -125,6 +125,7 @@ impl Provider for ChatProvider {
                                         .get("refusal")
                                         .or_else(|| content_part.get("text"))
                                         .and_then(Value::as_str)
+                                        .filter(|part| !part.is_empty())
                                     {
                                         refusal_text.get_or_insert_with(String::new).push_str(part);
                                     }
@@ -140,10 +141,12 @@ impl Provider for ChatProvider {
                             }
                         }
                     }
-                    if let Some(refusal) = delta.get("refusal").filter(|value| !value.is_null()) {
+                    if let Some(refusal) = delta.get("refusal") {
                         if let Some(part) = refusal.as_str() {
-                            refusal_text.get_or_insert_with(String::new).push_str(part);
-                        } else {
+                            if !part.is_empty() {
+                                refusal_text.get_or_insert_with(String::new).push_str(part);
+                            }
+                        } else if !refusal.is_null() {
                             refusal_text.get_or_insert_with(String::new);
                         }
                     }

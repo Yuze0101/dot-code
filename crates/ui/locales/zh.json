@@ -10,7 +10,13 @@
       "tools": "工具",
       "data": "数据",
       "about": "关于",
-      "accessibility": "设置页面：%{page}"
+      "accessibility": "设置页面：%{page}",
+      "mcp": "MCP 服务器",
+      "skills": "技能",
+      "usage": "用量",
+      "workspaces": "工作区",
+      "trash": "回收站",
+      "dot_code": "Dot Code"
     },
     "purposes": {
       "general": "启动、项目与会话的默认行为。",
@@ -54,6 +60,109 @@
         "empty_description": "没有活动会话。",
         "inactive_value": "无会话",
         "label": "当前会话"
+      },
+      "section": {
+        "conversation": "对话",
+        "notifications": "通知",
+        "vision": "视觉与图像",
+        "commands_network": "命令与网络"
+      },
+      "scope": {
+        "current_and_new": "此对话和新对话",
+        "new_only": "新对话"
+      },
+      "progress_updates": {
+        "label": "进度更新",
+        "description": "在工具调用前、关键发现时以及工作静默时给出简短更新。默认开启。",
+        "scope_label": "进度更新应用于",
+        "disabled_toast": "已停用进度更新。"
+      },
+      "next_question": {
+        "label": "下一问题",
+        "description": "回复后建议的下一条消息。Tab 或 → 接受；不会自动发送。默认关闭。",
+        "scope_label": "下一问题建议应用于",
+        "confirm_title": "启用下一问题建议？",
+        "confirm_body": "这可能会增加费用。每条建议都会把近期对话文本作为单独请求发送给当前对话的模型，不计入费用计数器。取消无法撤销已计费的 tokens。建议绝不会自动发送。",
+        "confirm_enable": "启用建议"
+      },
+      "open_files": {
+        "label": "打开文件方式",
+        "description": "“在编辑器中打开”使用的编辑器。",
+        "toast": "使用 %{editor} 打开文件"
+      },
+      "approval_policy": {
+        "label": "审批策略",
+        "description": "运行 Bash 命令前询问。默认：全部允许。",
+        "option_dangerous": "仅高危",
+        "option_ask": "询问",
+        "save_error": "无法更改审批策略。"
+      },
+      "max_cost": {
+        "label": "对话费用上限",
+        "description": "当本次会话费用超过上限后，在下一次模型请求前结束当前轮次并显示提示。留空表示不设限制。",
+        "placeholder": "不设限制",
+        "accessibility": "对话费用上限（美元）",
+        "invalid": "请输入非负美元金额，或留空表示不设限制。",
+        "cleared": "已清除费用上限。",
+        "set": "费用上限已设为 $%{amount}。",
+        "save_error": "无法保存费用上限。"
+      },
+      "notifications": {
+        "ready_label": "回复就绪时",
+        "ready_description": "当你位于其他窗口或对话时发送通知。",
+        "blocked": "通知已被阻止或不可用。请允许通知后重试。",
+        "unavailable": "通知不可用。"
+      },
+      "image_input": {
+        "label": "图像输入",
+        "description": "可在消息框附加图像。支持图像输入的模型会直接看到图像；纯文本模型则接收描述。"
+      },
+      "commands_network": {
+        "description": "超时、重试以及命令可见的环境变量。新对话使用这些设置。",
+        "used_by_new": "新对话使用这些设置。"
+      },
+      "bash_timeout": {
+        "label": "Bash 超时",
+        "description": "命令被停止前可运行的秒数。"
+      },
+      "request_max_retries": {
+        "label": "请求最大重试次数",
+        "description": "模型请求失败后的重试次数。"
+      },
+      "stream_max_retries": {
+        "label": "流最大重试次数",
+        "description": "回复流中断时的重连次数。"
+      },
+      "stream_idle_timeout_ms": {
+        "label": "流空闲超时（ms）",
+        "description": "重新连接前的静默时间，单位为毫秒。"
+      },
+      "retry_budget": {
+        "label": "重试预算",
+        "description": "放弃前等待网络的总秒数。"
+      },
+      "wait_network": {
+        "label": "等待网络",
+        "description": "连接断开时持续重试。",
+        "accessibility": "无限连接重试"
+      },
+      "shell_policy": {
+        "label": "Shell 环境策略",
+        "description": "命令可见的变量（JSON）。留空使用默认值。"
+      },
+      "advanced": {
+        "whole_number_error": "%{label} 必须是 %{min} 到 %{max} 之间的整数。",
+        "policy_object_error": "Shell 环境策略必须是 JSON 对象。",
+        "policy_json_error": "Shell 环境策略必须是有效的 JSON。",
+        "confirm_title": "保存命令与网络设置？",
+        "confirm_body": "新对话使用这些设置。正在运行的对话保留启动时的设置。",
+        "unavailable": "此宿主构建不支持高级设置。",
+        "save_error": "无法保存命令与网络设置。",
+        "saved": "已保存，适用于新对话。"
+      },
+      "configuration": {
+        "line": "配置：%{path}",
+        "unavailable": "不可用"
       }
     },
     "language": {
@@ -82,7 +191,71 @@
         "description": "检查是否有新的 Dot Code 版本。",
         "label": "检查更新",
         "unavailable": "宿主未提供更新检查接口。"
-      }
+      },
+      "logo": "DOT CODE",
+      "tagline": "一个循环、一个 bash 工具，以及由模型自行编辑的对话记录。",
+      "section": {
+        "locations": "位置",
+        "health": "健康状况"
+      },
+      "data_dir": {
+        "label": "数据目录",
+        "open_button": "打开数据目录"
+      },
+      "configuration": {
+        "label": "配置"
+      },
+      "conversations": {
+        "label": "对话"
+      },
+      "recovery": {
+        "label": "恢复",
+        "needed": "需要恢复。",
+        "healthy": "健康",
+        "badge_needed": "需要恢复"
+      },
+      "inbox": {
+        "label": "收件箱",
+        "status_one": "%{unread} 封未读 · %{messages} 条消息",
+        "status_many": "%{unread} 封未读 · %{messages} 条消息",
+        "unavailable": "收件箱状态不可用。",
+        "badge_unread": "未读",
+        "badge_clear": "无未读"
+      },
+      "diagnostics": {
+        "label": "诊断",
+        "description": "复制或导出已脱敏的诊断报告用于错误报告，不包含你的文件或密钥。",
+        "copy_button": "复制诊断信息",
+        "export_button": "导出诊断信息",
+        "exported": "诊断信息已导出。",
+        "exported_to": "诊断信息已导出至 %{path}。",
+        "export_error": "无法导出诊断信息。",
+        "copied": "已复制诊断信息"
+      },
+      "open_data_error": "无法打开数据目录。",
+      "open_location_error": "无法打开该位置。",
+      "backup": {
+        "label": "从备份恢复",
+        "description": "从备份副本恢复配置和最近一次正常的会话上下文。",
+        "button": "从备份恢复…",
+        "confirm_title": "从备份恢复？",
+        "confirm_body": "Dot Code 会从备份副本恢复配置和最近一次正常的会话上下文。",
+        "confirm_label": "恢复",
+        "error": "无法从备份恢复。",
+        "recovered": "已从备份恢复。"
+      },
+      "reset": {
+        "label": "重置配置",
+        "description": "恢复默认设置。会话和项目文件会保留。",
+        "button": "重置配置…",
+        "confirm_title": "重置配置？",
+        "confirm_body": "这会将 Dot Code 的配置重置为默认值。会话和项目文件会保留。",
+        "confirm_label": "重置配置",
+        "unavailable": "此宿主构建不支持重置配置。",
+        "error": "无法重置配置。",
+        "done": "配置已重置。"
+      },
+      "footer": "无头 CLI 在数据目录下共享相同的对话和配置。"
     },
     "appearance": {
       "density": {
@@ -113,11 +286,77 @@
         "section": ":: 主题",
         "status": "当前主题 %{theme} · 预览 %{preview} · 选择后立即生效",
         "unavailable": "[ERR] 主题选择不可用：宿主未提供主题回调。"
-      }
+      },
+      "theme_swatch": {
+        "current": "[✓] 当前",
+        "auto": "[A] 自动",
+        "unavailable": "[i] 不可用",
+        "group": "主题",
+        "current_spoken": "当前主题",
+        "unavailable_spoken": "不可用"
+      },
+      "section": {
+        "theme": "主题",
+        "layout": "布局",
+        "text": "文本",
+        "language": "语言"
+      },
+      "color_scheme": {
+        "label": "配色方案",
+        "description": "跟随系统，或强制浅色/深色。"
+      },
+      "theme_section": {
+        "description": "内置调色板。悬停或聚焦即可预览，选择后立即生效。"
+      },
+      "theme_status": {
+        "preview": "预览",
+        "active": "当前主题",
+        "current": "当前",
+        "auto": "自动",
+        "unavailable": "不可用",
+        "current_spoken": "当前主题",
+        "unavailable_spoken": "不可用"
+      },
+      "layout": {
+        "density": "密度",
+        "density_description": "列表与消息各行的间距。"
+      },
+      "text": {
+        "font_label": "字体",
+        "font_description": "用于对话与消息框。",
+        "font_system": "系统默认",
+        "font_serif": "衬线体",
+        "font_mono": "等宽",
+        "font_size_label": "字号",
+        "font_size_description": "用于对话与界面。"
+      },
+      "language": {
+        "label": "语言",
+        "description": "用于 Dot Code 自身的界面文字；模型会以你的语言回答。",
+        "error": "无法保存语言偏好。"
+      },
+      "saved_note": "外观保存在本机并应用于所有窗口。"
     },
     "common": {
       "error": "[ERR] %{error}",
-      "error_rolled_back": "[ERR] %{error} · 已回滚"
+      "error_rolled_back": "[ERR] %{error} · 已回滚",
+      "save": "保存",
+      "cancel": "取消",
+      "remove": "移除",
+      "remove_ellipsis": "移除…",
+      "replace": "替换",
+      "auto": "自动",
+      "unavailable": "不可用",
+      "copy_failed": "无法复制到剪贴板。",
+      "path_copied": "已复制路径",
+      "try_again": "重试",
+      "open": "打开",
+      "copy_path": "复制路径",
+      "edit": "编辑",
+      "delete": "删除",
+      "saved": "已保存",
+      "tokens": "tokens",
+      "setting_unavailable": "此宿主构建不支持此设置。"
     },
     "context": {
       "cache": {
@@ -159,7 +398,30 @@
       "used": {
         "description": "估计 %{estimated} tokens · 缓存读取 %{cache_read}",
         "label": "上下文"
-      }
+      },
+      "section": {
+        "automatic_compaction": "自动压缩",
+        "current_conversation": "当前对话"
+      },
+      "overflow_fallback": {
+        "description": "当对话超出模型的上下文窗口时，Dot Code 会用原始任务、摘要和近期完整消息替换一次历史记录。如果摘要失败，将恢复原始历史，并让该轮以明确的 context_full 错误结束。"
+      },
+      "badge": {
+        "enabled": "已启用"
+      },
+      "manual_compaction": {
+        "description": "此宿主未提供。输入框中的上下文计量保持只读。"
+      },
+      "estimated": {
+        "label": "估计上下文"
+      },
+      "row": {
+        "system": "系统",
+        "tool_schemas": "工具架构",
+        "tool_results": "工具结果",
+        "messages": "消息"
+      },
+      "open_viewer": "打开模型的上下文查看器"
     },
     "data": {
       "all_sessions": {
@@ -218,13 +480,26 @@
         "placeholder": "输入 API Key",
         "save": "保存 API Key",
         "unavailable": "保存凭据不可用：宿主未提供保存 API Key 回调。",
-        "accessibility": "API Key"
+        "accessibility": "API Key",
+        "paste_first": "请先粘贴 API 密钥。",
+        "oauth_rejected": "此连接使用 OAuth；请登录而不是保存 API 密钥。",
+        "save_error": "无法保存 API 密钥。",
+        "saved": "已为 %{name} 保存 API 密钥。",
+        "remove_unavailable": "此宿主构建不支持移除已保存的密钥。",
+        "remove_error": "无法移除已保存的 API 密钥。",
+        "removed": "已移除 API 密钥。",
+        "input_accessibility": "%{name} 的 API 密钥",
+        "paste_placeholder": "粘贴密钥",
+        "paste_placeholder_with_env": "粘贴密钥（或设置 %{env}）",
+        "save_key": "保存密钥",
+        "remove_key": "移除密钥"
       },
       "connections": {
         "list_accessibility": "连接列表",
         "search_placeholder": "搜索连接...",
         "section": ":: 连接",
-        "unavailable": "切换连接不可用：宿主未提供连接选择回调；下方模型列表仍按当前连接显示。"
+        "unavailable": "切换连接不可用：宿主未提供连接选择回调；下方模型列表仍按当前连接显示。",
+        "heading": "你的连接"
       },
       "credentials": {
         "oauth_badge": "[OK] %{account}",
@@ -245,7 +520,12 @@
         "label": "默认模型",
         "no_active_session": "没有活动会话，无法设置默认模型。",
         "no_connection": "未设置",
-        "unavailable_reason": "宿主未提供设置默认模型的回调。"
+        "unavailable_reason": "宿主未提供设置默认模型的回调。",
+        "enter_model": "请先输入模型 ID。",
+        "set_error": "无法设置默认模型。",
+        "set_success": "已为 %{name} 设置默认模型 %{model}。",
+        "switch_error": "无法更改此对话的模型。",
+        "switched": "此对话现在使用 %{model}。"
       },
       "groups": {
         "connections": "连接",
@@ -261,7 +541,16 @@
         "no_results": "没有匹配“%{query}”的模型",
         "search_placeholder": "搜索模型...",
         "section": ":: 模型 · %{connection}",
-        "unavailable": "模型切换不可用：宿主未提供模型选择回调。"
+        "unavailable": "模型切换不可用：宿主未提供模型选择回调。",
+        "reason_empty": "勾选要提供的模型 — 最多 1000 个。",
+        "reason_too_many": "最多 1000 个模型；已勾选 %{count} 个。",
+        "reason_id_length": "每个模型 ID 最多 1000 个字符。",
+        "reason_too_large": "列表过大，无法保存。",
+        "save_unavailable": "此宿主构建不支持保存模型列表。",
+        "save_error": "无法保存模型列表。",
+        "saved": "模型列表已保存。",
+        "clear_error": "无法清除已保存的模型列表。",
+        "cleared": "已移除保存的列表；选择器将再次询问服务。"
       },
       "not_connected": {
         "body": "还没有可用的模型连接。请先添加连接与凭据；未连接时模型与推理强度保持不可用。",
@@ -272,7 +561,19 @@
         "sign_out": "退出登录",
         "sign_out_accessibility": "退出 ChatGPT 登录",
         "signing_in": "登录中...",
-        "unavailable": "登录不可用：宿主未提供 OAuth 回调。"
+        "unavailable": "登录不可用：宿主未提供 OAuth 回调。",
+        "start_error": "无法开始登录。",
+        "sign_out_error": "无法退出登录。",
+        "signed_out": "已退出 %{name} 登录。",
+        "signing_in_chatgpt": "正在通过 ChatGPT 登录",
+        "problem": "登录问题",
+        "sign_in_title": "登录",
+        "open_browser": "在浏览器中打开",
+        "copy_address": "复制地址",
+        "open_page_error": "无法打开登录页面。",
+        "address_copied": "已复制登录地址",
+        "copy_sign_in_address": "复制登录地址",
+        "signing_in_progress": "登录中…"
       },
       "open_connections": {
         "action": "打开",
@@ -292,7 +593,13 @@
         "no_credential": "未声明凭据",
         "set_default": "设为默认",
         "unavailable_reason": "宿主未提供设置默认连接的回调。",
-        "unknown_provider": "未知"
+        "unknown_provider": "未知",
+        "make_default_error": "无法将此连接设为默认。",
+        "now_default": "%{name} 现在是默认连接。",
+        "make_default_action": "设为默认",
+        "credential_heading": "凭据",
+        "local_guidance": "通过本地 Magpie 网关检测到。请选择下方模型；无需 API 密钥。",
+        "signed_in_as": "已登录为 %{account}"
       },
       "reasoning": {
         "description": "由当前模型与连接上报。",
@@ -301,11 +608,156 @@
         "label": "推理强度",
         "unavailable_apply": "当前宿主未暴露修改推理强度的接口。",
         "unreported": "未报告",
-        "use_picker": "修改推理强度请在会话模型 chip 中通过 ModelEffortPicker 操作。"
-      }
+        "use_picker": "修改推理强度请在会话模型 chip 中通过 ModelEffortPicker 操作。",
+        "options": {
+          "low": "低",
+          "medium": "中",
+          "high": "高"
+        }
+      },
+      "state": {
+        "detected": "已检测",
+        "not_running": "未运行",
+        "ready": "已就绪",
+        "needs_sign_in": "需要登录",
+        "needs_api_key": "需要 API 密钥",
+        "no_model": "无模型",
+        "no_default_model": "无默认模型"
+      },
+      "credential": {
+        "kind_fallback": "凭据",
+        "ready": "就绪"
+      },
+      "connection": {
+        "hint_local": "运行在本机",
+        "hint_custom": "任意兼容端点",
+        "hint_oauth": "使用 ChatGPT 登录，无需密钥",
+        "hint_api_key": "API 密钥",
+        "base_url_invalid": "Base URL 必须是有效的 http:// 或 https:// URL。",
+        "model_required": "必须提供模型 ID。",
+        "key_conflict": "不能同时保存和移除 API 密钥。",
+        "key_env_format": "请使用大写的密钥变量名，例如 CUSTOM_API_KEY。",
+        "headers_object_error": "Headers 必须是字符串组成的 JSON 对象。",
+        "headers_json_error": "Headers 必须是有效的 JSON。",
+        "extra_object_error": "Request extra 必须是 JSON 对象。",
+        "extra_json_error": "Request extra 必须是有效的 JSON。",
+        "name_required": "必须填写连接名称。",
+        "name_chars": "连接名称只能包含字母、数字、'-' 和 '_'。",
+        "save_unavailable": "此宿主构建不支持保存连接。",
+        "save_error": "无法保存此连接。",
+        "added": "连接已添加。",
+        "delete_confirm_title": "删除连接？",
+        "delete_confirm_body": "仅移除此已保存的连接。现有对话和已保存的密钥会保留。",
+        "delete_label": "删除连接",
+        "delete_unavailable": "此宿主构建不支持删除连接。",
+        "delete_error": "无法删除此连接。",
+        "add_title": "添加连接",
+        "connect_title": "连接 %{service}",
+        "compatible_service": "兼容服务",
+        "other_services": "其他服务",
+        "choose_service": "选择你拥有账号的服务。",
+        "preset_accessibility": "%{name} 连接",
+        "field": {
+          "name": "名称",
+          "protocol": "协议",
+          "address": "地址",
+          "model": "模型",
+          "key_variable": "密钥变量",
+          "api_key": "API 密钥"
+        },
+        "label_name": "名称",
+        "label_protocol": "协议",
+        "label_address": "地址",
+        "label_model": "模型",
+        "label_key_variable": "API 密钥变量",
+        "label_api_key": "API 密钥",
+        "name_placeholder": "例如：Work gateway",
+        "api_key_placeholder": "粘贴你的 API 密钥",
+        "use_default_label": "用于新对话",
+        "add_button": "添加连接",
+        "custom_label": "自定义"
+      },
+      "advanced": {
+        "back": "返回模型",
+        "gone": "该连接已不再保存。",
+        "edit_title": "编辑 %{name}",
+        "section_connection": "连接",
+        "section_limits": "限制与重试",
+        "section_json": "JSON",
+        "section_credentials": "凭据与默认",
+        "headers_title": "Headers JSON",
+        "headers_description": "随请求发送的额外 HTTP 头（字符串组成的 JSON 对象）。",
+        "request_extra_title": "Request extra JSON",
+        "request_extra_description": "额外请求参数（JSON 对象），例如 {\"temperature\": 0.7}。",
+        "api_key_label": "API 密钥",
+        "api_key_placeholder": "留空以保留已保存的密钥",
+        "remove_key_label": "移除已保存的密钥",
+        "remove_key_description": "保存时生效。环境变量保持不变。",
+        "use_default_description": "将此连接设为默认。",
+        "use_default_accessibility": "用于新连接",
+        "open_button": "高级设置"
+      },
+      "hero": {
+        "title": "新对话使用",
+        "default_connection": "默认连接：%{name}",
+        "no_default": "尚无默认连接。",
+        "no_default_model": "无默认模型"
+      },
+      "model": {
+        "checking": "检查中…",
+        "check_connection": "检查连接",
+        "current_template": "当前：%{model}",
+        "service_default_with": "服务默认（%{model}）",
+        "service_default": "服务默认",
+        "other_option": "其他模型…",
+        "loading_models": "正在加载模型",
+        "checking_connection": "正在检查连接…",
+        "set_default_button": "设为默认",
+        "use_now": "立即使用",
+        "custom_placeholder": "自定义模型 ID",
+        "input_accessibility": "%{name} 的模型 ID",
+        "set_default_model_button": "设为默认模型"
+      },
+      "model_list": {
+        "heading": "模型列表",
+        "saved_one": "已保存列表：%{count} 个模型 — 选择器直接使用，无需询问服务。",
+        "saved_many": "已保存列表：%{count} 个模型 — 选择器直接使用，无需询问服务。",
+        "not_saved": "未保存列表 — 选择器会询问服务。",
+        "filter_placeholder": "筛选模型",
+        "add_placeholder": "添加模型 ID",
+        "add_button": "添加",
+        "badge_saved": "已保存",
+        "badge_not_listed": "服务未列出",
+        "save_button": "保存列表",
+        "use_service_button": "使用服务的列表"
+      },
+      "field": {
+        "protocol_description": "Dot Code 与服务通信的方式。",
+        "endpoint_label": "端点",
+        "endpoint_description": "留空则使用服务自身的地址。OpenAI API 通常包含 /v1。",
+        "key_variable_label": "密钥变量",
+        "key_variable_description": "优先使用环境变量，其次使用已保存的凭据。",
+        "model_description": "服务提供的任意模型 ID；留空使用默认模型。",
+        "reasoning_effort_description": "模型支持的级别，例如 low、medium 或 high。",
+        "context_window_label": "上下文窗口",
+        "context_window_description": "可用于上下文的 tokens。",
+        "max_output_tokens_label": "最大输出 tokens",
+        "max_output_tokens_description": "每条回复的最大 tokens 数。",
+        "request_timeout_label": "请求超时",
+        "request_timeout_description": "等待模型响应的秒数。",
+        "stream_timeout_label": "流超时",
+        "stream_timeout_description": "允许回复流完成的秒数。",
+        "stream_idle_timeout_label": "流空闲超时",
+        "stream_idle_timeout_description": "重新连接前的静默时间。",
+        "request_max_retries_description": "模型请求失败后的重试次数。",
+        "stream_max_retries_description": "回复流中断时的重连次数。"
+      },
+      "empty_description": "尚未设置模型。请从下方选择服务开始。"
     },
     "nav": {
-      "escape_hint": ":: ESC 返回原栏目"
+      "escape_hint": ":: ESC 返回原栏目",
+      "title": "设置",
+      "page_accessibility": "%{page} 设置"
     },
     "shortcuts": {
       "clear": "清除",
@@ -323,7 +775,21 @@
       "search": {
         "accessibility": "筛选快捷键",
         "placeholder": "筛选快捷键、说明或按键..."
-      }
+      },
+      "error": {
+        "reserved_or_conflict": "请选择一个唯一的组合快捷键。编辑和系统快捷键为保留项。"
+      },
+      "keyboard_section": "键盘快捷键",
+      "record": "录制",
+      "record_accessibility": "录制 %{action}",
+      "recording_accessibility": "正在录制 %{action} 的快捷键",
+      "recording_hint": "按下新的按键。Escape 取消。",
+      "press_keys": "按下按键…",
+      "confirm_reset_title": "恢复默认快捷键？",
+      "confirm_reset_body": "所有快捷键都会恢复默认按键，你录制的覆盖将被清除。",
+      "restore_defaults": "恢复默认",
+      "restored_toast": "已恢复默认快捷键。",
+      "footer_hint": "点击后按下新按键。Esc 保留现有快捷键。"
     },
     "themes": {
       "amber_dark": {
@@ -377,19 +843,24 @@
         "integration": "接入"
       },
       "integrations": {
-        "add_unavailable": "宿主未提供添加 MCP 或技能的入口。",
-        "count_description": "已接入 %{count} 项。",
-        "count_value": "%{count} 项",
-        "empty_description": "当前未接入 MCP 或技能。",
-        "empty_unavailable": "未接 MCP / 技能：宿主未暴露集成清单。",
+        "add_unavailable": "MCP 不可用：宿主未提供 MCP 命令；技能列表只读，不能添加或认证。",
+        "count_description": "已发现 %{count} 个只读技能；MCP 不可用。",
+        "count_value": "%{count} 个技能",
+        "empty_description": "未发现技能；MCP 不可用：宿主未提供 MCP 命令。",
+        "empty_unavailable": "未发现技能；MCP 接入不可用：宿主未提供 MCP 命令。",
         "label": "MCP 与技能",
-        "section": ":: MCP 与技能"
+        "section": ":: MCP 与技能",
+        "readonly_reason": "MCP 不可用：宿主未提供 MCP 命令。技能列表只读；添加、开关与认证不可用。"
       },
       "terminal": {
         "action": "打开",
         "description": "独立 PTY 与标签；输出永不自动写入模型上下文。",
         "label": "内置终端",
         "unavailable": "当前宿主未提供 PTY 终端会话。"
+      },
+      "permissions": {
+        "section": ":: 工具权限",
+        "unavailable": "不可用 · %{reason}"
       }
     },
     "window": {
@@ -400,7 +871,268 @@
       "command_palette_hint": "或命令面板「设置」",
       "description": "左侧选择页面；所有可用更改立即生效，不可用项置灰并写明原因。",
       "footer_hint": "Tab / ↑↓ 移动 · Space/Enter 切换 · Esc 关闭并回到原栏目",
-      "title": "设置"
+      "title": "设置",
+      "pages_accessibility": "应用设置页面"
+    },
+    "heading": {
+      "general": {
+        "description": "对话的行为方式，以及 Dot Code 何时提醒你。"
+      },
+      "appearance": {
+        "description": "主题、文本与语言。保存在本机并应用于所有位置。"
+      },
+      "shortcuts": {
+        "description": "为常用操作设置的按键。"
+      },
+      "models": {
+        "description": "新对话使用的模型，以及 Dot Code 如何访问它。已打开的对话保留各自的模型。"
+      },
+      "context": {
+        "description": "长对话超出模型上下文窗口时会发生什么。"
+      },
+      "mcp": {
+        "description": "来自 MCP 服务器的工具。模型可通过 bash 访问它们。"
+      },
+      "skills": {
+        "description": "为特定类型任务保留的指令，匹配时由模型读取。"
+      },
+      "usage": {
+        "description": "对话的费用，根据所用 tokens 估算。"
+      },
+      "workspaces": {
+        "description": "Dot Code 可以工作的文件夹。"
+      },
+      "trash": {
+        "description": "已删除的对话及其历史，直到你彻底删除。"
+      },
+      "about": {
+        "description": "版本、数据位置与健康状况。"
+      }
+    },
+    "editors": {
+      "code": "VS Code",
+      "cursor": "Cursor",
+      "windsurf": "Windsurf",
+      "zed": "Zed"
+    },
+    "providers": {
+      "openai_responses": "OpenAI Responses",
+      "openai_chat": "OpenAI Chat Completions",
+      "anthropic": "Anthropic Messages"
+    },
+    "mcp": {
+      "section": {
+        "servers": "服务器",
+        "add": "添加服务器"
+      },
+      "loading_accessibility": "正在加载 MCP 服务器",
+      "loading": "正在加载 MCP 服务器…",
+      "empty": "尚无 MCP 服务器。",
+      "check_button": "检查",
+      "asking": "询问中…",
+      "check_unavailable": "此宿主构建不支持检查 MCP 服务器。",
+      "check_error": "无法连接此 MCP 服务器。",
+      "no_tools": "服务器有响应，但未提供工具。",
+      "field": {
+        "name_label": "名称",
+        "name_description": "模型如何引用它",
+        "target_label": "命令或地址",
+        "target_description": "启动它的命令，或其 http(s) 地址",
+        "env_label": "环境",
+        "env_description": "NAME=VALUE 对（地址则作为请求头）"
+      },
+      "form_required": "必须填写服务器名称和目标。",
+      "add_unavailable": "此宿主构建不支持添加 MCP 服务器。",
+      "add_error": "无法添加此 MCP 服务器。",
+      "added": "已添加 %{name}。",
+      "replace_confirm_title": "替换服务器 %{name}？",
+      "replace_confirm_body": "已存在名为 %{name} 的服务器。要替换它吗？",
+      "remove_confirm_title": "移除 %{name}？",
+      "remove_confirm_body": "移除此 MCP 服务器 %{name}？其工具将不再提供。",
+      "remove_unavailable": "此宿主构建不支持移除 MCP 服务器。",
+      "remove_error": "无法移除此 MCP 服务器。",
+      "removed": "已移除 %{name}。",
+      "add_button": "添加服务器",
+      "save_note": "保存后会立即更新配置。",
+      "unavailable": "此宿主构建不支持 MCP 服务器。",
+      "read_error": "无法读取 MCP 服务器。"
+    },
+    "skills": {
+      "heading": "你的技能",
+      "import_button": "导入技能",
+      "new_button": "新建技能",
+      "empty": {
+        "title": "尚无用户技能",
+        "description": "编写一个，或导入 SKILL.md。"
+      },
+      "badge": {
+        "invocable": "模型可调用",
+        "not_invoked": "不会被调用"
+      },
+      "editor": {
+        "edit_title": "编辑技能",
+        "write_title": "编写技能",
+        "review_note": "保存前请检查技能：对话会遵循它。"
+      },
+      "field": {
+        "name_label": "名称",
+        "name_description": "字母、数字和短横线",
+        "name_accessibility": "技能名称"
+      },
+      "name_required": "必须填写技能名称。",
+      "name_chars": "技能名称只能包含字母、数字和短横线。",
+      "file_too_large": "技能文件上限为 1 MB。",
+      "save_unavailable": "此宿主构建不支持保存技能。",
+      "save_error": "无法保存此技能。",
+      "saved": "技能已保存。",
+      "replace_confirm_title": "替换技能？",
+      "replace_confirm_body": "新对话可以发现这些指令。",
+      "choose_to_remove": "请选择要移除的已保存技能。",
+      "remove_confirm_title": "移除技能？",
+      "remove_unavailable": "此宿主构建不支持移除技能。",
+      "remove_error": "无法移除此技能。",
+      "removed": "技能已移除。",
+      "file_read_error": "无法读取该文件。",
+      "imported": "技能已导入。",
+      "import_error": "无法导入此技能。",
+      "save_button": "保存技能",
+      "project_section": "来自此项目",
+      "agents_section": "每个对话的指令",
+      "agents_description": "%{path}，在每个受信任对话开始时提供给模型。"
+    },
+    "usage": {
+      "loading_accessibility": "正在加载用量",
+      "loading": "正在加载用量…",
+      "empty": {
+        "title": "尚无用量",
+        "description": "对话使用后会显示在这里。"
+      },
+      "section": {
+        "plan": "套餐与限制",
+        "spending": "支出",
+        "by_model": "按模型",
+        "this_conversation": "此对话"
+      },
+      "cost_limit": {
+        "label": "费用上限",
+        "check_again": "再次检查",
+        "used_of": "%{spent} / %{limit} · 已用 %{percent}%",
+        "unknown": "未知",
+        "no_limit": "未设置费用上限。请在“通用”中设置。"
+      },
+      "spending": {
+        "service": "服务",
+        "all_services": "所有服务",
+        "period_accessibility": "周期",
+        "nothing_spent": "此周期内没有支出。"
+      },
+      "period": {
+        "week_label": "7 天",
+        "month_label": "本月",
+        "year_label": "今年",
+        "week_caption": "最近 7 天支出",
+        "month_caption": "本月支出",
+        "year_caption": "今年支出"
+      },
+      "delta": {
+        "week_before": "前 7 天",
+        "month_before": "上月同期",
+        "year_before": "去年同期",
+        "line": "%{arrow} %{percent}%，对比%{label}"
+      },
+      "chart": {
+        "accessibility": "费用随时间估算",
+        "hover": "%{date} · %{cost} · 累计 %{total}"
+      },
+      "stats": {
+        "conversations": "对话数",
+        "turns": "轮次",
+        "per_chat": "每次聊天",
+        "per_conversation": "每个对话",
+        "input_tokens": "输入 tokens",
+        "output_tokens": "输出 tokens"
+      },
+      "by_model": {
+        "count_one": "%{count} 个对话 · %{share}%",
+        "count_many": "%{count} 个对话 · %{share}%",
+        "no_price": "无价格",
+        "unknown_note": "部分模型没有已知价格，因此总计未包含它们。",
+        "unknown_model": "未知模型"
+      },
+      "this_conversation": {
+        "model": "模型",
+        "unknown_model": "未知",
+        "cost": "费用"
+      },
+      "footer": "对话按最后一次使用所在的整个周期计入；这不是账单。费用根据 token 用量估算。并非所有服务都会报告其配额，这里也不会凭空编造。",
+      "unavailable": "此宿主构建不支持用量历史。",
+      "read_error": "无法读取用量历史。"
+    },
+    "workspaces": {
+      "folders_heading": "文件夹",
+      "empty": {
+        "title": "尚无项目文件夹",
+        "description": "从侧边栏或开始页添加项目文件夹。"
+      },
+      "badge": {
+        "missing": "缺失"
+      },
+      "session_count_one": "%{count} 个会话",
+      "session_count_many": "%{count} 个会话",
+      "worktrees_heading": "工作树",
+      "owner": "所有者：%{owner}",
+      "worktrees_empty": {
+        "title": "没有工作树",
+        "description": "此仓库没有额外的工作树。"
+      },
+      "worktree": {
+        "detached_head": "分离的 HEAD",
+        "current": "当前",
+        "main": "主工作树",
+        "locked": "已锁定",
+        "dirty": "有未提交更改",
+        "clean": "干净",
+        "repository": "仓库：%{owner}",
+        "head": "提交：%{head}",
+        "no_commits": "无提交",
+        "uncommitted": "存在未提交更改",
+        "unknown_status": "未知状态",
+        "active_conversations_one": "%{count} 个活跃对话",
+        "active_conversations_many": "%{count} 个活跃对话",
+        "locked_with_reason": "已锁定：%{reason}",
+        "prunable_only": "可修剪",
+        "prunable_with_reason": "可修剪：%{reason}"
+      },
+      "remove_worktree": {
+        "title": "移除工作树？",
+        "body": "移除 %{path}？只有干净且没有活跃对话的工作树才能移除；分支和历史会保留。",
+        "unavailable": "此宿主构建不支持移除工作树。",
+        "error": "无法移除此工作树。",
+        "removed": "已移除工作树 %{name}。"
+      },
+      "footer": "项目文件夹归你所有。在此清理工作区绝不会删除项目文件。"
+    },
+    "trash": {
+      "loading_accessibility": "正在加载回收站",
+      "loading": "正在加载回收站…",
+      "empty": {
+        "title": "回收站为空",
+        "description": "已删除的对话会显示在这里，直到你彻底删除。"
+      },
+      "no_project": "无项目",
+      "restore_button": "恢复",
+      "delete_button": "删除…",
+      "footer": "从回收站删除是永久性的。对话在项目中更改过的文件不会受影响。",
+      "unavailable": "此宿主构建不支持回收站管理。",
+      "read_error": "无法读取回收站。",
+      "restore_unavailable": "此宿主构建不支持恢复对话。",
+      "restore_error": "无法恢复此对话。",
+      "restored": "对话已恢复。",
+      "purge_confirm_title": "永久删除此对话？",
+      "purge_confirm_label": "永久删除",
+      "purge_unavailable": "此宿主构建不支持从回收站删除。",
+      "purge_error": "无法删除此对话。",
+      "purged": "已永久删除。"
     }
   },
   "home": {
@@ -740,6 +1472,129 @@
         "remove_image_accessibility": "移除图片 %{name}",
         "pending_image_accessibility": "待发送图片 %{name}"
       }
+    },
+    "confirm": {
+      "delete_session": {
+        "body": "“%{title}”将被移到回收站文件夹。它更改过的文件会保持原样。",
+        "confirm": "删除",
+        "title": "删除此会话？"
+      },
+      "revert_body": "所选文件将恢复到之前的状态。其他文件保留更改；模型会在你的下一条消息中得知。",
+      "revert_confirm": "还原",
+      "revert_many_title": "还原 %{count} 个文件？",
+      "revert_one_title": "还原 %{file}？"
+    },
+    "defaults": {
+      "reason": {
+        "commit_unloaded": "提交状态尚未加载。",
+        "git_unloaded": "Git 状态尚未加载。",
+        "highlights_unloaded": "版本亮点尚未加载。",
+        "inbox_unloaded": "跨会话消息尚未加载。",
+        "no_active_session": "没有活动会话。",
+        "no_turn_recorded": "尚未记录任何轮次。",
+        "pr_unloaded": "PR 状态尚未加载。",
+        "recaps_unavailable": "会话回顾不可用。",
+        "recovery_unloaded": "恢复状态尚未加载。",
+        "tool_permissions_unloaded": "工具权限尚未加载。",
+        "usage_limits_unavailable": "用量限制不可用。",
+        "worktrees_unloaded": "工作树尚未加载。"
+      }
+    },
+    "error": {
+      "conversation_rewind_unavailable": "当前宿主版本不支持仅回退对话。",
+      "invalid_rewind_preview": "无效的回退预览响应。",
+      "invalid_rewind_response": "无效的回退响应。",
+      "preview_rewind_failed": "无法预览此次回退。",
+      "rewind_conflict": "部分文件与你的更改冲突。请确认覆盖以继续。",
+      "rewind_failed": "回退失败。"
+    },
+    "next_question": {
+      "off": "下一轮问题建议已关闭",
+      "saved": "下一轮问题建议已保存"
+    },
+    "notice": {
+      "add_project_failed": "无法添加 %{target}。",
+      "already_rewound": "此轮已经回退。",
+      "answer_pending": "发送前请先回答待处理的请求。",
+      "attach_file_failed": "无法附加此文件。",
+      "file_already_attached": "%{name} 已附加。",
+      "new_chat_failed": "无法开始新对话。",
+      "new_chat_failed_in": "无法在 %{cwd} 中开始新对话。",
+      "no_checkpoint_for_conversation": "此对话没有检查点。",
+      "no_checkpoint_for_message": "此消息没有检查点。",
+      "no_matching_checkpoint": "此消息没有匹配的检查点。",
+      "open_conversation_for_rewind": "请先打开一个对话，再回退。",
+      "open_conversation_for_shell": "请先打开一个对话，再运行 shell 命令。",
+      "open_folder_picker_failed": "无法打开文件夹选择器。",
+      "open_session_failed": "无法打开此会话。",
+      "retry_failed": "无法重试已取消的轮次。",
+      "send_failed": "无法发送此消息。请确认已选择模型。",
+      "shell_failed": "无法运行此 shell 命令。",
+      "shell_unavailable": "当前宿主版本不支持 shell 命令。",
+      "shell_usage": "在 ! 后输入命令即可在 shell 中运行（!! 不会把输出提供给模型）。",
+      "stop_before_add_project": "请先停止当前轮次，再添加项目。",
+      "stop_before_new_chat": "请先停止当前轮次，再开始新对话。",
+      "stop_before_rewind": "请先停止当前轮次，再回退。",
+      "stop_before_trust": "请先停止当前轮次，再更改项目信任状态。"
+    },
+    "notifications": {
+      "blocked": "系统已阻止通知。",
+      "title": {
+        "attention": "对话需要处理",
+        "ready": "回复已就绪"
+      },
+      "unavailable": "通知不可用。",
+      "unavailable_build": "当前版本无法显示通知。"
+    },
+    "progress_updates": {
+      "save_failed": "无法保存进度更新。",
+      "saved": "已保存进度更新",
+      "saved_scoped": "已为此对话及新对话保存进度更新"
+    },
+    "resize": {
+      "side_panel": "调整右侧面板宽度",
+      "sidebar": "调整侧栏宽度"
+    },
+    "rewind": {
+      "default_title": "回退"
+    },
+    "toast": {
+      "archive_failed": "无法归档此会话。",
+      "archived": "已归档：从列表中隐藏",
+      "branch_failed": "无法为此对话创建分支。",
+      "branch_unavailable": "当前宿主版本不支持创建分支。",
+      "branched": "已分支到新对话",
+      "copy_failed": "无法复制到剪贴板。",
+      "moved_to_trash": "已移到回收站",
+      "no_changed_files": "上次消息后没有文件变更。",
+      "no_reply_to_copy": "尚无可复制的回复。",
+      "nothing_to_revert": "没有可还原的内容",
+      "open_conversation_to_export": "请先打开要导出的对话。",
+      "pin_failed": "无法更新固定状态。",
+      "pin_unavailable": "当前宿主版本不支持固定会话。",
+      "pinned": "已固定到列表顶部",
+      "project_removed": "已从侧栏移除；会话仍会保留。",
+      "put_back_failed": "无法放回这些文件。",
+      "put_back_many": "已放回 %{count} 个文件",
+      "put_back_one": "已放回 %{count} 个文件",
+      "put_back_unavailable": "当前宿主版本不支持放回文件。",
+      "queued_removed_other_session": "已从该会话移除排队消息。",
+      "reply_copied": "回复已复制",
+      "restore_failed": "无法恢复此会话。",
+      "restored": "已回到列表",
+      "revert_failed": "无法还原这些文件。",
+      "revert_unavailable": "当前宿主版本不支持文件还原。",
+      "revert_wait_model": "需要等待模型完成后再继续。",
+      "reverted_many": "已还原 %{count} 个文件",
+      "reverted_one": "已还原 %{count} 个文件",
+      "rewound_files_kept": "已回退对话；文件保持不变。",
+      "rewound_message_back": "已回退。消息已放回输入框。",
+      "rewound_replaced_action": "放回它们",
+      "rewound_replaced_many": "已回退；你对 %{count} 个文件的更改已被替换",
+      "rewound_replaced_one": "已回退；你对 %{count} 个文件的更改已被替换",
+      "shell_queued": "shell 命令已排队",
+      "shell_queued_after_turn": "shell 命令已排队，将在本轮结束后运行",
+      "unpinned": "已取消固定"
     }
   },
   "components": {
@@ -873,6 +1728,10 @@
       "error": {
         "title": "信任更新失败",
         "accessibility": "信任更新失败"
+      },
+      "compact": {
+        "trust": "信任",
+        "submitting": "正在保存..."
       }
     },
     "model_effort_picker": {
@@ -1336,7 +2195,10 @@
       "new_worktree_accessible": "新建工作树",
       "new_worktree_unavailable": "新建工作树不可用：宿主未提供工作树能力。",
       "switch_failed": "[!] 切换失败：%{error} · 仍留在 %{branch}",
-      "original_branch": "原分支"
+      "original_branch": "原分支",
+      "header_unavailable": ":: 分支（切换不可用）",
+      "new_branch_no_capability": "宿主未提供分支创建能力。",
+      "new_worktree_no_capability": "宿主未提供工作树能力。"
     },
     "file_preview_pane": {
       "open_external": "系统打开",
@@ -1614,7 +2476,8 @@
       "cancel": "取消",
       "cancel_remove_accessible": "取消移除工作树",
       "confirm_remove": "确认移除",
-      "confirm_remove_accessible": "确认移除工作树"
+      "confirm_remove_accessible": "确认移除工作树",
+      "cannot_merge": "当前不可合并工作树"
     },
     "git_action_menu": {
       "read_only": "只读 · 无可用操作",
@@ -1680,7 +2543,9 @@
       "undo_commit": "撤销提交",
       "undo_expired": "撤销已过期",
       "no_undo_callback": "宿主未提供撤销回调",
-      "undo_unavailable": "撤销不可用 · %{reason}"
+      "undo_unavailable": "撤销不可用 · %{reason}",
+      "unstage": "取消暂存",
+      "unstage_accessible": "取消全部暂存"
     },
     "tool_permissions_table": {
       "effect_allow": "允许",
@@ -1939,7 +2804,11 @@
         "running": ":: 运行中 %{count}",
         "unread": ":: 未读 %{count}",
         "failed": ":: 失败 %{count}"
-      }
+      },
+      "body_expand": "展开",
+      "body_collapse": "折叠",
+      "body_expand_accessible": "展开 %{title} 的正文",
+      "body_collapse_accessible": "折叠 %{title} 的正文"
     },
     "provider_card": {
       "protocol": {
@@ -2037,7 +2906,9 @@
         "done": "完成",
         "done_accessibility": "完成 OAuth 登录",
         "close": "关闭",
-        "close_accessibility": "关闭 OAuth 登录"
+        "close_accessibility": "关闭 OAuth 登录",
+        "copy_code_copied": "[OK] 已复制",
+        "copy_code_copied_accessibility": "验证码已复制"
       },
       "browser_unavailable_note": "无法自动打开浏览器；请手动使用 URL 或验证码。",
       "browser_manual_note": "仅在按下按钮时才会打开浏览器。",
@@ -2047,6 +2918,10 @@
         "title": "登录 %{provider}",
         "description": "完成一次性设备授权以连接此账户。",
         "accessibility": "OAuth 设备登录"
+      },
+      "elapsed": {
+        "label": "剩余时间",
+        "accessibility": "授权码过期时间"
       }
     },
     "question_card": {
@@ -2110,13 +2985,17 @@
       "saved": "已保存 %{env}",
       "oauth_missing": "OAuth（%{service}，未登录）",
       "oauth": "OAuth（%{account}）",
-      "no_key": "无密钥"
+      "no_key": "无密钥",
+      "local_endpoint": "本地端点",
+      "magpie_gateway": "Magpie 网关",
+      "magpie_gateway_not_running": "Magpie 网关未运行"
     },
     "guidance": {
       "missing_key": "缺少 %{env}。请在 shell 中导出 %{env}，或为 %{service} 保存 API 密钥。",
       "oauth_sign_in": "登录 ChatGPT 以连接 %{service}。",
       "oauth_expired": "%{service} 的 OAuth 会话已过期；请重新登录，或等待下次请求自动刷新。",
-      "no_key": "尚未为 %{service} 配置 API 密钥。运行 `dot-code login %{service} --api-key ...` 或在此添加密钥。"
+      "no_key": "尚未为 %{service} 配置 API 密钥。运行 `dot-code login %{service} --api-key ...` 或在此添加密钥。",
+      "magpie_not_running": "Magpie 未在本机运行。"
     },
     "events": {
       "turn_cancelled": "回合已取消",
@@ -2146,7 +3025,16 @@
         "summary_no_reduce": "摘要未能减少上下文"
       },
       "compaction_failed": "[harness] 上下文压缩失败：%{error}",
-      "context_compacted": "[harness] 上下文已从约 %{before} 个 token 压缩到 %{after} 个 token；保留了原始任务与最近消息。"
+      "context_compacted": "[harness] 上下文已从约 %{before} 个 token 压缩到 %{after} 个 token；保留了原始任务与最近消息。",
+      "context_restored": "[harness] %{error}；已恢复上一个有效上下文。",
+      "interrupted_tools_context": "[harness] %{count} 个工具调用因回合提前停止而没有结果；均已得到中断结果。",
+      "reverted_files": "已还原 %{paths}",
+      "shell": {
+        "cancelled": "你运行了此命令 · 已取消",
+        "exit": "你运行了此命令 · 退出码 %{code}",
+        "ran": "你运行了此命令",
+        "timed_out": "你运行了此命令 · 已超时"
+      }
     },
     "errors": {
       "session_busy": "会话正忙：%{id}",
@@ -2244,7 +3132,102 @@
       "context_full": "上下文已超出模型窗口",
       "context_full_tokens": "上下文已超出模型窗口（%{tokens} 个 token）",
       "context_full_detail": "上下文已超出模型窗口：%{detail}",
-      "context_full_tokens_detail": "上下文已超出模型窗口（%{tokens} 个 token）：%{detail}"
+      "context_full_tokens_detail": "上下文已超出模型窗口（%{tokens} 个 token）：%{detail}",
+      "advanced_settings_object": "高级设置必须是 JSON 对象",
+      "already_exists": "已存在",
+      "approval_not_pending": "审批请求已不再等待处理。",
+      "approval_unavailable_in_run": "本次运行无法进行审批。",
+      "attachment_encode_failed": "%{name}：无法编码此图片",
+      "attachment_image_too_large": "%{name}：图片过大；上限 %{limit} MB",
+      "attachment_not_supported": "%{name}：不是受支持的图片",
+      "attachment_output_budget": "%{name}：图片输出预算过小",
+      "attachment_read_failed": "%{name}：无法读取此图片",
+      "attachment_too_large_after_resize": "%{name}：缩放后图片仍然过大",
+      "attachment_too_many_pixels": "%{name}：图片像素过多；上限 %{limit} MP",
+      "attachment_unsupported_format": "%{name}：不是受支持的 PNG、JPEG、GIF 或 WEBP 图片",
+      "bash_disabled_by_policy": "Bash 已被工具权限策略禁用。",
+      "builtin_profile_unsaved": "%{name} 是未保存的内置配置；没有可删除的内容",
+      "cannot_delete_default_connection": "无法删除默认连接 %{name}；请先选择其他默认连接",
+      "cannot_save_and_remove_key": "不能同时保存和移除 API 密钥",
+      "confirm_delete_connection": "请确认删除以移除已保存的连接",
+      "connection_headers_invalid": "连接请求头无效",
+      "context_edit_rejected_no_fallback": "上下文编辑被拒绝：%{error}；没有有效的回退：%{fallback}",
+      "context_edit_rejected_restored": "上下文编辑被拒绝：%{error}；已恢复上一个有效上下文",
+      "copy_checkpoint_context_failed": "复制检查点上下文 %{path} 失败：%{error}",
+      "copy_path_failed": "无法将 %{path} 复制到 %{target}：%{error}",
+      "copy_session_changes_failed": "复制会话更改失败：%{error}",
+      "copy_session_outputs_failed": "复制会话输出失败：%{error}",
+      "could_not_write": "无法写入 %{path}：%{error}",
+      "destination_no_filename": "目标没有文件名",
+      "editor_only_working_folder": "编辑器操作仅适用于工作文件夹",
+      "fork_requires_selection": "--fork 需要 -c 或 --resume",
+      "inspect_path_failed": "无法检查 %{path}：%{error}",
+      "invalid_advanced_settings_json": "高级设置 JSON 无效：%{error}",
+      "invalid_connection_json": "连接 JSON 无效：%{error}",
+      "invalid_package_json": "package.json 无效：%{error}",
+      "invalid_project_script": "项目脚本无效：%{error}",
+      "invalid_project_scripts_json": "项目脚本 JSON 无效：%{error}",
+      "invalid_skill_path": "技能路径无效",
+      "invalid_trash_entry": "回收站条目无效",
+      "invalid_trash_id": "回收站 ID 无效",
+      "magpie_gateway_no_models": "Magpie 网关未提供任何模型",
+      "magpie_gateway_not_running": "Magpie 网关未运行或未检测到。",
+      "max_cost_negative": "最大费用必须是非负数",
+      "model_name_invalid": "模型名称无效",
+      "model_name_invalid_chars": "模型名称包含无效字符",
+      "model_name_too_long": "模型名称过长；上限 1000 个字符",
+      "model_required": "需要模型",
+      "models_list_too_large": "模型列表过大；上限 100000 字节",
+      "no_model_for_session": "此会话未选择模型",
+      "no_project_selected": "未选择项目。",
+      "not_skill_file": "路径不是技能文件",
+      "project_scripts_array": "项目脚本必须是数组",
+      "project_scripts_array_or_object": "项目脚本必须是数组，或带 items 的对象",
+      "read_entry_failed": "无法读取 %{path} 中的条目：%{error}",
+      "read_last_valid_context_failed": "无法读取上一个有效上下文：%{error}",
+      "read_path_failed": "无法读取 %{path}：%{error}",
+      "reasoning_effort_running": "运行进行中，无法更改推理强度",
+      "script_command_invalid": "%{name} 的脚本命令无效",
+      "script_command_required": "%{name} 需要脚本命令",
+      "script_name_invalid": "脚本名称无效",
+      "script_name_required": "需要脚本名称",
+      "select_project_before_action": "使用此操作前请先选择项目。",
+      "select_project_or_session_browse": "浏览文件前请先选择项目或会话",
+      "select_session_browse": "浏览会话文件前请先选择会话",
+      "service_name_chars": "服务名称只能包含字母、数字、'-' 和 '_'",
+      "service_name_required": "需要服务名称",
+      "session_context_unavailable": "会话上下文不可用",
+      "session_not_found_plain": "未找到会话。",
+      "shell_command_empty": "shell 命令为空",
+      "shell_command_failed": "运行 shell 命令失败：%{error}",
+      "shell_session_running": "会话正在运行；请等当前回合结束后再分享此命令",
+      "shell_wait_before_share": "请等当前回合结束后再分享此 shell 命令。",
+      "skill_content_too_large": "技能内容过大；上限 1 MB",
+      "skill_name_chars": "技能名称只能包含字母、数字和 '-'",
+      "skill_not_found": "未找到技能：%{error}",
+      "skill_path_outside": "技能路径超出用户技能目录",
+      "skill_path_required": "需要技能路径",
+      "skills_dir_unavailable": "技能目录不可用：%{error}",
+      "suggestion_empty": "模型返回了空建议",
+      "suggestion_failed": "建议下一条消息失败：%{error}",
+      "terminal_working_dir_missing": "终端工作目录不存在。",
+      "too_many_models": "模型过多；上限 1000 个",
+      "too_many_project_scripts": "项目脚本过多；上限 200 个",
+      "trash_entry_unreadable": "回收站条目不可读：%{id}",
+      "trash_multiple_matches": "多个回收站条目匹配会话 %{id}",
+      "trash_restore_conflict": "已存在 ID 为 %{id} 的会话；请先清除或重命名后再恢复",
+      "turn_min": "回合必须至少为 1",
+      "turn_no_conversation_text": "回合 %{turn} 没有可用于建议的对话文本",
+      "turn_not_found": "会话中未找到回合 %{turn}",
+      "turn_not_found_in_session": "会话 %{id} 中未找到回合 %{turn}",
+      "unknown_file_root": "未知文件根目录：%{root}",
+      "unsupported_export_format": "不支持的导出格式：%{format}",
+      "working_directory_unavailable": "工作目录不可用：%{path}",
+      "workspace_directories_not_projects": "不能将工作区目录添加为项目",
+      "write_branch_context_failed": "写入分支上下文失败：%{error}",
+      "skill_already_exists": "已存在",
+      "unknown_provider": "未知供应商 %{provider}；请使用 openai-responses、anthropic 或 openai-chat",
+      "unknown_approval_policy": "未知审批策略 %{policy}；应为 allow_all、dangerous 或 ask"
     },
     "messages": {
       "api_key_saved": "已为 %{service} 保存 API 密钥（%{env}）。",
@@ -2259,7 +3242,58 @@
       "saved_credentials": "已保存 %{service} 的凭据；新会话将使用它。",
       "saved_connection": "已保存连接 %{service}；当前默认连接仍为 %{default}。",
       "signed_in_use": "已登录为 %{account}；新会话将使用 ChatGPT。",
-      "signed_in_unchanged": "已登录为 %{account}；当前默认连接保持不变。"
+      "signed_in_unchanged": "已登录为 %{account}；当前默认连接保持不变。",
+      "advanced_settings_saved": "高级设置已保存。",
+      "committed": "已提交 %{hash}：%{subject}",
+      "created_worktree": "已在 %{path} 创建工作树",
+      "deleted_connection": "已删除连接 %{name}。",
+      "diagnostics_exported": "已将诊断信息导出至 %{path}",
+      "file_opened": "已打开 %{path}",
+      "file_opened_browser": "已在浏览器中打开 %{path}",
+      "file_opened_editor": "已用 %{binary} 打开 %{path}",
+      "file_revealed": "已显示 %{path}",
+      "git_added_remote": "已添加远程仓库 %{name}。",
+      "git_created_branch": "已创建并切换到分支 %{branch}。",
+      "git_deleted_branch": "已删除分支 %{branch}。",
+      "git_discarded": "已丢弃 %{count} 个路径。",
+      "git_fetched": "已从 %{remote} 获取。",
+      "git_merged_branch": "已将 %{branch} 合并到当前分支。",
+      "git_pulled": "已仅以快进方式拉取 %{branch}。",
+      "git_pushed": "已将 %{branch} 推送到 %{remote}。",
+      "git_removed_remote": "已移除远程仓库 %{name}。",
+      "git_staged": "已暂存 %{count} 个路径。",
+      "git_stash_popped": "已弹出最近的暂存记录。",
+      "git_stashed": "已暂存当前更改。",
+      "git_switched_branch": "已切换到分支 %{branch}。",
+      "git_undid_commit": "已撤销提交 %{short}；其更改仍保留在暂存区。",
+      "git_unstaged": "已取消暂存 %{count} 个路径。",
+      "mcp_connected": "已连接到 %{name}（%{count} 个工具）。",
+      "mcp_server_added": "已添加 MCP 服务器 %{name}。",
+      "mcp_server_removed": "已移除 MCP 服务器 %{name}。",
+      "no_overwritten_files": "没有需要恢复的被覆盖文件。",
+      "permission_set": "已将 %{tool} 的权限设为 %{effect}。",
+      "progress_updates_disabled": "已禁用进度更新。",
+      "progress_updates_disabled_session": "已为此会话禁用进度更新。",
+      "progress_updates_enabled": "已启用进度更新。",
+      "progress_updates_enabled_session": "已为此会话启用进度更新。",
+      "progress_updates_override_cleared": "已清除此会话的进度更新覆盖设置。",
+      "reasoning_effort_cleared_new": "已清除 %{name} 上新会话的推理强度。",
+      "reasoning_effort_cleared_session": "已清除此会话的推理强度。",
+      "reasoning_effort_set_new": "已将 %{name} 上新会话的推理强度设为 %{value}。",
+      "reasoning_effort_set_session": "已将会话的推理强度设为 %{value}。",
+      "removed_skill": "已移除技能 %{slug}。",
+      "reset_config_defaults": "已将 config.json 重置为默认值。",
+      "restored_from_backup": "已从备份恢复 %{count} 个文件：%{files}",
+      "restored_rewind_files": "已从回退备份恢复 %{count} 个文件。",
+      "reverted_files": "已还原 %{count} 个文件。",
+      "saved_connection_default": "已保存连接 %{name}，并将其设为默认连接。",
+      "saved_connection_only": "已保存连接 %{name}。",
+      "saved_skill": "已保存技能 %{name}。",
+      "updated_models": "已更新 %{name} 的模型列表。",
+      "worktree_merged": "已将 %{branch} 合并到 %{target}。",
+      "worktree_removed": "已移除工作树 %{path}。",
+      "worktree_removed_stale": "已移除过期的工作树记录 %{path}。",
+      "worktree_merged_main": "已将 %{branch} 合并到主工作树。"
     },
     "adapter": {
       "choose_folder": "选择文件夹",
@@ -2297,6 +3331,376 @@
     },
     "oauth": {
       "open_url": "打开此 URL 以登录 ChatGPT：\n%{url}"
+    },
+    "git": {
+      "apply_failed": "git apply 失败",
+      "branch_no_upstream_param": "分支 %{branch} 没有上游跟踪分支。",
+      "busy_branch_actions": "会话运行期间无法执行分支操作。",
+      "busy_commit": "会话运行期间无法提交。",
+      "busy_create_worktree": "会话运行期间无法创建工作树。",
+      "busy_discard": "会话运行期间无法丢弃更改。",
+      "busy_merge_worktree": "会话运行期间无法合并工作树。",
+      "busy_read_branches": "会话运行期间无法读取 Git 分支。",
+      "busy_read_diff": "会话运行期间无法读取 Git 差异。",
+      "busy_read_files": "会话运行期间无法读取 Git 文件。",
+      "busy_read_log": "会话运行期间无法读取 Git 日志。",
+      "busy_read_remotes": "会话运行期间无法读取 Git 远程仓库。",
+      "busy_remote_actions": "会话运行期间无法执行远程仓库操作。",
+      "busy_remove_worktree": "会话运行期间无法移除工作树。",
+      "busy_run_actions": "会话运行期间无法执行 Git 操作。",
+      "busy_stage_paths": "会话运行期间无法暂存路径。",
+      "busy_undo_commit": "会话运行期间无法撤销提交。",
+      "busy_unstage": "会话运行期间无法取消暂存。",
+      "cannot_discard": "无法丢弃 %{path}：%{error}",
+      "cannot_discard_dir": "无法丢弃目录 %{path}。",
+      "command_failed": "git 命令失败",
+      "commit_head_missing": "提交已完成，但缺少 HEAD。",
+      "commit_message_empty": "提交信息不能为空。",
+      "current_branch_diverged": "当前分支已与上游分叉；无法仅快进拉取。",
+      "current_branch_no_upstream": "当前分支没有上游跟踪分支。",
+      "current_not_repo": "当前目录不是 Git 仓库。",
+      "detached_pull": "分离的 HEAD 无法拉取。",
+      "detached_push": "分离的 HEAD 无法推送。",
+      "discarding_needs_confirmation": "丢弃更改需要确认。",
+      "initial_commit_no_undo": "初始提交无法通过软重置撤销。",
+      "kind_branch": "分支",
+      "kind_remote": "远程",
+      "label_diff": "差异",
+      "label_discard": "丢弃",
+      "label_stage": "暂存",
+      "last_commit_cannot_undo": "无法撤销上一次提交。",
+      "last_commit_upstream": "上一次提交已在上游分支上；撤销它会改写已发布的历史。",
+      "merge_commit_no_undo": "合并提交无法通过软重置撤销。",
+      "no_changes_to_stash": "没有可暂存的更改。",
+      "no_commit_to_undo": "没有可撤销的提交。",
+      "no_paths_provided": "未提供路径。",
+      "no_remote_configured": "未配置 Git 远程仓库。",
+      "no_staged_changes_commit": "没有已暂存且可提交的更改。",
+      "no_staged_changes_to_commit": "没有已暂存更改可提交。",
+      "no_staged_changes_unstage": "没有可取消暂存的已暂存更改。",
+      "no_stash_to_pop": "没有可弹出的暂存记录。",
+      "patch_path_not_utf8": "补丁路径不是有效的 UTF-8",
+      "path_empty": "%{label} 路径不能为空。",
+      "path_outside": "%{label} 路径超出仓库范围：%{raw}",
+      "path_relative": "%{label} 路径必须相对于工作目录：%{raw}",
+      "ref_name_empty": "%{kind}名称不能为空。",
+      "ref_name_invalid": "无效的%{kind}名称：%{value}",
+      "remote_url_required": "需要远程仓库 URL。",
+      "resolve_conflicts_before_commit": "提交前请先解决冲突。",
+      "run_failed": "运行 git 失败：%{error}",
+      "run_failed_plain": "运行 git 失败",
+      "run_subcommand_failed": "运行 git %{command} 失败。",
+      "undo_window": "提交后仅 10 分钟内可撤销。",
+      "unknown_action": "未知 Git 操作 %{action}；应为 fetch、pull、push、stash 或 stash-pop",
+      "unknown_branch_action": "未知分支操作 %{action}；应为 switch、create、delete 或 merge",
+      "unknown_remote_action": "未知远程操作 %{action}；应为 add 或 remove",
+      "unstage_path_outside": "取消暂存路径超出仓库范围：%{path}",
+      "unstage_path_relative": "取消暂存路径必须相对于工作目录：%{path}"
+    },
+    "highlights": {
+      "invalid_json": "版本亮点 JSON 无效：%{error}",
+      "not_installed": "此宿主未安装版本亮点。",
+      "not_published": "v%{version} 尚未发布版本亮点。",
+      "read_failed": "无法读取版本亮点：%{error}",
+      "version_required": "需要版本号。"
+    },
+    "inbox": {
+      "approval_needed": "需要审批：%{title}",
+      "question": "问题：%{title}",
+      "read_state_unavailable": "跨会话已读状态不可用：%{error}",
+      "session_list_unavailable": "会话列表不可用：%{error}",
+      "session_stopped": "会话在回合结束前停止。",
+      "sender_session": "会话"
+    },
+    "mcp": {
+      "already_exists": "MCP 服务器 %{name} 已存在",
+      "command_invalid": "MCP 服务器命令无效",
+      "curl_failed": "运行 curl 失败：%{error}",
+      "curl_missing": "curl 不可用，无法检查 HTTP MCP 服务器",
+      "env_name_invalid": "无效的环境变量名：%{key}",
+      "env_pair_format": "环境变量对必须是 NAME=VALUE：%{value}",
+      "env_pair_name_required": "需要环境变量对名称",
+      "env_pair_name_string": "环境变量对名称必须是字符串",
+      "env_pair_named_value_string": "%{name} 的环境变量值必须是字符串",
+      "env_pair_value_required": "需要环境变量对值",
+      "env_pair_value_string": "环境变量对值必须是字符串",
+      "env_pairs_container": "环境变量对必须是 JSON 数组或对象",
+      "env_pairs_entries": "环境变量对必须是 [name, value] 条目",
+      "env_pairs_json": "环境变量对 JSON 无效：%{error}",
+      "env_value_nul": "环境变量值不能包含 NUL 字节",
+      "exited_before_responding": "MCP 服务器在响应前退出",
+      "exited_before_responding_detail": "MCP 服务器在响应前退出：%{detail}",
+      "invalid_http_json": "HTTP MCP 服务器返回了无效 JSON：%{error}",
+      "invalid_json": "MCP 服务器发送了无效 JSON：%{error}",
+      "invalid_response": "HTTP MCP 服务器返回了无效响应",
+      "name_invalid": "MCP 服务器名称无效",
+      "name_required": "需要 MCP 服务器名称",
+      "open_stderr_failed": "无法打开 MCP 服务器 stderr",
+      "open_stdin_failed": "无法打开 MCP 服务器 stdin",
+      "open_stdout_failed": "无法打开 MCP 服务器 stdout",
+      "output_error": "MCP 服务器输出错误：%{error}",
+      "rpc_error": "MCP 错误：%{message}",
+      "start_failed": "启动 MCP 服务器 %{name} 失败：%{error}",
+      "status": "HTTP MCP 服务器返回了状态码 %{status}",
+      "status_detail": "HTTP MCP 服务器返回了状态码 %{status}：%{detail}",
+      "target_required": "需要 MCP 服务器目标",
+      "timed_out": "MCP 服务器在 %{seconds} 秒后超时",
+      "timed_out_detail": "MCP 服务器在 %{seconds} 秒后超时：%{detail}",
+      "unknown_error": "未知错误",
+      "unknown_server": "未知 MCP 服务器 %{name}",
+      "unreachable": "无法访问 HTTP MCP 服务器",
+      "unreachable_detail": "无法访问 HTTP MCP 服务器：%{detail}",
+      "unreachable_exit": "无法访问 HTTP MCP 服务器（curl 退出码 %{code}）",
+      "unsupported_response": "HTTP MCP 服务器返回了不支持的响应",
+      "url_invalid": "MCP 服务器 URL 必须是有效的 http:// 或 https:// 地址",
+      "write_failed": "写入 MCP 服务器失败：%{error}",
+      "rpc_error_unknown": "MCP 错误：未知错误"
+    },
+    "permissions": {
+      "label_edit": "编辑文件",
+      "label_mcp": "MCP 工具",
+      "label_network": "网络访问",
+      "label_read": "读取文件",
+      "locked_edit": "写入在 Bash 中执行，并遵循 Bash 权限。",
+      "locked_mcp": "此宿主不支持 MCP 工具。",
+      "locked_network": "网络命令在 Bash 中执行，并遵循 Bash 权限。",
+      "locked_read": "读取在 Bash 中执行，并遵循 Bash 权限。",
+      "unavailable": "工具权限不可用：%{error}",
+      "unknown_effect": "未知权限效果 %{other}；应为 allow、ask 或 deny",
+      "unknown_tool": "未知工具域：%{tool}"
+    },
+    "recovery": {
+      "config_damaged": "配置文件已损坏",
+      "config_parse_backup_available": "无法解析 config.json；有可恢复的有效备份。",
+      "config_parse_no_backup": "无法解析 config.json，且没有可用的有效备份。",
+      "context_damaged_no_fallbacks": "%{damaged} 个会话上下文文件已损坏，且没有可用的上一个有效副本。",
+      "context_damaged_with_fallbacks": "%{damaged} 个会话上下文文件已损坏；有 %{fallbacks} 个可用的上一个有效副本。",
+      "context_needs_recovery": "会话上下文需要恢复",
+      "damaged_context_no_fallback": "损坏的上下文没有有效的上一个有效副本。",
+      "damaged_context_no_last_good": "损坏的会话上下文没有有效的上一个有效副本。",
+      "data_dir_unavailable": "宿主数据目录不可用",
+      "data_dir_unreadable_reason": "宿主数据目录不可读：%{path}",
+      "interrupted_detected": "检测到中断的会话",
+      "interrupted_history_preserved": "中断会话的历史保存在磁盘上；没有存储更早的快照。",
+      "interrupted_sessions_detail": "%{count} 个会话在回合结束前停止。其文件和事件历史均已保留。",
+      "no_backup_recorded": "尚未记录任何备份。",
+      "no_recovery_backup_available": "无需恢复；有可用的配置备份。",
+      "no_valid_backup": "没有可用于恢复的有效备份。",
+      "no_valid_config_backup": "没有可用的有效 config.json 备份。",
+      "open_data_dir_failed": "打开数据目录失败：%{error}",
+      "open_data_dir_failed_plain": "打开数据目录失败",
+      "read_file_failed": "无法读取文件：%{error}",
+      "session_metadata_unreadable": "无法扫描会话元数据。",
+      "session_stopped": "%{title} 在回合结束前停止",
+      "summary_backup": "备份",
+      "summary_context_fallbacks": "上下文回退",
+      "summary_interrupted_sessions": "中断的会话"
+    },
+    "review": {
+      "gh_failed": "gh pr view 失败",
+      "gh_missing": "未安装 GitHub CLI (gh)；PR 状态不可用。",
+      "gh_run_failed": "无法运行 GitHub CLI (gh)：%{error}",
+      "loading": "正在加载 PR 状态…",
+      "no_pull_request": "当前分支未关联拉取请求。",
+      "no_remote": "未配置 Git 远程仓库；PR 状态不可用。",
+      "not_loaded": "尚未加载 PR 状态。",
+      "unavailable": "PR 状态不可用：%{reason}",
+      "unavailable_gh_failed": "PR 状态不可用：gh pr view 失败"
+    },
+    "rewind": {
+      "archived_read_only": "已归档会话为只读。",
+      "backup_incomplete": "%{path} 的回退备份不完整：%{error}",
+      "backup_unavailable": "回退备份不可用：%{error}",
+      "backup_unsafe_path": "回退备份包含不安全路径",
+      "baseline_not_regular_file": "存储的基线不是普通文件：%{path}",
+      "baseline_symlink": "存储的基线是符号链接：%{path}",
+      "binary_changes_cannot_apply": "无法自动应用二进制更改：%{path}",
+      "cannot_reconstruct_conflict": "无法重建冲突文件 %{path}：%{error}",
+      "cannot_revert_conflicts": "无法还原 %{path}：它包含需要人工审核的冲突更改",
+      "cannot_revert_matches_saved": "无法还原 %{path}：它已与保存的状态一致",
+      "checkpoint_already_reverted": "此检查点已被回退。",
+      "checkpoint_not_found": "未找到检查点：%{id}",
+      "conflicting_files_need_confirmation": "冲突文件需要明确确认覆盖。",
+      "context_snapshot_invalid": "上下文快照无效：%{error}",
+      "context_snapshot_path_invalid": "上下文快照路径无效。",
+      "context_snapshot_unavailable": "上下文快照不可用。",
+      "context_snapshot_unavailable_detail": "上下文快照不可用：%{error}",
+      "context_snapshot_unreadable": "上下文快照不可读：%{error}",
+      "detail_after_checkpoint_overlap": "检查点之后的更改与回退范围重叠；应用前请确认。",
+      "detail_after_step_overlap": "此步骤之后的更改与回退范围重叠；应用前请确认。",
+      "detail_binary_manual_review": "无法自动应用二进制更改；请先查看文件。",
+      "detail_binary_step": "无法自动应用二进制补丁；请先查看文件。",
+      "detail_created_by_step_deleted": "此文件由该步骤创建，将被删除。",
+      "detail_created_by_turn_deleted": "此文件由被回退的回合创建，将被删除。",
+      "detail_deleted_file_restored": "已删除的文件将从步骤补丁中恢复。",
+      "detail_every_file_matches": "所有文件都已与步骤前的状态一致。",
+      "detail_matches_before_step": "此文件已与步骤前的状态一致；保持不变。",
+      "detail_matches_before_turn": "此文件已与被回退回合前的状态一致；保持不变。",
+      "detail_step_edits_removed": "该步骤对此文件的编辑将被移除。",
+      "detail_turn_edits_removed": "该回合对此文件的编辑将被移除。",
+      "failed_back_up_worktree_file": "备份工作树文件失败：%{error}",
+      "failed_clear_rewind_backup": "清理回退备份失败：%{error}",
+      "failed_copy_simulation_file": "为模拟复制文件失败：%{error}",
+      "failed_create_temp_dir": "创建临时目录失败：%{error}",
+      "failed_inspect_baseline": "检查存储的基线失败：%{error}",
+      "failed_inspect_worktree_file": "检查工作树文件失败：%{error}",
+      "failed_overwrite_path": "覆盖 %{path} 失败：%{error}",
+      "failed_persist_rewind_backup": "持久化回退备份失败：%{error}",
+      "failed_prepare_backup_dir": "准备备份目录失败：%{error}",
+      "failed_prepare_overwrite_dir": "准备覆盖目录失败：%{error}",
+      "failed_prepare_patch_dir": "准备补丁目录失败：%{error}",
+      "failed_prepare_rewind_backup": "准备回退备份失败：%{error}",
+      "failed_prepare_simulation_dir": "准备模拟目录失败：%{error}",
+      "failed_prepare_worktree_dir": "准备工作树目录失败：%{error}",
+      "failed_read_current_context": "读取当前上下文失败：%{error}",
+      "failed_read_rewind_backup": "读取回退备份失败：%{error}",
+      "failed_remove_path": "移除 %{path} 失败：%{error}",
+      "failed_replace_rewind_backup": "替换之前的回退备份失败：%{error}",
+      "failed_restore_path": "恢复 %{path} 失败：%{error}",
+      "failed_stage_baseline": "暂存存储的基线失败：%{error}",
+      "failed_store_rewind_backup": "存储回退备份失败：%{error}",
+      "failed_write_backup_manifest": "写入回退备份清单失败：%{error}",
+      "failed_write_temp_patch": "写入临时补丁失败：%{error}",
+      "file_path_empty": "文件路径为空",
+      "invalid_backup": "回退备份无效：%{error}",
+      "no_context_snapshot": "此会话没有回合前的上下文快照。",
+      "no_files_specified": "未指定文件",
+      "no_pending_changes_for": "%{path} 没有待处理更改",
+      "no_pending_file_changes": "此会话没有待处理的文件更改",
+      "no_rewound_files": "没有可放回的回退文件",
+      "not_git_repository": "此会话不在 Git 仓库中。",
+      "patch_no_longer_applies": "%{path} 的记录补丁已不再适用。",
+      "path_not_regular_file": "路径不是普通文件：%{path}",
+      "problem_context": "上下文：%{detail}",
+      "problem_files": "文件：%{detail}",
+      "problem_session": "会话：%{detail}",
+      "restore_context_failed": "恢复上下文失败：%{error}",
+      "reverse_failed": "回退 %{path} 失败：%{error}",
+      "reverting_rollback_incomplete": "还原失败（%{error}），且回滚不完整（%{problems}）。",
+      "rollback_incomplete": "回退失败（%{error}），且回滚不完整（%{problems}）。",
+      "session_directory_unavailable": "会话目录不可用：%{error}",
+      "step_patch_empty": "步骤 %{step} 的记录补丁为空或无效",
+      "step_patch_no_path": "步骤 %{step} 的记录补丁缺少文件路径",
+      "step_patch_unavailable": "步骤 %{step} 的记录补丁不可用：%{error}",
+      "step_patch_unsafe_path": "步骤 %{step} 的记录补丁包含不安全路径",
+      "symlink_refused": "拒绝回退符号链接：%{path}",
+      "turn_already_reverted": "此回合已被回退。",
+      "turn_ambiguous": "回合 %{turn} 匹配多个检查点",
+      "turn_no_checkpoint": "回合 %{turn} 没有检查点",
+      "unsafe_baseline_invalidated_conflict": "无法安全重建冲突文件 %{path}：存储的基线早于一次回退，已与工作树不一致。",
+      "unsafe_multi_turn_conflict": "无法安全重建冲突文件 %{path}：其记录更改跨越多个回合，而存储的基线仅覆盖最新回合。",
+      "unsafe_stale_baseline_conflict": "无法安全重建冲突文件 %{path}：之后的回合在更改此文件的回合之后刷新了存储的基线。",
+      "write_event_log_failed": "写入会话事件日志失败：%{error}"
+    },
+    "search": {
+      "conversations": "对话"
+    },
+    "session": {
+      "branch_title": "%{title}（分支）",
+      "default_title": "新对话",
+      "fork_title": "%{title}（分叉）",
+      "image_prompt": "（见图片）",
+      "image_title": "图片附件",
+      "images_prompt": "（见这些图片）",
+      "images_title": "图片附件"
+    },
+    "settings": {
+      "empty_exclude_patterns": "shell 环境排除模式不能为空",
+      "empty_include_patterns": "shell 环境包含模式不能为空",
+      "invalid_env_inherit": "shell 环境继承必须是 all、core 或 none",
+      "invalid_env_policy": "shell 环境策略无效：%{error}",
+      "invalid_env_policy_empty": "shell 环境策略无效：JSON 字符串为空",
+      "invalid_env_variable": "无效的 shell 环境变量名：%{key}",
+      "label": {
+        "bash_timeout": "Bash 超时",
+        "request_retries": "请求重试次数",
+        "retry_budget": "重试预算",
+        "stream_idle_timeout": "流空闲超时",
+        "stream_retries": "流重试次数"
+      },
+      "must_be_between": "%{label} 必须介于 %{min} 和 %{max} 之间",
+      "must_be_whole": "%{label} 必须是整数",
+      "no_default_connection": "未配置默认连接",
+      "out_of_range": "%{label} 超出范围",
+      "unbounded_retries_boolean": "无界连接重试必须为 true 或 false"
+    },
+    "terminal": {
+      "close_before_delete": "删除前请关闭此对话的集成终端。",
+      "command_too_long": "终端命令过长。",
+      "configure_failed": "配置终端失败：%{error}",
+      "create_failed": "创建终端失败：%{error}",
+      "exited": "终端已退出。",
+      "input_blocked": "终端输入被阻塞；请重试。",
+      "input_too_large": "终端输入超过 65536 字节。",
+      "no_longer_available": "终端已不可用。",
+      "not_found": "未找到终端。",
+      "platform": "集成终端目前需要 macOS 或 Linux。",
+      "reader_failed": "启动终端读取器失败：%{error}",
+      "start_failed": "启动终端失败：%{error}",
+      "too_many": "打开的集成终端过多。"
+    },
+    "usage": {
+      "auto_resume_requires_reset": "自动续跑需要供应商提供重置时间，而此宿主未提供。",
+      "last_turn_unfinished": "最后一个回合未完成。",
+      "local_cost_cap": "本地费用上限 $%{limit}；已花费 $%{used}。",
+      "local_cost_cap_no_reset": "本地费用上限不会自动重置。",
+      "no_active_session": "没有活动会话。",
+      "no_turn_recorded": "此会话尚未记录回合。",
+      "quota_unavailable": "此宿主不提供供应商配额与重置时间。",
+      "quota_unavailable_no_cap": "供应商配额与重置时间不可用；未配置本地费用上限。",
+      "recap_unavailable": "此宿主不生成会话摘要。"
+    },
+    "workspace_files": {
+      "action_failed": "%{verb} %{path} 失败：%{error}",
+      "action_failed_plain": "%{verb} %{path} 失败",
+      "attachment_unavailable": "附件不可用：%{error}",
+      "editor_required": "请先选择编辑器",
+      "folder_path_not_dir": "文件夹路径不是目录",
+      "folder_unavailable": "文件夹不可用：%{path}：%{error}",
+      "launch_failed": "无法启动 %{binary}：%{error}",
+      "not_directory": "%{path} 不是目录",
+      "not_file": "%{path} 不是文件",
+      "path_escapes": "路径超出根目录范围",
+      "path_not_file": "路径不是文件",
+      "path_not_found": "未找到路径：%{error}",
+      "path_relative_required": "路径必须相对于根目录",
+      "read_folder_failed": "无法读取文件夹 %{path}：%{error}",
+      "unsupported_action": "不支持的文件操作：%{action}",
+      "unsupported_editor": "不支持的编辑器：%{editor}",
+      "verb_open": "打开",
+      "verb_open_browser": "在浏览器中打开",
+      "verb_reveal": "显示"
+    },
+    "worktrees": {
+      "bare_cannot_merge": "裸工作树无法合并。",
+      "branch_checked_out_main": "工作树分支已在主工作树中检出。",
+      "branch_unavailable": "工作树分支不可用。",
+      "cannot_merge": "工作树无法合并。",
+      "cannot_remove": "工作树无法移除。",
+      "created_not_listed": "工作树已创建但未被列出。",
+      "current_cannot_remove": "当前工作树无法移除。",
+      "detached_no_branch": "分离 HEAD 的工作树没有可合并的分支。",
+      "dirty": "工作树有未提交的更改。",
+      "dirty_commit_stash": "工作树有未提交的更改；请先提交或暂存。",
+      "list_failed": "无法运行 git worktree list。",
+      "locked": "工作树已锁定。",
+      "main_cannot_merge_self": "主工作树不能合并到自身。",
+      "main_cannot_remove": "主工作树无法移除。",
+      "main_dirty": "主工作树有未提交的更改。",
+      "main_not_found": "未找到主工作树。",
+      "merge_conflicts": "%{error}；请解决 %{path} 中的冲突",
+      "not_found": "未找到工作树。",
+      "path_exists": "工作树路径已存在：%{path}",
+      "path_outside_repository": "工作树路径必须在当前仓库之外。",
+      "read_status_failed": "无法读取工作树状态。",
+      "repository_root_no_parent": "仓库根目录没有父目录。",
+      "repository_root_unavailable": "仓库根目录不可用。",
+      "run_merge_failed": "运行 git merge 失败：%{error}",
+      "running_sessions_merge": "工作树有正在运行的会话；合并前请先停止。",
+      "running_sessions_remove": "工作树有正在运行的会话；移除前请先停止。",
+      "status_unavailable": "工作树状态不可用。",
+      "unavailable": "工作树不可用。",
+      "valid_branch_required": "需要有效的分支名称。"
     }
   },
   "dialogs": {
@@ -2489,6 +3893,88 @@
       "done_button": "完成",
       "done_accessibility": "完成附加图片",
       "path_placeholder": "/图片/路径.png"
+    },
+    "global": {
+      "cancel": "取消",
+      "confirm": "确认",
+      "details_accessibility": "详情",
+      "input": "输入",
+      "save": "保存"
+    },
+    "help": {
+      "close": "关闭",
+      "fixed": {
+        "find": "查找",
+        "jump_turns": "在时间线轮次间跳转",
+        "keys_and_commands": "快捷键与命令",
+        "new_line": "换行",
+        "rename_conversation": "重命名对话",
+        "send_after_turn": "在当前轮次结束后发送消息",
+        "send_or_steer": "发送消息或引导",
+        "stop_turn": "停止当前轮次或 Shell"
+      },
+      "mentions": {
+        "include_file": "引用文件",
+        "run_and_share": "在此文件夹中运行并分享输出",
+        "run_without_sharing": "在此文件夹中运行，不分享输出"
+      },
+      "section": {
+        "commands": "命令",
+        "keyboard": "键盘",
+        "mentions_and_shell": "提及与 Shell",
+        "this_folder": "此文件夹"
+      },
+      "skill_default_description": "使用此技能",
+      "title": "快捷键与命令"
+    },
+    "lightbox": {
+      "actual_size": "原始尺寸",
+      "close_image": "关闭图片预览",
+      "conversation_attachment": "对话附件",
+      "copied": "已复制图片。",
+      "copy_failed": "无法复制图片。",
+      "copy_image": "复制图片",
+      "download_image": "下载图片",
+      "fit": "适应",
+      "fit_to_window": "适应窗口",
+      "image_filter": "图片",
+      "next_image": "下一张图片",
+      "previous_image": "上一张图片",
+      "save_button": "保存",
+      "save_failed": "无法在此平台上保存图片。",
+      "save_title": "保存图片",
+      "saved": "已保存到 %{destination}",
+      "terminal_unavailable": "终端中无法预览、复制或下载图片。文件仍附加在对话中。",
+      "title": "图片预览",
+      "zoom_in": "放大",
+      "zoom_out": "缩小"
+    },
+    "rewind": {
+      "binary": "二进制",
+      "cancel": "取消",
+      "checking": "正在检查文件与上下文…",
+      "confirm": "确认",
+      "description": "还原文件变更，将它们恢复为“%{title}”之前的状态，或保持现状。该消息会返回输入框，以便你编辑并重新发送。",
+      "file_status": {
+        "delete": "删除",
+        "overwrite": "覆盖",
+        "preserve": "保留",
+        "restore": "恢复"
+      },
+      "files_affected": "自“%{title}”以来受影响的文件",
+      "loading_accessibility": "正在加载回退预览",
+      "no_context_snapshot": "本轮没有上下文快照，无法回退对话。",
+      "no_file_changes": "没有文件变更，仅恢复对话与上下文。",
+      "overwrite_explanation": "还原会用这条消息之前的状态覆盖这些文件。",
+      "overwrite_warning_many": "另有 %{count} 个文件在智能体编辑后也被修改。",
+      "overwrite_warning_one": "另有 %{count} 个文件在智能体编辑后也被修改。",
+      "preview_accessibility": "回退预览",
+      "preview_unavailable": "无法预览文件，当前选择未改变。",
+      "revert_anyway": "仍然还原",
+      "revert_files": "还原文件变更",
+      "rewinding": "正在回退…",
+      "title": "回到发送这条消息之前？",
+      "try_again": "重试"
     }
   },
   "showcase": {
@@ -2507,7 +3993,7 @@
         "badge_themes": "三主题 / light-dark",
         "intro": "每个区块含状态矩阵与真实交互；页面顶部切换 ASCII / Amber / Mono 与 Light / Dark / System，同态跨主题一致。组件只使用 role token，无裸 hex、无 is_terminal 平台分支。",
         "note": ":: 左侧为项目件，右侧为库件底座；不可用能力一律置灰并写明原因。",
-        "glyph_badge": "nsh-glyph 0.4.0 · crates.io"
+        "glyph_badge": "nsh-glyph 0.6.4 · crates.io"
       },
       "home_start": {
         "log": {
@@ -2558,6 +4044,9 @@
         "badge": {
           "data_plane": "数据面：0 条写入会话历史",
           "esc_note": "Esc 不打断主轮次"
+        },
+        "error": {
+          "timeout": "上下文读取超时（未写入会话历史）"
         }
       },
       "approval_queue": {
@@ -2611,7 +4100,11 @@
           "simulate_invalid": "模拟非法规则",
           "empty": "空规则"
         },
-        "footnote": ":: 拖拽行时源行变虚并跟随预览；落到目标行上/下半区显示 2px 橙线，松手立即改顺序与冲突提示。"
+        "footnote": ":: 拖拽行时源行变虚并跟随预览；落到目标行上/下半区显示 2px 橙线，松手立即改顺序与冲突提示。",
+        "error": {
+          "invalid_rule": "规则非法",
+          "save_failed": "保存失败：配置写入被拒绝，已回滚"
+        }
       },
       "auto_approve": {
         "log": {
@@ -2624,6 +4117,9 @@
         "accessibility": {
           "simulate_save_failure": "模拟自动批准保存失败",
           "reset": "重置自动批准"
+        },
+        "error": {
+          "write_failed": "写入配置失败"
         }
       },
       "compaction": {
@@ -2826,7 +4322,10 @@
           "preview_failed": "预览失败",
           "empty": "空（尚无轮次）"
         },
-        "footnote": ":: 回滚是链式的：选中第 1 轮会同时撤销第 2、3 轮；无快照时整块不显示。"
+        "footnote": ":: 回滚是链式的：选中第 1 轮会同时撤销第 2、3 轮；无快照时整块不显示。",
+        "error": {
+          "patch_missing": "该轮 patch 已被清理，无法生成预览"
+        }
       },
       "rewind": {
         "log": {
@@ -2907,7 +4406,11 @@
           "no_git": "隐藏分支选择器",
           "restore_git": "恢复分支选择器"
         },
-        "footnote": ":: 弹层使用 ListPicker（自带 1px 框），不再套第二层框；无 Git 时整个 chip 隐藏。"
+        "footnote": ":: 弹层使用 ListPicker（自带 1px 框），不再套第二层框；无 Git 时整个 chip 隐藏。",
+        "error": {
+          "switch_rejected": "无法切换到 %{branch}：远端已拒绝",
+          "switch_untracked": "无法切换到 %{branch}：工作树存在未跟踪文件"
+        }
       },
       "file_preview": {
         "log": {
@@ -3039,7 +4542,10 @@
         "badge": {
           "skill_mcp": "skill 与 MCP 区分"
         },
-        "footnote": ":: 错误原因保留关键诊断并脱敏凭据；开关失败自动回滚并给 [ERR]。"
+        "footnote": ":: 错误原因保留关键诊断并脱敏凭据；开关失败自动回滚并给 [ERR]。",
+        "error": {
+          "write_failed": "无法写入配置：%{detail}"
+        }
       },
       "settings": {
         "log": {
@@ -3102,6 +4608,15 @@
             "note": "Ctrl+, 或命令面板「设置」打开；Esc 回原栏目",
             "footnote": ":: 快捷键页顶部搜索实时过滤；窄窗（对话宽度不足）左导航自动换成横排可换行。"
           }
+        },
+        "error": {
+          "theme_save_failed": "保存失败：主题写入被拒绝（已回滚）",
+          "scheme_save_failed": "保存失败：配色写入被拒绝（已回滚）",
+          "approval_policy_save_failed": "保存失败：审批策略写入被拒绝（已回滚）",
+          "model_save_failed": "保存失败：模型切换被拒绝（已回滚）",
+          "default_model_save_failed": "保存失败：默认模型写入被拒绝（已回滚）",
+          "default_connection_save_failed": "保存失败：默认连接写入被拒绝（已回滚）",
+          "credential_save_failed": "保存失败：凭据被拒绝（已回滚）"
         }
       },
       "section": {
@@ -3202,7 +4717,7 @@
       },
       "header": {
         "heading": "P2 · 9 个项目组件",
-        "badge_glyph": "nsh-glyph 0.5.0 · crates.io",
+        "badge_glyph": "nsh-glyph 0.6.4 · crates.io",
         "badge_themes": "三主题 / light-dark",
         "summary": "每件含状态矩阵与本地交互；页面顶部切换 ASCII / Amber / Mono 与 Light / Dark / System，同态跨主题一致。组件只使用 role token，无裸 hex、无 is_terminal 平台分支。",
         "policy": ":: 不可用能力一律置灰并写明原因；失败给原因不静默；状态不只靠颜色。"
@@ -4027,5 +5542,1096 @@
         "message": "当前回合仍保持打开，连接恢复后会继续。"
       }
     }
+  },
+  "composer": {
+    "add_favorite_label": "将 %{model} 添加到收藏",
+    "all_models_heading": "全部模型",
+    "answer_failed": "无法发送回答。",
+    "answer_to_continue": "请回答上方的请求以继续。",
+    "approval_decision_failed": "无法发送审批决定。",
+    "attach_file_body": "绝对路径或项目相对路径。支持图片、文本文件及其他本地文件。",
+    "attach_file_by_path": "按路径添加文件…",
+    "attach_file_confirm": "添加",
+    "attach_file_placeholder": "/path/to/file",
+    "attach_file_title": "添加文件",
+    "attach_images_files": "添加图片或文件",
+    "attached_accessibility": "已添加 %{kind} %{name}",
+    "attached_image_accessibility": "已添加图片 %{name}",
+    "attachment_meta": "%{type} · %{size}",
+    "attachment_meta_truncated": "%{type} · %{size} · 已截断",
+    "attachment_read_failed": "无法读取“%{name}”。",
+    "attachment_too_large": "“%{name}”过大，无法添加。",
+    "branch_changed_summary": "%{branch} · %{count} 项更改",
+    "branch_create_unavailable": "此宿主版本不支持创建分支。",
+    "branch_menu_accessibility": "当前位于分支 %{branch}。打开分支菜单。",
+    "change_effort_failed": "无法更改推理强度。",
+    "choose_connection_and_model_first": "请先选择连接和模型。",
+    "choose_connection_first": "请先选择连接。",
+    "choose_images": "选择图片…",
+    "clipboard_no_image": "剪贴板中没有图片。",
+    "command_accessibility": "%{name} 命令",
+    "commands_heading": "命令",
+    "connection_accessibility": "连接",
+    "connection_failed_title": "连接失败",
+    "connection_needs_setup": "%{label} · 需要设置",
+    "connection_no_models": "此连接未列出模型。输入模型名称即可使用。",
+    "context_usage": "%{used} / %{total} 上下文",
+    "create_branch_failed": "无法创建此分支。",
+    "create_worktree_confirm": "创建工作树",
+    "create_worktree_failed": "无法创建工作树。",
+    "effort_accessibility": "推理强度 %{effort}",
+    "effort_auto": "自动",
+    "favorites_heading": "收藏",
+    "files_heading": "文件",
+    "hide_full_message": "收起完整消息",
+    "hint_running_idle": "%{mod}Enter 排队后续消息 · Esc 停止",
+    "hint_running_with_draft": "Enter 引导 · %{mod}Enter 排队 · Esc 停止",
+    "hint_send_mac": "Enter 发送 · ⌘Enter 排队 · Shift+Enter 换行",
+    "hint_send_other": "Enter 发送 · Ctrl+Enter 排队 · Shift+Enter 换行",
+    "hint_shell_mode": "Enter 在此文件夹运行 · Esc 退出 Shell 模式",
+    "hint_shell_running": "Shell 命令运行中 · Esc 停止",
+    "hint_stopping": "正在停止…",
+    "host_error_title": "宿主错误",
+    "loading_models": "正在加载模型…",
+    "loading_models_accessibility": "正在加载模型",
+    "manage_connections": "管理连接",
+    "message_accessibility": "给 Dot Code 发消息",
+    "model_picker_accessibility": "模型 %{model}。打开模型与推理强度选择器。",
+    "model_unknown": "无模型",
+    "models_heading": "模型",
+    "new_branch_body": "新分支的名称。未提交的更改会一并带入。",
+    "new_branch_confirm": "创建并切换",
+    "new_branch_menu": "新建分支…",
+    "new_branch_placeholder": "feat/my-change",
+    "new_branch_title": "新建分支",
+    "new_worktree_body": "新分支名称。将在仓库旁创建工作树文件夹。",
+    "new_worktree_menu": "新建工作树…",
+    "new_worktree_placeholder": "feat/isolated-change",
+    "new_worktree_title": "新建隔离工作树",
+    "no_files_match": "没有匹配的文件",
+    "no_model": "未选择模型",
+    "notice_title": "通知",
+    "on_branch_heading": "当前分支",
+    "open_conversation_first": "请先打开一个对话。",
+    "open_git_panel": "打开 Git 面板",
+    "paste_image": "从剪贴板粘贴图片",
+    "paste_image_failed": "无法从此处粘贴剪贴板中的图片。",
+    "placeholder_default": "提问，或描述一项任务",
+    "placeholder_shell": "在此文件夹中运行 Shell 命令",
+    "placeholder_waiting": "请回答上方的请求以继续本轮…",
+    "queue_attachments_only": "（仅附件）",
+    "queue_waiting": "等待发送",
+    "queue_waiting_attachments_many": "等待发送 · %{count} 个附件",
+    "queue_waiting_attachments_one": "等待发送 · %{count} 个附件",
+    "queue_waiting_shell_no_share": "等待发送 · 不共享 Shell 输出",
+    "queue_waiting_shell_share": "等待发送 · 共享 Shell 输出",
+    "reasoning_effort_title": "推理强度",
+    "reasoning_effort_unavailable": "此宿主版本不支持推理强度。",
+    "reconnect_stopped_title": "重连已停止",
+    "reconnected_title": "已重新连接",
+    "reconnecting_title": "正在重新连接",
+    "remove_attachment_accessibility": "移除 %{name}",
+    "remove_favorite_label": "从收藏中移除 %{model}",
+    "remove_label": "移除",
+    "rename_conversation_body": "此对话的简短标题。",
+    "rename_conversation_confirm": "重命名",
+    "rename_conversation_placeholder": "对话标题",
+    "rename_conversation_title": "重命名对话",
+    "retry": "重试",
+    "search_models_accessibility": "搜索模型",
+    "search_placeholder": "搜索模型、连接或来源",
+    "select_connection_failed": "无法选择此连接。",
+    "select_model_failed": "无法选择此模型。",
+    "send": "发送",
+    "set_default_model_failed": "无法设置默认模型。",
+    "show_full_message": "展开完整消息",
+    "skill_default_description": "使用此技能",
+    "steer": "引导",
+    "stop": "停止",
+    "switch_model": "切换模型",
+    "switched_to_branch": "已切换到 %{name}",
+    "take_back": "撤回",
+    "turn_cancelled_body": "你的上一条消息未完成：%{message}",
+    "turn_cancelled_title": "本轮已取消",
+    "usage_limit_near_title": "即将达到用量上限",
+    "usage_limit_reached_title": "已达到用量上限",
+    "use_file_accessibility": "使用文件 %{path}",
+    "use_model_accessibility": "使用模型 %{model}",
+    "use_query_label": "使用“%{query}”",
+    "wait_turn_before_switch_model": "请等待当前回合结束后再切换模型。",
+    "waiting_for_decision": "等待你的决定 · %{count}",
+    "worktree_created": "已创建工作树。"
+  },
+  "welcome": {
+    "add_project_body": "项目文件夹的绝对路径。",
+    "add_project_by_path": "按路径添加项目…",
+    "add_project_confirm": "添加项目",
+    "add_project_path_placeholder": "/path/to/project",
+    "add_project_title": "添加项目",
+    "choose_folder": "选择文件夹…",
+    "choose_project": "选择项目",
+    "no_project": "无项目",
+    "no_project_matches": "没有匹配的项目",
+    "project": "项目",
+    "project_not_trusted_body": "你可以打开此文件夹，但在信任之前，其中的 AGENTS.md 和技能不会启用。Bash 仍会以你的完整权限运行。",
+    "project_not_trusted_title": "项目尚未信任",
+    "ready_tagline": "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
+    "search_projects_accessibility": "搜索项目",
+    "search_projects_placeholder": "搜索项目",
+    "setup_note": "Dot Code 直接连接服务，使用你自己的账号或 API Key。设置会打开到“模型”页，连接后可以再回来。",
+    "setup_tile": {
+      "anthropic_detail": "Claude 模型",
+      "anthropic_name": "Anthropic",
+      "gemini_detail": "Gemini 模型",
+      "gemini_name": "Google Gemini",
+      "magpie_detail": "本地已检测 · 选择模型",
+      "magpie_name": "Magpie",
+      "more_detail": "DeepSeek、OpenRouter、Mistral…",
+      "more_name": "更多服务",
+      "openai_detail": "API Key 或 ChatGPT 登录",
+      "openai_name": "OpenAI"
+    },
+    "subtitle": "选择你已有账号的服务以开始使用。",
+    "title": "欢迎使用 Dot Code",
+    "trust_and_continue": "信任项目并继续",
+    "work_in": "工作于"
+  },
+  "palette": {
+    "actions": {
+      "filter_sessions": {
+        "detail": "搜索侧边栏",
+        "label": "筛选会话"
+      },
+      "new_conversation": {
+        "detail": "在当前项目中开始",
+        "label": "新建对话"
+      },
+      "panel": {
+        "detail": "变更、文件、Git、预览",
+        "label": "切换侧面板"
+      },
+      "settings": {
+        "detail": "模型、外观、快捷键等",
+        "label": "设置"
+      },
+      "sidebar": {
+        "label": "切换侧边栏"
+      },
+      "terminal": {
+        "detail": "集成 PTY 停靠栏",
+        "label": "切换终端"
+      }
+    },
+    "drawers": {
+      "activity": "活动",
+      "changes": "变更",
+      "context": "模型上下文",
+      "files": "文件",
+      "git": "Git",
+      "open_detail": "打开侧面板",
+      "preview": "预览"
+    },
+    "empty": "没有匹配项",
+    "footer_hint": "↑ ↓ 选择 · Enter 打开 · Esc 关闭",
+    "groups": {
+      "actions": "操作",
+      "commands": "命令",
+      "projects": "项目",
+      "search_results": "搜索结果",
+      "sessions": "对话列表",
+      "settings": "设置",
+      "side_panel": "侧面板"
+    },
+    "help": {
+      "detail": "所有快捷键、命令与提及",
+      "label": "快捷键与命令"
+    },
+    "item": {
+      "no_project": "无项目",
+      "untitled": "(无标题)"
+    },
+    "placeholder": "搜索对话、项目与操作…",
+    "projects": {
+      "detail_many": "%{cwd} · %{count} 个会话",
+      "detail_one": "%{cwd} · %{count} 个会话"
+    },
+    "rename": {
+      "body": "为这个对话起一个简短的标题。",
+      "confirm": "重命名",
+      "placeholder": "对话标题",
+      "title": "重命名对话"
+    },
+    "results_accessibility": "快速切换器结果",
+    "searching": "正在搜索对话…",
+    "settings": {
+      "open_detail": "打开设置",
+      "pages": {
+        "about": "关于",
+        "appearance": "外观",
+        "context": "上下文",
+        "general": "通用",
+        "mcp": "MCP 服务器",
+        "models": "模型",
+        "shortcuts": "快捷键",
+        "skills": "技能",
+        "trash": "回收站",
+        "usage": "用量",
+        "workspaces": "工作区"
+      }
+    },
+    "skill_default_description": "使用此技能",
+    "title": "前往任意位置"
+  },
+  "ui_kit": {
+    "notice_banner": {
+      "dismiss": "关闭提示"
+    }
+  },
+  "drawer": {
+    "common": {
+      "tab_changes": "变更",
+      "tab_files": "文件",
+      "tab_git": "Git",
+      "tab_preview": "预览",
+      "title_activity": "活动",
+      "title_context": "模型上下文",
+      "side_panel": "侧栏",
+      "tab_panel_a11y": "%{panel}面板",
+      "refresh_panel": "刷新面板",
+      "close_side_panel": "关闭侧栏",
+      "close_tab": "关闭 %{name}",
+      "try_again": "重试",
+      "open_in_browser": "在浏览器中打开",
+      "open_in_editor": "在编辑器中打开",
+      "open_with_default_app": "用默认应用打开",
+      "show_in_file_manager": "在文件管理器中显示",
+      "copy_path": "复制路径",
+      "refresh": "刷新",
+      "rendered": "渲染",
+      "source": "源码"
+    },
+    "files": {
+      "action_failed": "文件操作失败。",
+      "actions_unavailable": "此宿主版本不支持文件操作。",
+      "all_files": "所有文件",
+      "binary_description": "%{mime} · %{size}。请在默认应用中打开，或在文件管理器中显示。",
+      "browse_files": "浏览文件",
+      "browsing_unavailable": "此宿主版本不支持浏览文件。",
+      "changed_files": "已变更文件",
+      "copy_failed": "无法复制到剪贴板。",
+      "csv_more_rows": "下载的文件中包含更多行。",
+      "csv_no_rows": "此文件没有数据行。",
+      "csv_read_only_note": "只读 · 前 1,000 行 / 100 列",
+      "empty_description": "对话的文件、Git 与预览会显示在这里。开始对话不会调用模型。",
+      "file_actions": "文件操作",
+      "filter_files": "筛选文件",
+      "folder_actions": "文件夹操作",
+      "html_preview": "HTML 预览",
+      "image_terminal_note": "终端中无法预览图片。请在默认应用或浏览器中打开此文件。",
+      "image_unavailable_body": "图片过大，无法在此预览。请在默认应用中打开，或在文件管理器中显示。",
+      "image_unavailable_title": "无法预览图片",
+      "large_file_notice": "文件较大，仅显示开头部分。",
+      "loading_file": "正在加载文件",
+      "loading_file_ellipsis": "正在加载文件…",
+      "loading_files": "正在加载文件",
+      "loading_files_ellipsis": "正在加载文件…",
+      "menu_show": "显示",
+      "menu_sort_by": "排序方式",
+      "meta_mime_size": "%{mime} · %{size}",
+      "more_for": "%{label} 的更多操作",
+      "no_conversation": "还没有对话",
+      "no_preview_title": "此文件无法预览",
+      "open_working_folder": "打开工作文件夹",
+      "page_load_failed": "无法显示该页面。",
+      "path_copied": "已复制文件路径",
+      "pdf_load_failed": "无法显示该 PDF。",
+      "pdf_platform_unavailable_body": "此平台无法在网页视图中显示 PDF。请在默认应用或浏览器中打开。",
+      "pdf_preview": "PDF 预览",
+      "pdf_unavailable_body": "PDF 过大，无法在此预览。请在默认应用或浏览器中打开。",
+      "preview_image_a11y": "预览 %{name}",
+      "preview_in_sidebar": "在侧栏中预览",
+      "preview_unavailable_host": "此宿主版本不支持预览文件。",
+      "preview_unavailable_title": "无法预览",
+      "project_fallback": "项目",
+      "read_file_failed": "无法读取此文件。",
+      "read_folder_failed": "无法读取此文件夹。",
+      "read_only_size": "只读 · %{size}",
+      "root_conversation_data": "对话数据",
+      "sort_name": "名称",
+      "sort_recently_modified": "最近修改",
+      "start_conversation": "开始对话",
+      "toggle_show_html_source": "显示 HTML 源码",
+      "toggle_show_markdown_source": "显示 Markdown 源码",
+      "toggle_show_rendered_html": "显示渲染后的 HTML",
+      "toggle_show_rendered_markdown": "显示渲染后的 Markdown",
+      "unknown_type": "未知类型",
+      "unknown_type_lower": "未知类型",
+      "web_preview_unavailable_body": "此平台无法在网页视图中显示 HTML，改为显示源码。",
+      "web_preview_unavailable_title": "无法显示网页预览"
+    },
+    "git": {
+      "action_failed": "Git 操作失败。",
+      "add_remote": "添加远程仓库…",
+      "add_remote_confirm": "添加远程仓库",
+      "add_remote_failed": "无法添加此远程仓库。",
+      "badge_staged": "已暂存",
+      "badge_working": "工作区",
+      "branch_action_failed": "无法对分支 %{branch} 执行 %{action}。",
+      "branch_actions_unavailable": "此宿主版本不支持 Git 分支操作。",
+      "branches_read_failed": "无法读取 Git 分支。",
+      "branches_unavailable": "此宿主版本不支持 Git 分支。",
+      "commit_a11y": "提交 %{hash} %{subject}",
+      "commit_confirm_body": "Git 钩子与签名将按配置运行。只会提交暂存区。",
+      "commit_confirm_label": "提交",
+      "commit_confirm_title": "提交已暂存的文件？",
+      "commit_failed": "无法提交已暂存的文件。",
+      "commit_message_heading": "提交信息",
+      "commit_message_placeholder": "提交信息",
+      "commit_message_required": "请先填写提交信息。",
+      "commit_staged": "提交暂存内容",
+      "copied_commit_hash": "已复制提交 %{hash} 的哈希",
+      "copy_hash_failed": "无法复制提交哈希。",
+      "create_and_switch": "创建并切换",
+      "create_switch_branch": "创建并切换分支…",
+      "create_worktree": "创建工作树",
+      "create_worktree_failed": "无法创建工作树。",
+      "current": "当前",
+      "current_branch": "当前分支",
+      "delete": "删除…",
+      "delete_confirm_body": "删除已合并的分支 %{branch}？工作树会保留。",
+      "delete_confirm_label": "删除",
+      "delete_confirm_title": "删除分支？",
+      "detached_head": "分离的 HEAD",
+      "diff_load_failed": "无法加载此差异。",
+      "diff_truncated": "差异已截断。",
+      "diff_unavailable": "此宿主版本不支持 Git 差异。",
+      "discard_confirm_label": "丢弃",
+      "discard_confirm_title": "丢弃未暂存的变更？",
+      "discard_failed": "无法丢弃所选变更。",
+      "discard_unavailable": "此宿主版本不支持丢弃变更。",
+      "discard_unstaged": "丢弃未暂存变更…",
+      "fetch": "抓取",
+      "git_actions": "Git 操作",
+      "history_read_failed": "无法读取 Git 历史。",
+      "history_unavailable": "此宿主版本不支持 Git 历史。",
+      "inspect_file_a11y": "查看 %{path}",
+      "loading": "加载中…",
+      "loading_panel": "正在加载 Git 面板",
+      "merge": "合并…",
+      "merge_confirm_body": "将 %{branch} 合并到 %{target}？",
+      "merge_confirm_label": "合并",
+      "merge_confirm_title": "合并分支？",
+      "new_branch_body": "分支名称。未提交的变更会一并保留。",
+      "new_branch_title": "新建分支",
+      "new_isolated_worktree": "新建隔离工作树…",
+      "new_worktree_body": "新分支名称。将在仓库旁创建工作树文件夹。",
+      "new_worktree_title": "新建隔离工作树",
+      "next": "下一步",
+      "no_commits_description": "此仓库还没有提交。",
+      "no_commits_title": "暂无提交",
+      "no_repo_description": "此项目不是 Git 仓库，无法在此执行 Git 操作。",
+      "no_repo_title": "没有 Git 仓库",
+      "no_text_diff": "没有文本差异。",
+      "no_upstream": "无上游",
+      "no_worktrees_description": "此仓库没有其他工作树。",
+      "no_worktrees_title": "没有工作树",
+      "nothing_to_commit": "没有可提交的变更",
+      "open_project": "打开项目",
+      "pop_stash": "弹出贮藏",
+      "pull_fast_forward": "拉取（仅快进）",
+      "push": "推送",
+      "remote_name_body": "例如：origin",
+      "remote_name_title": "远程名称",
+      "remote_url_body": "HTTPS 或 git@host:repository；不要内嵌密码。",
+      "remote_url_title": "远程 URL",
+      "remotes_note": "Git 使用自有凭据，请勿在远程 URL 中放置密码。",
+      "remotes_read_failed": "无法读取 Git 远程仓库。",
+      "remotes_unavailable": "此宿主版本不支持 Git 远程仓库。",
+      "remove": "移除…",
+      "remove_confirm_label": "移除",
+      "remove_remote_body": "移除 %{name}？本地分支和提交会保留。",
+      "remove_remote_failed": "无法移除此远程仓库。",
+      "remove_remote_title": "移除远程仓库？",
+      "remove_worktree_body": "移除 %{path}？仅可移除没有活动对话的干净工作树；分支和历史会保留。",
+      "remove_worktree_failed": "无法移除此工作树。",
+      "remove_worktree_title": "移除工作树？",
+      "resolve_conflicts": "请在编辑器中解决冲突文件，然后再暂存。",
+      "run_action_failed": "无法运行 Git %{action}。",
+      "select_file_a11y": "选择 %{path}",
+      "select_files_first": "请先选择文件。",
+      "stage_failed": "无法暂存所选文件。",
+      "stage_selected": "暂存所选",
+      "staged_count": "%{count} 项已暂存",
+      "staged_heading": "已暂存",
+      "staging_unavailable": "此宿主版本不支持暂存文件。",
+      "stash_untracked": "贮藏（包括未跟踪文件）",
+      "status_read_failed": "无法读取 Git 状态。",
+      "status_unavailable": "此宿主版本不支持 Git 状态。",
+      "switch": "切换",
+      "tab_a11y": "%{tab} 标签页",
+      "tab_branches": "分支",
+      "tab_history": "历史",
+      "tab_remotes": "远程",
+      "tab_worktrees": "工作树",
+      "undo_failed": "无法撤销上次提交。",
+      "undo_last_commit": "撤销上次提交",
+      "unstage": "取消暂存",
+      "unstage_failed": "无法取消暂存所选文件。",
+      "up_to_date": "已是最新",
+      "working_tree_clean": "工作区干净",
+      "working_tree_heading": "工作区",
+      "worktrees_note": "共享同一文件夹的并行对话可能互相干扰。工作树可隔离文件与 Git 索引，同时共享仓库历史。"
+    },
+    "changes": {
+      "status": {
+        "added": "新增",
+        "modified": "已修改",
+        "deleted": "已移除"
+      },
+      "error": {
+        "load_failed": "无法加载差异。"
+      },
+      "feedback": {
+        "header": "审阅：%{target}",
+        "toast_added": "反馈已添加到草稿",
+        "title_line": "评论 %{path}:%{line}",
+        "title_file": "对 %{path} 添加评论 / 反馈",
+        "body": "描述你希望的变更。它会添加到草稿中，不会自动发送。",
+        "placeholder": "这里应该怎么改？",
+        "confirm": "添加到草稿"
+      },
+      "empty": {
+        "no_conversation_title": "还没有对话",
+        "no_conversation_description": "对话的文件变更会显示在这里。开始对话不会调用模型。",
+        "start_conversation": "开始对话",
+        "no_changes_title": "暂无变更",
+        "no_changes_description": "上次消息后还没有文件变更。模型编辑的文件会显示在这里，供你确认保留。"
+      },
+      "summary": {
+        "files_one": "%{count} 个文件 · +%{added} −%{removed}",
+        "files_many": "%{count} 个文件 · +%{added} −%{removed}"
+      },
+      "action": {
+        "unified": "统一显示",
+        "side_by_side": "并排显示",
+        "unwrap": "取消折行",
+        "wrap": "自动折行",
+        "undo_all": "撤销这些变更",
+        "revert": "还原",
+        "comment": "评论 / 反馈",
+        "try_again": "重试"
+      },
+      "staged_warning_one": "%{count} 个文件已在 Git 中暂存。撤销它也会撤销其暂存副本。",
+      "staged_warning_many": "%{count} 个文件已在 Git 中暂存。撤销它们也会撤销其暂存副本。",
+      "staged_confirm": "仍然还原？",
+      "open_file_accessibility": "打开 %{path}",
+      "revert_file_accessibility": "还原此文件 %{path}",
+      "comment_accessibility": "对 %{path} 添加评论 / 反馈",
+      "loading_accessibility": "正在加载变更",
+      "loading": "正在加载变更…",
+      "diff": {
+        "size": "%{size} 差异",
+        "size_truncated": "%{size} 差异 · 已截断，打开补丁文件查看其余内容"
+      },
+      "empty_diff": {
+        "no_tracked": "本轮没有受跟踪文件的变更；只有对话上下文发生了变化。",
+        "no_textual": "这些变更没有可用的文本差异。"
+      }
+    },
+    "activity": {
+      "ago": {
+        "just_now": "刚刚",
+        "minutes": "%{minutes} 分钟前",
+        "hours": "%{hours} 小时前",
+        "days": "%{days} 天前"
+      },
+      "clock": {
+        "seconds": "%{seconds}秒"
+      },
+      "status": {
+        "done": "已完成",
+        "failed": "失败",
+        "interrupted": "已中断",
+        "cancelled": "已取消",
+        "idle": "空闲"
+      },
+      "progress": {
+        "other_window": "正在另一个窗口工作",
+        "responding": "正在回复"
+      },
+      "toast": {
+        "reviewed_one": "已标记为已查看",
+        "reviewed_many": "已标记 %{count} 个为已查看",
+        "undo": "撤销"
+      },
+      "filter": {
+        "running": "运行中",
+        "failed": "失败",
+        "needs_review": "待查看",
+        "all": "全部",
+        "accessibility": "活动筛选"
+      },
+      "tab_accessibility": "%{label}对话",
+      "action": {
+        "mark_all_reviewed": "全部标记为已查看",
+        "stop": "停止",
+        "running_elsewhere": "正在其他窗口运行",
+        "mark_reviewed": "标记为已查看"
+      },
+      "empty": {
+        "running_title": "没有正在运行的对话",
+        "failed_title": "没有失败的对话",
+        "caught_up_title": "已全部查看",
+        "none_title": "没有对话",
+        "running_description": "正在工作的对话会显示在这里，并展示它们正在做什么。",
+        "reviewed_description": "已查看的对话会离开此列表；「全部」中仍会保留。"
+      },
+      "untitled": "未命名对话",
+      "open_accessibility": "打开 %{title}",
+      "no_title": "（无标题）",
+      "no_project": "无项目"
+    },
+    "context": {
+      "error": {
+        "load_failed": "无法读取上下文文件。"
+      },
+      "toast": {
+        "path_unavailable": "上下文文件路径不可用。",
+        "copy_failed": "无法复制上下文路径。",
+        "copied": "路径已复制"
+      },
+      "row": {
+        "system": "系统",
+        "tool_schemas": "工具定义",
+        "tool_results": "工具结果",
+        "messages": "消息"
+      },
+      "empty": {
+        "no_conversation_title": "还没有对话",
+        "no_conversation_description": "打开一个对话以查看模型读取和编辑的上下文记录。"
+      },
+      "heading": "上下文",
+      "tokens": {
+        "summary": "上下文中 %{tokens} tokens",
+        "summary_window": "上下文中 %{tokens} tokens，共 %{window}"
+      },
+      "note": "模型管理自己的上下文文件。溢出时的压缩仍自动进行；原始内容保留在对话记录中。",
+      "cache_read": "缓存读取 %{tokens}",
+      "free": "可用 %{tokens}",
+      "compaction_threshold": "压缩阈值 %{tokens}",
+      "compaction_note": "上下文溢出时会自动压缩。",
+      "action": {
+        "compact_now": "立即压缩",
+        "copy_path": "复制该文件的路径",
+        "try_again": "重试",
+        "load_more": "加载更多"
+      },
+      "compact_now_accessibility": "立即压缩（此宿主仅支持自动压缩）",
+      "no_readings": "尚未收到上下文数据。",
+      "progress": "%{offset}，共 %{total}",
+      "loading_accessibility": "正在加载上下文",
+      "loading": "正在加载上下文…",
+      "code_accessibility": "模型上下文文件",
+      "read_only": "只读视图；此处的任何操作都不会更改上下文。"
+    },
+    "preview": {
+      "error": {
+        "invalid_address": "请输入本地地址，例如 http://localhost:3000",
+        "scheme": "预览仅可打开 http 和 https 地址。",
+        "host": "请使用本机地址：localhost 或 127.0.0.1。",
+        "credentials": "预览地址中不允许包含凭据。",
+        "open_browser": "无法在浏览器中打开此地址。",
+        "load_failed": "预览无法加载。"
+      },
+      "empty": {
+        "no_conversation_title": "还没有对话",
+        "no_conversation_description": "对话的网页预览会显示在这里。开始对话不会调用模型。",
+        "start_conversation": "开始对话",
+        "preview_title": "预览本地站点",
+        "preview_description": "在终端中启动开发服务器，然后在上方输入其地址。此处仅可打开本机地址。"
+      },
+      "action": {
+        "load_again": "重新加载",
+        "panel": "面板",
+        "phone": "手机",
+        "open_browser": "在浏览器中打开",
+        "open_terminal": "打开终端",
+        "open": "打开"
+      },
+      "url_accessibility": "开发服务器地址",
+      "panel_accessibility": "与面板同宽",
+      "phone_accessibility": "与手机同宽",
+      "notice": {
+        "address_title": "预览地址",
+        "unavailable_title": "网页预览不可用",
+        "unavailable_body": "此平台不会在侧栏中显示网页视图。请在浏览器中打开本地地址。"
+      },
+      "webview_accessibility": "本地开发服务器",
+      "loading_accessibility": "正在加载预览",
+      "hint": {
+        "blank_page": "页面空白？服务器可能拒绝被嵌入：请在浏览器中打开。"
+      }
+    }
+  },
+  "theme": {
+    "name": {
+      "ascii": "ASCII 终端",
+      "amber": "琥珀荧光",
+      "monochrome": "单色"
+    },
+    "palette": {
+      "ascii_light": "ASCII 浅色",
+      "ascii_dark": "ASCII 深色",
+      "amber_light": "琥珀浅色",
+      "amber_dark": "琥珀深色",
+      "monochrome_light": "单色浅色",
+      "monochrome_dark": "单色深色"
+    },
+    "description": {
+      "ascii": "纸张与碳黑底色，单一信号橙。",
+      "amber": "深色终端上的温暖琥珀信号。",
+      "monochrome": "纯黑白配色，不依赖颜色区分。"
+    }
+  },
+  "commands": {
+    "builtin": {
+      "new": {
+        "description": "在当前文件夹中开始新会话"
+      },
+      "model": {
+        "description": "切换模型"
+      },
+      "effort": {
+        "description": "推理强度"
+      },
+      "diff": {
+        "description": "自上次消息以来文件有哪些变更"
+      },
+      "undo": {
+        "description": "将文件还原到上次消息之前的状态"
+      },
+      "rewind": {
+        "description": "回退到某条消息之前"
+      },
+      "context": {
+        "description": "查看模型上下文"
+      },
+      "rename": {
+        "description": "为当前会话设置标题"
+      },
+      "export": {
+        "description": "将会话保存为网页"
+      },
+      "copy": {
+        "description": "复制模型最后一条回复"
+      },
+      "pin": {
+        "description": "将会话固定到所属项目顶部，或取消固定"
+      },
+      "archive": {
+        "description": "归档此会话（搜索仍可找到）"
+      },
+      "mcp": {
+        "description": "MCP 服务器"
+      },
+      "skills": {
+        "description": "此会话可用的技能说明"
+      },
+      "login": {
+        "description": "登录或添加 API Key"
+      },
+      "settings": {
+        "description": "主题、通知及其他设置"
+      },
+      "help": {
+        "description": "快捷键与命令"
+      }
+    },
+    "message": {
+      "init": {
+        "description": "为此项目编写 AGENTS.md"
+      },
+      "review": {
+        "description": "审查当前变更中的缺陷与风险"
+      }
+    }
+  },
+  "shortcuts": {
+    "action": {
+      "new": {
+        "label": "新建对话",
+        "detail": "在当前文件夹中开始新对话"
+      },
+      "switcher": {
+        "label": "前往任意位置",
+        "detail": "搜索对话、项目与操作"
+      },
+      "settings": {
+        "label": "设置",
+        "detail": "打开设置"
+      },
+      "sidebar": {
+        "label": "显示或隐藏侧栏",
+        "detail": "切换左侧栏"
+      },
+      "terminal": {
+        "label": "终端",
+        "detail": "显示或隐藏终端"
+      },
+      "panel": {
+        "label": "侧栏面板",
+        "detail": "显示或隐藏侧栏面板"
+      },
+      "files": {
+        "label": "文件",
+        "detail": "打开文件侧栏面板"
+      },
+      "git": {
+        "label": "Git",
+        "detail": "打开 Git 侧栏面板"
+      },
+      "tasks": {
+        "label": "活动",
+        "detail": "打开活动"
+      },
+      "health": {
+        "label": "关于",
+        "detail": "打开设置并进入关于"
+      }
+    }
+  },
+  "terminal": {
+    "status": {
+      "terminal": "终端",
+      "exited": "已退出（%{code}）· %{cwd}",
+      "exited_signal": "已退出（信号 %{signal}）· %{cwd}",
+      "unavailable": "此宿主版本不支持集成终端。",
+      "start_failed": "无法启动终端。",
+      "conversation_failed": "无法为此命令启动会话。",
+      "needs_conversation": "终端属于某个会话。请先发送第一条消息或创建会话。",
+      "list_failed": "无法获取终端列表。",
+      "read_failed": "终端读取失败。",
+      "input_failed": "终端输入失败。",
+      "local_output": "输出仅保存在本地，不会自动发送给模型。",
+      "local_output_tui": "输出仅保存在本地。"
+    },
+    "resize_label": "调整终端高度，%{height} px",
+    "shrink": "缩小终端",
+    "grow": "放大终端",
+    "tabs": "终端标签页",
+    "tab": "终端 %{index}",
+    "new": "新建终端",
+    "send_ctrl_c": "发送 Ctrl-C",
+    "clear_screen": "清空屏幕",
+    "clear": "清空",
+    "close_named": "关闭 %{name}",
+    "name": "终端",
+    "hide": "隐藏",
+    "hide_terminal": "隐藏终端",
+    "close_confirm": "%{question}（%{name}）",
+    "close_running": "关闭正在运行的终端？进程将停止。",
+    "close_terminal": "关闭终端",
+    "close_running_terminal": "关闭正在运行的终端",
+    "cancel": "取消",
+    "output_accessibility": "终端输出",
+    "placeholder": "输入命令并按 Enter",
+    "command_accessibility": "终端命令",
+    "accessibility": "终端"
+  },
+  "transcript": {
+    "back_to_latest": "回到最新",
+    "cancelled": "已停止",
+    "changes": {
+      "accessibility": "%{count} 个文件已变更。打开变更面板。",
+      "label_one": "%{count} 个文件已变更",
+      "label_many": "%{count} 个文件已变更"
+    },
+    "command": {
+      "failed": "命令失败。",
+      "failed_exit": "命令失败，退出码 %{code}。",
+      "stopped": "命令已停止。"
+    },
+    "common": {
+      "copy": "复制",
+      "copied_terminal": "[OK] 已复制"
+    },
+    "conversation": {
+      "accessibility": "对话"
+    },
+    "diff": {
+      "no_patch_recorded": "此步骤没有记录补丁。",
+      "unavailable": "差异不可用。"
+    },
+    "empty": {
+      "no_messages": "还没有消息。在下方输入任务开始对话。",
+      "trust_project": "信任项目并继续"
+    },
+    "error": {
+      "open_link_failed": "无法打开此链接。"
+    },
+    "image": {
+      "attached_accessibility": "附加图片 %{name}"
+    },
+    "load_earlier": "加载更早的消息",
+    "loading": "加载中",
+    "message": {
+      "copied": "消息已复制",
+      "copy": "复制消息",
+      "rewind": "回到发送这条消息之前",
+      "rewind_action": "回退"
+    },
+    "output": {
+      "no_file_recorded": "此步骤没有记录输出文件。",
+      "unavailable": "输出不可用。"
+    },
+    "reply": {
+      "branch": "在新对话中创建分支",
+      "branch_action": "分支",
+      "copied": "回复已复制",
+      "copy": "复制回复"
+    },
+    "shell": {
+      "local_note": "不会与模型共享。",
+      "shared_note": "模型会在你的下一条消息中看到此命令及其输出。",
+      "you_ran": "你运行的"
+    },
+    "status": {
+      "changed_files": "文件已变更",
+      "exit_code": "退出码 %{code}",
+      "failed": "失败",
+      "ok": "成功",
+      "running": "运行中",
+      "running_with_duration": "运行中 · %{duration}",
+      "stopped": "已停止"
+    },
+    "timeline": {
+      "accessibility": "对话时间线"
+    },
+    "tool": {
+      "command_running": "命令运行中",
+      "command_unavailable": "（命令不可用）",
+      "diff": {
+        "hide": "隐藏差异",
+        "load_more": "加载更多差异",
+        "loading": "正在加载差异…",
+        "loading_accessibility": "正在加载差异",
+        "no_text": "没有文本差异。",
+        "open_patch": "打开补丁",
+        "open_patch_failed": "无法打开补丁文件。",
+        "show": "显示差异",
+        "size": "%{size} 补丁"
+      },
+      "file_binary": "二进制",
+      "file_count_many": "%{count} 个文件",
+      "file_count_one": "%{count} 个文件",
+      "output": {
+        "empty": "（无输出）",
+        "hide": "隐藏输出",
+        "load_more": "加载更多输出",
+        "loading": "正在加载输出…",
+        "loading_accessibility": "正在加载输出",
+        "offset": "%{offset} / %{size}",
+        "open": "打开输出",
+        "open_failed": "无法打开输出文件。",
+        "retry": "重试",
+        "show": "显示完整输出"
+      },
+      "section": {
+        "command": "命令",
+        "files": "文件",
+        "output": "输出"
+      }
+    },
+    "turn": {
+      "fallback": "回合",
+      "jump": "跳转到回合 %{index}：%{title}",
+      "preview_shell": "此文件夹中的 Shell 命令。",
+      "preview_turn": "回合 %{turn}",
+      "preview_waiting": "等待回复。",
+      "shell_command": "Shell 命令"
+    },
+    "waiting_host_events": "等待宿主事件…",
+    "work": {
+      "commands_many": "%{count} 条命令",
+      "commands_one": "%{count} 条命令",
+      "failed": "%{count} 项失败",
+      "responding": "正在回复",
+      "stopped": "%{count} 项已停止",
+      "worked": "已完成",
+      "worked_for": "耗时 %{duration}",
+      "working": "处理中"
+    }
+  },
+  "header": {
+    "add_a_script": "添加脚本",
+    "add_script": "添加脚本…",
+    "archive": "归档",
+    "cancel": "取消",
+    "changes": "变更",
+    "choose_project_first": "请先选择项目。",
+    "close_find": "关闭查找",
+    "commit_changed_files_many": "在 %{branch} 上提交全部 %{count} 个已更改文件",
+    "commit_changed_files_one": "在 %{branch} 上提交全部 %{count} 个已更改文件",
+    "commit_failed": "无法提交。",
+    "commit_message_required": "请填写提交信息。",
+    "commit_message_title": "提交信息",
+    "commit_push_all": "提交所有更改并推送到 %{target}",
+    "commit_push_failed": "已提交，但推送失败。",
+    "committed": "已提交",
+    "committed_and_pushed": "已提交并推送",
+    "context_tokens_of_window": "上下文中已有 %{tokens} / %{window} 个 token",
+    "context_tokens_only": "上下文中已有 %{tokens} 个 token",
+    "continue": "继续",
+    "conversation_fallback": "对话",
+    "copy_failed": "无法复制到剪贴板。",
+    "copy_last_reply": "复制上一条回复",
+    "copy_working_directory": "复制工作目录",
+    "delete": "删除",
+    "edit_scripts": "编辑脚本…",
+    "editor_unavailable": "此宿主版本不支持打开编辑器。",
+    "export_as_markdown": "导出为 Markdown",
+    "export_as_web_page": "导出为网页",
+    "export_button": "导出",
+    "export_copied": "保存对话框不可用，导出内容已复制到剪贴板。",
+    "export_dialog_title": "导出对话",
+    "export_failed": "无法导出此会话。",
+    "export_no_session": "还没有会话。",
+    "export_unavailable": "此宿主版本不支持导出。",
+    "exported_to": "已导出到 %{path}",
+    "file_count_many": "%{count} 个文件",
+    "file_count_one": "%{count} 个文件",
+    "files": "文件",
+    "find_in_conversation": "在此对话中查找",
+    "find_no_matches": "无",
+    "find_position": "第 %{current} 个，共 %{total} 个",
+    "format_markdown": "Markdown",
+    "format_web_page": "网页",
+    "git_actions": "Git 操作…",
+    "git_commits_unavailable": "此宿主版本不支持 Git 提交。",
+    "hide_side_panel": "隐藏侧栏面板",
+    "hide_terminal": "隐藏终端",
+    "look_inside_context": "查看模型上下文",
+    "new_conversation": "新建对话",
+    "next_match": "下一个匹配",
+    "no_project": "无项目",
+    "open_conversation_for_script": "请先打开对话再运行脚本。",
+    "open_editor_failed": "无法打开编辑器。",
+    "open_in_editor": "在编辑器中打开",
+    "open_in_editor_named": "在 %{editor} 中打开",
+    "open_navigation": "打开导航",
+    "open_pr_failed": "无法打开拉取请求。",
+    "panel": "面板",
+    "pin_to_top": "固定到顶部",
+    "previous_match": "上一个匹配",
+    "project_scripts_menu": "项目脚本…",
+    "project_scripts_title": "项目脚本",
+    "pull_button": "拉取",
+    "pull_commits_many": "从 %{target} 拉取 %{count} 个提交",
+    "pull_commits_one": "从 %{target} 拉取 %{count} 个提交",
+    "pull_confirm_body": "将 %{branch} 快进到 %{target}。",
+    "pull_confirm_title": "拉取？",
+    "pull_failed": "无法拉取。",
+    "pulled": "已拉取",
+    "push_button": "推送",
+    "push_commits_many": "将 %{count} 个提交推送到 %{target}",
+    "push_commits_one": "将 %{count} 个提交推送到 %{target}",
+    "push_confirm_body": "%{branch} 上的 %{count} 个提交将推送到 %{target}。",
+    "push_confirm_title": "推送？",
+    "push_failed": "无法推送。",
+    "pushed": "已推送",
+    "read_changed_files_failed": "无法读取已更改的文件。",
+    "remote_fallback": "远程",
+    "remove": "移除",
+    "rename": "重命名",
+    "rename_session": "重命名会话",
+    "rename_session_failed": "无法重命名此会话。",
+    "rewind_to_earlier": "回退到更早的消息",
+    "run_in_worktrees": "在新工作树中运行",
+    "run_script": "运行脚本",
+    "save": "保存",
+    "save_scripts_failed": "无法保存脚本。",
+    "save_scripts_unavailable": "此宿主版本不支持保存项目脚本。",
+    "script_name_placeholder": "名称（开发服务器）",
+    "scripts_description": "你在此项目中常用的命令。运行会在对话所在文件夹的终端中启动命令；不会向模型发送任何内容。这些脚本保存在你的 Freehand 设置中，而非仓库里。",
+    "scripts_saved": "脚本已保存",
+    "session": "会话",
+    "session_menu": "对话菜单",
+    "session_title": "会话标题",
+    "show_side_panel": "显示侧栏面板：变更、文件、Git、预览",
+    "show_sidebar": "显示侧栏",
+    "stage_failed": "无法暂存已更改的文件。",
+    "stage_unavailable": "此宿主版本不支持暂存文件。",
+    "terminal": "终端",
+    "unarchive": "取消归档",
+    "undo_changes": "撤销这些变更",
+    "unpin": "取消固定",
+    "untitled": "未命名",
+    "working_directory_copied": "工作目录已复制",
+    "workspace": "工作区",
+    "workspace_overview": "工作区概览"
+  },
+  "sidebar": {
+    "activity": "活动",
+    "activity_a11y": "活动：运行中与未读对话",
+    "add_project": "添加项目",
+    "add_project_body": "项目文件夹的绝对路径。",
+    "add_project_title": "添加项目",
+    "archive": "归档",
+    "archived_meta": "已归档 · %{time}",
+    "close_search": "关闭搜索",
+    "collapse_project": "折叠项目 %{name}",
+    "conversations": "对话",
+    "copy_failed": "无法复制到剪贴板。",
+    "copy_path": "复制路径",
+    "delete": "删除",
+    "expand_project": "展开项目 %{name}",
+    "export_markdown": "导出为 Markdown",
+    "export_web_page": "导出为网页",
+    "filter_projects_heading": "项目",
+    "filter_sessions_heading": "对话列表",
+    "hide": "隐藏",
+    "hide_archived": "隐藏已归档对话",
+    "hide_sidebar_shortcut": "隐藏侧栏 (%{shortcut})",
+    "mark_unread": "标记为未读",
+    "missing": "缺失",
+    "new_conversation": "新建对话",
+    "new_conversation_here": "在此新建对话",
+    "new_conversation_in": "在 %{project} 中新建对话",
+    "new_conversation_no_project": "新建无项目对话",
+    "no_conversations": "暂无对话",
+    "no_model": "未选择模型",
+    "no_project_matches": "没有匹配的项目",
+    "no_projects": "暂无项目",
+    "no_session_matches": "没有匹配的对话。",
+    "no_sessions": "暂无对话",
+    "no_title": "（无标题）",
+    "open_project": "打开 %{project}",
+    "path_copied": "路径已复制",
+    "pin_to_top": "固定到顶部",
+    "pinned": "已固定",
+    "project_menu": "%{project} 的项目菜单",
+    "project_session_count_many": "%{count} 个对话",
+    "project_session_count_one": "%{count} 个对话",
+    "projects": "项目",
+    "remove_project": "从侧栏移除",
+    "rename_body": "为这个会话设置标题。",
+    "rename_confirm": "重命名",
+    "rename_title": "重命名",
+    "search": "搜索",
+    "search_sessions": "搜索对话",
+    "searching": "正在搜索对话…",
+    "session_menu_named": "%{title} 的菜单",
+    "session_menu_this": "此会话的菜单",
+    "session_title_placeholder": "会话标题",
+    "settings": "设置",
+    "show_archived": "显示已归档对话",
+    "show_more": "显示另外 %{count} 个",
+    "show_more_sessions": "显示另外 %{count} 个对话",
+    "unarchive": "取消归档",
+    "unpin": "取消固定",
+    "untitled_session": "未命名会话",
+    "usage_limit": "限额：%{value}",
+    "usage_remaining": "剩余：%{value}",
+    "usage_resets": "重置：%{time}"
   }
 }
