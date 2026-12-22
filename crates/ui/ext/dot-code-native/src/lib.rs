@@ -184,15 +184,8 @@ impl Workbench {
         self.stop_subscription();
         let (live, receiver) = start_subscription_reader(self.root.clone(), self.client_id.clone());
         let receiver = Arc::new(Mutex::new(receiver));
-        let starter_live = Arc::clone(&live);
         let pump_live = Arc::clone(&live);
-        let start = async move {
-            if starter_live.is_stopped() {
-                return;
-            }
-            drop(spawn(pump_subscription(receiver, listener, pump_live)));
-        };
-        cx.start(start);
+        cx.start(pump_subscription(receiver, listener, pump_live));
         let cleanup_live = Arc::clone(&live);
         let _cleanup = cx.on_cleanup(move || cleanup_live.stop());
         self.subscription = Some(live);
@@ -965,6 +958,285 @@ mod tests {
         );
         assert!(!first.shutdown());
         snapshot(&mut second);
+        drop(server);
+    }
+
+    #[derive(Default)]
+    struct TestCallback {
+        posts: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl nsh_core::element::CallbackHandle for TestCallback {
+        fn call_now(&self, _call: nsh_core::element::JsCall) {
+            panic!("listener called synchronously");
+        }
+
+        fn post(&self, _call: nsh_core::element::JsCall) {
+            self.posts.set(self.posts.get() + 1);
+        }
+    }
+
+    struct FakeHost {
+        callback: std::rc::Rc<TestCallback>,
+        tasks: std::cell::RefCell<Vec<nsh_core::element::TaskStart>>,
+        cleanups: std::cell::RefCell<Vec<Box<dyn FnOnce()>>>,
+    }
+
+    impl FakeHost {
+        fn new(callback: std::rc::Rc<TestCallback>) -> Self {
+            Self {
+                callback,
+                tasks: std::cell::RefCell::new(Vec::new()),
+                cleanups: std::cell::RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl nsh_core::element::JsHost for FakeHost {
+        fn kind(&self, _v: nsh_core::element::JsRaw) -> nsh_core::element::JsKind {
+            nsh_core::element::JsKind::Function
+        }
+
+        fn bool(&self, _v: nsh_core::element::JsRaw) -> Option<bool> {
+            None
+        }
+
+        fn number(&self, _v: nsh_core::element::JsRaw) -> Option<f64> {
+            None
+        }
+
+        fn string(&self, _v: nsh_core::element::JsRaw) -> Option<String> {
+            None
+        }
+
+        fn bytes(&self, _v: nsh_core::element::JsRaw) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn len(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Result<Option<usize>, nsh_core::element::PropError> {
+            Ok(None)
+        }
+
+        fn index(
+            &self,
+            _v: nsh_core::element::JsRaw,
+            _i: usize,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn field(
+            &self,
+            _v: nsh_core::element::JsRaw,
+            _key: &str,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn keys(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Result<Vec<String>, nsh_core::element::PropError> {
+            Ok(Vec::new())
+        }
+
+        fn date(&self, _v: nsh_core::element::JsRaw) -> Option<f64> {
+            None
+        }
+
+        fn to_json(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Result<nsh_core::JsonValue, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn describe(&self, _v: nsh_core::element::JsRaw) -> String {
+            String::new()
+        }
+
+        fn style(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Result<nsh_core::StylePatch, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn node(&self, _v: nsh_core::element::JsRaw) -> Option<nsh_core::NodeId> {
+            None
+        }
+
+        fn node_value(&self, _id: nsh_core::NodeId) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn instance(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Option<std::rc::Rc<dyn nsh_core::element::ClassInstance>> {
+            None
+        }
+
+        fn callback(
+            &self,
+            _v: nsh_core::element::JsRaw,
+        ) -> Option<std::rc::Rc<dyn nsh_core::element::CallbackHandle>> {
+            Some(self.callback.clone())
+        }
+
+        fn free(&self, _v: nsh_core::element::JsRaw) {}
+
+        fn undefined(&self) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn null(&self) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn new_bool(&self, _b: bool) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn new_number(&self, _n: f64) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn new_string(
+            &self,
+            _s: &str,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn new_bytes(
+            &self,
+            _bytes: &[u8],
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn new_date(
+            &self,
+            _millis: f64,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn new_array(
+            &self,
+            _items: Vec<nsh_core::element::JsRaw>,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn new_object(&self) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn set_field(
+            &self,
+            _obj: nsh_core::element::JsRaw,
+            _key: &str,
+            _value: nsh_core::element::JsRaw,
+        ) -> Result<(), nsh_core::element::PropError> {
+            Ok(())
+        }
+
+        fn json(
+            &self,
+            _v: &nsh_core::JsonValue,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Ok(nsh_core::element::JsRaw([0, 0]))
+        }
+
+        fn wrap(
+            &self,
+            _instance: std::rc::Rc<dyn nsh_core::element::ClassInstance>,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn arg(&self, _i: usize) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn this(&self) -> nsh_core::element::JsRaw {
+            nsh_core::element::JsRaw([0, 0])
+        }
+
+        fn construct(
+            &self,
+            _instance: std::rc::Rc<dyn nsh_core::element::ClassInstance>,
+        ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            Err(nsh_core::element::PropError("unsupported".to_string()))
+        }
+
+        fn start_task(&self, task: nsh_core::element::TaskStart) {
+            self.tasks.borrow_mut().push(task);
+        }
+
+        fn on_cleanup(&self, f: Box<dyn FnOnce()>) -> Box<dyn FnOnce()> {
+            self.cleanups.borrow_mut().push(f);
+            Box::new(|| {})
+        }
+    }
+
+    #[test]
+    fn subscribe_starts_the_pump_task_without_nested_spawn_and_stops_on_cleanup() {
+        let home = tempfile::tempdir().unwrap();
+        let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let mut workbench = client_for(home.path(), "ui-native-pump");
+        snapshot(&mut workbench);
+        let callback = std::rc::Rc::new(TestCallback::default());
+        let posts = std::rc::Rc::clone(&callback.posts);
+        let host = FakeHost::new(std::rc::Rc::clone(&callback));
+        let listener = <Callback<String> as nsh_core::element::Arg>::from_js(
+            nsh_core::element::JsIn::new(&host, nsh_core::element::JsRaw([1, 0])),
+        )
+        .unwrap();
+        assert!(workbench.subscribe(listener, CallCx::new(&host)));
+        let future = host
+            .tasks
+            .borrow_mut()
+            .pop()
+            .expect("subscription task was not started")();
+        let cleanup = host
+            .cleanups
+            .borrow_mut()
+            .pop()
+            .expect("subscription cleanup was not registered");
+        let root = home.path().to_path_buf();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(async move {
+            let control = async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while posts.get() < 1 {
+                    assert!(tokio::time::Instant::now() < deadline, "no initial push");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let mut writer = client_for(&root, "ui-native-pump-writer");
+                let changed: Value =
+                    serde_json::from_str(&writer.set_progress_updates(false)).unwrap();
+                assert_eq!(changed["ok"], true);
+                while posts.get() < 2 {
+                    assert!(tokio::time::Instant::now() < deadline, "no live push");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                cleanup();
+            };
+            let (result, ()) = tokio::join!(future, control);
+            result
+        });
+        assert!(result.is_ok());
+        assert!(callback.posts.get() >= 2);
+        assert!(workbench.unsubscribe());
         drop(server);
     }
 
