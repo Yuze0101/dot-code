@@ -123,6 +123,7 @@ export function IconButton(props: {
   onPress?: () => void;
   disabled?: boolean;
   active?: boolean;
+  compact?: boolean;
   testID?: string;
   tooltipPlacement?: TooltipPlacement;
   tooltipAlign?: TooltipAlign;
@@ -135,7 +136,13 @@ export function IconButton(props: {
       }
       icon={platform.idiom === "terminal" || props.glyph ? undefined : props.icon}
       variant={props.active ? "secondary" : "ghost"}
-      size={platform.idiom === "terminal" ? "xs" : "icon-sm"}
+      size={
+        platform.idiom === "terminal"
+          ? "xs"
+          : props.compact
+            ? "icon-xs"
+            : "icon-sm"
+      }
       accessibilityLabel={props.label}
       disabled={props.disabled}
       testID={props.testID}
