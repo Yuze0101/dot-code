@@ -52,6 +52,8 @@ pub struct SessionMeta {
     pub pinned: bool,
     #[serde(default)]
     pub progress_updates: Option<bool>,
+    #[serde(default)]
+    pub no_project: bool,
 }
 
 fn default_session_version() -> u32 {
@@ -87,6 +89,7 @@ impl SessionMeta {
             archived: false,
             pinned: false,
             progress_updates: None,
+            no_project: false,
         }
     }
 }

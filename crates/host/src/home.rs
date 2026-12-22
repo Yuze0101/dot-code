@@ -52,6 +52,14 @@ impl Home {
         self.sessions_dir().join(id)
     }
 
+    pub fn workspaces_dir(&self) -> PathBuf {
+        self.root.join("workspaces")
+    }
+
+    pub fn workspace_dir(&self, id: &str) -> PathBuf {
+        self.workspaces_dir().join(id)
+    }
+
     pub fn trace_dir(&self) -> PathBuf {
         self.root.join("trace")
     }

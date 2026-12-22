@@ -9,6 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub(crate) fn project_for(host: &Result<Host, String>, cwd: &str) -> Option<ProjectInfo> {
     let host = host.as_ref().ok()?;
+    if cwd.is_empty() || host.is_workspace_dir(Path::new(cwd)) {
+        return None;
+    }
     host.inspect_project(Path::new(cwd)).ok()
 }
 
@@ -104,37 +107,84 @@ pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
     let mut projects = std::collections::BTreeMap::new();
     let mut recent_dirs = Vec::new();
     for dir in host.recent_dirs().unwrap_or_default() {
+        if host.is_workspace_dir(Path::new(&dir)) {
+            continue;
+        }
         let info = host.inspect_project(Path::new(&dir)).ok();
         let key = info
             .as_ref()
             .filter(|project| project.exists)
             .map(|project| project.cwd.clone())
             .unwrap_or(dir);
-        if !key.is_empty() && !recent_dirs.contains(&key) {
+        if !key.is_empty() && !host.is_workspace_dir(Path::new(&key)) && !recent_dirs.contains(&key)
+        {
             recent_dirs.push(key);
         }
-        if let Some(info) = info {
+        if let Some(info) = info
+            && !host.is_workspace_dir(Path::new(&info.cwd))
+        {
             projects.insert(info.cwd.clone(), info);
         }
     }
     for session in &state.sessions {
+        if session.no_project || host.is_workspace_dir(Path::new(&session.cwd)) {
+            continue;
+        }
         if let Ok(info) = host.inspect_project(Path::new(&session.cwd)) {
             projects.insert(info.cwd.clone(), info);
         }
     }
-    if !state.current_project.is_empty()
-        && let Ok(info) = host.inspect_project(Path::new(&state.current_project))
-    {
-        let key = if info.exists {
-            info.cwd.clone()
-        } else {
-            state.current_project.clone()
-        };
-        state.current_project = key.clone();
-        projects.insert(key, info);
+    if !state.current_project.is_empty() {
+        if host.is_workspace_dir(Path::new(&state.current_project)) {
+            state.current_project.clear();
+        } else if let Ok(info) = host.inspect_project(Path::new(&state.current_project)) {
+            let key = if info.exists {
+                info.cwd.clone()
+            } else {
+                state.current_project.clone()
+            };
+            state.current_project = key.clone();
+            projects.insert(key, info);
+        }
     }
     state.recent_dirs = recent_dirs;
     state.project_meta = projects;
+}
+
+pub(crate) fn open_workspace_session(
+    host: &Host,
+    state: &Mutex<State>,
+    title: Option<&str>,
+) -> Result<SessionMeta, String> {
+    let mut meta = host
+        .create_session_without_project()
+        .map_err(|error| error.to_string())?;
+    if let Some(title) = title {
+        meta.title = clean_title(title);
+    }
+    let (default_connection, default_model, profiles) = host_metadata(host);
+    let mut state = lock_state(state);
+    let id = meta.id.clone();
+    state
+        .cache
+        .insert(id.clone(), SessionData::from_meta(&meta));
+    state.sessions.insert(0, meta.clone());
+    state.active = Some(id);
+    state.current_project.clear();
+    state.archived_view = false;
+    state.cwd = meta.cwd.clone();
+    state.project_root.clear();
+    state.trusted = false;
+    state.default_connection = default_connection;
+    state.default_model = default_model;
+    state.profiles = profiles;
+    refresh_projects(host, &mut state);
+    refresh_capabilities(host, &mut state);
+    state.error = None;
+    state.loading = false;
+    state.initialized = true;
+    state.revision = state.revision.wrapping_add(1);
+    Ok(meta)
 }
 
 pub(crate) fn open_session(

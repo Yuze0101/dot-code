@@ -59,6 +59,7 @@ export interface SessionRow {
   branch: string;
   archived: boolean;
   pinned?: boolean;
+  noProject?: boolean;
 }
 
 export interface ProjectRow {
@@ -625,6 +626,7 @@ export interface Snapshot {
   running: boolean;
   cancelling: boolean;
   sessions: SessionRow[];
+  conversations: SessionRow[];
   totalSessions: number;
   query: string;
   activeId: string | null;

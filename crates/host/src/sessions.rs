@@ -54,7 +54,21 @@ impl Host {
         Ok(meta)
     }
 
+    pub fn workspace_dir(&self, id: &str) -> PathBuf {
+        self.home.workspace_dir(id)
+    }
+
+    pub fn is_workspace_dir(&self, cwd: &Path) -> bool {
+        let workspaces = self.home.workspaces_dir();
+        let workspaces = workspaces.canonicalize().unwrap_or(workspaces);
+        let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+        cwd.starts_with(&workspaces)
+    }
+
     pub fn create_session(&self, cwd: &Path) -> Result<SessionMeta, HostError> {
+        if cwd.as_os_str().is_empty() {
+            return self.create_session_without_project();
+        }
         if !cwd.is_dir() {
             return Err(HostError::message(format!(
                 "working directory not found: {}",
@@ -62,9 +76,43 @@ impl Host {
             )));
         }
         let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-        let mut config = Config::load(&self.home)?;
+        if self.is_workspace_dir(&cwd) {
+            return Err(HostError::message(
+                "workspace directories cannot be added as projects",
+            ));
+        }
+        self.create_session_record(canonical_string(&cwd), true)
+    }
+
+    pub fn create_session_without_project(&self) -> Result<SessionMeta, HostError> {
         let (id, dir) = new_session_dir(&self.home)?;
-        let mut meta = SessionMeta::new(id, canonical_string(&cwd));
+        let workspace = self.home.workspace_dir(&id);
+        ensure_dir(&workspace, true)?;
+        let cwd = workspace.canonicalize().unwrap_or(workspace);
+        self.create_session_record_in(id, dir, canonical_string(&cwd), true)
+    }
+
+    fn create_session_record(&self, cwd: String, remember: bool) -> Result<SessionMeta, HostError> {
+        let (id, dir) = new_session_dir(&self.home)?;
+        let meta = self.create_session_record_in(id, dir, cwd, false)?;
+        if remember {
+            let mut config = Config::load(&self.home)?;
+            config.remember_dir(&meta.cwd);
+            config.save(&self.home)?;
+        }
+        Ok(meta)
+    }
+
+    fn create_session_record_in(
+        &self,
+        id: String,
+        dir: PathBuf,
+        cwd: String,
+        no_project: bool,
+    ) -> Result<SessionMeta, HostError> {
+        let config = Config::load(&self.home)?;
+        let mut meta = SessionMeta::new(id, cwd);
+        meta.no_project = no_project;
         if let Some((name, connection)) = config.select_default() {
             meta.connection = Some(name);
             meta.provider = connection.provider;
@@ -75,8 +123,6 @@ impl Host {
         }
         DiskContextStore::initialize(&dir, &ContextFile::empty())?;
         save_session(&dir, &meta)?;
-        config.remember_dir(&meta.cwd);
-        config.save(&self.home)?;
         Ok(meta)
     }
 
@@ -95,7 +141,14 @@ impl Host {
 
     pub fn fork_session(&self, id: &str) -> Result<SessionMeta, HostError> {
         let (meta, _) = find_session(&self.home, id)?;
-        let (forked, _) = fork_session(&self.home, &meta)?;
+        let (mut forked, dir) = fork_session(&self.home, &meta)?;
+        if meta.no_project || self.is_workspace_dir(Path::new(&meta.cwd)) {
+            let workspace = self.home.workspace_dir(&forked.id);
+            ensure_dir(&workspace, true)?;
+            forked.no_project = true;
+            forked.cwd = canonical_string(&workspace);
+            save_session(&dir, &forked)?;
+        }
         Ok(forked)
     }
 
@@ -767,5 +820,45 @@ mod tests {
             .find(|meta| meta.id == created.id)
             .unwrap();
         assert!(!meta.pinned);
+    }
+
+    #[test]
+    fn projectless_sessions_keep_persistent_workspaces_out_of_projects() {
+        let home_root = tempfile::tempdir().unwrap();
+        let host = Host::at(home_root.path().to_path_buf()).unwrap();
+        let created = host.create_session_without_project().unwrap();
+        assert!(created.no_project);
+        let workspace = home_root.path().join("workspaces").join(&created.id);
+        assert_eq!(
+            Path::new(&created.cwd),
+            workspace.canonicalize().unwrap().as_path()
+        );
+        assert!(workspace.is_dir());
+        assert!(host.recent_dirs().unwrap().is_empty());
+        assert!(host.remember_dir(&workspace).is_err());
+        assert!(host.create_session(&workspace).is_err());
+        assert!(host
+            .sessions()
+            .unwrap()
+            .iter()
+            .any(|meta| meta.id == created.id && meta.no_project));
+
+        fs::write(workspace.join("note.txt"), "keep").unwrap();
+        let forked = host.fork_session(&created.id).unwrap();
+        assert!(forked.no_project);
+        assert_ne!(forked.cwd, created.cwd);
+        assert!(Path::new(&forked.cwd).is_dir());
+
+        host.remove_session(&created.id).unwrap();
+        assert!(workspace.join("note.txt").is_file());
+        assert!(host
+            .sessions()
+            .unwrap()
+            .iter()
+            .all(|meta| meta.id != created.id));
+
+        let empty = host.create_session(Path::new("")).unwrap();
+        assert!(empty.no_project);
+        assert!(Path::new(&empty.cwd).is_dir());
     }
 }
