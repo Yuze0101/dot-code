@@ -15,6 +15,7 @@ import {
   signal,
   Storage,
   Text,
+  untracked,
   View,
 } from "nsh";
 import {
@@ -56,6 +57,8 @@ import type {
   ContextDetailsRow,
   McpServerRow,
   McpToolRow,
+  ModelInfo,
+  ModelProbe,
   ProfileInfo,
   ProjectRow,
   SettingsInfoRow,
@@ -141,6 +144,59 @@ interface ModelListDraft {
   profile: string;
   checked: Record<string, boolean>;
   added: string[];
+}
+
+interface DraftProbePlan {
+  key: string;
+  signature: string;
+  draft: Record<string, unknown> | null;
+  hint: string | null;
+  hintTone: "error" | "info";
+}
+
+interface ProbeProfileCatalog {
+  source: "probe" | "catalog" | "none";
+  loading: boolean;
+  models: ModelInfo[];
+  error: string | null;
+}
+
+function draftSignature(draft: Record<string, unknown>): string {
+  const text = JSON.stringify(draft);
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${(hash >>> 0).toString(16)}-${text.length}`;
+}
+
+function baseAuthority(value: string): string | null {
+  const match = /^https?:\/\/([^/?#\s]+)(?:[/?#]|$)/i.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  const authority = match[1];
+  if (!authority || authority.includes("@")) {
+    return null;
+  }
+  return authority;
+}
+
+function validHttpBase(value: string): boolean {
+  return baseAuthority(value) !== null;
+}
+
+function localHttpBase(value: string): boolean {
+  const authority = baseAuthority(value);
+  if (!authority) {
+    return false;
+  }
+  const host = authority.startsWith("[")
+    ? authority.slice(0, authority.indexOf("]") + 1)
+    : authority.split(":")[0];
+  const lower = host.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "[::1]" || lower === "::1";
 }
 
 interface NavEntry {
@@ -550,6 +606,104 @@ function collectProjects(snapshot: ReturnType<AppModel["state"]>): Array<{
   return Object.values(rows);
 }
 
+function DraftModelListPanel(props: {
+  testID: string;
+  plan: () => DraftProbePlan;
+  probe: (plan: DraftProbePlan) => ModelProbe | null;
+  onRefresh: (plan: DraftProbePlan) => void;
+  onPick: (modelId: string) => void;
+}) {
+  const plan = props.plan();
+  const probe = props.probe(plan);
+  const hint = plan.hint;
+  const loading = hint === null && (!probe || probe.loading);
+  const error = hint === null && probe && !probe.loading ? probe.error : null;
+  const models = hint === null && probe && !probe.loading ? probe.models : [];
+  return (
+    <View testID={props.testID} class="flex w-full min-w-0 flex-col gap-1.5 border-t border-border px-3 py-2.5">
+      <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
+        <Text class="font-mono text-xs font-bold text-foreground">
+          {t("settings.models.probe.heading")}
+        </Text>
+        <Button
+          label={
+            loading
+              ? t("settings.models.probe.refreshing")
+              : t("settings.models.probe.refresh")
+          }
+          variant="outline"
+          size="xs"
+          icon="refresh"
+          loading={loading}
+          accessibilityLabel={t("settings.models.probe.refresh")}
+          onPress={() => props.onRefresh(plan)}
+        />
+      </View>
+      <If when={hint !== null}>
+        <Text
+          class={`font-mono text-[11px] ${
+            plan.hintTone === "error" ? "text-destructive" : "text-muted-foreground"
+          }`}
+        >
+          {hint ?? ""}
+        </Text>
+      </If>
+      <If when={hint === null && loading}>
+        <View class="flex flex-row items-center gap-2">
+          <Spinner
+            variant="matrix"
+            size="sm"
+            accessibilityLabel={t("settings.models.probe.loading")}
+          />
+          <Text class="font-mono text-[11px] text-muted-foreground">
+            {t("settings.models.probe.loading")}
+          </Text>
+        </View>
+      </If>
+      <If when={hint === null && !loading && (error ?? "").length > 0}>
+        <Text class="font-mono text-[11px] text-destructive">
+          {localizeHostMessage(error)}
+        </Text>
+      </If>
+      <If when={hint === null && !loading && !error && models.length > 0}>
+        <Text class="font-mono text-[11px] text-muted-foreground">
+          {t("settings.models.probe.available", { count: models.length })}
+        </Text>
+        <Scroll class="max-h-[160px] w-full">
+          <View class="flex w-full flex-col border border-border bg-background">
+            {models.map((entry) => (
+              <View class="flex min-h-8 w-full flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
+                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                  {entry.display_name || entry.id}
+                </Text>
+                <If when={entry.context_window}>
+                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    {formatTokens(entry.context_window ?? 0)}
+                  </Text>
+                </If>
+                <Button
+                  label={t("settings.models.probe.use")}
+                  variant="outline"
+                  size="xs"
+                  accessibilityLabel={t("settings.models.probe.use_accessibility", {
+                    model: entry.id,
+                  })}
+                  onPress={() => props.onPick(entry.id)}
+                />
+              </View>
+            ))}
+          </View>
+        </Scroll>
+      </If>
+      <If when={hint === null && !loading && !error && models.length === 0}>
+        <Text class="font-mono text-[11px] text-muted-foreground">
+          {t("settings.models.probe.empty")}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 export function SettingsDialog(props: { model: AppModel }) {
   const model = props.model;
   const snapshot = () => model.state();
@@ -605,6 +759,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const advRemoveKey = signal(false);
   const advMakeDefault = signal(false);
   const advConnError = signal<string | null>(null);
+  const advCredentialReady = signal(false);
 
   const addingPick = signal(false);
   const addingPreset = signal<string | null>(null);
@@ -616,6 +771,9 @@ export function SettingsDialog(props: { model: AppModel }) {
   const addKey = signal("");
   const addDefault = signal(true);
   const addError = signal<string | null>(null);
+  const addProbeSeq = signal(0);
+  const probeExpected = signal<Record<string, string>>({});
+  const probeRequests = signal<Record<string, number>>({});
 
   const mcpItems = signal<McpServerRow[]>([]);
   const mcpLoading = signal(false);
@@ -649,6 +807,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   let editorLoaded = false;
   let settingsKey = "";
   let scopeSession: string | undefined;
+  const probeTimers: Record<string, number> = {};
 
   const setAdvancedFields = (row: SettingsInfoRow | null) => {
     advBash.set(row?.bashTimeoutS == null ? "" : String(row.bashTimeoutS));
@@ -745,8 +904,231 @@ export function SettingsDialog(props: { model: AppModel }) {
     usageItems.set(parsed.items);
   };
 
+  const buildDraftProbePlan = (input: {
+    key: string;
+    provider: string;
+    base: string;
+    env: string;
+    keyValue: string;
+    savedReady: boolean;
+    headersText?: string;
+    extraText?: string;
+    connection?: string;
+  }): DraftProbePlan => {
+    const base = input.base.trim();
+    const provider = input.provider;
+    const env = input.env.trim();
+    const keyValue = input.keyValue.trim();
+    const connection = input.connection?.trim() || null;
+    let headers: Record<string, string> = {};
+    let requestExtra: unknown = null;
+    let hint: string | null = null;
+    let hintTone: "error" | "info" = "info";
+    if (!base) {
+      hint = t("settings.models.probe.enter_url");
+    } else if (!validHttpBase(base)) {
+      hint = t("settings.models.connection.base_url_invalid");
+      hintTone = "error";
+    }
+    if (hint === null && input.headersText !== undefined) {
+      const text = input.headersText.trim();
+      if (text.length > 0) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            hint = t("settings.models.connection.headers_object_error");
+            hintTone = "error";
+          } else {
+            for (const [header, value] of Object.entries(parsed as Record<string, unknown>)) {
+              if (typeof value !== "string") {
+                hint = t("settings.models.connection.headers_object_error");
+                hintTone = "error";
+                break;
+              }
+              headers[header] = value;
+            }
+          }
+        } catch {
+          hint = t("settings.models.connection.headers_json_error");
+          hintTone = "error";
+        }
+      }
+    }
+    if (hint === null && input.extraText !== undefined) {
+      const text = input.extraText.trim();
+      if (text.length > 0) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            hint = t("settings.models.connection.extra_object_error");
+            hintTone = "error";
+          } else {
+            requestExtra = parsed;
+          }
+        } catch {
+          hint = t("settings.models.connection.extra_json_error");
+          hintTone = "error";
+        }
+      }
+    }
+    const credentialsReady =
+      keyValue.length > 0 ||
+      env.length > 0 ||
+      input.savedReady ||
+      (base.length > 0 && localHttpBase(base));
+    if (hint === null && !credentialsReady) {
+      hint = t("settings.models.probe.credentials_required");
+    }
+    const signature = draftSignature({
+      connection,
+      provider,
+      apiBase: base,
+      apiKeyEnv: env || null,
+      apiKey: keyValue || null,
+      headersText: input.headersText ?? "",
+      extraText: input.extraText ?? "",
+    });
+    const draft =
+      hint === null
+        ? {
+            ...(connection ? { connection } : {}),
+            provider,
+            apiBase: base,
+            apiKeyEnv: env || null,
+            apiKey: keyValue || null,
+            headers,
+            requestExtra,
+          }
+        : null;
+    return { key: input.key, signature, draft, hint, hintTone };
+  };
+
+  const addProbePlan = () =>
+    buildDraftProbePlan({
+      key: `draft:add:${addProbeSeq()}`,
+      provider: addProvider(),
+      base: addBase(),
+      env: addKeyEnv(),
+      keyValue: addKey(),
+      savedReady: false,
+    });
+
+  const advancedProbePlan = (profileName: string, savedReady = advCredentialReady()) =>
+    buildDraftProbePlan({
+      key: profileName,
+      provider: advProvider(),
+      base: advBase(),
+      env: advKeyEnv(),
+      keyValue: advKey(),
+      savedReady,
+      headersText: advHeaders(),
+      extraText: advRequestExtra(),
+      connection: profileName,
+    });
+
+  const cancelProbeTimer = (key: string) => {
+    const timer = probeTimers[key];
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      delete probeTimers[key];
+    }
+  };
+
+  const clearProbeTimers = () => {
+    for (const key of Object.keys(probeTimers)) {
+      clearTimeout(probeTimers[key]);
+      delete probeTimers[key];
+    }
+  };
+
+  const dispatchDraftProbe = (key: string, signature: string, draftJson: string) => {
+    if (!model.client.probeModels) {
+      model.toast(t("settings.models.probe.unavailable"), undefined, "danger");
+      return false;
+    }
+    probeExpected.update((current) => ({ ...current, [key]: signature }));
+    const raw = model.client.probeModels(key, draftJson);
+    const request = Number.parseInt(String(raw).trim(), 10);
+    if (!Number.isFinite(request) || request <= 0) {
+      model.toast(t("settings.models.probe.request_error"), undefined, "danger");
+      return false;
+    }
+    probeRequests.update((current) => ({ ...current, [key]: request }));
+    model.refresh();
+    return true;
+  };
+
+  const runDraftProbe = (plan: DraftProbePlan) => {
+    cancelProbeTimer(plan.key);
+    if (!plan.draft || plan.hint) {
+      if (plan.hint) {
+        model.toast(plan.hint, undefined, "danger");
+      }
+      return false;
+    }
+    return dispatchDraftProbe(plan.key, plan.signature, JSON.stringify(plan.draft));
+  };
+
+  const scheduleDraftProbe = (plan: DraftProbePlan, delay: number) => {
+    cancelProbeTimer(plan.key);
+    if (!plan.draft || plan.hint) {
+      return;
+    }
+    const signature = plan.signature;
+    const draftJson = JSON.stringify(plan.draft);
+    probeTimers[plan.key] = setTimeout(() => {
+      delete probeTimers[plan.key];
+      dispatchDraftProbe(plan.key, signature, draftJson);
+    }, delay);
+  };
+
+  const visibleDraftProbe = (plan: DraftProbePlan): ModelProbe | null => {
+    if (!plan.draft || plan.hint) {
+      return null;
+    }
+    if (probeExpected()[plan.key] !== plan.signature) {
+      return { key: plan.key, request: 0, loading: true, models: [], error: null };
+    }
+    const request = probeRequests()[plan.key] ?? 0;
+    const stored = snapshot().modelProbes?.[plan.key];
+    if (request <= 0 || !stored || stored.request !== request) {
+      return { key: plan.key, request: 0, loading: true, models: [], error: null };
+    }
+    return stored;
+  };
+
+  cleanup(clearProbeTimers);
+
+  effect(() => {
+    const isOpen = open();
+    const activePage = page();
+    const preset = addingPreset();
+    const picking = addingPick();
+    const key = `draft:add:${addProbeSeq()}`;
+    if (!isOpen || activePage !== "models" || picking || preset === null) {
+      cancelProbeTimer(key);
+      return;
+    }
+    const plan = addProbePlan();
+    untracked(() => scheduleDraftProbe(plan, 380));
+    return () => cancelProbeTimer(plan.key);
+  });
+
+  effect(() => {
+    const name = modelsAdvanced();
+    if (!open() || page() !== "models" || !name) {
+      return;
+    }
+    const plan = advancedProbePlan(name);
+    untracked(() => scheduleDraftProbe(plan, 380));
+    return () => cancelProbeTimer(plan.key);
+  });
+
   effect(() => {
     if (!open()) {
+      clearProbeTimers();
+      probeExpected.set({});
+      probeRequests.set({});
       settingsKey = "";
       expandedProfile.set(null);
       apiKey.set("");
@@ -1306,6 +1688,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     ) {
       apiKey.set("");
       model.client.loadModels(profile.name);
+      model.refresh();
     }
   };
 
@@ -1329,6 +1712,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       )
     ) {
       model.client.loadModels(profile.name);
+      model.refresh();
     }
   };
 
@@ -1409,9 +1793,12 @@ export function SettingsDialog(props: { model: AppModel }) {
     return showResult(raw, t("settings.models.connection.save_error"), success);
   };
 
-  const checkConnection = (profile: ProfileInfo) => {
-    model.client.loadModels(profile.name);
+  const refreshProfileModels = (profile: ProfileInfo) => {
+    const started = model.client.loadModels(profile.name);
     model.refresh();
+    if (!started) {
+      model.toast(t("settings.models.probe.request_error"), undefined, "danger");
+    }
   };
 
   const deleteConnection = (profile: ProfileInfo) => {
@@ -1441,6 +1828,42 @@ export function SettingsDialog(props: { model: AppModel }) {
         }
       },
     });
+  };
+
+  const profileCatalogState = (profile: ProfileInfo): ProbeProfileCatalog => {
+    const current = snapshot();
+    const key = profile.name;
+    const stored = current.modelProbes?.[key];
+    const request = probeRequests()[key] ?? 0;
+    let probe: ModelProbe | null = null;
+    if (stored && request > 0 && stored.request === request) {
+      if (modelsAdvanced() === key) {
+        const plan = advancedProbePlan(key, profile.credentialReady || profile.oauth);
+        if (plan.hint === null && plan.draft !== null && probeExpected()[key] === plan.signature) {
+          probe = stored;
+        }
+      } else {
+        probe = stored;
+      }
+    }
+    if (probe) {
+      return {
+        source: "probe",
+        loading: probe.loading,
+        models: probe.models,
+        error: probe.error,
+      };
+    }
+    const catalog = current.models;
+    if (catalog.connection === key) {
+      return {
+        source: "catalog",
+        loading: catalog.loading,
+        models: catalog.models,
+        error: catalog.error,
+      };
+    }
+    return { source: "none", loading: false, models: [], error: null };
   };
 
   const modelListState = (profile: ProfileInfo): ModelListDraft => {
@@ -1473,9 +1896,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     const names = [
       profile.model,
       ...(profile.models ?? []),
-      ...(snapshot().models.connection === profile.name
-        ? snapshot().models.models.map((entry) => entry.id)
-        : []),
+      ...profileCatalogState(profile).models.map((entry) => entry.id),
       ...draft.added,
     ].filter((name) => name.length > 0);
     return Array.from(new Set(names));
@@ -1606,6 +2027,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     advRemoveKey.set(false);
     advMakeDefault.set(false);
     advConnError.set(null);
+    advCredentialReady.set(profile.credentialReady || profile.oauth);
     modelsAdvanced.set(profile.name);
   };
 
@@ -1753,9 +2175,8 @@ export function SettingsDialog(props: { model: AppModel }) {
       reloadSettings();
       modelsAdvanced.set(null);
       expandedProfile.set(profile.name);
-      if (key) {
-        model.client.loadModels(profile.name);
-      }
+      model.client.loadModels(profile.name);
+      model.refresh();
     } else {
       const result = parseActionResult(raw);
       if (!result.ok) {
@@ -1780,6 +2201,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const beginAddConnection = (preset: ConnPreset) => {
     addingPick.set(false);
     addingPreset.set(preset.id);
+    addProbeSeq.update((value) => value + 1);
     addName.set(preset.name);
     addProvider.set(preset.provider || "openai-chat");
     addBase.set(preset.apiBase);
@@ -1863,6 +2285,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       listAdd.set("");
       reloadSettings();
       model.client.loadModels(name);
+      model.refresh();
     } else {
       const result = parseActionResult(raw);
       if (!result.ok) {
@@ -2968,6 +3391,8 @@ export function SettingsDialog(props: { model: AppModel }) {
         value: entry.value,
         title: t(entry.titleKey),
       }));
+      const advancedProfileName = profile.name;
+      const advancedSavedReady = profile.credentialReady || profile.oauth;
       return (
         <View class="flex w-full min-w-0 flex-col gap-4">
           <View class="flex w-full flex-row items-center justify-between gap-2">
@@ -3006,6 +3431,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                 autoCorrect={false}
                 class="h-8 w-72"
                 onChange={(event) => advBase.set(event.value)}
+                onSubmit={() =>
+                  runDraftProbe(advancedProbePlan(advancedProfileName, advancedSavedReady))
+                }
               />
             </SettingRow>
             <SettingRow
@@ -3034,6 +3462,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                 onChange={(event) => advModel.set(event.value)}
               />
             </SettingRow>
+            <DraftModelListPanel
+              testID="advanced-model-list"
+              plan={() => advancedProbePlan(advancedProfileName, advancedSavedReady)}
+              probe={visibleDraftProbe}
+              onRefresh={runDraftProbe}
+              onPick={(modelId) => advModel.set(modelId)}
+            />
             <SettingRow
               label={t("settings.models.reasoning.label")}
               detail={t("settings.models.field.reasoning_effort_description")}
@@ -3431,6 +3866,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     autoCorrect={false}
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addBase.set(event.value)}
+                    onSubmit={() => runDraftProbe(addProbePlan())}
                   />
                 </FieldRow>
                 <FieldRow
@@ -3473,6 +3909,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                     onChange={(event) => addKey.set(event.value)}
                   />
                 </FieldRow>
+                <DraftModelListPanel
+                  testID="add-model-list"
+                  plan={addProbePlan}
+                  probe={visibleDraftProbe}
+                  onRefresh={runDraftProbe}
+                  onPick={(modelId) => addModel.set(modelId)}
+                />
                 <View class="flex w-full flex-row items-center justify-between gap-2">
                   <Text class="font-mono text-xs font-bold text-foreground">
                     {t("settings.models.connection.use_default_label")}
@@ -3537,13 +3980,13 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {profiles.map((profile) => {
               const isOpen = expandedProfile() === profile.name;
-              const catalog = snapshot().models;
-              const catalogMatches = catalog.connection === profile.name;
+              const profileCatalog = profileCatalogState(profile);
+              const catalogMatches = profileCatalog.source !== "none";
               const knownModels = Array.from(
                 new Set([
                   profile.model,
                   ...(profile.models ?? []),
-                  ...(catalogMatches ? catalog.models.map((entry) => entry.id) : []),
+                  ...(catalogMatches ? profileCatalog.models.map((entry) => entry.id) : []),
                 ].filter((name) => name.length > 0)),
               );
               const pickerOptions = [
@@ -3565,7 +4008,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     ? profile.model
                     : "\u0000other";
               const profileModel = catalogMatches
-                ? catalog.models.find(
+                ? profileCatalog.models.find(
                     (entry) => entry.id === (profile.model || profile.defaultModel || ""),
                   )
                 : undefined;
@@ -3747,14 +4190,16 @@ export function SettingsDialog(props: { model: AppModel }) {
                           </Text>
                           <Button
                             label={
-                              catalog.loading && catalogMatches
-                                ? t("settings.models.model.checking")
-                                : t("settings.models.model.check_connection")
+                              profileCatalog.loading && catalogMatches
+                                ? t("settings.models.probe.refreshing")
+                                : t("settings.models.probe.refresh")
                             }
                             variant="outline"
                             size="xs"
-                            loading={catalog.loading && catalogMatches}
-                            onPress={() => checkConnection(profile)}
+                            icon="refresh"
+                            loading={profileCatalog.loading && catalogMatches}
+                            accessibilityLabel={t("settings.models.probe.refresh")}
+                            onPress={() => refreshProfileModels(profile)}
                           />
                         </View>
                         <Text class="font-mono text-[11px] text-muted-foreground">
@@ -3785,7 +4230,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             }
                           }}
                         />
-                        <If when={catalogMatches && catalog.loading && catalog.models.length === 0}>
+                        <If when={catalogMatches && profileCatalog.loading && profileCatalog.models.length === 0}>
                           <View class="flex flex-row items-center gap-2">
                             <Spinner
                               variant="matrix"
@@ -3793,19 +4238,26 @@ export function SettingsDialog(props: { model: AppModel }) {
                               accessibilityLabel={t("settings.models.model.loading_models")}
                             />
                             <Text class="font-mono text-[11px] text-muted-foreground">
-                              {t("settings.models.model.checking_connection")}
+                              {t("settings.models.model.loading_models")}
                             </Text>
                           </View>
                         </If>
-                        <If when={catalogMatches && (catalog.error ?? "").length > 0}>
+                        <If when={catalogMatches && !profileCatalog.loading && (profileCatalog.error ?? "").length > 0}>
                           <Text class="font-mono text-[11px] text-destructive">
-                            {localizeHostMessage(catalog.error)}
+                            {localizeHostMessage(profileCatalog.error)}
                           </Text>
                         </If>
-                        <If when={catalogMatches && catalog.models.length > 0}>
+                        <If when={catalogMatches && !profileCatalog.loading && !profileCatalog.error && profileCatalog.models.length > 0}>
+                          <Text class="font-mono text-[11px] text-muted-foreground">
+                            {t("settings.models.probe.available", {
+                              count: profileCatalog.models.length,
+                            })}
+                          </Text>
+                        </If>
+                        <If when={catalogMatches && profileCatalog.models.length > 0}>
                           <Scroll class="max-h-[160px] w-full">
                             <View class="flex w-full flex-col border border-border bg-background">
-                              {catalog.models.map((entry) => (
+                              {profileCatalog.models.map((entry) => (
                                 <View class="flex min-h-8 w-full flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
                                   <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                                     {entry.display_name || entry.id}
@@ -3817,6 +4269,10 @@ export function SettingsDialog(props: { model: AppModel }) {
                                   </If>
                                   <Button
                                     label={t("settings.models.model.set_default_button")}
+                                    accessibilityLabel={t(
+                                      "settings.models.model.set_default_accessibility",
+                                      { model: entry.id },
+                                    )}
                                     variant="ghost"
                                     size="xs"
                                     onPress={() => setDefaultModel(profile, entry.id)}
@@ -3836,7 +4292,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         </If>
                         <If
                           when={
-                            !(catalogMatches && catalog.models.length > 0) ||
+                            !(catalogMatches && profileCatalog.models.length > 0) ||
                             customModel()
                           }
                         >
@@ -3916,8 +4372,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                               const isCurrent = name === profile.model;
                               const isSaved = (profile.models ?? []).includes(name);
                               const isChecked = isCurrent || draft.checked[name] === true;
-                              const listed = catalogMatches && catalog.models.length > 0;
-                              const isListed = listed && catalog.models.some((entry) => entry.id === name);
+                              const listed = catalogMatches && profileCatalog.models.length > 0;
+                              const isListed = listed && profileCatalog.models.some((entry) => entry.id === name);
                               const typed = draft.added.includes(name);
                               return (
                                 <View class="flex min-h-8 w-full flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
@@ -3925,7 +4381,10 @@ export function SettingsDialog(props: { model: AppModel }) {
                                     checked={isChecked}
                                     disabled={isCurrent}
                                     label={name}
-                                    accessibilityLabel={name}
+                                    accessibilityLabel={t(
+                                      "settings.models.model_list.check_accessibility",
+                                      { name },
+                                    )}
                                     onCheckedChange={(event) => {
                                       if (isCurrent) {
                                         return;

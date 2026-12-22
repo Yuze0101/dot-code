@@ -59,8 +59,8 @@ pub use git::{
 };
 pub use highlights::{HighlightRelease, HighlightsStatus};
 pub use host::{
-    ApiLogin, Host, LoginOutcome, OAuthOptions, ProfileInfo, ProjectInfo, RunOptions, RunOutcome,
-    RunSelection, StatusReport, TraceOptions, TraceReport,
+    ApiLogin, ConnectionDraft, Host, LoginOutcome, OAuthOptions, ProfileInfo, ProjectInfo,
+    RunOptions, RunOutcome, RunSelection, StatusReport, TraceOptions, TraceReport,
 };
 pub use inbox::{InboxMessage, InboxStatus};
 pub use mcp::{McpServerInfo, McpToolInfo};

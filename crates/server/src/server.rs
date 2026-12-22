@@ -62,7 +62,6 @@ struct ClientView {
     trusted: bool,
     initialized: bool,
     error: Option<String>,
-    models: crate::model::ModelCatalog,
     oauth: OAuthState,
     approval_policy: ApprovalPolicy,
     git: GitStatus,
@@ -93,7 +92,6 @@ impl ClientView {
             trusted: state.trusted,
             initialized: state.initialized,
             error: state.error.clone(),
-            models: state.models.clone(),
             oauth: state.oauth.clone(),
             approval_policy: state.approval_policy,
             git: state.git.clone(),
@@ -123,7 +121,6 @@ impl ClientView {
         state.trusted = self.trusted;
         state.initialized = self.initialized;
         state.error = self.error.clone();
-        state.models = self.models.clone();
         state.oauth = self.oauth.clone();
         state.approval_policy = self.approval_policy;
         state.git = self.git.clone();
