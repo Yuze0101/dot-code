@@ -2375,10 +2375,12 @@ test("files tree and preview render distinct file icons and highlighted code", a
   }
   if (terminal) {
     const texts = app.texts();
-    expect(texts).toContain("RS");
-    expect(texts).toContain("TX");
-    expect(texts).toContain("{}");
-    expect(texts).toContain("SH");
+    expect(texts).toContain("▰");
+    expect(texts).toContain("#");
+    expect(texts).toContain("≡");
+    expect(texts).toContain("▤");
+    expect(texts).toContain("▣");
+    expect(texts).toContain(">");
   }
 
   await app.press("main.rs");
