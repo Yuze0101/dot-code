@@ -57,6 +57,7 @@ test("fixed host messages localize while authored content stays raw", async () =
   expect(contains(english, "Allow this command?")).toBe(true);
   expect(contains(english, "Moved session s1 to trash")).toBe(true);
   expect(contains(english, "invalid request: bad payload")).toBe(true);
+  expect(contains(english, "server closed the connection")).toBe(true);
   expect(contains(english, "model authored content stays raw")).toBe(true);
 
   const chinese = await open("./tests/I18nHostMessagesHarness.tsx", {
@@ -69,5 +70,6 @@ test("fixed host messages localize while authored content stays raw", async () =
   expect(contains(chinese, "允许执行此命令？")).toBe(true);
   expect(contains(chinese, "已将会话 s1 移至回收站")).toBe(true);
   expect(contains(chinese, "无效请求：bad payload")).toBe(true);
+  expect(contains(chinese, "服务器已关闭连接")).toBe(true);
   expect(contains(chinese, "model authored content stays raw")).toBe(true);
 });

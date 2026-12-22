@@ -28,6 +28,9 @@ mount(() => (
     <Text testID="host-invalid-request">
       {localizeHostMessage("invalid request: bad payload")}
     </Text>
+    <Text testID="host-server-closed">
+      {localizeHostMessage("server closed the connection")}
+    </Text>
     <Text testID="host-passthrough">
       {localizeHostMessage("model authored content stays raw")}
     </Text>
