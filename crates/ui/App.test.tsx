@@ -1580,3 +1580,16 @@ test("narrow terminal collapses the sidebar into command navigation", async () =
     expect(app.shows("id:sidebar")).toBe(true);
   }
 });
+
+test("copy receipt confirms message and reply copies", async () => {
+  const app = await openHarness(activeFixture({ events: toolEvents }));
+  await app.waitFor("id:transcript");
+
+  await app.press("label:Copy message");
+  await app.waitFor("label:Message copied");
+  expect(app.shows("label:Message copied")).toBe(true);
+
+  await app.press("label:Copy reply");
+  await app.waitFor("label:Reply copied");
+  expect(app.shows("label:Reply copied")).toBe(true);
+});

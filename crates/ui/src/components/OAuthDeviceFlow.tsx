@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { Text, View } from "nsh";
 import {
   Badge,
   Button,
@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  ElapsedTimer,
   NoticeBanner,
   ShimmerLabel,
 } from "nsh-glyph";
@@ -51,29 +52,6 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
   const account = () => read(props.account ?? null);
   const expiresAt = () => read(props.expiresAt ?? null);
   const error = () => read(props.error ?? null);
-  const now = signal(Date.now());
-  effect(() => {
-    const deadline = expiresAt();
-    const current = state();
-    if (
-      deadline === null ||
-      current === "success" ||
-      current === "denied" ||
-      current === "expired"
-    ) {
-      return;
-    }
-    const timer = setInterval(() => now.set(Date.now()), 1000);
-    return () => clearInterval(timer);
-  });
-
-  const remaining = () => {
-    const deadline = expiresAt();
-    if (deadline === null) {
-      return null;
-    }
-    return Math.max(0, Math.ceil((deadline - now()) / 1000));
-  };
 
   const statusBadge = () => {
     switch (state()) {
@@ -102,12 +80,13 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           </Text>
           <Badge label={badge.label} variant={badge.variant} dot={badge.dot} />
           <View class="flex-1" />
-          <If when={remaining() !== null}>
-            <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
-              {remaining()! > 0
-                ? `expires in ${remaining()}s`
-                : "expired"}
-            </Text>
+          <If when={expiresAt() !== null}>
+            <ElapsedTimer
+              endsAtMs={expiresAt()}
+              compact={true}
+              label="Expires in"
+              accessibilityLabel="Authorization code expiry"
+            />
           </If>
         </View>
 
@@ -178,6 +157,9 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                     variant="outline"
                     size="xs"
                     icon="copy"
+                    copyValue={code()}
+                    copiedLabel="[OK] COPIED"
+                    copiedAccessibilityLabel="Verification code copied"
                     accessibilityLabel="Copy verification code"
                     onPress={props.onCopyCode}
                   />

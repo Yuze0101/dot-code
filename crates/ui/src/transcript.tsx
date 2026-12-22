@@ -1,4 +1,4 @@
-import { Clipboard, effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -692,20 +692,12 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
         <Button
           label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
           icon={platform.idiom === "terminal" ? undefined : "copy"}
+          copyValue={event.text}
+          copiedLabel={tr("[OK] Copied", "[OK] 已复制")}
+          copiedAccessibilityLabel={tr("Message copied", "消息已复制")}
           variant="ghost"
           size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
           accessibilityLabel={tr("Copy message")}
-          onPress={() => {
-            Promise.resolve(Clipboard.writeText(event.text))
-              .then((result) => {
-                if (result === "failed") {
-                  model.toast("Could not copy this message.", undefined, "danger");
-                } else {
-                  model.toast("message copied");
-                }
-              })
-              .catch(() => model.toast("Could not copy this message.", undefined, "danger"));
-          }}
         />
         <If when={event.turn !== null && event.turn !== undefined}>
           <Button
@@ -1008,20 +1000,12 @@ export function TranscriptView(props: { model: AppModel }) {
               <Button
                 label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
                 icon={platform.idiom === "terminal" ? undefined : "copy"}
+                copyValue={answer?.text ?? ""}
+                copiedLabel={tr("[OK] Copied", "[OK] 已复制")}
+                copiedAccessibilityLabel={tr("Reply copied", "回复已复制")}
                 variant="ghost"
                 size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
                 accessibilityLabel={tr("Copy reply")}
-                onPress={() => {
-                  Promise.resolve(Clipboard.writeText(answer?.text ?? ""))
-                    .then((result) => {
-                      if (result === "failed") {
-                        model.toast("Could not copy this reply.", undefined, "danger");
-                      } else {
-                        model.toast("reply copied");
-                      }
-                    })
-                    .catch(() => model.toast("Could not copy this reply.", undefined, "danger"));
-                }}
               />
               <If when={turn > 0}>
                 <Button
