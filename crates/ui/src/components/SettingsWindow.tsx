@@ -687,6 +687,14 @@ export function SettingsWindow(props: SettingsWindowProps) {
               <ThemeSwatches
                 themes={themes}
                 value={current.themeId}
+                labels={{
+                  current: "[✓] 当前",
+                  auto: "[A] 自动",
+                  unavailable: "[i] 不可用",
+                  group: "主题",
+                  currentSpoken: "当前主题",
+                  unavailableSpoken: "不可用",
+                }}
                 onPreview={(event) => previewThemeId.set(event.id)}
                 onSelect={(event) => {
                   if (props.onThemeSelect) {

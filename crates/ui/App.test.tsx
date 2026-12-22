@@ -1346,6 +1346,17 @@ test("settings records shortcuts, changes appearance, and saves network settings
   await app.waitFor("text:Density");
   await app.press("label:Compact");
   await app.press("label:Light");
+  await app.waitFor("text:ASCII Terminal");
+  expect(app.texts().some((text) => text.includes("Active theme: ASCII Terminal"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("Color scheme: Light"))).toBe(true);
+  await app.press("text:Amber Phosphor");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Active theme: Amber Phosphor")),
+  );
+  await app.press("text:Monochrome");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Active theme: Monochrome")),
+  );
 
   await app.press("label:General settings");
   await app.press("label:Commands and network");
@@ -1464,6 +1475,10 @@ test("appearance language switches the interface to Chinese", async () => {
   await app.wait(100);
   await app.press("text:简体中文");
   await app.waitUntil(() => app.texts().includes("设置") || app.texts().includes("外观"));
+  expect(app.texts()).toContain("主题");
+  expect(app.texts()).toContain("配色方案");
+  expect(app.texts().some((text) => text.includes("ASCII 终端"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("[✓] 当前"))).toBe(true);
   await app.press("label:关闭设置");
   await app.waitUntil(() => app.shows("id:settings-window") === false);
   await app.waitUntil(() => app.texts().includes("新建对话"));

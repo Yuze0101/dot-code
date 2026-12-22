@@ -44,6 +44,7 @@ import {
   effectiveShortcuts,
 } from "./shortcuts";
 import { TerminalDock } from "./terminal";
+import { DEFAULT_THEME_ID, normalizeThemeId } from "./theme";
 import { Toasts } from "./toasts";
 import { TranscriptView } from "./transcript";
 import type {
@@ -67,7 +68,7 @@ import {
 export type * from "./workspace-types";
 export { parseActionResult, parseSnapshot } from "./workspace-state";
 
-Theme.selectTheme("ascii");
+Theme.selectTheme(DEFAULT_THEME_ID);
 
 const APPEARANCE_KEY = "dotcode.appearance";
 const NEXT_QUESTION_KEY = "dotcode.next_question";
@@ -75,7 +76,7 @@ const NOTIFY_KEY = "dotcode.notify";
 const DRAFT_LIMIT = 40;
 
 const DEFAULT_APPEARANCE: AppearancePrefs = {
-  themeId: "ascii",
+  themeId: DEFAULT_THEME_ID,
   scheme: "system",
   font: "system",
   size: 14,
@@ -174,13 +175,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   let composerPanelSeq = 0;
 
   const applyAppearance = (prefs: AppearancePrefs) => {
-    Theme.selectTheme(prefs.themeId);
-    setColorScheme(prefs.scheme);
-    const scale = Math.max(0.75, Math.min(1.5, prefs.size / 14));
+    const next: AppearancePrefs = { ...prefs, themeId: normalizeThemeId(prefs.themeId) };
+    Theme.selectTheme(next.themeId);
+    setColorScheme(next.scheme);
+    const scale = Math.max(0.75, Math.min(1.5, next.size / 14));
     setFontScale(scale);
-    setUiLanguage(prefs.language);
-    setUiDensity(prefs.density);
-    appearance.set(prefs);
+    setUiLanguage(next.language);
+    setUiDensity(next.density);
+    appearance.set(next);
+    return next;
   };
 
   Promise.resolve(Storage.getItem(APPEARANCE_KEY))
@@ -191,7 +194,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const parsed = parseJson<Partial<AppearancePrefs> | null>(raw, null);
       if (parsed && typeof parsed.themeId === "string") {
         applyAppearance({
-          themeId: parsed.themeId,
+          themeId: normalizeThemeId(parsed.themeId),
           scheme:
             parsed.scheme === "light" || parsed.scheme === "dark"
               ? parsed.scheme
@@ -253,8 +256,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const setAppearance = (prefs: AppearancePrefs) => {
-    applyAppearance(prefs);
-    Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(prefs))).catch(
+    const next = applyAppearance(prefs);
+    Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(next))).catch(
       () => {},
     );
   };

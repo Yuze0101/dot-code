@@ -1,4 +1,5 @@
 import type { Signal } from "nsh";
+import type { ThemeId } from "./theme";
 import type {
   AttachmentKindRow,
   ContextView,
@@ -92,7 +93,7 @@ export interface FilePreviewTarget {
 }
 
 export interface AppearancePrefs {
-  themeId: string;
+  themeId: ThemeId;
   scheme: "light" | "dark" | "system";
   font: "system" | "serif" | "mono";
   size: number;

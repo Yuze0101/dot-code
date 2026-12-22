@@ -4,6 +4,7 @@ import {
   appInfo,
   cleanup,
   Clipboard,
+  colorScheme,
   effect,
   keymap,
   openUrl,
@@ -25,9 +26,10 @@ import {
   Spinner,
   Switch,
   Textarea,
+  Theme,
+  ThemeSwatches,
   ToggleGroup,
   ToggleGroupItem,
-  Theme,
 } from "nsh-glyph";
 import type { AppModel, SettingsPageId } from "./app-model";
 import { compactUi, tr } from "./i18n";
@@ -55,6 +57,12 @@ import {
   parseActionResult,
   parseJson,
 } from "./workspace-state";
+import {
+  normalizeThemeId,
+  themeName,
+  themeOptions,
+  type ThemeId,
+} from "./theme";
 import {
   SHORTCUT_ACTIONS,
   isReservedShortcut,
@@ -519,6 +527,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const editor = signal("code");
   const maxCost = signal("");
   const localTick = signal(0);
+  const themePreviewId = signal<string | null>(null);
 
   const progressScope = signal<"defaults" | "current">("defaults");
   const nextScope = signal<"defaults" | "current">("defaults");
@@ -718,6 +727,10 @@ export function SettingsDialog(props: { model: AppModel }) {
       skillError.set(null);
       skillImporting.set(false);
       mcpFormError.set(null);
+      if (themePreviewId() !== null) {
+        Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+        themePreviewId.set(null);
+      }
       if (model.shortcutRecording()) {
         model.shortcutRecording.set(false);
       }
@@ -845,6 +858,10 @@ export function SettingsDialog(props: { model: AppModel }) {
       model.shortcutRecording.set(false);
     }
     shortcutError.set(null);
+    if (themePreviewId() !== null) {
+      Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+      themePreviewId.set(null);
+    }
     model.settingsPage.set(next);
   };
 
@@ -852,6 +869,10 @@ export function SettingsDialog(props: { model: AppModel }) {
     if (recordingId() !== null) {
       recordingId.set(null);
       model.shortcutRecording.set(false);
+    }
+    if (themePreviewId() !== null) {
+      Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+      themePreviewId.set(null);
     }
     model.settingsOpen.set(false);
   };
@@ -948,14 +969,15 @@ export function SettingsDialog(props: { model: AppModel }) {
   };
 
   const changeAppearance = (patch: Partial<{
-    themeId: string;
+    themeId: ThemeId;
     scheme: "light" | "dark" | "system";
     font: "system" | "serif" | "mono";
     size: number;
     density: "comfortable" | "compact";
     language: "en" | "zh";
   }>) => {
-    model.setAppearance({ ...model.appearance(), ...patch });
+    const next = { ...model.appearance(), ...patch };
+    model.setAppearance({ ...next, themeId: normalizeThemeId(next.themeId) });
   };
 
   const saveAdvancedSettings = () => {
@@ -2402,13 +2424,48 @@ export function SettingsDialog(props: { model: AppModel }) {
   };
 
   const renderAppearance = () => {
-    const themes = Theme.themes();
     const current = model.appearance();
     const sizes = Array.from(new Set([...FONT_SIZES, current.size])).sort((left, right) => left - right);
+    const resolvedScheme = () => (colorScheme() === "dark" ? "dark" : "light");
+    const schemeText = () => {
+      if (current.scheme === "system") {
+        return `${tr("System")} · ${resolvedScheme() === "dark" ? tr("Dark") : tr("Light")}`;
+      }
+      return current.scheme === "dark" ? tr("Dark") : tr("Light");
+    };
+    const previewedTheme = (): ThemeId | null => {
+      const id = themePreviewId();
+      if (id === null) {
+        return null;
+      }
+      const normalized = normalizeThemeId(id);
+      return normalized === current.themeId ? null : normalized;
+    };
+    const restoreAppliedTheme = () => {
+      const applied = normalizeThemeId(model.appearance().themeId);
+      if (themePreviewId() !== null) {
+        Theme.selectTheme(applied);
+        themePreviewId.set(null);
+      }
+    };
+    const previewTheme = (id: string | null) => {
+      const applied = normalizeThemeId(model.appearance().themeId);
+      if (id === null) {
+        Theme.selectTheme(applied);
+        themePreviewId.set(null);
+        return;
+      }
+      const next = normalizeThemeId(id);
+      themePreviewId.set(next);
+      Theme.selectTheme(next === applied ? applied : next);
+    };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <Section title="Theme">
-          <SettingRow label="Color scheme" detail="Follow the system, or force light or dark.">
+          <SettingRow
+            label="Color scheme"
+            detail={tr("Follow the system, or force light or dark.")}
+          >
             <ToggleGroup
               type="single"
               variant="segmented"
@@ -2417,16 +2474,74 @@ export function SettingsDialog(props: { model: AppModel }) {
               onValueChange={(event) => {
                 const next = event.value[0];
                 if (next === "light" || next === "dark" || next === "system") {
+                  restoreAppliedTheme();
                   changeAppearance({ scheme: next });
                 }
               }}
             >
-              <ToggleGroupItem value="system" label="System" icon="monitor" />
-              <ToggleGroupItem value="light" label="Light" icon="sun" />
-              <ToggleGroupItem value="dark" label="Dark" icon="moon" />
+              <ToggleGroupItem value="system" label={tr("System")} icon="monitor" />
+              <ToggleGroupItem value="light" label={tr("Light")} icon="sun" />
+              <ToggleGroupItem value="dark" label={tr("Dark")} icon="moon" />
             </ToggleGroup>
           </SettingRow>
-          <SettingRow label="Density" detail="Room between lines of lists and messages.">
+          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+            <View class="flex w-full min-w-0 flex-col gap-0.5">
+              <Text class="font-mono text-xs font-bold text-foreground">
+                {tr("Theme")}
+              </Text>
+              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+                {tr(
+                  "Built-in palettes. Hover or focus to preview, select to apply immediately.",
+                  "内置调色板。悬停或聚焦即可预览，选择后立即生效。",
+                )}
+              </Text>
+            </View>
+            <Text
+              testID="appearance-theme-status"
+              class="font-mono text-[11px] text-muted-foreground"
+            >
+              {previewedTheme()
+                ? `${tr("Preview")}: ${themeName(previewedTheme()!)}`
+                : `${tr("Active theme")}: ${themeName(current.themeId)}`}
+              {` · ${tr("Color scheme")}: ${schemeText()}`}
+            </Text>
+            <View
+              testID="appearance-theme-swatches"
+              class="flex w-full min-w-0 flex-col gap-2"
+            >
+              <ThemeSwatches
+                themes={themeOptions(resolvedScheme() === "dark")}
+                value={current.themeId}
+                labels={{
+                  current: `[✓] ${tr("Current")}`,
+                  auto: `[A] ${tr("Auto")}`,
+                  unavailable: `[i] ${tr("Unavailable")}`,
+                  group: tr("Theme"),
+                  currentSpoken: tr("current theme"),
+                  unavailableSpoken: tr("unavailable"),
+                }}
+                onPreview={(event) => {
+                  previewTheme(event.id ? String(event.id) : null);
+                }}
+                onSelect={(event) => {
+                  const next = normalizeThemeId(event.id);
+                  const applied = normalizeThemeId(model.appearance().themeId);
+                  if (next !== applied) {
+                    changeAppearance({ themeId: next });
+                  } else {
+                    Theme.selectTheme(applied);
+                  }
+                  themePreviewId.set(null);
+                }}
+              />
+            </View>
+          </View>
+        </Section>
+        <Section title="Layout">
+          <SettingRow
+            label="Density"
+            detail={tr("Room between lines of lists and messages.")}
+          >
             <ToggleGroup
               type="single"
               variant="segmented"
@@ -2439,39 +2554,24 @@ export function SettingsDialog(props: { model: AppModel }) {
                 }
               }}
             >
-              <ToggleGroupItem value="comfortable" label="Comfortable" />
-              <ToggleGroupItem value="compact" label="Compact" />
-            </ToggleGroup>
-          </SettingRow>
-          <SettingRow label="Palette" detail="Built-in nsh-glyph themes.">
-            <ToggleGroup
-              type="single"
-              variant="segmented"
-              size="xs"
-              value={[current.themeId]}
-              onValueChange={(event) => {
-                const next = event.value[0];
-                if (next) {
-                  changeAppearance({ themeId: next });
-                }
-              }}
-            >
-              {themes.map((theme) => (
-                <ToggleGroupItem value={theme} label={theme.toUpperCase()} />
-              ))}
+              <ToggleGroupItem value="comfortable" label={tr("Comfortable")} />
+              <ToggleGroupItem value="compact" label={tr("Compact")} />
             </ToggleGroup>
           </SettingRow>
         </Section>
         <Section title="Text">
-          <SettingRow label="Font" detail="Of conversations and the message box.">
+          <SettingRow
+            label="Font"
+            detail={tr("Of conversations and the message box.")}
+          >
             <NativeSelect
               options={[
-                { value: "system", title: "System default" },
-                { value: "serif", title: "Serif" },
-                { value: "mono", title: "Mono" },
+                { value: "system", title: tr("System default") },
+                { value: "serif", title: tr("Serif") },
+                { value: "mono", title: tr("Mono") },
               ]}
               value={current.font}
-              accessibilityLabel="Font"
+              accessibilityLabel={tr("Font")}
               size="sm"
               onChange={(event) => {
                 const next = event.value;
@@ -2481,11 +2581,14 @@ export function SettingsDialog(props: { model: AppModel }) {
               }}
             />
           </SettingRow>
-          <SettingRow label="Font size" detail="Of conversations and the interface.">
+          <SettingRow
+            label="Font size"
+            detail={tr("Of conversations and the interface.")}
+          >
             <NativeSelect
               options={sizes.map((size) => ({ value: String(size), title: `${size} px` }))}
               value={String(current.size)}
-              accessibilityLabel="Font size"
+              accessibilityLabel={tr("Font size")}
               size="sm"
               onChange={(event) => {
                 const next = Number(event.value);
@@ -2499,7 +2602,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         <Section title="Language">
           <SettingRow
             label="Language"
-            detail="Of Dot Code's own words; the model answers in yours."
+            detail={tr("Of Dot Code's own words; the model answers in yours.")}
           >
             <NativeSelect
               options={[
@@ -2507,7 +2610,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 { value: "zh", title: "简体中文" },
               ]}
               value={current.language}
-              accessibilityLabel="Language"
+              accessibilityLabel={tr("Language")}
               size="sm"
               onChange={(event) => {
                 const next = event.value;
@@ -2519,7 +2622,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </SettingRow>
         </Section>
         <Text class="font-mono text-[11px] text-muted-foreground">
-          Appearance is saved on this computer and applies to every window.
+          {tr("Appearance is saved on this computer and applies to every window.")}
         </Text>
       </View>
     );
