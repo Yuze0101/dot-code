@@ -4894,6 +4894,8 @@ export function SettingsDialog(props: { model: AppModel }) {
               icon="close"
               label={tr("Close settings")}
               terminalGlyph={`[${tr("Close")}]`}
+              tooltipPlacement="bottom"
+              tooltipAlign="end"
               onPress={close}
             />
           </View>

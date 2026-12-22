@@ -16,6 +16,7 @@ import {
   EmptyState,
   MenuPanel,
   MenuRow,
+  WithTooltip,
 } from "./ui-kit";
 import type {
   GitBranchRow,
@@ -427,13 +428,15 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
         </Text>
         <View class="flex-1" />
         <Popover placement="bottom" align="end">
-          <PopoverTrigger
-            label={null}
-            accessibilityLabel="Git actions"
-            class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
-          >
-            <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-          </PopoverTrigger>
+          <WithTooltip label="Git actions" placement="bottom" align="end">
+            <PopoverTrigger
+              label={null}
+              accessibilityLabel="Git actions"
+              class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
+            >
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </PopoverTrigger>
+          </WithTooltip>
           <PopoverContent contentClass="min-w-[210px] p-0">
             <MenuPanel>
               <MenuRow label="Fetch" icon="refresh" disabled={snapshot().busy} onPress={() => runAction("fetch")} />

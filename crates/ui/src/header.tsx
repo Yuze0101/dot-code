@@ -19,7 +19,7 @@ import {
 import type { AppModel } from "./app-model";
 import { prettyShortcut } from "./shortcuts";
 import { compactUi, tr } from "./i18n";
-import { baseName, Divider, IconButton, MenuPanel, MenuRow } from "./ui-kit";
+import { baseName, Divider, IconButton, MenuPanel, MenuRow, WithTooltip } from "./ui-kit";
 import { parseJson } from "./workspace-state";
 import type { GitFileRow, ProjectScriptRow } from "./workspace-types";
 
@@ -612,6 +612,8 @@ export function MainHeader(props: { model: AppModel }) {
             icon="menu"
             terminalGlyph="≡"
             label={narrowTerminal() ? tr("Open navigation") : tr("Show the sidebar")}
+            tooltipPlacement="bottom"
+            tooltipAlign="start"
             onPress={() => {
               if (narrowTerminal()) {
                 model.paletteOpen.set(true);
@@ -676,23 +678,25 @@ export function MainHeader(props: { model: AppModel }) {
             open={sessionMenuOpen()}
             onOpenChange={({ open }) => sessionMenuOpen.set(open)}
           >
-            <PopoverTrigger
-              label={null}
-              accessibilityLabel={tr("Session menu")}
-              disabled={!active()}
-              class={
-                platform.idiom === "terminal"
-                  ? "flex h-7 items-center px-2 hover:bg-secondary"
-                  : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
-              }
-            >
-              <If when={platform.idiom === "terminal"}>
-                <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Session")} ▾]`}</Text>
-              </If>
-              <If when={platform.idiom !== "terminal"}>
-                <PixelIcon name="more-vertical" size="sm" tone="muted" />
-              </If>
-            </PopoverTrigger>
+            <WithTooltip label={tr("Session menu")} placement="bottom" align="end">
+              <PopoverTrigger
+                label={null}
+                accessibilityLabel={tr("Session menu")}
+                disabled={!active()}
+                class={
+                  platform.idiom === "terminal"
+                    ? "flex h-7 items-center px-2 hover:bg-secondary"
+                    : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
+                }
+              >
+                <If when={platform.idiom === "terminal"}>
+                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Session")} ▾]`}</Text>
+                </If>
+                <If when={platform.idiom !== "terminal"}>
+                  <PixelIcon name="more-vertical" size="sm" tone="muted" />
+                </If>
+              </PopoverTrigger>
+            </WithTooltip>
             <PopoverContent contentClass="min-w-[260px] p-0">
               <MenuPanel>
                 <If when={contextUsage().length > 0}>
@@ -829,23 +833,25 @@ export function MainHeader(props: { model: AppModel }) {
               }
             }}
           >
-            <PopoverTrigger
-              label={null}
-              accessibilityLabel={tr("Workspace overview")}
-              disabled={!snapshot().cwd && !active()}
-              class={
-                platform.idiom === "terminal"
-                  ? "flex h-7 items-center px-2 hover:bg-secondary"
-                  : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
-              }
-            >
-              <If when={platform.idiom === "terminal"}>
-                <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Workspace")} ▾]`}</Text>
-              </If>
-              <If when={platform.idiom !== "terminal"}>
-                <PixelIcon name="folder" size="sm" tone="muted" />
-              </If>
-            </PopoverTrigger>
+            <WithTooltip label={tr("Workspace overview")} placement="bottom" align="end">
+              <PopoverTrigger
+                label={null}
+                accessibilityLabel={tr("Workspace overview")}
+                disabled={!snapshot().cwd && !active()}
+                class={
+                  platform.idiom === "terminal"
+                    ? "flex h-7 items-center px-2 hover:bg-secondary"
+                    : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
+                }
+              >
+                <If when={platform.idiom === "terminal"}>
+                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Workspace")} ▾]`}</Text>
+                </If>
+                <If when={platform.idiom !== "terminal"}>
+                  <PixelIcon name="folder" size="sm" tone="muted" />
+                </If>
+              </PopoverTrigger>
+            </WithTooltip>
             <PopoverContent contentClass="min-w-[260px] p-0">
               <If when={workspaceView() === "scripts"}>
                 <MenuPanel>
@@ -953,6 +959,8 @@ export function MainHeader(props: { model: AppModel }) {
                 ? tr("Hide the side panel", "隐藏侧栏面板")
                 : tr("Show the side panel: changes, files, Git, preview", "显示侧栏面板：变更、文件、Git、预览")
             }
+            tooltipPlacement="bottom"
+            tooltipAlign="end"
             active={model.drawer() !== null}
             onPress={() => model.toggleDrawer()}
           />
@@ -1084,6 +1092,8 @@ export function FindBar(props: { model: AppModel }) {
         icon="chevron-up"
         terminalGlyph="↑"
         label="Previous match"
+        tooltipPlacement="bottom"
+        tooltipAlign="end"
         disabled={count() === 0}
         onPress={() => step(-1)}
       />
@@ -1091,6 +1101,8 @@ export function FindBar(props: { model: AppModel }) {
         icon="chevron-down"
         terminalGlyph="↓"
         label="Next match"
+        tooltipPlacement="bottom"
+        tooltipAlign="end"
         disabled={count() === 0}
         onPress={() => step(1)}
       />
@@ -1098,6 +1110,8 @@ export function FindBar(props: { model: AppModel }) {
         icon="close"
         terminalGlyph="×"
         label="Close find"
+        tooltipPlacement="bottom"
+        tooltipAlign="end"
         onPress={() => {
           model.findOpen.set(false);
           model.findQuery.set("");

@@ -21,6 +21,7 @@ import {
   MenuPanel,
   MenuRow,
   NoticeBanner,
+  WithTooltip,
 } from "./ui-kit";
 import type { FileBrowseRow, FileContentRow, FileEntryRow } from "./workspace-types";
 import { formatBytes, parseActionResult, parseJson } from "./workspace-state";
@@ -445,13 +446,15 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
           open={optionsOpen()}
           onOpenChange={({ open }) => optionsOpen.set(open)}
         >
-          <PopoverTrigger
-            label={null}
-            accessibilityLabel="Folder actions"
-            class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
-          >
-            <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-          </PopoverTrigger>
+          <WithTooltip label="Folder actions" placement="bottom" align="end">
+            <PopoverTrigger
+              label={null}
+              accessibilityLabel="Folder actions"
+              class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
+            >
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </PopoverTrigger>
+          </WithTooltip>
           <PopoverContent contentClass="min-w-[220px] p-0">
             <MenuPanel>
               <MenuHeading text="SHOW" />
@@ -587,13 +590,19 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                   open={rowMenuKey() === key}
                   onOpenChange={({ open }) => rowMenuKey.set(open ? key : null)}
                 >
-                  <PopoverTrigger
-                    label={null}
-                    accessibilityLabel={`More for ${item.name}`}
-                    class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+                  <WithTooltip
+                    label={`More for ${item.name}`}
+                    placement="bottom"
+                    align="end"
                   >
-                    <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-                  </PopoverTrigger>
+                    <PopoverTrigger
+                      label={null}
+                      accessibilityLabel={`More for ${item.name}`}
+                      class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+                    >
+                      <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+                    </PopoverTrigger>
+                  </WithTooltip>
                   {rowMenuContent(model, root(), rootPath(), item, () => rowMenuKey.set(null))}
                 </Popover>
               </View>
@@ -1071,6 +1080,8 @@ export function FilePreviewPanel(props: {
           icon="folder"
           terminalGlyph="←"
           label="Browse files"
+          tooltipPlacement="bottom"
+          tooltipAlign="start"
           onPress={() => model.openDrawer("files", null)}
         />
         <View
@@ -1101,6 +1112,8 @@ export function FilePreviewPanel(props: {
             icon="external-link"
             terminalGlyph="↗"
             label="Open in browser"
+            tooltipPlacement="bottom"
+            tooltipAlign="end"
             disabled={loading()}
             onPress={() => runAction("browser")}
           />
@@ -1109,6 +1122,8 @@ export function FilePreviewPanel(props: {
           icon="refresh"
           terminalGlyph="↻"
           label="Refresh"
+          tooltipPlacement="bottom"
+          tooltipAlign="end"
           disabled={loading()}
           onPress={() => localTick.update((value) => value + 1)}
         />
@@ -1118,18 +1133,20 @@ export function FilePreviewPanel(props: {
           open={actionsOpen()}
           onOpenChange={({ open }) => actionsOpen.set(open)}
         >
-          <PopoverTrigger
-            label={null}
-            accessibilityLabel="File actions"
-            class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
-          >
-            <If when={platform.idiom === "terminal"}>
-              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
-            </If>
-            <If when={platform.idiom !== "terminal"}>
-              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-            </If>
-          </PopoverTrigger>
+          <WithTooltip label="File actions" placement="bottom" align="end">
+            <PopoverTrigger
+              label={null}
+              accessibilityLabel="File actions"
+              class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
+            >
+              <If when={platform.idiom === "terminal"}>
+                <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+              </If>
+              <If when={platform.idiom !== "terminal"}>
+                <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+              </If>
+            </PopoverTrigger>
+          </WithTooltip>
           <PopoverContent contentClass="min-w-[220px] p-0">
             <MenuPanel>
               <MenuHeading text={fileName()} />

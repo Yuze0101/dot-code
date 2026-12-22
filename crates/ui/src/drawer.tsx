@@ -165,8 +165,22 @@ export function SideDrawer(props: { model: AppModel }) {
         <If when={!previewMode()}>
           <View class="flex-1" />
         </If>
-        <IconButton icon="refresh" terminalGlyph="↻" label={tr("Refresh panel")} onPress={refresh} />
-        <IconButton icon="close" terminalGlyph="×" label={tr("Close the side panel")} onPress={() => model.closeDrawer()} />
+        <IconButton
+          icon="refresh"
+          terminalGlyph="↻"
+          label={tr("Refresh panel")}
+          tooltipPlacement="bottom"
+          tooltipAlign="end"
+          onPress={refresh}
+        />
+        <IconButton
+          icon="close"
+          terminalGlyph="×"
+          label={tr("Close the side panel")}
+          tooltipPlacement="bottom"
+          tooltipAlign="end"
+          onPress={() => model.closeDrawer()}
+        />
       </View>
       <Scroll class="min-h-0 flex-1">
         <View class={`flex w-full min-w-0 flex-col ${compactUi() ? "p-2" : "p-3"}`}>

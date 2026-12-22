@@ -1,6 +1,36 @@
 import type { JSX } from "nsh";
 import { platform, Text, View } from "nsh";
-import { Button, Kbd, NoticeBanner as GlyphNoticeBanner, PixelIcon } from "nsh-glyph";
+import {
+  Button,
+  Kbd,
+  NoticeBanner as GlyphNoticeBanner,
+  PixelIcon,
+  Tooltip,
+  TooltipContent,
+} from "nsh-glyph";
+
+export type TooltipPlacement = "top" | "bottom" | "left" | "right";
+export type TooltipAlign = "start" | "center" | "end";
+
+export function WithTooltip(props: {
+  label: string;
+  placement?: TooltipPlacement;
+  align?: TooltipAlign;
+  children: JSX.Element;
+}) {
+  if (platform.idiom === "terminal") {
+    return props.children;
+  }
+  return (
+    <Tooltip
+      placement={props.placement ?? "top"}
+      align={props.align ?? "center"}
+      trigger={props.children}
+    >
+      <TooltipContent text={props.label} />
+    </Tooltip>
+  );
+}
 
 export interface NoticeBannerAction {
   id: string;
@@ -70,13 +100,15 @@ export function NoticeBanner(props: NoticeBannerProps) {
         </View>
       </If>
       <If when={props.dismissible === true}>
-        <Button
-          label="×"
-          variant="ghost"
-          size="xs"
-          accessibilityLabel="Dismiss notice"
-          onPress={props.onDismiss}
-        />
+        <WithTooltip label="Dismiss notice">
+          <Button
+            label="×"
+            variant="ghost"
+            size="xs"
+            accessibilityLabel="Dismiss notice"
+            onPress={props.onDismiss}
+          />
+        </WithTooltip>
       </If>
     </View>
   );
@@ -90,8 +122,10 @@ export function IconButton(props: {
   disabled?: boolean;
   active?: boolean;
   testID?: string;
+  tooltipPlacement?: TooltipPlacement;
+  tooltipAlign?: TooltipAlign;
 }) {
-  return (
+  const button = (
     <Button
       label={platform.idiom === "terminal" ? props.terminalGlyph ?? null : null}
       icon={platform.idiom === "terminal" ? undefined : props.icon}
@@ -102,6 +136,15 @@ export function IconButton(props: {
       testID={props.testID}
       onPress={props.onPress}
     />
+  );
+  return (
+    <WithTooltip
+      label={props.label}
+      placement={props.tooltipPlacement}
+      align={props.tooltipAlign}
+    >
+      {button}
+    </WithTooltip>
   );
 }
 

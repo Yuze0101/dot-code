@@ -38,6 +38,7 @@ import {
   MenuPanel,
   MenuRow,
   NoticeBanner,
+  WithTooltip,
 } from "./ui-kit";
 import type { ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
 import { compactUi, tr } from "./i18n";
@@ -520,19 +521,21 @@ function AttachButton(props: { model: AppModel }) {
       open={open()}
       onOpenChange={({ open: next }) => open.set(next)}
     >
-      <PopoverTrigger
-        label={null}
-        accessibilityLabel="Attach images or files"
-        disabled={snapshot().status === "waiting"}
-        class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
-      >
-        <If when={platform.idiom === "terminal"}>
-          <Text class="font-mono text-xs text-muted-foreground">+</Text>
-        </If>
-        <If when={platform.idiom !== "terminal"}>
-          <PixelIcon name="plus" size="sm" tone="muted" />
-        </If>
-      </PopoverTrigger>
+      <WithTooltip label="Attach images or files" placement="top" align="start">
+        <PopoverTrigger
+          label={null}
+          accessibilityLabel="Attach images or files"
+          disabled={snapshot().status === "waiting"}
+          class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
+        >
+          <If when={platform.idiom === "terminal"}>
+            <Text class="font-mono text-xs text-muted-foreground">+</Text>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="plus" size="sm" tone="muted" />
+          </If>
+        </PopoverTrigger>
+      </WithTooltip>
       <PopoverContent contentClass="min-w-[220px] p-0">
         <MenuPanel>
           <If when={platform.idiom !== "terminal"}>
