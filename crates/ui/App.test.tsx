@@ -400,6 +400,15 @@ test("shell lays out sidebar, header, transcript and composer across the window"
   expect(app.texts()).toContain("Run the checks");
   expect(app.texts()).toContain("I will run the test suite.");
   expect(app.texts().filter((text) => text.includes("Enter sends")).length).toBe(1);
+
+  const row = app.layout("id:session-row-s1");
+  const title = app.layout("id:session-title-s1");
+  expect(row).not.toBeNull();
+  expect(title).not.toBeNull();
+  if (row && title) {
+    expect(title.x - row.x).toBeLessThanOrEqual(32);
+    expect(row.height).toBeLessThanOrEqual(36);
+  }
 });
 
 test("new conversation works without a project and lists under Conversations", async () => {
@@ -450,7 +459,7 @@ test("panel toggle opens the right drawer without changing the sidebar", async (
   expect(sidebar).not.toBeNull();
   expect(sidebar!.width).toBe(264);
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(true);
   expect(app.layout("id:sidebar")!.width).toBe(sidebar!.width);
@@ -463,7 +472,7 @@ test("panel toggle opens the right drawer without changing the sidebar", async (
 
   await app.keyboard.press("mod+b");
   await app.waitUntil(() => app.shows("id:sidebar") === false);
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(false);
 
@@ -496,7 +505,7 @@ test("sidebar and side panel resize, persist widths and stay independent", async
     Math.abs(app.layout("id:sidebar")!.width - sidebarWidth) <= 1,
   );
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("role:adjustable[Resize side panel]")).toBe(true);
   const initialDrawer = app.layout("id:side-drawer")!.width;
@@ -510,7 +519,7 @@ test("sidebar and side panel resize, persist widths and stay independent", async
 
   await app.press("label:Hide the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.waitUntil(() =>
     Math.abs(app.layout("id:side-drawer")!.width - drawerWidth) <= 1,
@@ -531,7 +540,7 @@ test("panel chrome toggles without motion under reduced motion", async () => {
   await app.waitUntil(() => app.shows("id:sidebar") === false);
   await app.keyboard.press("mod+b");
   await app.waitFor("id:sidebar");
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.press("label:Hide the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
@@ -638,19 +647,69 @@ test("header rename and session menu pin, archive and delete act on the session"
   await app.waitFor("text:Renamed task");
   expect(app.texts()).toContain("Renamed task");
 
-  await app.press("label:Menu of Renamed task");
+  await app.press("label:Session actions: Renamed task");
   await app.press("Pin to the top");
   await app.waitFor("text:Pinned");
   expect(app.texts()).toContain("Pinned");
   expect(app.shows("label:Unpin")).toBe(false);
 
-  await app.press("label:Menu of Renamed task >> nth=0");
+  await app.press("label:Session actions: Renamed task >> nth=0");
   await app.press("Delete");
   await app.waitFor("text:Delete this session?");
   expect(app.texts()).toContain("Delete this session?");
   await app.press("Delete");
   await app.waitUntil(() => app.texts().includes("Renamed task") === false);
   expect(app.texts()).toContain("Session B");
+});
+
+test("session rows and their menu button open the session actions menu on right click", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "First session" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture({ events: eventsBySession.s1 }, { eventsBySession }),
+  );
+  await app.waitFor("id:session-row-s1");
+
+  const labels = [
+    "Rename",
+    "Pin to the top",
+    "Mark as unread",
+    "Archive",
+    "Export as Markdown",
+    "Export as a web page",
+    "Delete",
+  ];
+
+  await app.press("label:Session actions: Fix login");
+  await app.waitFor("label:Mark as unread");
+  for (const label of labels) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Mark as unread") === false);
+
+  await app.rightClick("id:session-menu-s1");
+  await app.waitFor("label:Mark as unread");
+  for (const label of labels) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  await app.press("label:Rename");
+  await app.waitFor("text:A title for this session.");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("text:A title for this session.") === false);
+
+  await app.rightClick("id:session-row-s1");
+  await app.waitFor("label:Pin to the top");
+  await app.press("label:Pin to the top");
+  await app.waitFor("text:Pinned");
+  expect(app.texts()).toContain("Pinned");
+  expect(app.shows("label:Pin to the top")).toBe(false);
+
+  await app.press("label:Session B");
+  await app.waitFor("text:Session B selected");
+  expect(app.texts()).toContain("Session B selected");
 });
 
 test("tool output and diff load in the transcript and changes chip opens the panel", async () => {
@@ -877,7 +936,7 @@ test("side drawer files browse, preview and git diff render in the panel", async
   );
   await app.waitFor("id:main-header");
 
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(true);
@@ -1001,7 +1060,7 @@ test("files tree expands folders, sorts, filters changed files and opens row men
     ),
   );
   await app.waitFor("id:composer-dock");
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:files-tree");
 
@@ -1028,7 +1087,7 @@ test("files tree expands folders, sorts, filters changed files and opens row men
   await app.press("All files");
   await app.waitFor("text:alpha.md");
 
-  await app.press("label:More for alpha.md");
+  await app.press("label:File actions: alpha.md");
   await app.waitFor("text:Preview in sidebar");
   await app.press("Preview in sidebar");
   await app.waitFor("id:file-preview");
@@ -1079,7 +1138,7 @@ test("image file preview adapts to the active dialect", async () => {
   );
   await app.waitFor("id:composer-dock");
   const terminal = app.shows("id:terminal-shell");
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
   await app.waitFor("id:files-tree");
@@ -1296,7 +1355,7 @@ test("context panel shows readings and file, preview validates its address", asy
   await app.press("label:Close the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.press("label:Preview panel");
   await app.waitFor("id:preview-panel");
@@ -1982,10 +2041,9 @@ test("icon-only controls expose visible tooltips and keep their actions", async 
   await app.hover("label:Attach images or files");
   await app.waitFor("text:Attach images or files");
 
-  await app.hover("label:Menu of Fix login");
-  await app.waitFor("text:Menu of Fix login");
+  await app.hover("label:Session actions: Fix login");
+  await app.waitFor("text:Session actions");
 
-  const panelLabel = "Show the side panel: changes, files, Git, preview";
-  await app.hover(`label:${panelLabel}`);
-  await app.waitFor(`text:${panelLabel}`);
+  await app.hover("label:Show the side panel");
+  await app.waitFor("text:Show the side panel");
 });

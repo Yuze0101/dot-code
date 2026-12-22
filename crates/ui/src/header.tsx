@@ -700,7 +700,7 @@ export function MainHeader(props: { model: AppModel }) {
             <PopoverContent contentClass="min-w-[260px] p-0">
               <MenuPanel>
                 <If when={contextUsage().length > 0}>
-                  <MenuRow label={contextUsage()} disabled />
+                  <MenuRow label={contextUsage()} icon="cpu" disabled />
                   <Divider />
                 </If>
                 <MenuRow
@@ -833,10 +833,10 @@ export function MainHeader(props: { model: AppModel }) {
               }
             }}
           >
-            <WithTooltip label={tr("Workspace overview")} placement="bottom" align="end">
+            <WithTooltip label={tr("Workspace menu")} placement="bottom" align="end">
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={tr("Workspace overview")}
+                accessibilityLabel={tr("Workspace menu")}
                 disabled={!snapshot().cwd && !active()}
                 class={
                   platform.idiom === "terminal"
@@ -956,8 +956,8 @@ export function MainHeader(props: { model: AppModel }) {
             terminalGlyph={`[${tr("Panel")}]`}
             label={
               model.drawer() !== null
-                ? tr("Hide the side panel", "隐藏侧栏面板")
-                : tr("Show the side panel: changes, files, Git, preview", "显示侧栏面板：变更、文件、Git、预览")
+                ? tr("Hide the side panel")
+                : tr("Show the side panel")
             }
             tooltipPlacement="bottom"
             tooltipAlign="end"

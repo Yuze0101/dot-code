@@ -1,6 +1,9 @@
 import { appInfo, Clipboard, effect, platform, Scroll, signal, Text, View } from "nsh";
 import {
   Badge,
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuSeparator,
   Input,
   PixelIcon,
   Popover,
@@ -246,75 +249,117 @@ export function SidebarView(props: { model: AppModel }) {
     return "";
   };
 
-  const menuContent = (session: SessionRow) => {
-    const key = `session:${session.id}`;
-    return (
-      <PopoverContent contentClass="min-w-[230px] p-0">
-        <MenuPanel>
-          <MenuRow
-            label="Rename"
-            icon="pencil"
-            onPress={() => {
-              closeMenu();
-              renameWithPrompt(session);
-            }}
-          />
-          <MenuRow
-            label={session.pinned ? "Unpin" : "Pin to the top"}
-            icon="bookmark"
-            onPress={() => {
-              closeMenu();
-              model.pinSession(session.id, !session.pinned);
-            }}
-          />
-          <If when={!session.archived && !isRunningSession(session) && !isSessionUnread(session)}>
-            <MenuRow
-              label="Mark as unread"
-              icon="inbox"
-              onPress={() => {
-                closeMenu();
-                markManualUnread(session.id);
-              }}
-            />
-          </If>
-          <MenuRow
-            label={session.archived ? "Unarchive" : "Archive"}
-            icon="archive"
-            onPress={() => {
-              closeMenu();
-              model.archiveSession(session.id, !session.archived);
-            }}
-          />
-          <MenuRow
-            label="Export as Markdown"
-            icon="download"
-            onPress={() => {
-              closeMenu();
-              void exportSessionFile(model, "md", session.id);
-            }}
-          />
-          <MenuRow
-            label="Export as a web page"
-            icon="download"
-            onPress={() => {
-              closeMenu();
-              void exportSessionFile(model, "html", session.id);
-            }}
-          />
-          <Divider />
-          <MenuRow
-            label="Delete"
-            icon="trash"
-            danger
-            onPress={() => {
-              closeMenu();
-              model.deleteSession(session.id);
-            }}
-          />
-        </MenuPanel>
-      </PopoverContent>
-    );
+  type SessionMenuAction = {
+    label: string;
+    icon: string;
+    danger?: boolean;
+    disabled?: boolean;
+    dividerBefore?: boolean;
+    onPress: () => void;
   };
+
+  const sessionActions = (session: SessionRow): SessionMenuAction[] => {
+    const actions: SessionMenuAction[] = [
+      {
+        label: "Rename",
+        icon: "pencil",
+        onPress: () => {
+          closeMenu();
+          renameWithPrompt(session);
+        },
+      },
+      {
+        label: session.pinned ? "Unpin" : "Pin to the top",
+        icon: "bookmark",
+        onPress: () => {
+          closeMenu();
+          model.pinSession(session.id, !session.pinned);
+        },
+      },
+    ];
+    if (!session.archived && !isRunningSession(session) && !isSessionUnread(session)) {
+      actions.push({
+        label: "Mark as unread",
+        icon: "inbox",
+        onPress: () => {
+          closeMenu();
+          markManualUnread(session.id);
+        },
+      });
+    }
+    actions.push(
+      {
+        label: session.archived ? "Unarchive" : "Archive",
+        icon: "archive",
+        onPress: () => {
+          closeMenu();
+          model.archiveSession(session.id, !session.archived);
+        },
+      },
+      {
+        label: "Export as Markdown",
+        icon: "download",
+        onPress: () => {
+          closeMenu();
+          void exportSessionFile(model, "md", session.id);
+        },
+      },
+      {
+        label: "Export as a web page",
+        icon: "download",
+        onPress: () => {
+          closeMenu();
+          void exportSessionFile(model, "html", session.id);
+        },
+      },
+      {
+        label: "Delete",
+        icon: "trash",
+        danger: true,
+        dividerBefore: true,
+        onPress: () => {
+          closeMenu();
+          model.deleteSession(session.id);
+        },
+      },
+    );
+    return actions;
+  };
+
+  const sessionMenu = (session: SessionRow) => (
+    <PopoverContent contentClass="min-w-[230px] p-0">
+      <MenuPanel>
+        {sessionActions(session).flatMap((action) => {
+          const row = (
+            <MenuRow
+              label={action.label}
+              icon={action.icon}
+              danger={action.danger}
+              disabled={action.disabled}
+              onPress={action.onPress}
+            />
+          );
+          return action.dividerBefore ? [<Divider />, row] : [row];
+        })}
+      </MenuPanel>
+    </PopoverContent>
+  );
+
+  const sessionContextItems = (session: SessionRow) =>
+    sessionActions(session).flatMap((action) => {
+      const row = (
+        <ContextMenuItem
+          accessibilityLabel={action.label}
+          destructive={action.danger === true}
+          disabled={action.disabled === true}
+          onSelect={action.onPress}
+        >
+          <PixelIcon name={action.icon} size="sm" tone="muted" />
+          <Text class="min-w-0 flex-1 truncate font-normal">{action.label}</Text>
+        </ContextMenuItem>
+      );
+      return action.dividerBefore ? [<ContextMenuSeparator />, row] : [row];
+    });
 
   const sessionRow = (
     session: SessionRow,
@@ -325,7 +370,7 @@ export function SidebarView(props: { model: AppModel }) {
     const current = snapshot().activeId === session.id;
     const running = isRunningSession(session);
     const unread = isSessionUnread(session);
-    return (
+    const row = (
       <View
         testID={`session-row-${session.id}`}
         class={`flex w-full min-w-0 flex-row items-center gap-0.5 rounded-none border-l-2 ${
@@ -337,7 +382,7 @@ export function SidebarView(props: { model: AppModel }) {
         <View
           role="button"
           focusable
-          accessibilityLabel={session.title || "Untitled session"}
+          accessibilityLabel={session.title || tr("Untitled session")}
           accessibilityState={{ selected: current }}
           onPress={() => openSession(session)}
           onKeyDown={(event) => {
@@ -345,11 +390,11 @@ export function SidebarView(props: { model: AppModel }) {
               openSession(session);
             }
           }}
-          class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-            compactUi() ? "py-1" : "py-1.5"
+          class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-1.5 px-1.5 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+            compactUi() ? "min-h-6 py-0.5" : "min-h-7 py-1"
           }`}
         >
-          <View class="flex w-4 shrink-0 items-center justify-center">
+          <View class="flex w-3 shrink-0 items-center justify-center">
             <If when={running}>
               <Text class="font-mono text-[11px] text-primary">●</Text>
             </If>
@@ -361,6 +406,7 @@ export function SidebarView(props: { model: AppModel }) {
             </If>
           </View>
           <Text
+            testID={`session-title-${session.id}`}
             class={`min-w-0 flex-1 truncate font-mono text-xs ${
               current ? "font-bold text-foreground" : "text-foreground"
             }`}
@@ -368,7 +414,7 @@ export function SidebarView(props: { model: AppModel }) {
             {session.title || "(no title)"}
           </Text>
           <If when={(meta ?? "").length > 0}>
-            <Text class="max-w-[40%] shrink-0 truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="max-w-[45%] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
               {meta ?? ""}
             </Text>
           </If>
@@ -379,15 +425,12 @@ export function SidebarView(props: { model: AppModel }) {
           open={menuKey() === key}
           onOpenChange={({ open }) => menuKey.set(open ? key : null)}
         >
-          <WithTooltip
-            label={`Menu of ${session.title || "this session"}`}
-            placement="top"
-            align="end"
-          >
+          <WithTooltip label={tr("Session actions")} placement="top" align="end">
             <PopoverTrigger
               label={null}
-              accessibilityLabel={`Menu of ${session.title || "this session"}`}
-              class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+              testID={`session-menu-${session.id}`}
+              accessibilityLabel={`${tr("Session actions")}: ${session.title || tr("Untitled session")}`}
+              class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
               <If when={platform.idiom === "terminal"}>
                 <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
@@ -397,9 +440,18 @@ export function SidebarView(props: { model: AppModel }) {
               </If>
             </PopoverTrigger>
           </WithTooltip>
-          {menuContent(session)}
+          {sessionMenu(session)}
         </Popover>
       </View>
+    );
+    return (
+      <ContextMenu
+        class="w-full min-w-0"
+        contentClass="min-w-[230px] p-0"
+        trigger={row}
+      >
+        {sessionContextItems(session)}
+      </ContextMenu>
     );
   };
 
@@ -515,13 +567,13 @@ export function SidebarView(props: { model: AppModel }) {
             onOpenChange={({ open: next }) => menuKey.set(next ? key : null)}
           >
             <WithTooltip
-              label={`Project menu for ${project.name}`}
+              label={tr("Project actions")}
               placement="top"
               align="end"
             >
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={`Project menu for ${project.name}`}
+                accessibilityLabel={`${tr("Project actions")}: ${project.name}`}
                 class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
               >
                 <If when={platform.idiom === "terminal"}>
@@ -536,9 +588,9 @@ export function SidebarView(props: { model: AppModel }) {
           </Popover>
         </View>
         <If when={open}>
-          <View class="flex w-full min-w-0 flex-col pl-4">
+          <View class="flex w-full min-w-0 flex-col">
             <If when={sessions.length === 0}>
-              <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+              <Text class="py-1 pl-[26px] pr-2 font-mono text-[11px] text-muted-foreground">
                 {tr("No sessions yet")}
               </Text>
             </If>
@@ -555,7 +607,7 @@ export function SidebarView(props: { model: AppModel }) {
                 focusable
                 accessibilityLabel={`Show ${more} more sessions`}
                 onPress={() => toggleExpanded(project.cwd)}
-                class="cursor-pointer px-2 py-1 hover:bg-secondary"
+                class="cursor-pointer py-1 pl-[26px] pr-2 hover:bg-secondary"
               >
                 <Text class="font-mono text-[11px] text-muted-foreground">
                   {`Show ${more} more`}
@@ -891,7 +943,7 @@ export function SidebarView(props: { model: AppModel }) {
               </View>
               <If when={!sectionFolded("conversations")}>
                 <If when={conversations().length === 0}>
-                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                  <Text class="py-1 pl-6 pr-2 font-mono text-[11px] text-muted-foreground">
                     {tr("No conversations yet")}
                   </Text>
                 </If>
@@ -956,7 +1008,7 @@ export function SidebarView(props: { model: AppModel }) {
               </View>
               <If when={!sectionFolded("projects")}>
                 <If when={projects().length === 0}>
-                  <Text class="px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                  <Text class="py-1 pl-6 pr-2 font-mono text-[11px] text-muted-foreground">
                     {tr("No projects yet")}
                   </Text>
                 </If>
