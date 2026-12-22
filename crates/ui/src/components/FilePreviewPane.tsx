@@ -2,7 +2,6 @@ import { effect, signal, Text, View, Image } from "nsh";
 import {
   Badge,
   Button,
-  CodeText,
   ImageViewer,
   NoticeBanner,
   ScrollArea,
@@ -13,6 +12,9 @@ import {
   TabsTrigger,
   TextView,
 } from "nsh-glyph";
+import { CodePreview } from "../code-preview";
+import { fileLanguage } from "../file-types";
+import { FileTypeIcon } from "../file-type-icon";
 import { formatBytes, read, type Readable } from "./shared";
 
 export type FilePreviewKind =
@@ -66,7 +68,6 @@ export interface FilePreviewPaneProps {
 }
 
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
-const LINE_WINDOW = 200;
 const CSV_MAX_ROWS = 1000;
 const CSV_MAX_COLUMNS = 100;
 
@@ -126,7 +127,6 @@ function parseCsv(text: string): {
 export function FilePreviewPane(props: FilePreviewPaneProps) {
   const file = () => read(props.file);
   const loading = () => read(props.loading ?? false);
-  const visibleLines = signal(LINE_WINDOW);
   const imageOpen = signal(false);
   const mode = signal("source");
   let lastPath = "";
@@ -136,15 +136,12 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
     const path = current?.path ?? "";
     if (path !== lastPath) {
       lastPath = path;
-      visibleLines.set(LINE_WINDOW);
       imageOpen.set(false);
       mode.set("source");
     }
   });
 
   const text = () => file()?.text ?? "";
-  const lines = () => text().split("\n");
-  const lineCount = () => lines().length;
   const isHtmlLike = () =>
     file()?.kind === "html" || file()?.kind === "svg";
   const tooLarge = () =>
@@ -200,36 +197,23 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
       </If>
     </View>
   );
-  const codeLines = () => (
-    <View class="flex w-full min-w-0 flex-col">
-      {lines()
-        .slice(0, visibleLines())
-        .map((line, index) => (
-          <View class="flex w-full min-w-0 flex-row items-start gap-2">
-            <Text class="w-10 shrink-0 text-right font-mono text-[11px] tabular-nums leading-relaxed text-muted-foreground">
-              {index + 1}
-            </Text>
-            <Text class="min-w-0 flex-1 font-mono text-xs leading-relaxed text-foreground">
-              {line.length > 0 ? line : " "}
-            </Text>
-          </View>
-        ))}
-      <If when={lineCount() > visibleLines()}>
-        <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border py-2">
-          <Text class="font-mono text-[11px] text-muted-foreground">
-            {`已渲染 ${visibleLines()} / ${lineCount()} 行`}
-          </Text>
-          <Button
-            label="加载更多"
-            variant="outline"
-            size="xs"
-            accessibilityLabel="加载更多代码行"
-            onPress={() => visibleLines.set(visibleLines() + LINE_WINDOW)}
-          />
-        </View>
-      </If>
-    </View>
-  );
+  const codePreview = (language?: string | null) => {
+    const current = file();
+    if (!current) {
+      return null;
+    }
+    return (
+      <CodePreview
+        code={current.text ?? current.markdown ?? ""}
+        fileName={current.name ?? current.path}
+        language={
+          language !== undefined
+            ? language
+            : current.language ?? fileLanguage(current.path)
+        }
+      />
+    );
+  };
   const markdownPreview = () => {
     const current = file();
     if (!current) {
@@ -248,7 +232,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           <TabsTrigger value="rendered" label="渲染" />
         </TabsList>
         <TabsContent value="source">
-          <View class="pt-2">{codeLines()}</View>
+          <View class="pt-2">{codePreview("markdown")}</View>
         </TabsContent>
         <TabsContent value="rendered">
           <View class="pt-2">
@@ -401,6 +385,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
     >
       <If when={file() !== null}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
+          <FileTypeIcon path={file()!.path} scope="pane" />
           <Text
             testID="file-preview-breadcrumb"
             class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
@@ -511,20 +496,13 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
                 title="仅显示源码"
                 body="HTML / SVG 永不执行，也不使用 iframe 或网页视图。"
               />
-              <View class="w-full min-w-0 p-2">
-                <CodeText
-                  text={file()!.text ?? ""}
-                  selectable
-                  wrap={false}
-                  accessibilityLabel="HTML 或 SVG 源码"
-                />
-              </View>
+              <View class="w-full min-w-0 p-2">{codePreview("html")}</View>
             </View>
           </If>
 
           <If when={file()!.kind === "code" || file()!.kind === "text"}>
             <View class="w-full min-w-0 p-2">
-              {codeLines()}
+              {codePreview()}
             </View>
           </If>
 

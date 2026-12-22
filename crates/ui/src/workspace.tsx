@@ -779,7 +779,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const replacement = next[index] ?? next[index - 1] ?? null;
       filePreview.set(replacement);
       if (!replacement) {
-        closeDrawer();
+        drawer.set("files");
       }
     }
   };
