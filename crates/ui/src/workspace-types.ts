@@ -116,6 +116,7 @@ export interface ModelInfo {
   id: string;
   display_name?: string | null;
   context_window?: number | null;
+  reasoning_efforts?: string[] | null;
 }
 
 export interface ModelCatalog {
@@ -654,6 +655,7 @@ export interface Snapshot {
   costUsd: number | null;
   approvalPolicy: string;
   reasoningEffort: string | null;
+  reasoningEfforts: string[];
   approvals: ApprovalRow[];
   questions: QuestionRow[];
   tasks: TaskListRow | null;
@@ -977,7 +979,9 @@ export interface TerminalReadRow extends TerminalInfoRow {
 
 export interface WorkbenchClient {
   refresh(): string;
-  poll(since: number): string | null;
+  subscribe?(listener: (message: string) => void): boolean;
+  unsubscribe?(): boolean;
+  setUiPreference?(key: string, value: string | null): string;
   select(id: string): boolean;
   newChat(cwd: string): boolean;
   createSession?(cwd: string): string;

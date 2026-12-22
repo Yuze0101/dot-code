@@ -7,6 +7,7 @@ export * from "./CheckpointTimeline";
 export * from "./CheckpointActions";
 export * from "./CompactionDivider";
 export * from "./ContextMeter";
+export * from "./EffortSlider";
 export * from "./FilePreviewPane";
 export * from "./HomeStart";
 export * from "./IntegrationList";

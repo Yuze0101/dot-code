@@ -75,6 +75,12 @@ interface Fixture {
   mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts?: Record<string, ProjectScriptRow[]>;
   commands?: UserCommandRow[];
+  externalPush?: {
+    delayMs?: number;
+    sessions?: SessionRow[];
+    settings?: Record<string, unknown>;
+    preferences?: { appearance?: string | null; shortcuts?: string | null };
+  };
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -400,6 +406,15 @@ test("shell lays out sidebar, header, transcript and composer across the window"
   expect(app.texts()).toContain("Run the checks");
   expect(app.texts()).toContain("I will run the test suite.");
   expect(app.texts().filter((text) => text.includes("Enter sends")).length).toBe(1);
+
+  const row = app.layout("id:session-row-s1");
+  const title = app.layout("id:session-title-s1");
+  expect(row).not.toBeNull();
+  expect(title).not.toBeNull();
+  if (row && title) {
+    expect(title.x - row.x).toBeLessThanOrEqual(32);
+    expect(row.height).toBeLessThanOrEqual(36);
+  }
 });
 
 test("new conversation works without a project and lists under Conversations", async () => {
@@ -450,7 +465,7 @@ test("panel toggle opens the right drawer without changing the sidebar", async (
   expect(sidebar).not.toBeNull();
   expect(sidebar!.width).toBe(264);
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(true);
   expect(app.layout("id:sidebar")!.width).toBe(sidebar!.width);
@@ -463,7 +478,7 @@ test("panel toggle opens the right drawer without changing the sidebar", async (
 
   await app.keyboard.press("mod+b");
   await app.waitUntil(() => app.shows("id:sidebar") === false);
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(false);
 
@@ -496,7 +511,7 @@ test("sidebar and side panel resize, persist widths and stay independent", async
     Math.abs(app.layout("id:sidebar")!.width - sidebarWidth) <= 1,
   );
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   expect(app.shows("role:adjustable[Resize side panel]")).toBe(true);
   const initialDrawer = app.layout("id:side-drawer")!.width;
@@ -510,7 +525,7 @@ test("sidebar and side panel resize, persist widths and stay independent", async
 
   await app.press("label:Hide the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.waitUntil(() =>
     Math.abs(app.layout("id:side-drawer")!.width - drawerWidth) <= 1,
@@ -531,7 +546,7 @@ test("panel chrome toggles without motion under reduced motion", async () => {
   await app.waitUntil(() => app.shows("id:sidebar") === false);
   await app.keyboard.press("mod+b");
   await app.waitFor("id:sidebar");
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.press("label:Hide the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
@@ -638,19 +653,69 @@ test("header rename and session menu pin, archive and delete act on the session"
   await app.waitFor("text:Renamed task");
   expect(app.texts()).toContain("Renamed task");
 
-  await app.press("label:Menu of Renamed task");
+  await app.press("label:Session actions: Renamed task");
   await app.press("Pin to the top");
   await app.waitFor("text:Pinned");
   expect(app.texts()).toContain("Pinned");
   expect(app.shows("label:Unpin")).toBe(false);
 
-  await app.press("label:Menu of Renamed task >> nth=0");
+  await app.press("label:Session actions: Renamed task >> nth=0");
   await app.press("Delete");
   await app.waitFor("text:Delete this session?");
   expect(app.texts()).toContain("Delete this session?");
   await app.press("Delete");
   await app.waitUntil(() => app.texts().includes("Renamed task") === false);
   expect(app.texts()).toContain("Session B");
+});
+
+test("session rows and their menu button open the session actions menu on right click", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "First session" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture({ events: eventsBySession.s1 }, { eventsBySession }),
+  );
+  await app.waitFor("id:session-row-s1");
+
+  const labels = [
+    "Rename",
+    "Pin to the top",
+    "Mark as unread",
+    "Archive",
+    "Export as Markdown",
+    "Export as a web page",
+    "Delete",
+  ];
+
+  await app.press("label:Session actions: Fix login");
+  await app.waitFor("label:Mark as unread");
+  for (const label of labels) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Mark as unread") === false);
+
+  await app.rightClick("id:session-menu-s1");
+  await app.waitFor("label:Mark as unread");
+  for (const label of labels) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  await app.press("label:Rename");
+  await app.waitFor("text:A title for this session.");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("text:A title for this session.") === false);
+
+  await app.rightClick("id:session-row-s1");
+  await app.waitFor("label:Pin to the top");
+  await app.press("label:Pin to the top");
+  await app.waitFor("text:Pinned");
+  expect(app.texts()).toContain("Pinned");
+  expect(app.shows("label:Pin to the top")).toBe(false);
+
+  await app.press("label:Session B");
+  await app.waitFor("text:Session B selected");
+  expect(app.texts()).toContain("Session B selected");
 });
 
 test("tool output and diff load in the transcript and changes chip opens the panel", async () => {
@@ -877,7 +942,7 @@ test("side drawer files browse, preview and git diff render in the panel", async
   );
   await app.waitFor("id:main-header");
 
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
   expect(app.shows("id:sidebar")).toBe(true);
@@ -1001,7 +1066,7 @@ test("files tree expands folders, sorts, filters changed files and opens row men
     ),
   );
   await app.waitFor("id:composer-dock");
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:files-tree");
 
@@ -1028,7 +1093,7 @@ test("files tree expands folders, sorts, filters changed files and opens row men
   await app.press("All files");
   await app.waitFor("text:alpha.md");
 
-  await app.press("label:More for alpha.md");
+  await app.press("label:File actions: alpha.md");
   await app.waitFor("text:Preview in sidebar");
   await app.press("Preview in sidebar");
   await app.waitFor("id:file-preview");
@@ -1079,7 +1144,7 @@ test("image file preview adapts to the active dialect", async () => {
   );
   await app.waitFor("id:composer-dock");
   const terminal = app.shows("id:terminal-shell");
-  await app.press("label:Workspace overview");
+  await app.press("label:Workspace menu");
   await app.press("Files");
   await app.waitFor("id:side-drawer");
   await app.waitFor("id:files-tree");
@@ -1296,7 +1361,7 @@ test("context panel shows readings and file, preview validates its address", asy
   await app.press("label:Close the side panel");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
 
-  await app.press("label:Show the side panel: changes, files, Git, preview");
+  await app.press("label:Show the side panel");
   await app.waitFor("id:side-drawer");
   await app.press("label:Preview panel");
   await app.waitFor("id:preview-panel");
@@ -1349,9 +1414,10 @@ test("model picker switches model and effort, and attach file prompt adds a file
   await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
 
   await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
-  await app.waitFor("label:Reasoning effort low");
-  await app.press("label:Reasoning effort low");
-  await app.waitUntil(() => app.texts().includes("LOW"));
+  await app.waitFor("label:Reasoning effort AUTO");
+  await app.drag("label:Reasoning effort AUTO", { x: 110 });
+  await app.waitUntil(() => app.texts().includes("LIGHT"));
+  expect(app.shows("label:Current reasoning effort LIGHT")).toBe(true);
   await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
 
   await app.press("label:Attach images or files");
@@ -1362,6 +1428,109 @@ test("model picker switches model and effort, and attach file prompt adds a file
   await app.waitFor("text:notes.txt");
   expect(app.texts()).toContain("notes.txt");
   expect(app.shows("label:Attached text notes.txt")).toBe(true);
+});
+
+test("favorite stars toggle grouping, persist and do not select the model", async () => {
+  const fixture = activeFixture(
+    {
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+        error: null,
+      },
+    },
+    {
+      modelCatalog: {
+        openai: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+      },
+    },
+  );
+  const app = await openHarness(fixture);
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Add gpt-pro to favorites");
+  await app.press("label:Add gpt-pro to favorites");
+  await app.waitFor("label:Remove gpt-pro from favorites");
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  expect(app.texts()).toContain("FAVORITES");
+  expect(app.texts()).toContain("★");
+  expect(app.shows("label:Remove gpt-pro from favorites")).toBe(true);
+  await app.waitUntil(() =>
+    (app.storage()["dotcode.modelFavorites"] ?? "").includes("gpt-pro"),
+  );
+  const reopened = await open("./tests/Harness.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    host: { params: { fixture: JSON.stringify(fixture) } },
+    storage: app.storage(),
+  });
+  await reopened.waitFor("id:composer-dock");
+  await reopened.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await reopened.waitFor("label:Remove gpt-pro from favorites");
+  expect(reopened.texts()).toContain("FAVORITES");
+  expect(reopened.texts()).toContain("★");
+  await reopened.press("label:Remove gpt-pro from favorites");
+  await reopened.waitFor("label:Add gpt-pro to favorites");
+  expect(reopened.shows("label:Remove gpt-pro from favorites")).toBe(false);
+  expect(reopened.texts()).toContain("☆");
+});
+
+test("reasoning slider follows the model, clamps on switch and supports keyboard", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium"] },
+    { id: "gpt-pro", reasoning_efforts: ["medium", "high", "xhigh", "max"] },
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog } },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Reasoning effort AUTO");
+  const initialTexts = app.texts();
+  expect(initialTexts).toContain("LIGHT");
+  expect(initialTexts).toContain("MEDIUM");
+  expect(initialTexts).not.toContain("EXTRA HIGH");
+  expect(initialTexts).not.toContain("MAX");
+
+  for (let index = 0; index < 5; index += 1) {
+    await app.keyboard.press("tab");
+  }
+  await app.keyboard.press("home");
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+  expect(app.texts()).toContain("MEDIUM");
+
+  await app.keyboard.press("home");
+  await app.waitFor("label:Current reasoning effort AUTO");
+  await app.keyboard.press("end");
+  await app.waitFor("label:Current reasoning effort MEDIUM");
+
+  await app.press("label:Use model gpt-pro");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitFor("label:Current reasoning effort MEDIUM");
+  const proTexts = app.texts();
+  expect(proTexts).not.toContain("LIGHT");
+  expect(proTexts).toContain("EXTRA HIGH");
+  expect(proTexts).toContain("MAX");
+  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+
+  await app.drag("label:Reasoning effort MEDIUM", { x: 400 });
+  await app.waitFor("label:Current reasoning effort MAX");
+  await app.press("label:Use model gpt-test");
+  await app.waitFor("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  expect(app.shows("label:Current reasoning effort MAX")).toBe(false);
 });
 
 test("find bar counts transcript matches and closes", async () => {
@@ -1982,10 +2151,54 @@ test("icon-only controls expose visible tooltips and keep their actions", async 
   await app.hover("label:Attach images or files");
   await app.waitFor("text:Attach images or files");
 
-  await app.hover("label:Menu of Fix login");
-  await app.waitFor("text:Menu of Fix login");
+  await app.hover("label:Session actions: Fix login");
+  await app.waitFor("text:Session actions");
 
-  const panelLabel = "Show the side panel: changes, files, Git, preview";
-  await app.hover(`label:${panelLabel}`);
-  await app.waitFor(`text:${panelLabel}`);
+  await app.hover("label:Show the side panel");
+  await app.waitFor("text:Show the side panel");
+});
+
+test("external server pushes update sessions, settings, appearance and shortcuts without losing draft or selection", async () => {
+  const externalAppearance = JSON.stringify({
+    themeId: "monochrome",
+    scheme: "light",
+    font: "system",
+    size: 14,
+    density: "comfortable",
+    language: "en",
+  });
+  const externalShortcuts = JSON.stringify({ new: "mod+shift+n" });
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        externalPush: {
+          delayMs: 220,
+          sessions: [...sessions, session("s3", "External session")],
+          settings: { configPath: "/tmp/external-config.json" },
+          preferences: { appearance: externalAppearance, shortcuts: externalShortcuts },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "local draft stays");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:General settings");
+  await app.waitFor("text:Configuration: /tmp/external-config.json");
+
+  await app.press("label:Appearance settings");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Active theme: Monochrome")));
+  await app.press("label:Shortcuts settings");
+  await app.waitFor("label:New conversation");
+  await app.waitUntil(() => app.texts().includes("⇧⌘N"));
+  expect(app.texts()).toContain("⇧⌘N");
+
+  await app.press("label:Close settings");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("local draft stays");
+  expect(app.texts()).toContain("External session");
+  expect(app.texts()).toContain("Fix login");
+  expect(app.shows("id:transcript")).toBe(true);
 });

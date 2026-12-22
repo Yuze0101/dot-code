@@ -23,6 +23,7 @@ const model = {
   settingsPage: page,
   appearance,
   setAppearance: (prefs: AppearancePrefs) => appearance.set(prefs),
+  settingsInfo: signal(null),
   toast: () => {},
   shortcutRecording,
   shortcut: () => "",

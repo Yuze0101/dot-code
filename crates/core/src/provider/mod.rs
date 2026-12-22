@@ -82,12 +82,168 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
+pub const REASONING_EFFORT_ORDER: &[&str] = &[
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+pub fn normalize_reasoning_effort(value: &str) -> Option<String> {
+    let trimmed = value.trim().to_ascii_lowercase();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub fn normalize_reasoning_efforts(
+    values: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Vec<String> {
+    let mut levels: Vec<String> = Vec::new();
+    for raw in values {
+        let Some(value) = normalize_reasoning_effort(raw.as_ref()) else {
+            continue;
+        };
+        if !levels.contains(&value) {
+            levels.push(value);
+        }
+    }
+    levels.sort_by_key(|value| {
+        REASONING_EFFORT_ORDER
+            .iter()
+            .position(|level| level == value)
+            .unwrap_or(REASONING_EFFORT_ORDER.len())
+    });
+    levels
+}
+
+pub fn clamp_reasoning_effort(requested: &str, supported: &[String]) -> Option<String> {
+    if supported.is_empty() {
+        return None;
+    }
+    let requested = normalize_reasoning_effort(requested)?;
+    if supported.contains(&requested) {
+        return Some(requested);
+    }
+    let rank = |value: &str| {
+        REASONING_EFFORT_ORDER
+            .iter()
+            .position(|level| *level == value)
+    };
+    if let Some(requested_rank) = rank(&requested) {
+        if let Some(best) = supported
+            .iter()
+            .filter_map(|level| rank(level).map(|value| (value, level)))
+            .filter(|(value, _)| *value <= requested_rank)
+            .max_by_key(|(value, _)| *value)
+            .map(|(_, level)| level.clone())
+        {
+            return Some(best);
+        }
+        return supported
+            .iter()
+            .filter_map(|level| rank(level).map(|value| (value, level)))
+            .min_by_key(|(value, _)| *value)
+            .map(|(_, level)| level.clone());
+    }
+    None
+}
+
+fn effort_values(value: &Value) -> Option<Vec<String>> {
+    let items = value.as_array()?;
+    let levels: Vec<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Value::String(level) => Some(level.clone()),
+            Value::Object(object) => ["id", "name", "level", "effort"]
+                .iter()
+                .find_map(|key| object.get(*key).and_then(Value::as_str))
+                .map(ToString::to_string),
+            _ => None,
+        })
+        .collect();
+    Some(normalize_reasoning_efforts(levels))
+}
+
+fn supported_map_levels(value: &Value) -> Option<Vec<String>> {
+    let object = value.as_object()?;
+    for key in ["levels", "available", "values", "efforts"] {
+        if let Some(entry) = object.get(key) {
+            if let Some(levels) = effort_values(entry) {
+                return Some(levels);
+            }
+        }
+    }
+    let mut levels = Vec::new();
+    for (name, entry) in object {
+        if matches!(
+            name.as_str(),
+            "supported" | "enabled" | "default" | "default_effort"
+        ) {
+            continue;
+        }
+        let enabled = match entry {
+            Value::Bool(enabled) => *enabled,
+            Value::Object(details) => details
+                .get("supported")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            _ => false,
+        };
+        if enabled {
+            levels.push(name.clone());
+        }
+    }
+    if levels.is_empty() && !object.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(normalize_reasoning_efforts(levels))
+}
+
+pub fn reasoning_efforts_from_json(item: &Value) -> Option<Vec<String>> {
+    for key in [
+        "reasoning_efforts",
+        "supported_reasoning_efforts",
+        "reasoning_levels",
+        "supported_reasoning_levels",
+        "reasoning_effort_levels",
+        "thinking_levels",
+    ] {
+        let Some(entry) = item.get(key) else {
+            continue;
+        };
+        if let Some(levels) = effort_values(entry) {
+            return Some(levels);
+        }
+        if let Some(levels) = supported_map_levels(entry) {
+            return Some(levels);
+        }
+    }
+    let capabilities = item.get("capabilities")?;
+    for key in [
+        "reasoning_efforts",
+        "supported_reasoning_efforts",
+        "reasoning_levels",
+        "thinking_levels",
+        "effort",
+        "reasoning_effort",
+    ] {
+        let Some(entry) = capabilities.get(key) else {
+            continue;
+        };
+        if let Some(levels) = effort_values(entry) {
+            return Some(levels);
+        }
+        if let Some(levels) = supported_map_levels(entry) {
+            return Some(levels);
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ModelInfo {
     pub id: String,
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_efforts: Option<Vec<String>>,
 }
 
 pub fn model_info_from_json(item: &Value) -> Option<ModelInfo> {
@@ -105,10 +261,12 @@ pub fn model_info_from_json(item: &Value) -> Option<ModelInfo> {
     ]
     .iter()
     .find_map(|key| item.get(*key).and_then(Value::as_u64));
+    let reasoning_efforts = reasoning_efforts_from_json(item);
     Some(ModelInfo {
         id,
         display_name,
         context_window,
+        reasoning_efforts,
     })
 }
 
@@ -304,5 +462,69 @@ pub fn build_provider(config: &ProviderConfig) -> Result<Box<dyn Provider>, Prov
         ProviderKind::Responses => Ok(Box::new(responses::ResponsesProvider::new(config.clone()))),
         ProviderKind::Anthropic => Ok(Box::new(anthropic::AnthropicProvider::new(config.clone()))),
         ProviderKind::Chat => Ok(Box::new(chat::ChatProvider::new(config.clone()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn model_info_passes_through_reported_reasoning_efforts() {
+        let direct = model_info_from_json(&json!({
+            "id": "model-a",
+            "reasoning_efforts": ["HIGH", "low", "low"]
+        }))
+        .unwrap();
+        assert_eq!(
+            direct.reasoning_efforts,
+            Some(vec!["low".to_string(), "high".to_string()])
+        );
+
+        let anthropic = model_info_from_json(&json!({
+            "id": "claude-opus-5-5",
+            "capabilities": {
+                "effort": {
+                    "low": {"supported": true},
+                    "medium": {"supported": true},
+                    "high": {"supported": true},
+                    "xhigh": {"supported": false},
+                    "max": {"supported": true}
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            anthropic.reasoning_efforts,
+            Some(vec![
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+                "max".to_string()
+            ])
+        );
+
+        let absent = model_info_from_json(&json!({"id": "plain-model"})).unwrap();
+        assert_eq!(absent.reasoning_efforts, None);
+    }
+
+    #[test]
+    fn clamp_reasoning_effort_picks_nearest_supported_level() {
+        let levels = normalize_reasoning_efforts(["low", "medium", "high"]);
+        assert_eq!(
+            clamp_reasoning_effort("xhigh", &levels).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            clamp_reasoning_effort("minimal", &levels).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            clamp_reasoning_effort("medium", &levels).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(clamp_reasoning_effort("high", &[]), None);
+        assert_eq!(clamp_reasoning_effort("custom", &levels), None);
     }
 }

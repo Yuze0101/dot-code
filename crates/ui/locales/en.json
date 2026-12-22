@@ -599,7 +599,8 @@
         "make_default_action": "Make default",
         "credential_heading": "CREDENTIAL",
         "local_guidance": "Detected from the local Magpie gateway. Choose a model below; no API key is needed.",
-        "signed_in_as": "Signed in as %{account}"
+        "signed_in_as": "Signed in as %{account}",
+        "reasoning_effort_accessibility": "Reasoning effort %{effort}"
       },
       "reasoning": {
         "description": "Reported by the current model and connection.",
@@ -612,8 +613,12 @@
         "options": {
           "low": "Low",
           "medium": "Medium",
-          "high": "High"
-        }
+          "high": "High",
+          "auto": "AUTO"
+        },
+        "available_levels": "Available levels: %{levels}",
+        "available": "Available: %{levels}",
+        "none": "none"
       },
       "state": {
         "detected": "Detected",
@@ -1770,6 +1775,11 @@
       "default": {
         "note_is_default": "Current model is the default for new sessions.",
         "note_session_only": "Selecting here changes this session only unless set as default."
+      },
+      "group": {
+        "favorites": "FAVORITES",
+        "all_models": "ALL MODELS",
+        "models": "MODELS"
       }
     },
     "plan_card": {
@@ -2966,6 +2976,15 @@
       "option_unavailable": "[!] %{label} unavailable · %{reason}",
       "disabled_reason_fallback": "disabled",
       "empty": "No questions to answer."
+    },
+    "effort_slider": {
+      "title": "REASONING",
+      "current_accessibility": "Current reasoning effort %{effort}",
+      "accessibility": "Reasoning effort %{effort}",
+      "disabled_hint": "Stop the current turn to change reasoning effort.",
+      "auto_hint": "AUTO omits an explicit effort and uses the model default.",
+      "sent_hint": "Sent as %{effort} for this model.",
+      "empty": "This model does not expose reasoning levels."
     }
   },
   "host": {
@@ -3227,7 +3246,11 @@
       "write_branch_context_failed": "failed to write branch context: %{error}",
       "skill_already_exists": "already exists",
       "unknown_provider": "unknown provider %{provider}; use openai-responses, anthropic, or openai-chat",
-      "unknown_approval_policy": "unknown approval policy %{policy}; expected allow_all, dangerous, or ask"
+      "unknown_approval_policy": "unknown approval policy %{policy}; expected allow_all, dangerous, or ask",
+      "invalid_request": "invalid request: %{error}",
+      "invalid_argument": "invalid argument %{index}: %{error}",
+      "unknown_preference": "unknown preference: %{key}",
+      "unknown_method": "unknown method: %{method}"
     },
     "messages": {
       "api_key_saved": "Saved API key for %{service} (%{env}).",
@@ -3293,7 +3316,8 @@
       "worktree_merged": "Merged %{branch} into %{target}.",
       "worktree_removed": "Removed worktree %{path}.",
       "worktree_removed_stale": "Removed stale worktree record %{path}.",
-      "worktree_merged_main": "Merged %{branch} into the main worktree."
+      "worktree_merged_main": "Merged %{branch} into the main worktree.",
+      "moved_session_to_trash": "Moved session %{id} to trash"
     },
     "adapter": {
       "choose_folder": "Choose Folder",
@@ -5660,7 +5684,8 @@
     "use_query_label": "Use \"%{query}\"",
     "wait_turn_before_switch_model": "Wait for the current turn to end before switching models.",
     "waiting_for_decision": "WAITING FOR YOUR DECISION · %{count}",
-    "worktree_created": "Worktree created."
+    "worktree_created": "Worktree created.",
+    "effort_unsupported_saved": "Saved %{effort} is not supported by %{model}; it will not be sent."
   },
   "welcome": {
     "add_project_body": "Absolute path to the project folder.",
@@ -5867,7 +5892,8 @@
       "unknown_type": "Unknown type",
       "unknown_type_lower": "unknown type",
       "web_preview_unavailable_body": "This platform cannot show HTML in a web view. Showing the source instead.",
-      "web_preview_unavailable_title": "Web preview is unavailable"
+      "web_preview_unavailable_title": "Web preview is unavailable",
+      "file_actions_for": "File actions: %{label}"
     },
     "git": {
       "action_failed": "Git action failed.",
@@ -6557,7 +6583,7 @@
     "session": "Session",
     "session_menu": "Session menu",
     "session_title": "Session title",
-    "show_side_panel": "Show the side panel: changes, files, Git, preview",
+    "show_side_panel": "Show the side panel",
     "show_sidebar": "Show the sidebar",
     "stage_failed": "Could not stage the changed files.",
     "stage_unavailable": "Staging files is not available in this host build.",
@@ -6568,7 +6594,8 @@
     "untitled": "Untitled",
     "working_directory_copied": "working directory copied",
     "workspace": "Workspace",
-    "workspace_overview": "Workspace overview"
+    "workspace_overview": "Workspace overview",
+    "workspace_menu": "Workspace menu"
   },
   "sidebar": {
     "activity": "Activity",
@@ -6632,6 +6659,23 @@
     "untitled_session": "Untitled session",
     "usage_limit": "Limit: %{value}",
     "usage_remaining": "Remaining: %{value}",
-    "usage_resets": "Resets: %{time}"
+    "usage_resets": "Resets: %{time}",
+    "session_actions": "Session actions",
+    "session_actions_named": "Session actions: %{title}",
+    "project_actions": "Project actions",
+    "project_actions_named": "Project actions: %{project}"
+  },
+  "reasoning": {
+    "effort": {
+      "auto": "AUTO",
+      "none": "NONE",
+      "minimal": "MINIMAL",
+      "low": "LIGHT",
+      "medium": "MEDIUM",
+      "high": "HIGH",
+      "xhigh": "EXTRA HIGH",
+      "max": "MAX",
+      "ultra": "ULTRA"
+    }
   }
 }

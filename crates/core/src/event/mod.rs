@@ -188,6 +188,34 @@ pub enum Event {
 }
 
 impl Event {
+    pub fn session_id(&self) -> &str {
+        match self {
+            Event::Session { session_id, .. }
+            | Event::UserMessage { session_id, .. }
+            | Event::TurnStarted { session_id, .. }
+            | Event::TextDelta { session_id, .. }
+            | Event::ReasoningDelta { session_id, .. }
+            | Event::AssistantMessage { session_id, .. }
+            | Event::ToolStarted { session_id, .. }
+            | Event::ToolFinished { session_id, .. }
+            | Event::ContextEdited { session_id, .. }
+            | Event::UsageUpdated { session_id, .. }
+            | Event::Changes { session_id, .. }
+            | Event::ApprovalRequested { session_id, .. }
+            | Event::ApprovalResolved { session_id, .. }
+            | Event::QuestionRequested { session_id, .. }
+            | Event::QuestionResolved { session_id, .. }
+            | Event::TasksUpdated { session_id, .. }
+            | Event::PlanUpdated { session_id, .. }
+            | Event::ReconnectChanged { session_id, .. }
+            | Event::CheckpointCreated { session_id, .. }
+            | Event::RewindApplied { session_id, .. }
+            | Event::Note { session_id, .. }
+            | Event::TurnFinished { session_id, .. }
+            | Event::Error { session_id, .. } => session_id,
+        }
+    }
+
     pub fn is_durable(&self) -> bool {
         !matches!(
             self,

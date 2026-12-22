@@ -599,7 +599,8 @@
         "make_default_action": "设为默认",
         "credential_heading": "凭据",
         "local_guidance": "通过本地 Magpie 网关检测到。请选择下方模型；无需 API 密钥。",
-        "signed_in_as": "已登录为 %{account}"
+        "signed_in_as": "已登录为 %{account}",
+        "reasoning_effort_accessibility": "推理强度 %{effort}"
       },
       "reasoning": {
         "description": "由当前模型与连接上报。",
@@ -612,8 +613,12 @@
         "options": {
           "low": "低",
           "medium": "中",
-          "high": "高"
-        }
+          "high": "高",
+          "auto": "自动"
+        },
+        "available_levels": "可用档位：%{levels}",
+        "available": "可用：%{levels}",
+        "none": "无"
       },
       "state": {
         "detected": "已检测",
@@ -1770,6 +1775,11 @@
       "default": {
         "note_is_default": "当前模型是新会话的默认模型。",
         "note_session_only": "在此选择仅更改当前会话，除非设为默认。"
+      },
+      "group": {
+        "favorites": "收藏",
+        "all_models": "全部模型",
+        "models": "模型"
       }
     },
     "plan_card": {
@@ -2966,6 +2976,15 @@
       "option_unavailable": "[!] %{label} 不可用 · %{reason}",
       "disabled_reason_fallback": "已禁用",
       "empty": "没有需要回答的问题。"
+    },
+    "effort_slider": {
+      "title": "推理强度",
+      "current_accessibility": "当前推理强度 %{effort}",
+      "accessibility": "推理强度 %{effort}",
+      "disabled_hint": "停止当前回合后才能更改推理强度。",
+      "auto_hint": "AUTO 不指定具体强度，使用模型默认值。",
+      "sent_hint": "将作为 %{effort} 发送给此模型。",
+      "empty": "此模型未上报推理强度档位。"
     }
   },
   "host": {
@@ -3227,7 +3246,11 @@
       "write_branch_context_failed": "写入分支上下文失败：%{error}",
       "skill_already_exists": "已存在",
       "unknown_provider": "未知供应商 %{provider}；请使用 openai-responses、anthropic 或 openai-chat",
-      "unknown_approval_policy": "未知审批策略 %{policy}；应为 allow_all、dangerous 或 ask"
+      "unknown_approval_policy": "未知审批策略 %{policy}；应为 allow_all、dangerous 或 ask",
+      "invalid_request": "无效请求：%{error}",
+      "invalid_argument": "无效参数 %{index}：%{error}",
+      "unknown_preference": "未知偏好项：%{key}",
+      "unknown_method": "未知方法：%{method}"
     },
     "messages": {
       "api_key_saved": "已为 %{service} 保存 API 密钥（%{env}）。",
@@ -3293,7 +3316,8 @@
       "worktree_merged": "已将 %{branch} 合并到 %{target}。",
       "worktree_removed": "已移除工作树 %{path}。",
       "worktree_removed_stale": "已移除过期的工作树记录 %{path}。",
-      "worktree_merged_main": "已将 %{branch} 合并到主工作树。"
+      "worktree_merged_main": "已将 %{branch} 合并到主工作树。",
+      "moved_session_to_trash": "已将会话 %{id} 移至回收站"
     },
     "adapter": {
       "choose_folder": "选择文件夹",
@@ -5660,7 +5684,8 @@
     "use_query_label": "使用“%{query}”",
     "wait_turn_before_switch_model": "请等待当前回合结束后再切换模型。",
     "waiting_for_decision": "等待你的决定 · %{count}",
-    "worktree_created": "已创建工作树。"
+    "worktree_created": "已创建工作树。",
+    "effort_unsupported_saved": "已保存的 %{effort} 不受 %{model} 支持；不会发送。"
   },
   "welcome": {
     "add_project_body": "项目文件夹的绝对路径。",
@@ -5867,7 +5892,8 @@
       "unknown_type": "未知类型",
       "unknown_type_lower": "未知类型",
       "web_preview_unavailable_body": "此平台无法在网页视图中显示 HTML，改为显示源码。",
-      "web_preview_unavailable_title": "无法显示网页预览"
+      "web_preview_unavailable_title": "无法显示网页预览",
+      "file_actions_for": "文件操作：%{label}"
     },
     "git": {
       "action_failed": "Git 操作失败。",
@@ -6557,7 +6583,7 @@
     "session": "会话",
     "session_menu": "对话菜单",
     "session_title": "会话标题",
-    "show_side_panel": "显示侧栏面板：变更、文件、Git、预览",
+    "show_side_panel": "显示侧栏面板",
     "show_sidebar": "显示侧栏",
     "stage_failed": "无法暂存已更改的文件。",
     "stage_unavailable": "此宿主版本不支持暂存文件。",
@@ -6568,7 +6594,8 @@
     "untitled": "未命名",
     "working_directory_copied": "工作目录已复制",
     "workspace": "工作区",
-    "workspace_overview": "工作区概览"
+    "workspace_overview": "工作区概览",
+    "workspace_menu": "工作区菜单"
   },
   "sidebar": {
     "activity": "活动",
@@ -6632,6 +6659,23 @@
     "untitled_session": "未命名会话",
     "usage_limit": "限额：%{value}",
     "usage_remaining": "剩余：%{value}",
-    "usage_resets": "重置：%{time}"
+    "usage_resets": "重置：%{time}",
+    "session_actions": "会话操作",
+    "session_actions_named": "会话操作：%{title}",
+    "project_actions": "项目操作",
+    "project_actions_named": "项目操作：%{project}"
+  },
+  "reasoning": {
+    "effort": {
+      "auto": "自动",
+      "none": "无",
+      "minimal": "极简",
+      "low": "轻量",
+      "medium": "中等",
+      "high": "高",
+      "xhigh": "超高",
+      "max": "最大",
+      "ultra": "极限"
+    }
   }
 }

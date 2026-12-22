@@ -573,13 +573,15 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
         onOpenChange={({ open }) => rowMenuKey.set(open ? entry.id : null)}
       >
         <WithTooltip
-          label={t("drawer.files.more_for", { label: entry.label })}
+          label={t("drawer.files.file_actions")}
           placement="bottom"
           align="end"
         >
           <PopoverTrigger
             label={null}
-            accessibilityLabel={t("drawer.files.more_for", { label: entry.label })}
+            accessibilityLabel={t("drawer.files.file_actions_for", {
+              label: entry.label,
+            })}
             class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary"
           >
             <If when={platform.idiom === "terminal"}>

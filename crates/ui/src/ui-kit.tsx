@@ -119,6 +119,7 @@ export function IconButton(props: {
   icon: string;
   label: string;
   terminalGlyph?: string;
+  glyph?: string;
   onPress?: () => void;
   disabled?: boolean;
   active?: boolean;
@@ -126,10 +127,11 @@ export function IconButton(props: {
   tooltipPlacement?: TooltipPlacement;
   tooltipAlign?: TooltipAlign;
 }) {
+  const glyph = platform.idiom === "terminal" ? props.terminalGlyph : props.glyph;
   const button = (
     <Button
-      label={platform.idiom === "terminal" ? props.terminalGlyph ?? null : null}
-      icon={platform.idiom === "terminal" ? undefined : props.icon}
+      label={glyph ?? (platform.idiom === "terminal" ? props.terminalGlyph ?? null : null)}
+      icon={glyph || platform.idiom === "terminal" ? undefined : props.icon}
       variant={props.active ? "secondary" : "ghost"}
       size={platform.idiom === "terminal" ? "xs" : "icon-sm"}
       accessibilityLabel={props.label}

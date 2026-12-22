@@ -8,6 +8,7 @@ use dot_code_host::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SessionData {
@@ -413,6 +414,44 @@ impl Default for ReviewState {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct RevisionSignal {
+    revision: Mutex<u64>,
+    ready: Condvar,
+}
+
+impl RevisionSignal {
+    pub(crate) fn notify(&self) {
+        let mut revision = self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *revision = revision.wrapping_add(1);
+        self.ready.notify_all();
+    }
+
+    pub(crate) fn current(&self) -> u64 {
+        *self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn wait(&self, seen: u64) -> u64 {
+        let mut revision = self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *revision == seen {
+            revision = self
+                .ready
+                .wait(revision)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *revision
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     pub(crate) revision: u64,
@@ -455,6 +494,7 @@ pub(crate) struct State {
     pub(crate) suggestion_cache: BTreeMap<(String, u32), UiSuggestion>,
     pub(crate) suggestion_last: Option<UiSuggestion>,
     pub(crate) shell: Option<ShellState>,
+    pub(crate) signal: Option<Arc<RevisionSignal>>,
 }
 
 impl State {
@@ -467,7 +507,14 @@ impl State {
             .entry(session_id.to_string())
             .or_default()
             .apply(&stored.event, live);
+        self.bump();
+    }
+
+    pub(crate) fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(signal) = &self.signal {
+            signal.notify();
+        }
     }
 
     fn sync_meta(&mut self, session_id: &str, event: &Event) {
@@ -644,6 +691,38 @@ impl State {
             command: shell.command.clone(),
             share: shell.share,
         });
+        let model = active_meta
+            .map(|meta| {
+                if meta.model.is_empty() {
+                    self.default_model.clone()
+                } else {
+                    meta.model.clone()
+                }
+            })
+            .filter(|model| !model.is_empty())
+            .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
+            .unwrap_or_else(|| "NO MODEL".to_string());
+        let reasoning_efforts = if model == "NO MODEL" {
+            Vec::new()
+        } else {
+            let connection = active_meta
+                .and_then(|meta| meta.connection.clone())
+                .or_else(|| self.default_connection.clone())
+                .unwrap_or_default();
+            let reported = self
+                .models
+                .connection
+                .eq(&connection)
+                .then(|| {
+                    self.models
+                        .models
+                        .iter()
+                        .find(|item| item.id == model)
+                        .and_then(|info| info.reasoning_efforts.clone())
+                })
+                .flatten();
+            reported.unwrap_or_else(|| dot_code_host::reasoning_efforts_for(&model))
+        };
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -688,22 +767,13 @@ impl State {
             title: active_meta
                 .map(|meta| meta.title.clone())
                 .unwrap_or_else(|| "NEW CHAT".to_string()),
-            model: active_meta
-                .map(|meta| {
-                    if meta.model.is_empty() {
-                        self.default_model.clone()
-                    } else {
-                        meta.model.clone()
-                    }
-                })
-                .filter(|model| !model.is_empty())
-                .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
-                .unwrap_or_else(|| "NO MODEL".to_string()),
+            model,
             status: status.to_string(),
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
             context_window: active_data.and_then(|data| data.context_window),
             cost_usd: active_data.and_then(|data| data.cost_usd),
             reasoning_effort: active_meta.and_then(|meta| meta.reasoning_effort.clone()),
+            reasoning_efforts,
             approvals: active_data
                 .map(|data| data.approvals.clone())
                 .unwrap_or_default(),
@@ -862,6 +932,7 @@ struct Snapshot {
     context_window: Option<u64>,
     cost_usd: Option<f64>,
     reasoning_effort: Option<String>,
+    reasoning_efforts: Vec<String>,
     approvals: Vec<UiApproval>,
     questions: Vec<UiQuestion>,
     tasks: Option<UiTaskList>,

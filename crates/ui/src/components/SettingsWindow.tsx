@@ -21,6 +21,7 @@ import {
   type ThemeOption,
 } from "nsh-glyph";
 import type { ContextDetailsView } from "./ContextMeter";
+import { effortLabel } from "../reasoning";
 import {
   IntegrationList,
   type IntegrationItem,
@@ -79,6 +80,7 @@ export interface SettingsModelView {
   badge?: string | null;
   disabled?: boolean;
   disabledReason?: string | null;
+  reasoning_efforts?: string[] | null;
 }
 
 export interface SettingsModelCatalog {
@@ -939,13 +941,17 @@ export function SettingsWindow(props: SettingsWindowProps) {
           row({
             id: "models.reasoning",
             label: t("settings.models.reasoning.label"),
-            description: t("settings.models.reasoning.description"),
+            description: t("settings.models.reasoning.available_levels", {
+              levels:
+                (current.models.models.find((entry) => entry.id === current.model)
+                  ?.reasoning_efforts ?? [])
+                  .map((level) => effortLabel(level))
+                  .join(" / ") || t("settings.models.reasoning.none"),
+            }),
             keywords: ["effort", "reasoning"],
             control: {
               kind: "value",
-              value:
-                current.reasoningEffort ??
-                t("settings.models.reasoning.unreported"),
+              value: effortLabel(current.reasoningEffort),
             },
             disabled: true,
             disabledReason:

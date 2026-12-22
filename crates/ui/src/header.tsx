@@ -715,7 +715,7 @@ export function MainHeader(props: { model: AppModel }) {
             <PopoverContent contentClass="min-w-[260px] p-0">
               <MenuPanel>
                 <If when={contextUsage().length > 0}>
-                  <MenuRow label={contextUsage()} disabled />
+                  <MenuRow label={contextUsage()} icon="cpu" disabled />
                   <Divider />
                 </If>
                 <MenuRow
@@ -848,10 +848,10 @@ export function MainHeader(props: { model: AppModel }) {
               }
             }}
           >
-            <WithTooltip label={t("header.workspace_overview")} placement="bottom" align="end">
+            <WithTooltip label={t("header.workspace_menu")} placement="bottom" align="end">
               <PopoverTrigger
                 label={null}
-                accessibilityLabel={t("header.workspace_overview")}
+                accessibilityLabel={t("header.workspace_menu")}
                 disabled={!snapshot().cwd && !active()}
                 class={
                   platform.idiom === "terminal"

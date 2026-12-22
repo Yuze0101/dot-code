@@ -53,12 +53,7 @@ impl Provider for ResponsesProvider {
         if let Some(max_tokens) = self.config.max_output_tokens {
             body["max_output_tokens"] = json!(max_tokens);
         }
-        if let Some(effort) = self
-            .config
-            .reasoning_effort
-            .as_deref()
-            .filter(|effort| *effort != "none")
-        {
+        if let Some(effort) = self.config.reasoning_effort.as_deref() {
             body["reasoning"] = json!({"effort": effort});
         }
         if let Some(Value::Object(extra)) = &self.config.extra {

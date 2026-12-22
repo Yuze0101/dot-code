@@ -78,6 +78,7 @@ impl Host {
             preview_bytes: 40_000,
             session_id: meta.id.clone(),
             env_policy: config.shell_environment_policy.clone(),
+            environment: None,
         };
         let bash = execute_bash(command, None, &options, cancel)
             .map_err(|error| HostError::message(format!("failed to run shell command: {error}")))?;

@@ -57,6 +57,23 @@ The shared desktop/TUI shell mirrors FreeHand's workbench structure on top of
   approval policy, progress/cost settings, skills, usage, workspaces, trash and
   about pages; keyboard shortcuts and app-wide search.
 
+## Model reasoning effort
+
+Reasoning levels belong to the model. Provider catalogs pass through their
+reported `reasoning_efforts`; otherwise the host fills them by model family
+(OpenAI and Anthropic families plus a generic low/medium/high default for
+unrecognized models; known non-reasoning families expose none). The model and
+effort pickers show AUTO (omit an explicit effort) plus only the levels the
+current model supports.
+
+Per-session effort overrides the connection default, and new sessions inherit
+the connection default. Switching models keeps an explicit session effort when
+the new model supports it, otherwise clamps it to the nearest supported level
+(or clears it when the model has no reasoning levels). Explicit effort changes
+are validated against the model's supported levels, and saved values that are
+not supported are clamped or omitted before a provider request rather than
+sent silently.
+
 ## Local end-to-end acceptance
 
 `scripts/e2e/run.sh` runs the desktop and TUI acceptance flows in one command

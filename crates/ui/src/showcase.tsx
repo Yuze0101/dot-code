@@ -42,6 +42,7 @@ import {
   type TrustPromptState,
   type UndoPreviewView,
 } from "./components";
+import { effortLabel } from "./reasoning";
 import { ShowcaseP1 } from "./showcase-p1";
 import { ShowcaseP2 } from "./showcase-p2";
 
@@ -350,9 +351,18 @@ function ModelEffortPickerDemo() {
   const log = signal(
     t("showcase.main.log.model_effort", {
       model: "claude-sonnet-4-5",
-      effort: "medium",
+      effort: effortLabel("medium"),
     }),
   );
+  const levelsFor = (id: string): string[] => {
+    if (id === "gpt-5-codex") {
+      return ["low", "medium", "high", "xhigh"];
+    }
+    if (id === "local-qwen") {
+      return [];
+    }
+    return ["low", "medium", "high"];
+  };
   const models: ModelPickerChoice[] = [
     {
       id: "claude-sonnet-4-5",
@@ -393,19 +403,35 @@ function ModelEffortPickerDemo() {
         <ModelEffortPicker
           models={models}
           model={model}
+          connection={() => "showcase"}
           effort={effort}
-          efforts={["low", "medium", "high", "max"]}
+          efforts={() => levelsFor(model())}
           loading={loading}
           offline={offline}
           switching={switching}
           defaultModel={() => "gpt-5-codex"}
           onModelChange={(next) => {
+            const supported = levelsFor(next);
+            const clamped =
+              effort() !== null && supported.includes(effort()!)
+                ? effort()
+                : supported.includes("medium")
+                  ? "medium"
+                  : null;
             model.set(next);
-            log.set(t("showcase.main.log.model", { model: next }));
+            effort.set(clamped);
+            log.set(
+              t("showcase.main.log.model_effort", {
+                model: next,
+                effort: effortLabel(clamped),
+              }),
+            );
           }}
           onEffortChange={(next) => {
             effort.set(next);
-            log.set(t("showcase.main.log.effort", { effort: next }));
+            log.set(
+              t("showcase.main.log.effort", { effort: effortLabel(next) }),
+            );
           }}
           onSetDefault={(next) =>
             log.set(t("showcase.main.log.default", { model: next }))
@@ -443,8 +469,10 @@ function ModelEffortPickerDemo() {
         note={t("showcase.main.model_effort.case.offline.note")}
       >
         <ModelEffortPicker
+          testID="model-effort-picker-offline"
           models={models.slice(0, 2)}
           model={() => "claude-sonnet-4-5"}
+          connection={() => "showcase"}
           effort={() => "high"}
           efforts={["low", "medium", "high"]}
           offline={true}

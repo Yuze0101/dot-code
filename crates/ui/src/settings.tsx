@@ -39,6 +39,7 @@ import {
   languageOptions,
   languagePreference,
 } from "./i18n";
+import { effortLabel } from "./reasoning";
 import {
   localizeCredential,
   localizeGuidance,
@@ -824,6 +825,22 @@ export function SettingsDialog(props: { model: AppModel }) {
         }
       }
     }
+  });
+
+  let lastRemoteSettings = "";
+  effect(() => {
+    const remote = model.settingsInfo();
+    if (!remote?.ok) {
+      return;
+    }
+    const raw = JSON.stringify(remote);
+    if (raw === lastRemoteSettings) {
+      return;
+    }
+    lastRemoteSettings = raw;
+    info.set(remote);
+    maxCost.set(remote.maxCostUsd === null ? "" : String(remote.maxCostUsd));
+    setAdvancedFields(remote);
   });
 
   effect(() => {
@@ -3547,6 +3564,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                   : knownModels.includes(profile.model)
                     ? profile.model
                     : "\u0000other";
+              const profileModel = catalogMatches
+                ? catalog.models.find(
+                    (entry) => entry.id === (profile.model || profile.defaultModel || ""),
+                  )
+                : undefined;
+              const availableEfforts =
+                profileModel?.reasoning_efforts ?? ["low", "medium", "high"];
               const draft = modelListState(profile);
               const candidates = modelListCandidates(profile);
               const filterText = listFilter().trim().toLowerCase();
@@ -3956,6 +3980,16 @@ export function SettingsDialog(props: { model: AppModel }) {
                         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                           {t("settings.models.reasoning.label").toUpperCase()}
                         </Text>
+                        <Text class="font-mono text-[11px] text-muted-foreground">
+                          {t("settings.models.reasoning.available", {
+                            levels:
+                              availableEfforts.length > 0
+                                ? availableEfforts
+                                    .map((level) => effortLabel(level))
+                                    .join(" / ")
+                                : t("settings.models.reasoning.none"),
+                          })}
+                        </Text>
                         <ToggleGroup
                           type="single"
                           variant="segmented"
@@ -3975,29 +4009,31 @@ export function SettingsDialog(props: { model: AppModel }) {
                         >
                           <ToggleGroupItem
                             value=""
-                            label={t("settings.models.profile.default_badge")}
+                            label={t("settings.models.reasoning.options.auto")}
                           />
-                          <ToggleGroupItem
-                            value="low"
-                            label={t("settings.models.reasoning.options.low")}
-                          />
-                          <ToggleGroupItem
-                            value="medium"
-                            label={t("settings.models.reasoning.options.medium")}
-                          />
-                          <ToggleGroupItem
-                            value="high"
-                            label={t("settings.models.reasoning.options.high")}
-                          />
+                          {availableEfforts.map((level) => (
+                            <ToggleGroupItem
+                              value={level}
+                              label={effortLabel(level)}
+                              accessibilityLabel={t(
+                                "settings.models.profile.reasoning_effort_accessibility",
+                                { effort: effortLabel(level) },
+                              )}
+                            />
+                          ))}
                           <If
                             when={
                               (profile.reasoningEffort ?? "").length > 0 &&
-                              !["low", "medium", "high"].includes(profile.reasoningEffort ?? "")
+                              !availableEfforts.includes(profile.reasoningEffort ?? "")
                             }
                           >
                             <ToggleGroupItem
                               value={profile.reasoningEffort ?? ""}
-                              label={profile.reasoningEffort ?? ""}
+                              label={effortLabel(profile.reasoningEffort)}
+                              accessibilityLabel={t(
+                                "settings.models.profile.reasoning_effort_accessibility",
+                                { effort: effortLabel(profile.reasoningEffort) },
+                              )}
                             />
                           </If>
                         </ToggleGroup>

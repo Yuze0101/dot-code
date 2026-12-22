@@ -1179,7 +1179,7 @@ export function TranscriptView(props: { model: AppModel }) {
                     event.error ? "text-destructive" : "text-muted-foreground"
                   }`}
                 >
-                  {event.text}
+                  {localizeHostMessage(event.text)}
                 </Text>
               );
             }
@@ -1188,7 +1188,7 @@ export function TranscriptView(props: { model: AppModel }) {
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-                    STOPPED
+                    {t("transcript.cancelled")}
                   </Text>
                   <View class="h-px flex-1 bg-border" />
                 </View>

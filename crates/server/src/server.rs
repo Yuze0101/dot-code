@@ -1,0 +1,1373 @@
+use crate::core::Core;
+use crate::dispatch::dispatch_core;
+use crate::model::{OAuthState, ReviewState, State, snapshot_json};
+use crate::sync::{lock_state, refresh_capabilities, refresh_metadata};
+use dot_code_host::{
+    ApiLogin, ApprovalPolicy, CancelToken, CommitSummary, GitStatus, Host, OAuthOptions,
+    RunOptions, RunSelection, TraceOptions, WorktreeList,
+};
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const SOCKET_NAME: &str = "server.sock";
+const LOCK_NAME: &str = "server.lock";
+const PREFS_NAME: &str = "ui.json";
+
+pub fn socket_path(root: &Path) -> PathBuf {
+    root.join(SOCKET_NAME)
+}
+
+fn lock_core(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
+    core.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_views(
+    views: &Mutex<BTreeMap<String, ClientView>>,
+) -> MutexGuard<'_, BTreeMap<String, ClientView>> {
+    views
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn lock_subscribers(
+    subscribers: &Mutex<BTreeMap<u64, Subscriber>>,
+) -> MutexGuard<'_, BTreeMap<u64, Subscriber>> {
+    subscribers
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[derive(Clone, Debug, Default)]
+struct ClientView {
+    active: Option<String>,
+    current_project: String,
+    query: String,
+    all_sessions: bool,
+    archived_view: bool,
+    cwd: String,
+    project_root: String,
+    trusted: bool,
+    initialized: bool,
+    error: Option<String>,
+    models: crate::model::ModelCatalog,
+    oauth: OAuthState,
+    approval_policy: ApprovalPolicy,
+    git: GitStatus,
+    commit: CommitSummary,
+    worktrees: WorktreeList,
+    skills: Vec<dot_code_host::SkillInfo>,
+    review: ReviewState,
+    tool_permissions: dot_code_host::ToolPermissionMatrix,
+    recovery: dot_code_host::RecoveryStatus,
+    highlights: dot_code_host::HighlightsStatus,
+    inbox: dot_code_host::InboxStatus,
+    usage: dot_code_host::UsageSummary,
+    usage_limit: dot_code_host::UsageLimitStatus,
+    turn_stats: dot_code_host::TurnStats,
+    recap: dot_code_host::RecapStatus,
+}
+
+impl ClientView {
+    fn from_state(state: &State) -> Self {
+        Self {
+            active: state.active.clone(),
+            current_project: state.current_project.clone(),
+            query: state.query.clone(),
+            all_sessions: state.all_sessions,
+            archived_view: state.archived_view,
+            cwd: state.cwd.clone(),
+            project_root: state.project_root.clone(),
+            trusted: state.trusted,
+            initialized: state.initialized,
+            error: state.error.clone(),
+            models: state.models.clone(),
+            oauth: state.oauth.clone(),
+            approval_policy: state.approval_policy,
+            git: state.git.clone(),
+            commit: state.commit.clone(),
+            worktrees: state.worktrees.clone(),
+            skills: state.skills.clone(),
+            review: state.review.clone(),
+            tool_permissions: state.tool_permissions.clone(),
+            recovery: state.recovery.clone(),
+            highlights: state.highlights.clone(),
+            inbox: state.inbox.clone(),
+            usage: state.usage.clone(),
+            usage_limit: state.usage_limit.clone(),
+            turn_stats: state.turn_stats.clone(),
+            recap: state.recap.clone(),
+        }
+    }
+
+    fn apply(&self, state: &mut State) {
+        state.active = self.active.clone();
+        state.current_project = self.current_project.clone();
+        state.query = self.query.clone();
+        state.all_sessions = self.all_sessions;
+        state.archived_view = self.archived_view;
+        state.cwd = self.cwd.clone();
+        state.project_root = self.project_root.clone();
+        state.trusted = self.trusted;
+        state.initialized = self.initialized;
+        state.error = self.error.clone();
+        state.models = self.models.clone();
+        state.oauth = self.oauth.clone();
+        state.approval_policy = self.approval_policy;
+        state.git = self.git.clone();
+        state.commit = self.commit.clone();
+        state.worktrees = self.worktrees.clone();
+        state.skills = self.skills.clone();
+        state.review = self.review.clone();
+        state.tool_permissions = self.tool_permissions.clone();
+        state.recovery = self.recovery.clone();
+        state.highlights = self.highlights.clone();
+        state.inbox = self.inbox.clone();
+        state.usage = self.usage.clone();
+        state.usage_limit = self.usage_limit.clone();
+        state.turn_stats = self.turn_stats.clone();
+        state.recap = self.recap.clone();
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct UiPrefs {
+    #[serde(default)]
+    appearance: Option<String>,
+    #[serde(default)]
+    shortcuts: Option<String>,
+}
+
+impl UiPrefs {
+    fn json(&self) -> String {
+        format!(
+            "{{\"appearance\":{},\"shortcuts\":{}}}",
+            self.appearance
+                .as_deref()
+                .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string()))
+                .unwrap_or_else(|| "null".to_string()),
+            self.shortcuts
+                .as_deref()
+                .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string()))
+                .unwrap_or_else(|| "null".to_string())
+        )
+    }
+}
+
+struct Subscriber {
+    client: String,
+    writer: Arc<Mutex<UnixStream>>,
+}
+
+pub struct Server {
+    core: Mutex<Core>,
+    views: Mutex<BTreeMap<String, ClientView>>,
+    subscribers: Mutex<BTreeMap<u64, Subscriber>>,
+    next_subscriber: AtomicU64,
+    ui_prefs: Mutex<UiPrefs>,
+    cli_cancels: Mutex<Vec<CancelToken>>,
+    root: PathBuf,
+    connections: AtomicUsize,
+    stopping: AtomicBool,
+}
+
+impl Server {
+    fn from_host(host: Host, root: PathBuf) -> Arc<Self> {
+        let core = Core::with_host(Ok(host));
+        let ui_prefs = load_prefs(&root);
+        Arc::new(Self {
+            core: Mutex::new(core),
+            views: Mutex::new(BTreeMap::new()),
+            subscribers: Mutex::new(BTreeMap::new()),
+            next_subscriber: AtomicU64::new(1),
+            ui_prefs: Mutex::new(ui_prefs),
+            cli_cancels: Mutex::new(Vec::new()),
+            root,
+            connections: AtomicUsize::new(0),
+            stopping: AtomicBool::new(false),
+        })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn bump(&self, core: &mut Core) {
+        let mut state = lock_state(&core.state);
+        state.bump();
+    }
+
+    fn dispatch(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
+        match method {
+            "cancel_cli" => {
+                let mut cancels = self
+                    .cli_cancels
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut any = false;
+                for token in cancels.drain(..) {
+                    token.cancel();
+                    any = true;
+                }
+                Ok(json!(any))
+            }
+            "get_ui_preferences" => {
+                let prefs = self
+                    .ui_prefs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                Ok(json!(prefs.json()))
+            }
+            "set_ui_preference" => {
+                let key: String = arg(&params, 0)?;
+                let value: Option<String> = arg(&params, 1)?;
+                let json = {
+                    let mut prefs = self
+                        .ui_prefs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match key.as_str() {
+                        "appearance" => prefs.appearance = value,
+                        "shortcuts" => prefs.shortcuts = value,
+                        _ => return Err(format!("unknown preference: {key}")),
+                    }
+                    prefs.json()
+                };
+                save_prefs(&self.root, &self.ui_prefs)?;
+                let mut core = lock_core(&self.core);
+                self.bump(&mut core);
+                Ok(json!(json))
+            }
+            "cli_login" => self.cli_login(&params),
+            "cli_logout" => self.cli_logout(&params),
+            "cli_status" => self.cli_status(),
+            "cli_models" => self.cli_models(&params),
+            "cli_sessions_list" => self.cli_sessions_list(),
+            "cli_sessions_export" => self.cli_sessions_export(&params),
+            "cli_sessions_remove" => self.cli_sessions_remove(&params),
+            "cli_sessions_rename" => self.cli_sessions_rename(&params),
+            "cli_trace" => self.cli_trace(&params),
+            "cli_skills" => self.cli_skills(&params),
+            "cli_set_trust" => self.cli_set_trust(&params),
+            _ => self.dispatch_core(client, method, params),
+        }
+    }
+
+    fn dispatch_core(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
+        let mut core = lock_core(&self.core);
+        core.request_client = Some(client.to_string());
+        let view = lock_views(&self.views)
+            .get(client)
+            .cloned()
+            .unwrap_or_default();
+        {
+            let mut state = lock_state(&core.state);
+            view.apply(&mut state);
+        }
+        let result = dispatch_core(&mut core, method, &params);
+        {
+            let state = lock_state(&core.state);
+            let updated = ClientView::from_state(&state);
+            let present = state
+                .sessions
+                .iter()
+                .map(|meta| meta.id.clone())
+                .collect::<Vec<_>>();
+            drop(state);
+            let mut views = lock_views(&self.views);
+            views.insert(client.to_string(), updated);
+            for view in views.values_mut() {
+                if let Some(active) = view.active.as_deref()
+                    && !present.iter().any(|id| id == active)
+                {
+                    view.active = None;
+                }
+            }
+        }
+        core.request_client = None;
+        result
+    }
+
+    fn refresh_metadata(&self) {
+        let core = lock_core(&self.core);
+        if let Ok(host) = &core.host {
+            let mut state = lock_state(&core.state);
+            refresh_metadata(host, &mut state);
+            state.bump();
+        }
+    }
+
+    fn cli_host(&self) -> Result<Host, String> {
+        let core = lock_core(&self.core);
+        core.host.clone()
+    }
+
+    fn cli_login(&self, params: &Value) -> Result<Value, String> {
+        let service: String = arg(params, 0)?;
+        let api_key: String = arg(params, 1)?;
+        let default: bool = arg(params, 2)?;
+        let provider: Option<String> = arg(params, 3)?;
+        let api_base: Option<String> = arg(params, 4)?;
+        let model: Option<String> = arg(params, 5)?;
+        let api_key_env: Option<String> = arg(params, 6)?;
+        let host = self.cli_host()?;
+        let provider = provider
+            .map(|value| value.parse::<dot_code_host::ProviderKind>())
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let outcome = host
+            .login_api(ApiLogin {
+                service,
+                api_key,
+                default,
+                provider,
+                api_base,
+                model,
+                api_key_env,
+            })
+            .map_err(|error| error.to_string())?;
+        self.refresh_metadata();
+        Ok(json!({"message": outcome.message}))
+    }
+
+    fn cli_logout(&self, params: &Value) -> Result<Value, String> {
+        let service: Option<String> = arg(params, 0)?;
+        let host = self.cli_host()?;
+        let message = host
+            .logout(service.as_deref())
+            .map_err(|error| error.to_string())?;
+        self.refresh_metadata();
+        Ok(json!(message))
+    }
+
+    fn cli_status(&self) -> Result<Value, String> {
+        let host = self.cli_host()?;
+        let report = host.status().map_err(|error| error.to_string())?;
+        serde_json::to_value(report).map_err(|error| error.to_string())
+    }
+
+    fn cli_models(&self, params: &Value) -> Result<Value, String> {
+        let connection: Option<String> = arg(params, 0)?;
+        let host = self.cli_host()?;
+        let models = host
+            .models(connection.as_deref())
+            .map_err(|error| error.to_string())?;
+        serde_json::to_value(models).map_err(|error| error.to_string())
+    }
+
+    fn cli_sessions_list(&self) -> Result<Value, String> {
+        let host = self.cli_host()?;
+        let sessions = host.sessions().map_err(|error| error.to_string())?;
+        serde_json::to_value(sessions).map_err(|error| error.to_string())
+    }
+
+    fn cli_sessions_export(&self, params: &Value) -> Result<Value, String> {
+        let id: String = arg(params, 0)?;
+        let host = self.cli_host()?;
+        let markdown = host
+            .export_session(&id)
+            .map_err(|error| error.to_string())?;
+        Ok(json!(markdown))
+    }
+
+    fn cli_sessions_remove(&self, params: &Value) -> Result<Value, String> {
+        let id: String = arg(params, 0)?;
+        let host = self.cli_host()?;
+        host.remove_session(&id)
+            .map_err(|error| error.to_string())?;
+        let core = lock_core(&self.core);
+        {
+            let mut state = lock_state(&core.state);
+            state.sessions.retain(|meta| meta.id != id);
+            state.cache.remove(&id);
+            if state.active.as_deref() == Some(id.as_str()) {
+                state.active = None;
+            }
+            state.bump();
+        }
+        let mut views = lock_views(&self.views);
+        for view in views.values_mut() {
+            if view.active.as_deref() == Some(id.as_str()) {
+                view.active = None;
+            }
+        }
+        Ok(json!(format!("Moved session {id} to trash")))
+    }
+
+    fn cli_sessions_rename(&self, params: &Value) -> Result<Value, String> {
+        let id: String = arg(params, 0)?;
+        let title: String = arg(params, 1)?;
+        let host = self.cli_host()?;
+        let meta = host
+            .rename_session(&id, &title)
+            .map_err(|error| error.to_string())?;
+        let core = lock_core(&self.core);
+        {
+            let mut state = lock_state(&core.state);
+            if let Some(existing) = state.sessions.iter_mut().find(|item| item.id == meta.id) {
+                *existing = meta.clone();
+            } else {
+                state.sessions.insert(0, meta.clone());
+            }
+            state.bump();
+        }
+        Ok(json!(format!(
+            "Renamed session {} to {}",
+            meta.id, meta.title
+        )))
+    }
+
+    fn cli_trace(&self, params: &Value) -> Result<Value, String> {
+        let session: Option<String> = arg(params, 0)?;
+        let request: bool = arg(params, 1)?;
+        let verify: bool = arg(params, 2)?;
+        let host = self.cli_host()?;
+        let report = host
+            .trace(&TraceOptions {
+                session,
+                request,
+                verify,
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(json!({"text": report.text, "verified": report.verified}))
+    }
+
+    fn cli_skills(&self, params: &Value) -> Result<Value, String> {
+        let cwd: String = arg(params, 0)?;
+        let host = self.cli_host()?;
+        let skills = host.skills(Path::new(&cwd));
+        serde_json::to_value(skills).map_err(|error| error.to_string())
+    }
+
+    fn cli_set_trust(&self, params: &Value) -> Result<Value, String> {
+        let path: String = arg(params, 0)?;
+        let trusted: bool = arg(params, 1)?;
+        let host = self.cli_host()?;
+        let root = host
+            .set_trust(Path::new(&path), trusted)
+            .map_err(|error| error.to_string())?;
+        self.refresh_metadata();
+        Ok(json!(root.display().to_string()))
+    }
+
+    fn snapshot_for(&self, client: &str) -> String {
+        let core = lock_core(&self.core);
+        let view = lock_views(&self.views)
+            .get(client)
+            .cloned()
+            .unwrap_or_default();
+        let mut state = lock_state(&core.state);
+        let saved = ClientView::from_state(&state);
+        view.apply(&mut state);
+        let snapshot = snapshot_json(&state);
+        let revision = state.revision;
+        let settings = settings_value(&core.host);
+        saved.apply(&mut state);
+        let prefs = self
+            .ui_prefs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .json();
+        format!(
+            "{{\"type\":\"snapshot\",\"revision\":{revision},\"snapshot\":{snapshot},\"settings\":{settings},\"preferences\":{prefs}}}"
+        )
+    }
+
+    fn send_to_subscriber(&self, id: u64, writer: &Arc<Mutex<UnixStream>>, line: &str) {
+        let mut stream = writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        if writeln!(stream, "{line}").is_err() || stream.flush().is_err() {
+            lock_subscribers(&self.subscribers).remove(&id);
+        }
+    }
+
+    fn shutdown_connections(&self) {
+        let writers = {
+            let mut subscribers = lock_subscribers(&self.subscribers);
+            std::mem::take(&mut *subscribers)
+                .into_values()
+                .map(|subscriber| subscriber.writer)
+                .collect::<Vec<_>>()
+        };
+        for writer in writers {
+            let stream = writer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+
+    fn broadcast(&self) {
+        let subscribers = {
+            let map = lock_subscribers(&self.subscribers);
+            map.iter()
+                .map(|(id, sub)| (*id, sub.client.clone(), Arc::clone(&sub.writer)))
+                .collect::<Vec<_>>()
+        };
+        for (id, client, writer) in subscribers {
+            let message = self.snapshot_for(&client);
+            self.send_to_subscriber(id, &writer, &message);
+        }
+    }
+
+    fn spawn_notifier(
+        self: &Arc<Self>,
+        signal: Arc<crate::model::RevisionSignal>,
+    ) -> JoinHandle<()> {
+        let server = Arc::clone(self);
+        thread::spawn(move || {
+            let mut seen = 0u64;
+            loop {
+                if server.stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                seen = signal.wait(seen);
+                thread::sleep(Duration::from_millis(10));
+                while signal.current() != seen {
+                    seen = signal.current();
+                    thread::sleep(Duration::from_millis(10));
+                }
+                if server.stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                server.broadcast();
+            }
+        })
+    }
+
+    fn subscribe_client(self: &Arc<Self>, client: String, writer: Arc<Mutex<UnixStream>>) -> u64 {
+        let id = self.next_subscriber.fetch_add(1, Ordering::Relaxed);
+        let message = self.snapshot_for(&client);
+        {
+            let mut map = lock_subscribers(&self.subscribers);
+            map.insert(
+                id,
+                Subscriber {
+                    client: client.clone(),
+                    writer: Arc::clone(&writer),
+                },
+            );
+        }
+        self.send_to_subscriber(id, &writer, &message);
+        id
+    }
+
+    fn handle_streaming(
+        self: &Arc<Self>,
+        stream: &mut UnixStream,
+        id: u64,
+        client: String,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, String> {
+        if method == "cli_login_chatgpt" {
+            let default: bool = arg(&params, 0)?;
+            let no_browser: bool = arg(&params, 1)?;
+            let host = self.cli_host()?;
+            let result = host.login_chatgpt(
+                &OAuthOptions {
+                    default,
+                    no_browser,
+                    auth_base: None,
+                },
+                &mut |line| {
+                    let line_json =
+                        serde_json::to_string(&json!({"type": "progress", "line": line}))
+                            .unwrap_or_default();
+                    let _ = writeln!(stream, "{line_json}");
+                    let _ = stream.flush();
+                },
+            );
+            let result = result.map_err(|error| error.to_string());
+            self.refresh_metadata();
+            match result {
+                Ok(outcome) => Ok(json!({"message": outcome.message})),
+                Err(error) => Err(error),
+            }
+        } else {
+            self.handle_run_task(stream, id, client, &params)
+        }
+    }
+
+    fn handle_run_task(
+        self: &Arc<Self>,
+        stream: &mut UnixStream,
+        _id: u64,
+        _client: String,
+        params: &Value,
+    ) -> Result<Value, String> {
+        let task: String = arg(params, 0)?;
+        let images: Vec<String> = arg(params, 1)?;
+        let cwd: String = arg(params, 2)?;
+        let cont: bool = arg(params, 3)?;
+        let resume: Option<String> = arg(params, 4)?;
+        let fork: bool = arg(params, 5)?;
+        let model: Option<String> = arg(params, 6)?;
+        let provider: Option<String> = arg(params, 7)?;
+        let api_base: Option<String> = arg(params, 8)?;
+        let api_key_env: Option<String> = arg(params, 9)?;
+        let reasoning_effort: Option<String> = arg(params, 10)?;
+        let max_turns: Option<u32> = arg(params, 11)?;
+        let environment: Option<Vec<(String, String)>> = arg(params, 12)?;
+        let provider = provider
+            .map(|value| value.parse::<dot_code_host::ProviderKind>())
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let selection = if cont {
+            RunSelection::Continue
+        } else if let Some(id) = resume {
+            RunSelection::Resume(if id.is_empty() { None } else { Some(id) })
+        } else {
+            RunSelection::New
+        };
+        let host = self.cli_host()?;
+        let state = {
+            let core = lock_core(&self.core);
+            Arc::clone(&core.state)
+        };
+        let cancel = CancelToken::new();
+        self.cli_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(cancel.clone());
+        let options = RunOptions {
+            task,
+            images: images.into_iter().map(PathBuf::from).collect(),
+            cwd: PathBuf::from(cwd),
+            selection,
+            fork,
+            model,
+            provider,
+            api_base,
+            api_key_env,
+            reasoning_effort,
+            max_turns,
+            interactive: false,
+            cancel,
+            steer: None,
+            environment,
+        };
+        let mut loaded_session = false;
+        let mut claimed_running = false;
+        let mut run_session: Option<String> = None;
+        let result = host.run(options, &mut |stored| {
+            let session_id = stored.event.session_id().to_string();
+            run_session = Some(session_id.clone());
+            {
+                let mut current = lock_state(&state);
+                if !loaded_session {
+                    loaded_session = true;
+                    if let Ok(sessions) = host.sessions() {
+                        current.sessions = sessions;
+                    }
+                    if current.running.is_none()
+                        || current.running.as_deref() == Some(session_id.as_str())
+                    {
+                        current.running = Some(session_id.clone());
+                        current.loading = true;
+                        claimed_running = true;
+                    }
+                }
+                if !current.sessions.iter().any(|meta| meta.id == session_id)
+                    && let Ok(sessions) = host.sessions()
+                {
+                    current.sessions = sessions;
+                }
+                current.apply_stored(&session_id, &stored, true);
+            }
+            if let Ok(line) = serde_json::to_string(&json!({"type": "event", "stored": stored})) {
+                let _ = writeln!(stream, "{line}");
+                let _ = stream.flush();
+            }
+        });
+        {
+            let mut current = lock_state(&state);
+            if let Some(session_id) = run_session.as_deref() {
+                if let Ok(sessions) = host.sessions() {
+                    let cost = sessions
+                        .iter()
+                        .find(|meta| meta.id == session_id)
+                        .and_then(|meta| meta.cost_usd);
+                    if let Some(data) = current.cache.get_mut(session_id) {
+                        data.cost_usd = cost.or(data.cost_usd);
+                    }
+                    current.sessions = sessions;
+                }
+                if let Some(data) = current.cache.get_mut(session_id) {
+                    match &result {
+                        Ok(_) => data.finish_live(),
+                        Err(error) if data.error.is_none() => data.error = Some(error.to_string()),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if claimed_running && current.running.as_deref() == run_session.as_deref() {
+                current.running = None;
+                current.cancelling = false;
+                current.loading = false;
+            }
+            refresh_capabilities(&host, &mut current);
+            current.bump();
+        }
+        self.cli_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|token| !token.is_cancelled());
+        match result {
+            Ok(outcome) => Ok(json!({
+                "sessionId": outcome.session_id,
+                "status": outcome.status,
+                "reply": outcome.reply,
+                "elapsedMs": outcome.elapsed_ms,
+                "error": outcome.error,
+            })),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn handle_connection(self: &Arc<Self>, mut stream: UnixStream, idle: Option<Duration>) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(3600)));
+        let reader_stream = match stream.try_clone() {
+            Ok(stream) => stream,
+            Err(_) => return,
+        };
+        let mut reader = BufReader::new(reader_stream);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            let request: Value = match serde_json::from_str(line.trim()) {
+                Ok(value) => value,
+                Err(error) => {
+                    let response = json!({"id": Value::Null, "ok": false, "error": format!("invalid request: {error}")});
+                    let _ = writeln!(stream, "{response}");
+                    let _ = stream.flush();
+                    continue;
+                }
+            };
+            let id = request.get("id").cloned().unwrap_or(json!(0));
+            let method = request
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let client = request
+                .get("client")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("anonymous-{}", std::process::id()));
+            let params = request.get("params").cloned().unwrap_or(json!([]));
+            if method == "subscribe" {
+                let ack = json!({"id": id, "ok": true, "result": true});
+                if writeln!(stream, "{ack}").is_err() || stream.flush().is_err() {
+                    break;
+                }
+                let writer = match stream.try_clone() {
+                    Ok(writer) => Arc::new(Mutex::new(writer)),
+                    Err(_) => break,
+                };
+                let sub_id = self.subscribe_client(client, Arc::clone(&writer));
+                let mut sink = String::new();
+                loop {
+                    sink.clear();
+                    match reader.read_line(&mut sink) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+                lock_subscribers(&self.subscribers).remove(&sub_id);
+                break;
+            }
+            let result = if method == "run_task" || method == "cli_login_chatgpt" {
+                let _ = id;
+                self.handle_streaming(
+                    &mut stream,
+                    id.as_u64().unwrap_or(0),
+                    client,
+                    &method,
+                    params,
+                )
+            } else {
+                self.dispatch(&client, &method, params)
+            };
+            match result {
+                Ok(value) => {
+                    let response = json!({"id": id, "ok": true, "result": value});
+                    let _ = writeln!(stream, "{response}");
+                    let _ = stream.flush();
+                }
+                Err(error) => {
+                    let response = json!({"id": id, "ok": false, "error": error});
+                    let _ = writeln!(stream, "{response}");
+                    let _ = stream.flush();
+                }
+            }
+            if method != "run_task" && method != "cli_login_chatgpt" {
+                break;
+            }
+            break;
+        }
+        let _ = idle;
+    }
+}
+
+fn arg<T: serde::de::DeserializeOwned>(params: &Value, index: usize) -> Result<T, String> {
+    let array = params
+        .as_array()
+        .ok_or_else(|| "params must be a JSON array".to_string())?;
+    let value = array.get(index).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(value).map_err(|error| format!("invalid argument {index}: {error}"))
+}
+
+fn settings_value(host: &Result<Host, String>) -> String {
+    let host = match host {
+        Ok(host) => host,
+        Err(error) => return json!({"ok": false, "error": error}).to_string(),
+    };
+    match host.settings() {
+        Ok(settings) => {
+            let mut value = serde_json::to_value(settings).unwrap_or_else(|_| json!({}));
+            if let Some(object) = value.as_object_mut() {
+                object.insert("ok".to_string(), json!(true));
+            }
+            value.to_string()
+        }
+        Err(error) => json!({"ok": false, "error": error.to_string()}).to_string(),
+    }
+}
+
+fn prefs_path(root: &Path) -> PathBuf {
+    root.join(PREFS_NAME)
+}
+
+fn load_prefs(root: &Path) -> UiPrefs {
+    fs::read_to_string(prefs_path(root))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_prefs(root: &Path, prefs: &Mutex<UiPrefs>) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(
+        &*prefs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+    .map_err(|error| error.to_string())?;
+    let path = prefs_path(root);
+    let temp = root.join(format!(
+        ".ui.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&temp, text).map_err(|error| error.to_string())?;
+    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    fs::rename(&temp, &path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        error.to_string()
+    })
+}
+
+pub struct RunningServer {
+    server: Arc<Server>,
+    stop: Arc<AtomicBool>,
+    socket: PathBuf,
+    lock: Option<File>,
+    accept: Option<JoinHandle<()>>,
+    notifier: Option<JoinHandle<()>>,
+}
+
+impl RunningServer {
+    pub fn start(root: PathBuf) -> Result<Self, String> {
+        start_server(root, None)
+    }
+
+    pub fn server(&self) -> &Arc<Server> {
+        &self.server
+    }
+
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    pub fn stop(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.server.stopping.store(true, Ordering::Relaxed);
+        self.server.shutdown_connections();
+        if let Ok(stream) = UnixStream::connect(&self.socket) {
+            drop(stream);
+        }
+        if let Some(accept) = self.accept.take() {
+            let _ = accept.join();
+        }
+        if let Some(notifier) = self.notifier.take() {
+            let signal = {
+                let core = lock_core(&self.server.core);
+                let state = lock_state(&core.state);
+                state.signal.clone()
+            };
+            if let Some(signal) = signal {
+                signal.notify();
+            }
+            let _ = notifier.join();
+        }
+        let _ = fs::remove_file(&self.socket);
+        if let Some(lock) = self.lock.take() {
+            let _ = FileExt::unlock(&lock);
+            drop(lock);
+        }
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        if !self.stop.load(Ordering::Relaxed) {
+            self.shutdown();
+        }
+    }
+}
+
+fn start_server(root: PathBuf, idle: Option<Duration>) -> Result<RunningServer, String> {
+    fs::create_dir_all(&root)
+        .map_err(|error| format!("cannot create {}: {error}", root.display()))?;
+    let _ = fs::set_permissions(&root, fs::Permissions::from_mode(0o700));
+    let lock_path = root.join(LOCK_NAME);
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| format!("cannot open server lock: {error}"))?;
+    let _ = fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600));
+    if lock.try_lock_exclusive().is_err() {
+        return Err("server already running".to_string());
+    }
+    let socket = socket_path(&root);
+    if socket.exists() {
+        let _ = fs::remove_file(&socket);
+    }
+    let listener = UnixListener::bind(&socket)
+        .map_err(|error| format!("cannot bind {}: {error}", socket.display()))?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("cannot secure {}: {error}", socket.display()))?;
+    let host = Host::at(root.clone()).map_err(|error| error.to_string())?;
+    let _ = host.ensure_detected_default();
+    if host.sessions().is_ok_and(|sessions| sessions.is_empty())
+        && host.recent_dirs().is_ok_and(|dirs| dirs.is_empty())
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        let _ = host.remember_dir(&cwd);
+    }
+    let server_root = host.home().root().to_path_buf();
+    let server = Server::from_host(host, server_root);
+    let signal = {
+        let core = lock_core(&server.core);
+        let state = lock_state(&core.state);
+        state.signal.clone().expect("revision signal")
+    };
+    let notifier = server.spawn_notifier(signal);
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let accept_server = Arc::clone(&server);
+    let accept_stop = Arc::clone(&stop);
+    let accept = thread::spawn(move || {
+        let mut idle_since: Option<Instant> = None;
+        loop {
+            if accept_stop.load(Ordering::Relaxed) || accept_server.stopping.load(Ordering::Relaxed)
+            {
+                break;
+            }
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    idle_since = None;
+                    let _ = stream.set_nonblocking(false);
+                    accept_server.connections.fetch_add(1, Ordering::Relaxed);
+                    let server = Arc::clone(&accept_server);
+                    thread::spawn(move || {
+                        server.handle_connection(stream, idle);
+                        server.connections.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if let Some(limit) = idle {
+                        if accept_server.connections.load(Ordering::Relaxed) == 0 {
+                            let since = idle_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= limit {
+                                accept_server.stopping.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                        } else {
+                            idle_since = None;
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(RunningServer {
+        server,
+        stop,
+        socket,
+        lock: Some(lock),
+        accept: Some(accept),
+        notifier: Some(notifier),
+    })
+}
+
+pub fn serve(root: PathBuf, idle_ms: Option<u64>) -> Result<(), String> {
+    serve_with_stop(root, idle_ms, Arc::new(AtomicBool::new(false)))
+}
+
+pub fn serve_with_stop(
+    root: PathBuf,
+    idle_ms: Option<u64>,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let idle = idle_ms.map(Duration::from_millis);
+    let running = match start_server(root, idle) {
+        Ok(running) => running,
+        Err(error) if error == "server already running" => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let server = Arc::clone(running.server());
+    while !server.stopping.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(25));
+    }
+    drop(running);
+    Ok(())
+}
+
+fn find_server_binary() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("DOT_CODE_SERVER_BIN")
+        && !value.is_empty()
+    {
+        let path = PathBuf::from(value);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("dot-code");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let current = std::env::current_exe().ok()?;
+    let mut dir = current.parent();
+    for _ in 0..6 {
+        let Some(folder) = dir else {
+            break;
+        };
+        for relative in [
+            "dot-code",
+            "target/debug/dot-code",
+            "target/release/dot-code",
+        ] {
+            let candidate = folder.join(relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        dir = folder.parent();
+    }
+    None
+}
+
+pub fn ensure_server(root: &Path) -> Result<(), String> {
+    if UnixStream::connect(socket_path(root)).is_ok() {
+        return Ok(());
+    }
+    let binary = find_server_binary()
+        .ok_or_else(|| "dot-code server binary was not found; run `dot-code serve`".to_string())?;
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    Command::new(binary)
+        .arg("serve")
+        .arg("--idle-ms")
+        .arg("1500")
+        .env("DOT_CODE_HOME", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("cannot start dot-code server: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if UnixStream::connect(socket_path(root)).is_ok() {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for the dot-code server".to_string());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send_request(
+    root: &Path,
+    client: &str,
+    id: u64,
+    method: &str,
+    params: &Value,
+) -> Result<BufReader<UnixStream>, String> {
+    ensure_server(root)?;
+    let mut stream = UnixStream::connect(socket_path(root)).map_err(|error| error.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let request = json!({"id": id, "method": method, "client": client, "params": params});
+    writeln!(stream, "{request}").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    Ok(BufReader::new(stream))
+}
+
+fn read_response(
+    reader: &mut BufReader<UnixStream>,
+    id: u64,
+) -> Result<Result<Value, String>, String> {
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Err("server closed the connection".to_string());
+        }
+        let value: Value = serde_json::from_str(line.trim()).map_err(|error| error.to_string())?;
+        if value.get("id").and_then(Value::as_u64) == Some(id) {
+            if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                return Ok(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+            }
+            return Ok(Err(value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("server request failed")
+                .to_string()));
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Client {
+    root: PathBuf,
+    client_id: String,
+    next_id: Arc<AtomicU64>,
+}
+
+impl Client {
+    pub fn new(root: PathBuf, client_id: impl Into<String>) -> Self {
+        Self {
+            root,
+            client_id: client_id.into(),
+            next_id: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn client_id(&self) -> &str {
+        &self.client_id
+    }
+
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        for attempt in 0..2 {
+            let mut reader = match send_request(&self.root, &self.client_id, id, method, &params) {
+                Ok(reader) => reader,
+                Err(error) if attempt == 0 => {
+                    let _ = ensure_server(&self.root);
+                    if let Ok(reader) =
+                        send_request(&self.root, &self.client_id, id, method, &params)
+                    {
+                        reader
+                    } else {
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            };
+            match read_response(&mut reader, id) {
+                Ok(Ok(value)) => return Ok(value),
+                Ok(Err(error)) => return Err(error),
+                Err(_error) if attempt == 0 => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err("server request failed".to_string())
+    }
+
+    pub fn call_with_events(
+        &self,
+        method: &str,
+        params: Value,
+        mut on_event: impl FnMut(&Value),
+    ) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut reader = send_request(&self.root, &self.client_id, id, method, &params)?;
+        loop {
+            let mut line = String::new();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                return Err("server closed the connection".to_string());
+            }
+            let value: Value =
+                serde_json::from_str(line.trim()).map_err(|error| error.to_string())?;
+            if value.get("id").and_then(Value::as_u64) == Some(id) {
+                if value.get("ok").and_then(Value::as_bool) == Some(true) {
+                    return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+                }
+                return Err(value
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("server request failed")
+                    .to_string());
+            }
+            on_event(&value);
+        }
+    }
+
+    pub fn subscribe(self) -> Result<Subscription, String> {
+        Subscription::connect(self.root, self.client_id)
+    }
+}
+
+pub struct Subscription {
+    root: PathBuf,
+    client_id: String,
+    reader: BufReader<UnixStream>,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Subscription {
+    pub fn connect(root: PathBuf, client_id: String) -> Result<Self, String> {
+        let mut reader = subscribe_connection(&root, &client_id)?;
+        // read ack
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Err("server closed the subscription".to_string());
+        }
+        Ok(Self {
+            root,
+            client_id,
+            reader,
+            stopped: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn stop_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
+    }
+
+    fn reconnect(&mut self) -> Option<BufReader<UnixStream>> {
+        let started = Instant::now();
+        loop {
+            if self.stopped.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Ok(mut stream) = UnixStream::connect(socket_path(&self.root)) {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let request =
+                    json!({"id": 1, "method": "subscribe", "client": self.client_id, "params": []});
+                if writeln!(stream, "{request}").is_ok() && stream.flush().is_ok() {
+                    let mut reader = BufReader::new(stream);
+                    let mut ack = String::new();
+                    if reader.read_line(&mut ack).is_ok() && !ack.trim().is_empty() {
+                        return Some(reader);
+                    }
+                }
+            }
+            if started.elapsed() >= Duration::from_secs(2) {
+                let _ = ensure_server(&self.root);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn next_line(&mut self) -> Option<String> {
+        loop {
+            if self.stopped.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut line = String::new();
+            match self.reader.read_line(&mut line) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Ok(0) | Err(_) => {
+                    self.reader = self.reconnect()?;
+                }
+                Ok(_) => {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn subscribe_connection(root: &Path, client_id: &str) -> Result<BufReader<UnixStream>, String> {
+    ensure_server(root)?;
+    let mut stream = UnixStream::connect(socket_path(root)).map_err(|error| error.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let request = json!({"id": 1, "method": "subscribe", "client": client_id, "params": []});
+    writeln!(stream, "{request}").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    Ok(BufReader::new(stream))
+}
+
+pub fn data_root() -> PathBuf {
+    std::env::var_os("DOT_CODE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join(".dot-code")
+        })
+}

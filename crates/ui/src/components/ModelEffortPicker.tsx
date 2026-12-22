@@ -8,9 +8,15 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
-  ToggleGroup,
-  ToggleGroupItem,
+  type ListPickerItem,
 } from "nsh-glyph";
+import { effortLabel } from "../reasoning";
+import {
+  hasStoredModelFavorites,
+  modelFavorites,
+  writeModelFavorites,
+} from "../model-favorites";
+import { EffortSlider } from "./EffortSlider";
 import { read, type Readable } from "./shared";
 
 export interface ModelPickerChoice {
@@ -28,28 +34,65 @@ export interface ModelPickerChoice {
 export interface ModelEffortPickerProps {
   models: Readable<ModelPickerChoice[]>;
   model: Readable<string>;
+  connection?: Readable<string>;
   effort?: Readable<string | null>;
   efforts?: Readable<string[]>;
   loading?: Readable<boolean>;
   offline?: Readable<boolean>;
   switching?: Readable<boolean>;
   defaultModel?: Readable<string | null>;
+  testID?: string;
   onModelChange?: (model: string) => void;
-  onEffortChange?: (effort: string) => void;
+  onEffortChange?: (effort: string | null) => void;
   onSetDefault?: (model: string) => void;
 }
 
 export function ModelEffortPicker(props: ModelEffortPickerProps) {
   const models = () => read(props.models);
   const model = () => read(props.model);
+  const connection = () => read(props.connection ?? "");
   const effort = () => read(props.effort ?? null);
+  const hasPropEffort = props.effort !== undefined;
   const efforts = () => read(props.efforts ?? []);
   const loading = () => read(props.loading ?? false);
   const offline = () => read(props.offline ?? false);
   const switching = () => read(props.switching ?? false);
   const defaultModel = () => read(props.defaultModel ?? null);
   const localEffort = signal<string | null>(null);
-  const chosenEffort = () => effort() ?? localEffort();
+  const chosenEffort = () => (hasPropEffort ? effort() : localEffort());
+
+  const favoriteIds = () => {
+    const scope = connection();
+    if (hasStoredModelFavorites(scope)) {
+      return modelFavorites(scope);
+    }
+    return models()
+      .filter((item) => item.favorite === true)
+      .map((item) => item.id);
+  };
+
+  const pickerItems = (): ListPickerItem[] => {
+    const all = models();
+    const favorites = new Set(favoriteIds());
+    const favoriteItems = all.filter((item) => favorites.has(item.id));
+    const otherItems = all.filter((item) => !favorites.has(item.id));
+    const otherGroup =
+      favoriteItems.length > 0
+        ? t("components.model_effort_picker.group.all_models")
+        : t("components.model_effort_picker.group.models");
+    return [
+      ...favoriteItems.map((item) => ({
+        ...item,
+        group: t("components.model_effort_picker.group.favorites"),
+        favorite: true,
+      })),
+      ...otherItems.map((item) => ({
+        ...item,
+        group: item.group ?? otherGroup,
+        favorite: false,
+      })),
+    ];
+  };
 
   const selectModel = (id: string) => {
     if (offline() || switching() || id === model()) {
@@ -58,8 +101,15 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
     props.onModelChange?.(id);
   };
 
+  const changeEffort = (next: string | null) => {
+    if (!hasPropEffort) {
+      localEffort.set(next);
+    }
+    props.onEffortChange?.(next);
+  };
+
   return (
-    <View testID="model-effort-picker" class="relative min-w-0">
+    <View testID={props.testID ?? "model-effort-picker"} class="relative min-w-0">
       <Popover placement="bottom" align="start">
         <PopoverTrigger
           label={null}
@@ -88,8 +138,8 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
                 ? t("components.model_effort_picker.trigger.switching")
                 : model() || t("components.model_effort_picker.trigger.no_model")}
             </Text>
-            <If when={effort() !== null}>
-              <Badge label={effort()?.toUpperCase() ?? ""} variant="outline" />
+            <If when={chosenEffort() !== null}>
+              <Badge label={effortLabel(chosenEffort())} variant="outline" />
             </If>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
           </View>
@@ -116,7 +166,7 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               />
             </If>
             <ListPicker
-              items={models()}
+              items={pickerItems()}
               value={model()}
               loading={loading()}
               disabled={offline() || switching()}
@@ -124,45 +174,37 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               emptyLabel={t("components.model_effort_picker.list.empty")}
               noResultsLabel={t("components.model_effort_picker.list.no_results")}
               favoritesEnabled
+              favorites={favoriteIds()}
               accessibilityLabel={t("components.model_effort_picker.list.accessibility")}
               onSelect={(event) => selectModel(event.id)}
+              onFavoriteChange={(event) => {
+                if (offline() || switching()) {
+                  return;
+                }
+                const current = favoriteIds();
+                const next = event.favorite
+                  ? current.includes(event.id)
+                    ? current
+                    : [...current, event.id]
+                  : current.filter((id) => id !== event.id);
+                writeModelFavorites(connection(), next);
+              }}
             />
             <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
                 <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                   {t("components.model_effort_picker.effort.title")}
                 </Text>
-                <If when={efforts().length > 0 && props.onEffortChange !== undefined}>
-                  <ToggleGroup
-                    type="single"
-                    variant="segmented"
-                    size="xs"
-                    value={chosenEffort() ? [chosenEffort()!] : []}
-                    disabled={offline() || switching()}
-                    onValueChange={(event) => {
-                      const next = event.value[0];
-                      if (!next || next === chosenEffort()) {
-                        return;
-                      }
-                      if (effort() === null) {
-                        localEffort.set(next);
-                      }
-                      props.onEffortChange?.(next);
-                    }}
-                  >
-                    {efforts().map((value) => (
-                      <ToggleGroupItem
-                        value={value}
-                        label={value.toUpperCase()}
-                        accessibilityLabel={t(
-                          "components.model_effort_picker.effort.option_accessibility",
-                          { value },
-                        )}
-                      />
-                    ))}
-                  </ToggleGroup>
-                </If>
               </View>
+              <If when={efforts().length > 0 && props.onEffortChange !== undefined}>
+                <EffortSlider
+                  value={() => chosenEffort()}
+                  efforts={() => efforts()}
+                  disabled={offline() || switching()}
+                  onChange={changeEffort}
+                  testID="model-effort-slider"
+                />
+              </If>
               <If when={efforts().length === 0}>
                 <Text class="font-mono text-[11px] text-muted-foreground">
                   {t("components.model_effort_picker.effort.none")}
@@ -171,9 +213,7 @@ export function ModelEffortPicker(props: ModelEffortPickerProps) {
               <If when={efforts().length > 0 && props.onEffortChange === undefined}>
                 <Text class="font-mono text-[11px] text-foreground">
                   {t("components.model_effort_picker.effort.current", {
-                    effort:
-                      chosenEffort() ??
-                      t("components.model_effort_picker.effort.not_reported"),
+                    effort: effortLabel(chosenEffort()),
                   })}
                 </Text>
               </If>

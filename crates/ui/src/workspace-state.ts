@@ -76,6 +76,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   costUsd: null,
   approvalPolicy: "allow_all",
   reasoningEffort: null,
+  reasoningEfforts: [],
   approvals: [],
   questions: [],
   tasks: null,
@@ -339,9 +340,9 @@ function localizeReasonFields<T extends object>(value: T): T {
   return next as T;
 }
 
-export function parseSnapshot(raw: string): Snapshot {
+export function parseSnapshot(raw: string | unknown): Snapshot {
   try {
-    const value = JSON.parse(raw) as Partial<Snapshot>;
+    const value = (typeof raw === "string" ? JSON.parse(raw) : raw) as Partial<Snapshot>;
     if (!value || !Array.isArray(value.sessions) || !Array.isArray(value.events)) {
       return EMPTY_SNAPSHOT;
     }
@@ -415,6 +416,11 @@ export function parseSnapshot(raw: string): Snapshot {
         : EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",
       reasoningEffort: value.reasoningEffort ?? null,
+      reasoningEfforts: Array.isArray(value.reasoningEfforts)
+        ? value.reasoningEfforts.filter(
+            (level): level is string => typeof level === "string",
+          )
+        : [],
       approvals: Array.isArray(value.approvals) ? value.approvals : [],
       questions: Array.isArray(value.questions) ? value.questions : [],
       tasks: value.tasks ?? null,

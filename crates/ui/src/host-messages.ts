@@ -2829,6 +2829,27 @@ const RULES: MessageRule[] = [
     pattern: /^unknown approval policy ([\s\S]+); expected allow_all, dangerous, or ask$/,
     render: (m) => t("host.errors.unknown_approval_policy", { policy: m[1] }),
   },
+  {
+    pattern: /^Moved session ([\s\S]+) to trash$/,
+    render: (m) => t("host.messages.moved_session_to_trash", { id: m[1] }),
+  },
+  {
+    pattern: /^invalid request: ([\s\S]+)$/,
+    render: (m) => t("host.errors.invalid_request", { error: m[1] }),
+  },
+  {
+    pattern: /^invalid argument (\d+): ([\s\S]+)$/,
+    render: (m) =>
+      t("host.errors.invalid_argument", { index: m[1], error: m[2] }),
+  },
+  {
+    pattern: /^unknown preference: ([\s\S]+)$/,
+    render: (m) => t("host.errors.unknown_preference", { key: m[1] }),
+  },
+  {
+    pattern: /^unknown method: ([\s\S]+)$/,
+    render: (m) => t("host.errors.unknown_method", { method: m[1] }),
+  },
 ];
 
 export function localizeHostMessage(
