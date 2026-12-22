@@ -405,6 +405,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
               inline="word"
               indicators="classic"
               contextLines={3}
+              maxHeight={320}
               softWrap={wrap()}
               selectLineOnPress
               onLineNumberPress={(event) => lineFeedback(event.line)}

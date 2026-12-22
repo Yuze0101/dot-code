@@ -171,7 +171,7 @@ export function MenuPanel(props: {
 }) {
   return (
     <View
-      class={`flex min-w-[220px] max-w-[380px] flex-col gap-0.5 border border-border bg-popover p-1 text-popover-foreground ${
+      class={`flex min-w-[220px] max-w-[380px] flex-col gap-0.5 p-1 text-popover-foreground ${
         props.class ?? ""
       }`}
     >

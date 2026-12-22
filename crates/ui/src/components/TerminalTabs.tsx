@@ -119,7 +119,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
             <Button
               label="新建终端"
               variant="ghost"
-              size="icon-xs"
+              size="xs"
               icon="plus"
               disabled={props.onNewTab === undefined}
               accessibilityLabel="新建终端标签"

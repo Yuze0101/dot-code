@@ -227,7 +227,7 @@ export function IntegrationList(props: IntegrationListProps) {
                   <Button
                     label={isOpen ? "收起工具" : "工具"}
                     variant="ghost"
-                    size="icon-xs"
+                    size="xs"
                     icon={isOpen ? "chevron-up" : "chevron-down"}
                     accessibilityLabel={
                       isOpen

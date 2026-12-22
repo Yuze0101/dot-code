@@ -157,7 +157,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       </If>
       <If when={model.activeId() !== null}>
         <View testID="preview-panel" class="flex w-full min-w-0 flex-col gap-2">
-          <View class="flex w-full min-w-0 flex-row items-center gap-1">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
             <IconButton icon="refresh" terminalGlyph="↻" label="Load again" onPress={reload} />
             <Input
               value={address()}
@@ -165,7 +165,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               accessibilityLabel="Development server URL"
               autoCorrect={false}
               submitBehavior="submit"
-              class="h-8 min-w-0 flex-1"
+              class="h-8 min-w-[150px] flex-1"
               onChange={(event) => {
                 address.set(event.value);
                 error.set(null);

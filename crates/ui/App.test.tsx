@@ -420,6 +420,9 @@ test("sending, queuing and taking back a message works from the composer", async
 
   await app.press("Take back");
   await app.waitFor("id:composer-input");
+  await app.waitUntil(() =>
+    (app.value("id:composer-input") ?? "").includes("queued task"),
+  );
   expect(app.value("id:composer-input")).toContain("queued task");
   expect(app.texts().some((text) => text.includes("Waiting to be sent"))).toBe(false);
 
@@ -769,7 +772,7 @@ test("settings pages, progress toggle and trash restore work", async () => {
   await app.press("Settings");
   await app.waitFor("id:settings-window");
   expect(app.layout("id:settings-window")!.width).toBe(
-    app.shows("id:terminal-shell") ? Math.min(layoutWidthFor(app, 1280), 1120) : 900,
+    app.shows("id:terminal-shell") ? layoutWidthFor(app, 1280) : 900,
   );
   expect(app.texts()).toContain("General");
 

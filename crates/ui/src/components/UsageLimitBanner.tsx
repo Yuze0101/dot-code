@@ -184,7 +184,9 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
             accessibilityLabel={`等待重置进度 ${Math.round(limit().remainingPercent ?? 0)}%`}
           />
           <Text class="font-mono text-[11px] text-muted-foreground">
-            {`到点后自动续跑并写入会话 · 剩 ${limit().remainingLabel ?? countdown()}`}
+            {`到点后自动续跑并写入会话 · ${
+              limit().remainingLabel ?? `还剩 ${countdown()}`
+            }`}
           </Text>
           <If when={props.onCancelWait === undefined}>
             <Text class="font-mono text-[11px] text-muted-foreground">

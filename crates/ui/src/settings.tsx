@@ -527,6 +527,7 @@ export function SettingsDialog(props: { model: AppModel }) {
   const apiKey = signal("");
   const expandedProfile = signal<string | null>(null);
   const modelInput = signal("");
+  const customModel = signal(false);
   const editor = signal("code");
   const maxCost = signal("");
   const localTick = signal(0);
@@ -786,6 +787,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         if (target) {
           expandedProfile.set(target.name);
           apiKey.set("");
+          customModel.set(false);
           modelInput.set(target.model || target.defaultModel || "");
         }
       }
@@ -3242,6 +3244,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         const next = isOpen ? null : profile.name;
                         expandedProfile.set(next);
                         apiKey.set("");
+                        customModel.set(false);
                         modelInput.set(next ? profile.model || profile.defaultModel || "" : "");
                         shortcutError.set(null);
                         if (next) {
@@ -3400,9 +3403,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                           onChange={(event) => {
                             const next = event.value;
                             if (next === "\u0000other") {
+                              customModel.set(true);
                               modelInput.set(profile.model || "");
                               return;
                             }
+                            customModel.set(false);
                             const chosen = next || profile.defaultModel || "";
                             modelInput.set(chosen);
                             if (chosen && chosen !== profile.model) {
@@ -3455,32 +3460,39 @@ export function SettingsDialog(props: { model: AppModel }) {
                             </View>
                           </Scroll>
                         </If>
-                        <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
-                          <Input
-                            value={modelInput()}
-                            placeholder="Custom model ID"
-                            accessibilityLabel={`Model ID for ${profile.label}`}
-                            autoCorrect={false}
-                            class="h-8 min-w-0 flex-1"
-                            onChange={(event) => modelInput.set(event.value)}
-                            onSubmit={() => setDefaultModel(profile, modelInput())}
-                          />
-                          <Button
-                            label="Set default model"
-                            variant="outline"
-                            size="xs"
-                            onPress={() => setDefaultModel(profile, modelInput())}
-                          />
-                          <If when={snapshot().activeId && snapshot().connection === profile.name}>
+                        <If
+                          when={
+                            !(catalogMatches && catalog.models.length > 0) ||
+                            customModel()
+                          }
+                        >
+                          <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                            <Input
+                              value={modelInput()}
+                              placeholder="Custom model ID"
+                              accessibilityLabel={`Model ID for ${profile.label}`}
+                              autoCorrect={false}
+                              class="h-8 min-w-0 flex-1"
+                              onChange={(event) => modelInput.set(event.value)}
+                              onSubmit={() => setDefaultModel(profile, modelInput())}
+                            />
                             <Button
-                              label="Use now"
+                              label="Set default model"
                               variant="outline"
                               size="xs"
-                              disabled={!modelInput().trim()}
-                              onPress={() => useModelNow(profile, modelInput())}
+                              onPress={() => setDefaultModel(profile, modelInput())}
                             />
-                          </If>
-                        </View>
+                            <If when={snapshot().activeId && snapshot().connection === profile.name}>
+                              <Button
+                                label="Use now"
+                                variant="outline"
+                                size="xs"
+                                disabled={!modelInput().trim()}
+                                onPress={() => useModelNow(profile, modelInput())}
+                              />
+                            </If>
+                          </View>
+                        </If>
                       </View>
 
                       <View class="flex w-full flex-col gap-2 border-t border-border pt-3">
@@ -4808,8 +4820,10 @@ export function SettingsDialog(props: { model: AppModel }) {
       accessibilityLabel="Settings"
       accessibilityDescription="Application settings pages"
       closeOnEscape={!model.shortcutRecording()}
-      class={`pointer-events-none fixed inset-0 z-50 flex items-center justify-center ${
-        platform.idiom === "terminal" ? "p-0" : "p-4"
+      class={`pointer-events-none fixed inset-0 z-50 flex flex-col ${
+        platform.idiom === "terminal"
+          ? "items-stretch justify-start p-0"
+          : "items-center justify-center p-4"
       }`}
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => {
@@ -4821,7 +4835,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         style={platform.idiom === "terminal" ? { width: "100%", height: "100%" } : undefined}
         class={`pointer-events-auto relative z-50 flex max-h-full min-w-0 flex-row overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none ${
           platform.idiom === "terminal"
-            ? "h-full w-full max-w-[1120px]"
+            ? "h-full w-full flex-1 self-stretch"
             : "h-[560px] w-[900px] max-w-full"
         }`}
       >
@@ -4859,7 +4873,8 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
           </Scroll>
         </View>
-        <View class="flex min-h-0 min-w-0 flex-1 flex-col">
+        <View class="flex min-h-0 min-w-0 flex-1 justify-center">
+          <View class="flex min-h-0 w-full min-w-0 max-w-[1120px] flex-col">
           <View class="flex w-full shrink-0 flex-row items-start gap-2 border-b border-border px-4 py-3">
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
               <Text testID="settings-page-title" class="font-mono text-sm font-bold text-foreground">
@@ -4879,6 +4894,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <Scroll class="min-h-0 flex-1">
             <View class="flex w-full min-w-0 flex-col p-4">{renderPage()}</View>
           </Scroll>
+          </View>
         </View>
       </View>
     </ModalDialog>

@@ -1,4 +1,4 @@
-import { effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { effect, keymap, signal, Text, View } from "nsh";
 import {
   Dialog,
   DialogBody,
@@ -550,8 +550,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
               selected.set(0);
             }}
           />
-          <DialogBody size="md" gutter={false} accessibilityLabel="Quick switcher results">
-            <Scroll class="max-h-[420px] w-full min-w-0">
+          <DialogBody size="lg" gutter={false} accessibilityLabel="Quick switcher results">
               <View class="flex w-full min-w-0 flex-col">
               <If when={flatItems().length === 0}>
                 <Text class="px-2 py-3 font-mono text-xs text-muted-foreground">
@@ -596,7 +595,6 @@ export function QuickSwitcher(props: { model: AppModel }) {
                 </View>
               ))}
               </View>
-            </Scroll>
           </DialogBody>
           <View class="flex w-full flex-row items-center gap-2 px-1 pb-1">
             <Text class="min-w-0 flex-1 font-mono text-[10px] text-muted-foreground">

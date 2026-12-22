@@ -53,12 +53,12 @@ function Case(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="flex min-w-0 flex-1 flex-col gap-2 bg-card p-3">
-      <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
+    <View class="flex min-w-[280px] flex-1 flex-col gap-2 bg-card p-3">
+      <View class="flex w-full min-w-0 flex-col gap-0.5">
         <Text class="font-mono text-[11px] font-bold text-foreground">
           {props.label}
         </Text>
-        <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -69,7 +69,7 @@ function Case(props: {
 
 function Grid(props: { children?: JSX.Element }) {
   return (
-    <View class="flex w-full min-w-0 flex-col gap-3 md:flex-row">
+    <View class="flex w-full min-w-0 flex-row flex-wrap items-start gap-3">
       {props.children}
     </View>
   );
@@ -1454,7 +1454,7 @@ export function ShowcaseP2() {
           <Text class="font-mono text-[13px] font-bold text-foreground">
             P2 · 9 PROJECT COMPONENTS
           </Text>
-          <Badge label="nsh-glyph 0.5.0 · crates.io" variant="accent" />
+          <Badge label="nsh-glyph 0.6.4 · crates.io" variant="accent" />
           <Badge label="三主题 / light-dark" variant="outline" />
         </View>
         <Text class="font-mono text-[13px] leading-relaxed text-foreground">

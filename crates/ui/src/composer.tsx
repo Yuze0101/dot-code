@@ -329,7 +329,7 @@ function ModelChip(props: { model: AppModel }) {
         </View>
       </PopoverTrigger>
       <PopoverContent contentClass="w-[360px] p-0">
-        <MenuPanel class="max-w-[360px]">
+        <MenuPanel class="w-full max-w-[360px]">
           <View class="flex w-full min-w-0 flex-col gap-2 p-2">
             <If when={!snapshot().activeId && profiles().length > 0}>
               <NativeSelect

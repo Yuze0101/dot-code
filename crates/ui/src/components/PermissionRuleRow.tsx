@@ -308,7 +308,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onMove !== undefined}>
             <Button
               label="上移"
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="chevron-up"
               disabled={props.canMoveUp === false || rule().saving === true}
@@ -317,7 +317,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
             <Button
               label="下移"
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="chevron-down"
               disabled={props.canMoveDown === false || rule().saving === true}
@@ -328,7 +328,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onEdit !== undefined}>
             <Button
               label="编辑"
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="pencil"
               disabled={rule().saving === true}
@@ -339,7 +339,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onToggleDisabled !== undefined}>
             <Button
               label={rule().disabled ? "启用" : "停用"}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon={rule().disabled ? "eye" : "eye-off"}
               accessibilityLabel={
@@ -353,7 +353,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={props.onRemove !== undefined}>
             <Button
               label="删除"
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon="trash"
               disabled={rule().saving === true}
@@ -364,7 +364,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           <If when={hasDetail()}>
             <Button
               label={detailOpen() ? "收起说明" : "说明"}
-              size="icon-xs"
+              size="xs"
               variant="ghost"
               icon={detailOpen() ? "chevron-up" : "chevron-down"}
               accessibilityLabel={

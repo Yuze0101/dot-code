@@ -177,8 +177,8 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
               </Text>
             </If>
           </View>
-          <View class="flex w-full flex-row items-center gap-2 border border-border bg-background px-2 py-1.5">
-            <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-background px-2 py-1.5">
+            <Text class="min-w-[160px] flex-1 font-mono text-[11px] text-muted-foreground">
               Compaction runs automatically when the context overflows.
             </Text>
             <Button

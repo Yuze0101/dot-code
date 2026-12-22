@@ -88,7 +88,7 @@ export function ContextMeter(props: ContextMeterProps) {
     <View testID="context-meter" class="relative flex min-w-0 max-w-full flex-row items-center">
       <Popover placement="bottom" align="end">
         <PopoverTrigger
-          label={label()}
+          label={null}
           accessibilityLabel={`Context usage: ${label()}. Open context breakdown.`}
           class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border border-border bg-background px-2 py-1 hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >

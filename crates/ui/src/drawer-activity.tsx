@@ -215,33 +215,36 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
 
   return (
     <View testID="activity-panel" class="flex w-full min-w-0 flex-col gap-2">
-      <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
-        {tabs().map((tab) => (
-          <View
-            role="button"
-            focusable
-            accessibilityLabel={`${tab.label} conversations`}
-            onPress={() => filter.set(tab.id)}
-            class={`flex cursor-pointer flex-row items-center gap-1 border-b-2 px-2 py-1.5 font-mono text-xs ${
-              filter() === tab.id
-                ? "border-b-primary font-bold text-foreground"
-                : "border-b-transparent text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            <Text>{tab.label}</Text>
-            <If when={tab.id !== "all" && tab.count > 0}>
-              <Badge label={`${tab.count}`} variant="secondary" />
-            </If>
-          </View>
-        ))}
-        <View class="flex-1" />
+      <View class="flex w-full min-w-0 flex-col gap-1">
+        <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
+          {tabs().map((tab) => (
+            <View
+              role="button"
+              focusable
+              accessibilityLabel={`${tab.label} conversations`}
+              onPress={() => filter.set(tab.id)}
+              class={`flex cursor-pointer flex-row items-center gap-1 border-b-2 px-1.5 py-1.5 font-mono text-xs ${
+                filter() === tab.id
+                  ? "border-b-primary font-bold text-foreground"
+                  : "border-b-transparent text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <Text>{tab.label}</Text>
+              <If when={tab.id !== "all" && tab.count > 0}>
+                <Badge label={`${tab.count}`} variant="secondary" />
+              </If>
+            </View>
+          ))}
+        </View>
         <If when={["failed", "unread"].includes(filter()) && visible().length > 0}>
-          <Button
-            label="Mark all reviewed"
-            variant="ghost"
-            size="xs"
-            onPress={() => review(visible())}
-          />
+          <View class="flex w-full justify-end">
+            <Button
+              label="Mark all reviewed"
+              variant="ghost"
+              size="xs"
+              onPress={() => review(visible())}
+            />
+          </View>
         </If>
       </View>
 
