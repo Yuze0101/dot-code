@@ -125,6 +125,7 @@ impl Provider for ChatProvider {
                                         .get("refusal")
                                         .or_else(|| content_part.get("text"))
                                         .and_then(Value::as_str)
+                                        .filter(|part| !part.is_empty())
                                     {
                                         refusal_text.get_or_insert_with(String::new).push_str(part);
                                     }

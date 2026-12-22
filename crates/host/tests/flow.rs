@@ -2332,6 +2332,32 @@ fn chat_empty_refusal_field_is_not_a_refusal() {
 }
 
 #[test]
+fn chat_empty_refusal_content_part_is_not_a_refusal() {
+    let server = FakeServer::start(vec![Reply::sse(sse_data(&[
+        json!({"choices": [{"delta": {"content": [
+            {"type": "refusal", "refusal": ""},
+            {"type": "text", "text": "Hello"}
+        ]}}]}),
+        json!({
+            "choices": [{"delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 2}
+        }),
+    ]))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(&host, "chat", ProviderKind::Chat, &server.v1(), "chat-test");
+    let outcome = host
+        .run(
+            base_options("greet chat", work.path(), RunSelection::New),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    assert_eq!(outcome.reply, "Hello");
+}
+
+#[test]
 fn chat_content_filter_discards_the_turn() {
     let server = FakeServer::start(vec![
         Reply::sse(chat_reply("I cannot help.", "content_filter")),
