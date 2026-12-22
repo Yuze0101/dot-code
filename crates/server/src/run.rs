@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) struct ActiveRun {
     pub session_id: String,
+    pub owner: Option<String>,
     pub run_id: u64,
     pub cancel: CancelToken,
     pub steer: Arc<Mutex<Vec<String>>>,
@@ -54,6 +55,7 @@ pub(crate) fn spawn_run(job: RunJob) {
             interactive: true,
             cancel,
             steer: Some(Arc::clone(&steer)),
+            environment: None,
         };
         let result = host.run(options, &mut |stored| {
             let mut state = lock_state(&state);
@@ -99,7 +101,7 @@ pub(crate) fn spawn_run(job: RunJob) {
             let _ = host.mark_session_read(&session_id);
         }
         refresh_capabilities(&host, &mut state);
-        state.revision = state.revision.wrapping_add(1);
+        state.bump();
         drop(state);
         if let Ok(mut queue) = steer.lock() {
             queue.clear();
@@ -142,7 +144,7 @@ pub(crate) fn spawn_run(job: RunJob) {
     }
     state.cancelling = false;
     state.loading = false;
-    state.revision = state.revision.wrapping_add(1);
+    state.bump();
     drop(state);
     let mut run = lock_run(&active_run);
     if run.as_ref().is_some_and(|active| active.run_id == run_id) {

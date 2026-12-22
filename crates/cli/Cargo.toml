@@ -13,6 +13,7 @@ path = "src/main.rs"
 clap.workspace = true
 ctrlc.workspace = true
 dot-code-host = { path = "../host" }
+dot-code-server = { path = "../server" }
 serde.workspace = true
 serde_json.workspace = true
 

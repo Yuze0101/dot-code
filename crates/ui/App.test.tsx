@@ -75,6 +75,12 @@ interface Fixture {
   mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts?: Record<string, ProjectScriptRow[]>;
   commands?: UserCommandRow[];
+  externalPush?: {
+    delayMs?: number;
+    sessions?: SessionRow[];
+    settings?: Record<string, unknown>;
+    preferences?: { appearance?: string | null; shortcuts?: string | null };
+  };
 }
 
 function event(kind: EventRow["kind"], values: Partial<EventRow>): EventRow {
@@ -1988,4 +1994,49 @@ test("icon-only controls expose visible tooltips and keep their actions", async 
   const panelLabel = "Show the side panel: changes, files, Git, preview";
   await app.hover(`label:${panelLabel}`);
   await app.waitFor(`text:${panelLabel}`);
+});
+
+test("external server pushes update sessions, settings, appearance and shortcuts without losing draft or selection", async () => {
+  const externalAppearance = JSON.stringify({
+    themeId: "monochrome",
+    scheme: "light",
+    font: "system",
+    size: 14,
+    density: "comfortable",
+    language: "en",
+  });
+  const externalShortcuts = JSON.stringify({ new: "mod+shift+n" });
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        externalPush: {
+          delayMs: 220,
+          sessions: [...sessions, session("s3", "External session")],
+          settings: { configPath: "/tmp/external-config.json" },
+          preferences: { appearance: externalAppearance, shortcuts: externalShortcuts },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "local draft stays");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:General settings");
+  await app.waitFor("text:Configuration: /tmp/external-config.json");
+
+  await app.press("label:Appearance settings");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Active theme: Monochrome")));
+  await app.press("label:Shortcuts settings");
+  await app.waitFor("label:New conversation");
+  await app.waitUntil(() => app.texts().includes("⇧⌘N"));
+  expect(app.texts()).toContain("⇧⌘N");
+
+  await app.press("label:Close settings");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("local draft stays");
+  expect(app.texts()).toContain("External session");
+  expect(app.texts()).toContain("Fix login");
+  expect(app.shows("id:transcript")).toBe(true);
 });

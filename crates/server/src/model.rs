@@ -8,6 +8,7 @@ use dot_code_host::{
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SessionData {
@@ -413,6 +414,44 @@ impl Default for ReviewState {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct RevisionSignal {
+    revision: Mutex<u64>,
+    ready: Condvar,
+}
+
+impl RevisionSignal {
+    pub(crate) fn notify(&self) {
+        let mut revision = self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *revision = revision.wrapping_add(1);
+        self.ready.notify_all();
+    }
+
+    pub(crate) fn current(&self) -> u64 {
+        *self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn wait(&self, seen: u64) -> u64 {
+        let mut revision = self
+            .revision
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while *revision == seen {
+            revision = self
+                .ready
+                .wait(revision)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        *revision
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     pub(crate) revision: u64,
@@ -455,6 +494,7 @@ pub(crate) struct State {
     pub(crate) suggestion_cache: BTreeMap<(String, u32), UiSuggestion>,
     pub(crate) suggestion_last: Option<UiSuggestion>,
     pub(crate) shell: Option<ShellState>,
+    pub(crate) signal: Option<Arc<RevisionSignal>>,
 }
 
 impl State {
@@ -467,7 +507,14 @@ impl State {
             .entry(session_id.to_string())
             .or_default()
             .apply(&stored.event, live);
+        self.bump();
+    }
+
+    pub(crate) fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        if let Some(signal) = &self.signal {
+            signal.notify();
+        }
     }
 
     fn sync_meta(&mut self, session_id: &str, event: &Event) {

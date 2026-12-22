@@ -21,6 +21,7 @@ pub struct BashOptions {
     pub preview_bytes: usize,
     pub session_id: String,
     pub env_policy: Option<ShellEnvironmentPolicy>,
+    pub environment: Option<Vec<(String, String)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -140,11 +141,15 @@ pub fn execute_bash(
     let timeout = requested.min(options.max_timeout);
     let started = Instant::now();
     let mut command_builder = Command::new("bash");
-    let mut env = filter_env(
-        std::env::vars_os()
-            .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))),
-        options.env_policy.as_ref(),
-    );
+    let mut env = match &options.environment {
+        Some(environment) => filter_env(environment.iter().cloned(), options.env_policy.as_ref()),
+        None => filter_env(
+            std::env::vars_os().filter_map(|(key, value)| {
+                Some((key.into_string().ok()?, value.into_string().ok()?))
+            }),
+            options.env_policy.as_ref(),
+        ),
+    };
     env.insert("DOT_CODE_SESSION".to_string(), options.session_id.clone());
     command_builder
         .arg("-lc")
@@ -323,6 +328,7 @@ mod tests {
             preview_bytes,
             session_id: "session-test".to_string(),
             env_policy: None,
+            environment: None,
         }
     }
 

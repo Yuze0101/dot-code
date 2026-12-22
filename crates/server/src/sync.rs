@@ -183,7 +183,7 @@ pub(crate) fn open_workspace_session(
     state.error = None;
     state.loading = false;
     state.initialized = true;
-    state.revision = state.revision.wrapping_add(1);
+    state.bump();
     Ok(meta)
 }
 
@@ -221,7 +221,7 @@ pub(crate) fn open_session(
     state.error = None;
     state.loading = false;
     state.initialized = true;
-    state.revision = state.revision.wrapping_add(1);
+    state.bump();
     Ok(meta)
 }
 
@@ -243,7 +243,7 @@ pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: Str
                 state.models.error = Some(error.to_string());
             }
         }
-        state.revision = state.revision.wrapping_add(1);
+        state.bump();
     });
 }
 
@@ -265,7 +265,7 @@ pub(crate) fn spawn_oauth(
                 state.oauth.url = Some(url.to_string());
             }
             state.oauth.message = Some(line.to_string());
-            state.revision = state.revision.wrapping_add(1);
+            state.bump();
         });
         let metadata = result.is_ok().then(|| host_metadata(&host));
         let mut state = lock_state(&state);
@@ -286,7 +286,7 @@ pub(crate) fn spawn_oauth(
                 state.oauth.error = Some(error.to_string());
             }
         }
-        state.revision = state.revision.wrapping_add(1);
+        state.bump();
     });
 }
 
@@ -365,7 +365,7 @@ pub(crate) fn spawn_shell(
         {
             state.shell = None;
         }
-        state.revision = state.revision.wrapping_add(1);
+        state.bump();
     });
 }
 
@@ -407,7 +407,7 @@ pub(crate) fn spawn_suggestion(
             if current || state.active.as_deref() == Some(session_id.as_str()) {
                 state.suggestion_last = Some(updated);
             }
-            state.revision = state.revision.wrapping_add(1);
+            state.bump();
         }
     });
 }

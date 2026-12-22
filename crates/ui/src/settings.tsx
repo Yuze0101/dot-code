@@ -794,6 +794,22 @@ export function SettingsDialog(props: { model: AppModel }) {
     }
   });
 
+  let lastRemoteSettings = "";
+  effect(() => {
+    const remote = model.settingsInfo();
+    if (!remote?.ok) {
+      return;
+    }
+    const raw = JSON.stringify(remote);
+    if (raw === lastRemoteSettings) {
+      return;
+    }
+    lastRemoteSettings = raw;
+    info.set(remote);
+    maxCost.set(remote.maxCostUsd === null ? "" : String(remote.maxCostUsd));
+    setAdvancedFields(remote);
+  });
+
   effect(() => {
     const isOpen = open();
     const sid = model.activeId();
