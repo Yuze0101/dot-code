@@ -35,6 +35,7 @@ interface Fixture {
   contexts?: Record<string, string>;
   contextChunkSize?: number;
   holdRun?: boolean;
+  testUnmount?: boolean;
   stream?: { afterPolls: number; text: string }[];
   directories?: Record<
     string,
@@ -2486,4 +2487,60 @@ test("wide files drawer splits tree and preview without resizing", async () => {
   expect(app.layout("id:side-drawer")!.width).toBe(wideDrawer);
   const fullTree = app.layout("id:files-tree-pane")!;
   expect(fullTree.width).toBeGreaterThan(320);
+});
+
+test("subscription applies the initial push and a later external push to settings and snapshot", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        settings: { configPath: "/tmp/initial-config.json" },
+        externalPush: {
+          delayMs: 5000,
+          sessions: [...sessions, session("s3", "Pushed session")],
+          settings: { configPath: "/tmp/external-config.json" },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:General settings");
+  await app.waitFor("text:Configuration: /tmp/initial-config.json", { timeout: 10000 });
+  await app.press("label:Close settings");
+  await app.waitFor("id:composer-input", { timeout: 10000 });
+  expect(app.texts()).toContain("Fix login");
+
+  await app.waitUntil(
+    () => app.texts().some((text) => text.includes("Pushed session")),
+    { timeout: 10000 },
+  );
+  await app.press("Settings");
+  await app.waitFor("id:settings-window", { timeout: 10000 });
+  await app.press("label:General settings");
+  await app.waitFor("text:Configuration: /tmp/external-config.json");
+});
+
+test("workspace unsubscribes once before shutdown on unmount and ignores late pushes", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        testUnmount: true,
+        externalPush: {
+          delayMs: 350,
+          sessions: [...sessions, session("s3", "Late session")],
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.press("label:Unmount workspace");
+  await app.waitFor("id:unmounted");
+  const finalStatus =
+    "SUBSCRIBES 1 UNSUBSCRIBES 1 LISTENING 0 SHUTDOWNS 1 LIFECYCLE subscribe,unsubscribe,shutdown";
+  await app.waitUntil(() => app.texts().some((text) => text.includes(finalStatus)));
+  await app.wait(500);
+  expect(app.texts().some((text) => text.includes(finalStatus))).toBe(true);
 });
