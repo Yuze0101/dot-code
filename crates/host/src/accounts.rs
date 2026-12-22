@@ -10,7 +10,9 @@ use crate::oauth;
 use crate::session_store::{
     find_session, now_string, save_session, try_load_session, SessionLock, SessionMeta,
 };
-use dot_code_core::provider::{build_provider, ModelInfo, ProviderKind};
+use dot_code_core::provider::{
+    build_provider, normalize_reasoning_efforts, ModelInfo, ProviderKind,
+};
 
 impl Host {
     pub fn login_api(&self, request: ApiLogin) -> Result<LoginOutcome, HostError> {
@@ -259,12 +261,18 @@ impl Host {
     pub fn models(&self, connection_name: Option<&str>) -> Result<Vec<ModelInfo>, HostError> {
         let config = Config::load(&self.home)?;
         let mut auth = AuthStore::load(&self.home)?;
-        let connection = if let Some(name) = connection_name {
-            self.resolve_named_connection(&config, name)?
-        } else if let Some((_, connection)) = config.select_default() {
-            connection
+        let (cache_name, connection) = if let Some(name) = connection_name {
+            (
+                Some(name.to_string()),
+                self.resolve_named_connection(&config, name)?,
+            )
+        } else if let Some((name, connection)) = config.select_default() {
+            (Some(name), connection)
         } else if let Some(gateway) = self.magpie_gateway() {
-            gateway.connection(gateway.first_model().unwrap_or_default())
+            (
+                Some("magpie".to_string()),
+                gateway.connection(gateway.first_model().unwrap_or_default()),
+            )
         } else {
             return Err(HostError::message(
                 "no default connection; run `dot-code login`",
@@ -281,6 +289,12 @@ impl Host {
             if model.context_window.is_none() {
                 model.context_window = catalog_context_window(&model.id);
             }
+            let efforts = match model.reasoning_efforts.take() {
+                Some(levels) => normalize_reasoning_efforts(levels),
+                None => crate::catalog::reasoning_efforts_for(&model.id),
+            };
+            model.reasoning_efforts = Some(efforts.clone());
+            self.remember_model_efforts(cache_name.as_deref(), &model.id, efforts);
         }
         Ok(models)
     }
@@ -550,6 +564,11 @@ impl Host {
         let mut config = Config::load(&self.home)?;
         let mut connection = self.resolve_named_connection(&config, connection_name)?;
         connection.model = model.to_string();
+        connection.reasoning_effort = self.clamp_reasoning_effort(
+            Some(connection_name),
+            model,
+            connection.reasoning_effort.as_deref(),
+        );
         config
             .connections
             .insert(connection_name.to_string(), connection);
@@ -572,6 +591,11 @@ impl Host {
         let mut config = Config::load(&self.home)?;
         let mut connection = self.resolve_named_connection(&config, connection_name)?;
         connection.model = model.to_string();
+        connection.reasoning_effort = self.clamp_reasoning_effort(
+            Some(connection_name),
+            model,
+            connection.reasoning_effort.as_deref(),
+        );
         config
             .connections
             .insert(connection_name.to_string(), connection);
@@ -648,6 +672,11 @@ impl Host {
         connection.model = model;
         connection.api_key_env = api_key_env;
         connection.models = models;
+        connection.reasoning_effort = self.validate_reasoning_effort(
+            Some(name),
+            &connection.model,
+            connection.reasoning_effort.as_deref(),
+        )?;
         let mut config = Config::load(&self.home)?;
         if connection.oauth.is_none() {
             if let Some(existing) = config.connections.get(name) {
@@ -759,7 +788,14 @@ impl Host {
         meta.provider = connection.provider;
         meta.api_base = connection.api_base;
         meta.api_key_env = connection.api_key_env;
-        meta.reasoning_effort = connection.reasoning_effort;
+        meta.reasoning_effort = match meta.reasoning_effort.as_deref() {
+            Some(effort) => self.clamp_reasoning_effort(Some(connection_name), model, Some(effort)),
+            None => self.clamp_reasoning_effort(
+                Some(connection_name),
+                model,
+                connection.reasoning_effort.as_deref(),
+            ),
+        };
         meta.model = model.to_string();
         meta.updated_at = now_string();
         save_session(&dir, &meta)?;

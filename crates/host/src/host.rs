@@ -1,6 +1,6 @@
 use crate::attachment;
 use crate::auth::AuthStore;
-use crate::catalog::context_window as catalog_context_window;
+use crate::catalog::{context_window as catalog_context_window, reasoning_efforts_for};
 use crate::changes::{self, ChangeTracker};
 use crate::config::{Config, Connection};
 use crate::error::HostError;
@@ -34,6 +34,9 @@ use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, Provider, ProviderConfig, ProviderKind};
+use dot_code_core::provider::{
+    clamp_reasoning_effort, normalize_reasoning_effort, normalize_reasoning_efforts,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,12 +203,15 @@ struct MagpieCache {
     gateway: Option<Gateway>,
 }
 
+type ModelEffortCache = Arc<Mutex<BTreeMap<(String, String), Vec<String>>>>;
+
 #[derive(Clone, Debug)]
 pub struct Host {
     pub(crate) home: Home,
     pub(crate) interactions: InteractionBroker,
     magpie_mode: MagpieMode,
     magpie_cache: Arc<Mutex<MagpieCache>>,
+    model_efforts: ModelEffortCache,
 }
 
 struct RuntimeResolved {
@@ -222,6 +228,7 @@ impl Host {
             interactions: InteractionBroker::default(),
             magpie_mode: MagpieMode::Discover,
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
+            model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -233,6 +240,7 @@ impl Host {
             interactions: InteractionBroker::default(),
             magpie_mode: MagpieMode::Disabled,
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
+            model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -244,6 +252,7 @@ impl Host {
             interactions: InteractionBroker::default(),
             magpie_mode: MagpieMode::Fixed(api_base.into()),
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
+            model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -251,6 +260,72 @@ impl Host {
 
     pub fn home(&self) -> &Home {
         &self.home
+    }
+
+    pub fn model_reasoning_efforts(&self, connection: Option<&str>, model: &str) -> Vec<String> {
+        let key = (
+            connection.unwrap_or_default().to_string(),
+            model.trim().to_string(),
+        );
+        if let Some(levels) = self
+            .model_efforts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+        {
+            return levels.clone();
+        }
+        reasoning_efforts_for(model)
+    }
+
+    pub(crate) fn remember_model_efforts(
+        &self,
+        connection: Option<&str>,
+        model: &str,
+        levels: Vec<String>,
+    ) {
+        let key = (
+            connection.unwrap_or_default().to_string(),
+            model.trim().to_string(),
+        );
+        self.model_efforts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key, normalize_reasoning_efforts(levels));
+    }
+
+    pub(crate) fn validate_reasoning_effort(
+        &self,
+        connection: Option<&str>,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Option<String>, HostError> {
+        let Some(effort) = effort.and_then(normalize_reasoning_effort) else {
+            return Ok(None);
+        };
+        let supported = self.model_reasoning_efforts(connection, model);
+        if supported.is_empty() || !supported.contains(&effort) {
+            let available = if supported.is_empty() {
+                "none".to_string()
+            } else {
+                supported.join(", ")
+            };
+            return Err(HostError::message(format!(
+                "reasoning effort {effort} is not supported by model {model}; supported: {available}"
+            )));
+        }
+        Ok(Some(effort))
+    }
+
+    pub(crate) fn clamp_reasoning_effort(
+        &self,
+        connection: Option<&str>,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Option<String> {
+        let effort = effort.and_then(normalize_reasoning_effort)?;
+        let supported = self.model_reasoning_efforts(connection, model);
+        clamp_reasoning_effort(&effort, &supported)
     }
 
     pub(crate) fn magpie_gateway(&self) -> Option<Gateway> {
@@ -857,9 +932,6 @@ impl Host {
         if let Some(api_key_env) = &options.api_key_env {
             connection.api_key_env = Some(api_key_env.clone());
         }
-        if let Some(reasoning_effort) = &options.reasoning_effort {
-            connection.reasoning_effort = Some(reasoning_effort.clone());
-        }
         if (connection.provider != base_provider || connection.api_base != base_api_base)
             && (options.provider.is_some() || options.api_base.is_some())
         {
@@ -871,6 +943,18 @@ impl Host {
         if connection.model.trim().is_empty() {
             return Err(HostError::message("no model selected; pass --model"));
         }
+        connection.reasoning_effort = match options.reasoning_effort.as_deref() {
+            Some(effort) => self.validate_reasoning_effort(
+                connection_name.as_deref(),
+                &connection.model,
+                Some(effort),
+            )?,
+            None => self.clamp_reasoning_effort(
+                connection_name.as_deref(),
+                &connection.model,
+                connection.reasoning_effort.as_deref(),
+            ),
+        };
         let api_key_env = connection.api_key_env.clone();
         let provider_config = self.provider_config(&connection, auth)?;
         let provider = build_provider(&provider_config).map_err(|error| {

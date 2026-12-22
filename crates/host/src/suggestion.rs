@@ -24,7 +24,12 @@ impl Host {
         let events = read_events(&dir)?;
         let texts = conversation_texts(&events, turn)?;
         let config = Config::load(&self.home)?;
-        let connection = suggestion_connection(&config, &meta)?;
+        let mut connection = suggestion_connection(&config, &meta)?;
+        connection.reasoning_effort = self.clamp_reasoning_effort(
+            meta.connection.as_deref(),
+            &connection.model,
+            connection.reasoning_effort.as_deref(),
+        );
         let mut auth = AuthStore::load(&self.home)?;
         let provider_config = self.provider_config(&connection, &mut auth)?;
         let provider = build_provider(&provider_config).map_err(|error| {

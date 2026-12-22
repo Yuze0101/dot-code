@@ -1414,9 +1414,10 @@ test("model picker switches model and effort, and attach file prompt adds a file
   await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
 
   await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
-  await app.waitFor("label:Reasoning effort low");
-  await app.press("label:Reasoning effort low");
-  await app.waitUntil(() => app.texts().includes("LOW"));
+  await app.waitFor("label:Reasoning effort AUTO");
+  await app.drag("label:Reasoning effort AUTO", { x: 110 });
+  await app.waitUntil(() => app.texts().includes("LIGHT"));
+  expect(app.shows("label:Current reasoning effort LIGHT")).toBe(true);
   await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
 
   await app.press("label:Attach images or files");
@@ -1427,6 +1428,109 @@ test("model picker switches model and effort, and attach file prompt adds a file
   await app.waitFor("text:notes.txt");
   expect(app.texts()).toContain("notes.txt");
   expect(app.shows("label:Attached text notes.txt")).toBe(true);
+});
+
+test("favorite stars toggle grouping, persist and do not select the model", async () => {
+  const fixture = activeFixture(
+    {
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+        error: null,
+      },
+    },
+    {
+      modelCatalog: {
+        openai: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+      },
+    },
+  );
+  const app = await openHarness(fixture);
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Add gpt-pro to favorites");
+  await app.press("label:Add gpt-pro to favorites");
+  await app.waitFor("label:Remove gpt-pro from favorites");
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  expect(app.texts()).toContain("FAVORITES");
+  expect(app.texts()).toContain("★");
+  expect(app.shows("label:Remove gpt-pro from favorites")).toBe(true);
+  await app.waitUntil(() =>
+    (app.storage()["dotcode.modelFavorites"] ?? "").includes("gpt-pro"),
+  );
+  const reopened = await open("./tests/Harness.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    host: { params: { fixture: JSON.stringify(fixture) } },
+    storage: app.storage(),
+  });
+  await reopened.waitFor("id:composer-dock");
+  await reopened.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await reopened.waitFor("label:Remove gpt-pro from favorites");
+  expect(reopened.texts()).toContain("FAVORITES");
+  expect(reopened.texts()).toContain("★");
+  await reopened.press("label:Remove gpt-pro from favorites");
+  await reopened.waitFor("label:Add gpt-pro to favorites");
+  expect(reopened.shows("label:Remove gpt-pro from favorites")).toBe(false);
+  expect(reopened.texts()).toContain("☆");
+});
+
+test("reasoning slider follows the model, clamps on switch and supports keyboard", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium"] },
+    { id: "gpt-pro", reasoning_efforts: ["medium", "high", "xhigh", "max"] },
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog } },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Reasoning effort AUTO");
+  const initialTexts = app.texts();
+  expect(initialTexts).toContain("LIGHT");
+  expect(initialTexts).toContain("MEDIUM");
+  expect(initialTexts).not.toContain("EXTRA HIGH");
+  expect(initialTexts).not.toContain("MAX");
+
+  for (let index = 0; index < 5; index += 1) {
+    await app.keyboard.press("tab");
+  }
+  await app.keyboard.press("home");
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+  expect(app.texts()).toContain("MEDIUM");
+
+  await app.keyboard.press("home");
+  await app.waitFor("label:Current reasoning effort AUTO");
+  await app.keyboard.press("end");
+  await app.waitFor("label:Current reasoning effort MEDIUM");
+
+  await app.press("label:Use model gpt-pro");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitFor("label:Current reasoning effort MEDIUM");
+  const proTexts = app.texts();
+  expect(proTexts).not.toContain("LIGHT");
+  expect(proTexts).toContain("EXTRA HIGH");
+  expect(proTexts).toContain("MAX");
+  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+
+  await app.drag("label:Reasoning effort MEDIUM", { x: 400 });
+  await app.waitFor("label:Current reasoning effort MAX");
+  await app.press("label:Use model gpt-test");
+  await app.waitFor("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().includes("MEDIUM"));
+  expect(app.shows("label:Current reasoning effort MAX")).toBe(false);
 });
 
 test("find bar counts transcript matches and closes", async () => {

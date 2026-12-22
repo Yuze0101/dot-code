@@ -30,11 +30,6 @@ pub struct SettingsSummary {
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
 }
 
-fn normalize_effort(effort: Option<&str>) -> Option<String> {
-    let value = effort?.trim();
-    (!value.is_empty()).then(|| value.to_string())
-}
-
 impl Host {
     pub fn settings(&self) -> Result<SettingsSummary, HostError> {
         let config = Config::load(&self.home)?;
@@ -164,14 +159,17 @@ impl Host {
         let (meta, dir) = find_session(&self.home, id)?;
         let _lock = SessionLock::acquire(&dir, &meta.id)?;
         let mut meta = try_load_session(&dir)?.unwrap_or(meta);
-        meta.reasoning_effort = normalize_effort(effort.as_deref());
+        meta.reasoning_effort = self.validate_reasoning_effort(
+            meta.connection.as_deref(),
+            &meta.model,
+            effort.as_deref(),
+        )?;
         meta.updated_at = now_string();
         save_session(&dir, &meta)?;
         Ok(meta)
     }
 
     pub fn set_default_effort(&self, effort: Option<String>) -> Result<String, HostError> {
-        let effort = normalize_effort(effort.as_deref());
         let mut config = Config::load(&self.home)?;
         let name = config
             .select_default()
@@ -179,7 +177,9 @@ impl Host {
             .or_else(|| config.default_connection.clone())
             .ok_or_else(|| HostError::message("no default connection configured"))?;
         let mut connection = self.resolve_named_connection(&config, &name)?;
-        connection.reasoning_effort = effort.clone();
+        connection.reasoning_effort =
+            self.validate_reasoning_effort(Some(&name), &connection.model, effort.as_deref())?;
+        let effort = connection.reasoning_effort.clone();
         config.connections.insert(name.clone(), connection);
         config.save(&self.home)?;
         Ok(match effort {

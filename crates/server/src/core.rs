@@ -5277,6 +5277,183 @@ mod tests {
     }
 
     #[test]
+    fn model_switch_preserves_clamps_and_isolates_reasoning_effort() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some("http://127.0.0.1:1/v1".to_string()),
+            model: Some("gpt-6.1-sol".to_string()),
+            api_key_env: Some("DOT_CODE_NATIVE_EFFORT_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let first = host.create_session(work.path()).unwrap();
+        let second = host.create_session(work.path()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+
+        assert!(workbench.select(first.id.clone()));
+        let initial = read_snapshot(&workbench);
+        assert_eq!(initial["model"], "gpt-6.1-sol");
+        assert_eq!(
+            initial["reasoningEfforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
+        );
+        assert!(initial["reasoningEffort"].is_null());
+
+        let selected: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("xhigh".to_string())))
+                .unwrap();
+        assert_eq!(selected["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "xhigh");
+        let unsupported: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("ultra".to_string())))
+                .unwrap();
+        assert_eq!(unsupported["ok"], false);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "xhigh");
+
+        assert!(workbench.select(second.id.clone()));
+        assert!(read_snapshot(&workbench)["reasoningEffort"].is_null());
+        let low: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("low".to_string()))).unwrap();
+        assert_eq!(low["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "low");
+
+        let switched: Value = serde_json::from_str(
+            &workbench.select_model("local".to_string(), "claude-sonnet-4-6".to_string()),
+        )
+        .unwrap();
+        assert_eq!(switched["ok"], true);
+        let narrowed = read_snapshot(&workbench);
+        assert_eq!(narrowed["reasoningEffort"], "low");
+        assert_eq!(
+            narrowed["reasoningEfforts"],
+            json!(["low", "medium", "high"])
+        );
+        let too_high: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("xhigh".to_string())))
+                .unwrap();
+        assert_eq!(too_high["ok"], false);
+
+        let non_reasoning: Value = serde_json::from_str(
+            &workbench.select_model("local".to_string(), "gpt-4o-mini".to_string()),
+        )
+        .unwrap();
+        assert_eq!(non_reasoning["ok"], true);
+        let fixed = read_snapshot(&workbench);
+        assert_eq!(fixed["reasoningEfforts"], json!([]));
+        assert!(fixed["reasoningEffort"].is_null());
+
+        assert!(workbench.select(first.id.clone()));
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "xhigh");
+        let clamped: Value = serde_json::from_str(
+            &workbench.select_model("local".to_string(), "claude-sonnet-4-6".to_string()),
+        )
+        .unwrap();
+        assert_eq!(clamped["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "high");
+
+        let host = workbench.host.as_ref().unwrap();
+        assert!(host.set_default_effort(Some("medium".to_string())).is_ok());
+        assert!(host.set_default_effort(Some("ultra".to_string())).is_err());
+
+        let reloaded = Host::at(home.path().to_path_buf()).unwrap();
+        let sessions = reloaded.sessions().unwrap();
+        let first_meta = sessions.iter().find(|meta| meta.id == first.id).unwrap();
+        let second_meta = sessions.iter().find(|meta| meta.id == second.id).unwrap();
+        assert_eq!(first_meta.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(second_meta.reasoning_effort, None);
+    }
+
+    #[test]
+    fn model_catalog_passes_through_reported_reasoning_efforts() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let body = json!({
+                "data": [
+                    {"id": "model-a", "reasoning_efforts": ["high", "low"]},
+                    {"id": "vendor/custom-model", "display_name": "Custom"},
+                    {"id": "gpt-4o-mini"}
+                ]
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(format!("http://{address}/v1")),
+            model: Some("model-a".to_string()),
+            api_key_env: Some("DOT_CODE_NATIVE_CATALOG_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.load_models("local".to_string()));
+        let loaded = wait_for(&workbench, |snapshot| {
+            snapshot["models"]["connection"] == "local" && snapshot["models"]["loading"] == false
+        });
+        let models = loaded["models"]["models"].as_array().unwrap();
+        let model_a = models
+            .iter()
+            .find(|model| model["id"] == "model-a")
+            .unwrap();
+        assert_eq!(model_a["reasoning_efforts"], json!(["low", "high"]));
+        let custom = models
+            .iter()
+            .find(|model| model["id"] == "vendor/custom-model")
+            .unwrap();
+        assert_eq!(
+            custom["reasoning_efforts"],
+            json!(["low", "medium", "high"])
+        );
+        let fixed = models
+            .iter()
+            .find(|model| model["id"] == "gpt-4o-mini")
+            .unwrap();
+        assert_eq!(fixed["reasoning_efforts"], json!([]));
+        server.join().unwrap();
+
+        let created = workbench
+            .host
+            .as_ref()
+            .unwrap()
+            .create_session(work.path())
+            .unwrap();
+        workbench.refresh();
+        assert!(workbench.select(created.id.clone()));
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(snapshot["reasoningEfforts"], json!(["low", "high"]));
+        let accepted: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("high".to_string())))
+                .unwrap();
+        assert_eq!(accepted["ok"], true);
+        let rejected: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("medium".to_string())))
+                .unwrap();
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "high");
+    }
+
+    #[test]
     fn git_panel_methods_return_json_and_refresh_snapshot() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();

@@ -440,14 +440,11 @@ fn anthropic_and_chat_providers_stream_and_translate_requests() {
         "anthropic-test",
         ProviderKind::Anthropic,
         &anthropic_server.v1(),
-        "claude-test",
+        "claude-opus-5-5",
     );
-    let anthropic = anthropic_host
-        .run(
-            base_options("hello", work.path(), RunSelection::New),
-            &mut |_| {},
-        )
-        .unwrap();
+    let mut anthropic_options = base_options("hello", work.path(), RunSelection::New);
+    anthropic_options.reasoning_effort = Some("high".to_string());
+    let anthropic = anthropic_host.run(anthropic_options, &mut |_| {}).unwrap();
     assert_eq!(anthropic.reply, "Hello from Claude");
     assert_eq!(anthropic.usage.input_tokens, 10);
     assert_eq!(anthropic.usage.output_tokens, 3);
@@ -463,6 +460,7 @@ fn anthropic_and_chat_providers_stream_and_translate_requests() {
     );
     let anthropic_body: Value = serde_json::from_str(&anthropic_requests[0].body).unwrap();
     assert_eq!(anthropic_body["tools"][0]["name"], "bash");
+    assert_eq!(anthropic_body["output_config"]["effort"], "high");
     assert!(anthropic_body["system"]
         .as_str()
         .unwrap()
@@ -489,12 +487,9 @@ fn anthropic_and_chat_providers_stream_and_translate_requests() {
         &chat_server.v1(),
         "chat-model",
     );
-    let chat = chat_host
-        .run(
-            base_options("hello", work.path(), RunSelection::New),
-            &mut |_| {},
-        )
-        .unwrap();
+    let mut chat_options = base_options("hello", work.path(), RunSelection::New);
+    chat_options.reasoning_effort = Some("high".to_string());
+    let chat = chat_host.run(chat_options, &mut |_| {}).unwrap();
     assert_eq!(chat.reply, "Hello from Chat");
     assert_eq!(chat.usage.input_tokens, 7);
     assert_eq!(chat.usage.output_tokens, 4);
@@ -504,6 +499,7 @@ fn anthropic_and_chat_providers_stream_and_translate_requests() {
     let request_body: Value = serde_json::from_str(&chat_requests[0].body).unwrap();
     assert_eq!(request_body["messages"][0]["role"], "system");
     assert_eq!(request_body["tools"][0]["function"]["name"], "bash");
+    assert_eq!(request_body["reasoning_effort"], "high");
 }
 
 #[test]

@@ -27,6 +27,7 @@ import {
   WorkspaceView,
 } from "../src/workspace";
 import { EMPTY_SNAPSHOT } from "../src/workspace-state";
+import { clampEffort } from "../src/reasoning";
 
 interface StreamChunk {
   afterPolls: number;
@@ -173,6 +174,7 @@ const fallback: Fixture = {
     costUsd: null,
     approvalPolicy: "allow_all",
     reasoningEffort: null,
+    reasoningEfforts: [],
     approvals: [],
     questions: [],
     tasks: null,
@@ -295,11 +297,29 @@ function computeRetry(events: EventRow[], status: string): string | null {
   return status === "cancelled" ? retryFromEvents(events) : null;
 }
 
+function catalogModelEfforts(
+  modelId: string,
+  connection: string,
+  catalog: Record<string, ModelInfo[] | { error: string }>,
+  loaded: ModelInfo[],
+): string[] {
+  const direct = loaded.find((item) => item.id === modelId);
+  const entry = catalog[connection];
+  const fromCatalog =
+    Array.isArray(entry) ? entry.find((item) => item.id === modelId) : undefined;
+  const info = direct ?? fromCatalog;
+  if (Array.isArray(info?.reasoning_efforts)) {
+    return info.reasoning_efforts;
+  }
+  return ["low", "medium", "high"];
+}
+
 class FakeWorkbench implements WorkbenchClient {
   current: Snapshot;
   allSessions: SessionRow[];
   projectMeta: Record<string, ProjectMeta>;
   sessionConnections: Record<string, string>;
+  sessionReasoningEfforts: Record<string, string | null>;
   currentProjectCwd: string;
   showAllSessions: boolean;
   archivedView: boolean;
@@ -379,6 +399,11 @@ class FakeWorkbench implements WorkbenchClient {
     );
     this.projectMeta = {};
     this.sessionConnections = {};
+    this.sessionReasoningEfforts = {};
+    if (fixture.snapshot.activeId) {
+      this.sessionReasoningEfforts[fixture.snapshot.activeId] =
+        fixture.snapshot.reasoningEffort ?? null;
+    }
     this.showAllSessions = fixture.snapshot.allSessions ?? false;
     this.archivedView = fixture.snapshot.archivedView ?? false;
 
@@ -711,6 +736,7 @@ class FakeWorkbench implements WorkbenchClient {
       costUsd: null,
       cancelling: this.runningSession === id && this.current.cancelling,
       connection: this.sessionConnections[id] ?? this.current.connection,
+      reasoningEffort: this.sessionReasoningEfforts[id] ?? null,
     };
     this.publish();
     return true;
@@ -1350,12 +1376,25 @@ class FakeWorkbench implements WorkbenchClient {
         error: `unknown connection: ${connection}`,
       });
     }
+    const loaded =
+      this.current.models.connection === connection ? this.current.models.models : [];
+    const supported = catalogModelEfforts(
+      trimmed,
+      connection,
+      this.modelCatalog,
+      loaded,
+    );
+    const previous = this.sessionReasoningEfforts[activeId] ?? this.current.reasoningEffort;
+    const nextEffort = previous === null ? null : clampEffort(previous, supported);
+    this.sessionReasoningEfforts[activeId] = nextEffort;
     this.sessionConnections[activeId] = connection;
     this.setSession(activeId, { model: trimmed });
     this.current = {
       ...this.current,
       connection,
       model: trimmed,
+      reasoningEffort: nextEffort,
+      reasoningEfforts: supported,
     };
     this.publish();
     return JSON.stringify({
@@ -3204,6 +3243,15 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   setReasoningEffort(effort: string | null): string {
+    if (effort !== null && !this.current.reasoningEfforts.includes(effort)) {
+      return JSON.stringify({
+        ok: false,
+        error: `reasoning effort ${effort} is not supported by model ${this.current.model}`,
+      });
+    }
+    if (this.current.activeId) {
+      this.sessionReasoningEfforts[this.current.activeId] = effort;
+    }
     this.current = { ...this.current, reasoningEffort: effort };
     this.publish();
     return JSON.stringify({ ok: true });
@@ -3486,6 +3534,28 @@ class FakeWorkbench implements WorkbenchClient {
           ? "waiting"
           : "running"
       : active?.status ?? "idle";
+    const model = active
+      ? active.model
+      : profile?.credentialReady && profile.model
+        ? profile.model
+        : this.current.model && this.current.model !== "NO MODEL"
+          ? this.current.model
+          : "NO MODEL";
+    const connection = active
+      ? this.sessionConnections[active.id] || this.current.connection || profile?.name || ""
+      : this.current.connection || profile?.name || "";
+    const reasoningEffort = active
+      ? (this.sessionReasoningEfforts[active.id] ?? null)
+      : this.current.reasoningEffort;
+    const reasoningEfforts =
+      model === "NO MODEL"
+        ? []
+        : catalogModelEfforts(
+            model,
+            connection,
+            this.modelCatalog,
+            this.current.models.connection === connection ? this.current.models.models : [],
+          );
     this.current = {
       ...this.current,
       revision: this.revision,
@@ -3500,16 +3570,10 @@ class FakeWorkbench implements WorkbenchClient {
       activeId: active?.id ?? null,
       activeArchived: active?.archived ?? false,
       title: active?.title ?? "NEW CHAT",
-      model: active
-        ? active.model
-        : profile?.credentialReady && profile.model
-          ? profile.model
-          : this.current.model && this.current.model !== "NO MODEL"
-            ? this.current.model
-            : "NO MODEL",
-      connection: active
-        ? this.sessionConnections[active.id] || this.current.connection || profile?.name || ""
-        : this.current.connection || profile?.name || "",
+      model,
+      connection,
+      reasoningEffort,
+      reasoningEfforts,
       cwd: active?.cwd ?? currentProject.cwd,
       projectRoot: currentProject.root,
       trusted: currentProject.trusted,

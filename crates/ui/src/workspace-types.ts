@@ -116,6 +116,7 @@ export interface ModelInfo {
   id: string;
   display_name?: string | null;
   context_window?: number | null;
+  reasoning_efforts?: string[] | null;
 }
 
 export interface ModelCatalog {
@@ -654,6 +655,7 @@ export interface Snapshot {
   costUsd: number | null;
   approvalPolicy: string;
   reasoningEffort: string | null;
+  reasoningEfforts: string[];
   approvals: ApprovalRow[];
   questions: QuestionRow[];
   tasks: TaskListRow | null;

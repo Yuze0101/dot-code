@@ -114,12 +114,16 @@ impl Host {
         let mut meta = SessionMeta::new(id, cwd);
         meta.no_project = no_project;
         if let Some((name, connection)) = config.select_default() {
+            meta.reasoning_effort = self.clamp_reasoning_effort(
+                Some(&name),
+                &connection.model,
+                connection.reasoning_effort.as_deref(),
+            );
             meta.connection = Some(name);
             meta.provider = connection.provider;
             meta.model = connection.model;
             meta.api_base = connection.api_base;
             meta.api_key_env = connection.api_key_env;
-            meta.reasoning_effort = connection.reasoning_effort;
         }
         DiskContextStore::initialize(&dir, &ContextFile::empty())?;
         save_session(&dir, &meta)?;
