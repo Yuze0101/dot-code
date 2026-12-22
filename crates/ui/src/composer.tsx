@@ -7,7 +7,6 @@ import {
   platform,
   Scroll,
   signal,
-  Storage,
   Text,
   View,
 } from "nsh";
@@ -24,13 +23,17 @@ import {
   PopoverContent,
   PopoverTrigger,
   Spinner,
-  ToggleGroup,
-  ToggleGroupItem,
   type ComposerRef,
 } from "nsh-glyph";
 import type { AppModel, AttachmentDraft } from "./app-model";
 import { ApprovalQueue } from "./components/ApprovalQueue";
+import { EffortSlider } from "./components/EffortSlider";
 import { QuestionCard, type QuestionCardResponse } from "./components/QuestionCard";
+import { effortLabel } from "./reasoning";
+import {
+  modelFavorites,
+  toggleModelFavorite,
+} from "./model-favorites";
 import {
   Divider,
   IconButton,
@@ -54,9 +57,6 @@ import {
   parseActionResult,
   parseJson,
 } from "./workspace-state";
-
-const FAVORITES_KEY = "dotcode.modelFavorites";
-const EFFORTS = ["default", "low", "medium", "high", "max"] as const;
 
 function attachmentGlyph(attachment: AttachmentDraft): string {
   if (attachment.kind === "image") {
@@ -95,25 +95,7 @@ function ModelChip(props: { model: AppModel }) {
   const open = signal(false);
   const pickedConnection = signal("");
   const query = signal("");
-  const favorites = signal<Record<string, string[]>>({});
   const handledPanel = signal(0);
-  let favoritesLoaded = false;
-
-  effect(() => {
-    if (favoritesLoaded) {
-      return;
-    }
-    favoritesLoaded = true;
-    Promise.resolve(Storage.getItem(FAVORITES_KEY))
-      .then((raw) => {
-        if (!raw) {
-          return;
-        }
-        const parsed = parseJson<Record<string, string[]>>(raw, {});
-        favorites.set(parsed);
-      })
-      .catch(() => {});
-  });
 
   const snapshot = () => model.state();
   const profiles = () => snapshot().profiles;
@@ -126,15 +108,9 @@ function ModelChip(props: { model: AppModel }) {
     catalog().connection && catalog().connection !== connection()
       ? null
       : catalog().error;
-  const favoriteIds = () => favorites()[connection()] ?? [];
+  const favoriteIds = () => modelFavorites(connection());
   const toggleFavorite = (modelId: string) => {
-    const current = favorites()[connection()] ?? [];
-    const next = current.includes(modelId)
-      ? current.filter((item) => item !== modelId)
-      : [...current, modelId];
-    const map = { ...favorites(), [connection()]: next };
-    favorites.set(map);
-    Promise.resolve(Storage.setItem(FAVORITES_KEY, JSON.stringify(map))).catch(() => {});
+    toggleModelFavorite(connection(), modelId);
   };
   const availableModels = () => {
     const ids = catalog().models.map((item) => item.id);
@@ -240,16 +216,15 @@ function ModelChip(props: { model: AppModel }) {
     close();
   };
 
-  const setEffort = (value: string) => {
+  const setEffort = (effort: string | null) => {
     if (snapshot().running) {
       return;
     }
-    const effort = value === "default" ? null : value;
-    const raw = model.client.setReasoningEffort?.(effort) ?? "";
     if (!model.client.setReasoningEffort) {
       model.toast("Reasoning effort is not available in this host build.", undefined, "danger");
       return;
     }
+    const raw = model.client.setReasoningEffort(effort);
     const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
     if (!result.ok) {
       model.toast(result.error ?? "Could not change reasoning effort.", undefined, "danger");
@@ -258,13 +233,16 @@ function ModelChip(props: { model: AppModel }) {
     model.refresh();
   };
 
-  const effortValue = () => snapshot().reasoningEffort ?? "default";
-  const effortOptions = () => {
-    const current = snapshot().reasoningEffort;
-    if (current && !EFFORTS.includes(current as (typeof EFFORTS)[number])) {
-      return ["default", "low", "medium", "high", "max", current];
+  const supportedEfforts = () => {
+    const current = snapshot();
+    if (current.reasoningEfforts.length > 0) {
+      return current.reasoningEfforts;
     }
-    return [...EFFORTS];
+    const entry = catalog().models.find((item) => item.id === current.model);
+    if (entry?.reasoning_efforts) {
+      return entry.reasoning_efforts;
+    }
+    return current.reasoningEfforts;
   };
 
   const modelText = () => {
@@ -277,7 +255,7 @@ function ModelChip(props: { model: AppModel }) {
 
   const effortHint = () => {
     const effort = snapshot().reasoningEffort;
-    return effort ? effort.toUpperCase() : "";
+    return effort ? effortLabel(effort) : "";
   };
 
   return (
@@ -402,7 +380,9 @@ function ModelChip(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="star"
+                  glyph="★"
                   terminalGlyph="★"
+                  active={true}
                   label={`Remove ${id} from favorites`}
                   onPress={() => toggleFavorite(id)}
                 />
@@ -429,6 +409,7 @@ function ModelChip(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="star"
+                  glyph="☆"
                   terminalGlyph="☆"
                   label={`Add ${id} to favorites`}
                   onPress={() => toggleFavorite(id)}
@@ -450,31 +431,25 @@ function ModelChip(props: { model: AppModel }) {
             </View>
           </Scroll>
           <Divider />
-          <View class="flex w-full flex-col gap-1 p-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-              REASONING EFFORT
-            </Text>
-            <ToggleGroup
-              type="single"
-              variant="segmented"
-              size="xs"
-              value={[effortValue()]}
+          <View class="flex w-full flex-col gap-1.5 p-2">
+            <EffortSlider
+              value={() => snapshot().reasoningEffort}
+              efforts={() => supportedEfforts()}
               disabled={snapshot().running}
-              onValueChange={(event) => {
-                const next = event.value[0];
-                if (next) {
-                  setEffort(next);
-                }
-              }}
+              onChange={(next) => setEffort(next)}
+              testID="composer-effort-slider"
+            />
+            <If
+              when={
+                snapshot().reasoningEffort !== null &&
+                supportedEfforts().length > 0 &&
+                !supportedEfforts().includes(snapshot().reasoningEffort ?? "")
+              }
             >
-              {effortOptions().map((effort) => (
-                <ToggleGroupItem
-                  value={effort}
-                  label={effort === "default" ? "AUTO" : effort.toUpperCase()}
-                  accessibilityLabel={`Reasoning effort ${effort}`}
-                />
-              ))}
-            </ToggleGroup>
+              <Text class="font-mono text-[10px] text-destructive">
+                {`Saved ${effortLabel(snapshot().reasoningEffort)} is not supported by ${modelLabel(snapshot().model)}; it will not be sent.`}
+              </Text>
+            </If>
           </View>
           <Divider />
           <MenuRow

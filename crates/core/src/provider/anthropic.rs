@@ -60,6 +60,14 @@ impl Provider for AnthropicProvider {
             }],
             "stream": true
         });
+        if let Some(effort) = self
+            .config
+            .reasoning_effort
+            .as_deref()
+            .filter(|effort| *effort != "none")
+        {
+            body["output_config"] = json!({"effort": effort});
+        }
         if let Some(Value::Object(extra)) = &self.config.extra {
             let target = body.as_object_mut().expect("object body");
             for (key, value) in extra {

@@ -70,6 +70,7 @@ export const EMPTY_SNAPSHOT: Snapshot = {
   costUsd: null,
   approvalPolicy: "allow_all",
   reasoningEffort: null,
+  reasoningEfforts: [],
   approvals: [],
   questions: [],
   tasks: null,
@@ -341,6 +342,11 @@ export function parseSnapshot(raw: string | unknown): Snapshot {
       oauth: value.oauth ?? EMPTY_SNAPSHOT.oauth,
       approvalPolicy: value.approvalPolicy ?? "allow_all",
       reasoningEffort: value.reasoningEffort ?? null,
+      reasoningEfforts: Array.isArray(value.reasoningEfforts)
+        ? value.reasoningEfforts.filter(
+            (level): level is string => typeof level === "string",
+          )
+        : [],
       approvals: Array.isArray(value.approvals) ? value.approvals : [],
       questions: Array.isArray(value.questions) ? value.questions : [],
       tasks: value.tasks ?? null,

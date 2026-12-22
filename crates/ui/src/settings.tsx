@@ -33,6 +33,7 @@ import {
 } from "nsh-glyph";
 import type { AppModel, SettingsPageId } from "./app-model";
 import { compactUi, tr } from "./i18n";
+import { effortLabel } from "./reasoning";
 import {
   baseName,
   EmptyState,
@@ -3242,6 +3243,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                   : knownModels.includes(profile.model)
                     ? profile.model
                     : "\u0000other";
+              const profileModel = catalogMatches
+                ? catalog.models.find(
+                    (entry) => entry.id === (profile.model || profile.defaultModel || ""),
+                  )
+                : undefined;
+              const availableEfforts =
+                profileModel?.reasoning_efforts ?? ["low", "medium", "high"];
               const draft = modelListState(profile);
               const candidates = modelListCandidates(profile);
               const filterText = listFilter().trim().toLowerCase();
@@ -3615,6 +3623,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                         <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                           REASONING EFFORT
                         </Text>
+                        <Text class="font-mono text-[11px] text-muted-foreground">
+                          {`Available: ${
+                            availableEfforts.length > 0
+                              ? availableEfforts.map((level) => effortLabel(level)).join(" / ")
+                              : "none"
+                          }`}
+                        </Text>
                         <ToggleGroup
                           type="single"
                           variant="segmented"
@@ -3628,19 +3643,24 @@ export function SettingsDialog(props: { model: AppModel }) {
                             saveProfilePatch(profile, { reasoningEffort: next || null }, "Saved");
                           }}
                         >
-                          <ToggleGroupItem value="" label="Default" />
-                          <ToggleGroupItem value="low" label="Low" />
-                          <ToggleGroupItem value="medium" label="Medium" />
-                          <ToggleGroupItem value="high" label="High" />
+                          <ToggleGroupItem value="" label="AUTO" />
+                          {availableEfforts.map((level) => (
+                            <ToggleGroupItem
+                              value={level}
+                              label={effortLabel(level)}
+                              accessibilityLabel={`Reasoning effort ${effortLabel(level)}`}
+                            />
+                          ))}
                           <If
                             when={
                               (profile.reasoningEffort ?? "").length > 0 &&
-                              !["low", "medium", "high"].includes(profile.reasoningEffort ?? "")
+                              !availableEfforts.includes(profile.reasoningEffort ?? "")
                             }
                           >
                             <ToggleGroupItem
                               value={profile.reasoningEffort ?? ""}
-                              label={profile.reasoningEffort ?? ""}
+                              label={effortLabel(profile.reasoningEffort)}
+                              accessibilityLabel={`Reasoning effort ${effortLabel(profile.reasoningEffort)}`}
                             />
                           </If>
                         </ToggleGroup>

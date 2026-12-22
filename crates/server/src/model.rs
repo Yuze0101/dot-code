@@ -691,6 +691,38 @@ impl State {
             command: shell.command.clone(),
             share: shell.share,
         });
+        let model = active_meta
+            .map(|meta| {
+                if meta.model.is_empty() {
+                    self.default_model.clone()
+                } else {
+                    meta.model.clone()
+                }
+            })
+            .filter(|model| !model.is_empty())
+            .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
+            .unwrap_or_else(|| "NO MODEL".to_string());
+        let reasoning_efforts = if model == "NO MODEL" {
+            Vec::new()
+        } else {
+            let connection = active_meta
+                .and_then(|meta| meta.connection.clone())
+                .or_else(|| self.default_connection.clone())
+                .unwrap_or_default();
+            let reported = self
+                .models
+                .connection
+                .eq(&connection)
+                .then(|| {
+                    self.models
+                        .models
+                        .iter()
+                        .find(|item| item.id == model)
+                        .and_then(|info| info.reasoning_efforts.clone())
+                })
+                .flatten();
+            reported.unwrap_or_else(|| dot_code_host::reasoning_efforts_for(&model))
+        };
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -735,22 +767,13 @@ impl State {
             title: active_meta
                 .map(|meta| meta.title.clone())
                 .unwrap_or_else(|| "NEW CHAT".to_string()),
-            model: active_meta
-                .map(|meta| {
-                    if meta.model.is_empty() {
-                        self.default_model.clone()
-                    } else {
-                        meta.model.clone()
-                    }
-                })
-                .filter(|model| !model.is_empty())
-                .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
-                .unwrap_or_else(|| "NO MODEL".to_string()),
+            model,
             status: status.to_string(),
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
             context_window: active_data.and_then(|data| data.context_window),
             cost_usd: active_data.and_then(|data| data.cost_usd),
             reasoning_effort: active_meta.and_then(|meta| meta.reasoning_effort.clone()),
+            reasoning_efforts,
             approvals: active_data
                 .map(|data| data.approvals.clone())
                 .unwrap_or_default(),
@@ -909,6 +932,7 @@ struct Snapshot {
     context_window: Option<u64>,
     cost_usd: Option<f64>,
     reasoning_effort: Option<String>,
+    reasoning_efforts: Vec<String>,
     approvals: Vec<UiApproval>,
     questions: Vec<UiQuestion>,
     tasks: Option<UiTaskList>,
