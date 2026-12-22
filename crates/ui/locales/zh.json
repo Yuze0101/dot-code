@@ -3258,7 +3258,17 @@
       "invalid_request": "无效请求：%{error}",
       "invalid_argument": "无效参数 %{index}：%{error}",
       "unknown_preference": "未知偏好项：%{key}",
-      "unknown_method": "未知方法：%{method}"
+      "unknown_method": "未知方法：%{method}",
+      "server_already_running": "服务器已在运行",
+      "server_start_timeout": "等待 dot-code 服务器超时",
+      "server_connection_closed": "服务器已关闭连接",
+      "server_request_failed": "服务器请求失败",
+      "server_subscription_closed": "服务器已关闭订阅连接",
+      "cannot_create_path": "无法创建 %{path}：%{error}",
+      "cannot_open_server_lock": "无法打开服务器锁：%{error}",
+      "cannot_bind_socket": "无法绑定 %{socket}：%{error}",
+      "cannot_secure_socket": "无法设置 %{socket} 权限：%{error}",
+      "cannot_start_server": "无法启动 dot-code 服务器：%{error}"
     },
     "messages": {
       "api_key_saved": "已为 %{service} 保存 API 密钥（%{env}）。",

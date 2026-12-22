@@ -3258,7 +3258,17 @@
       "invalid_request": "invalid request: %{error}",
       "invalid_argument": "invalid argument %{index}: %{error}",
       "unknown_preference": "unknown preference: %{key}",
-      "unknown_method": "unknown method: %{method}"
+      "unknown_method": "unknown method: %{method}",
+      "server_already_running": "server already running",
+      "server_start_timeout": "timed out waiting for the dot-code server",
+      "server_connection_closed": "server closed the connection",
+      "server_request_failed": "server request failed",
+      "server_subscription_closed": "server closed the subscription",
+      "cannot_create_path": "cannot create %{path}: %{error}",
+      "cannot_open_server_lock": "cannot open server lock: %{error}",
+      "cannot_bind_socket": "cannot bind %{socket}: %{error}",
+      "cannot_secure_socket": "cannot secure %{socket}: %{error}",
+      "cannot_start_server": "cannot start dot-code server: %{error}"
     },
     "messages": {
       "api_key_saved": "Saved API key for %{service} (%{env}).",

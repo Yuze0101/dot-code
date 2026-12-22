@@ -29,36 +29,34 @@ export type FileType =
 export interface FileTypeDescriptor {
   type: FileType;
   label: string;
-  icon: string;
-  glyph: string;
   language: string | null;
 }
 
 export const FILE_TYPES: Record<FileType, FileTypeDescriptor> = {
-  folder: { type: "folder", label: "Folder", icon: "folder", glyph: "▰", language: null },
-  rust: { type: "rust", label: "Rust", icon: "code", glyph: "RS", language: "rust" },
-  ts: { type: "ts", label: "TypeScript", icon: "file-text", glyph: "TS", language: "typescript" },
-  tsx: { type: "tsx", label: "TSX", icon: "react", glyph: "TX", language: "tsx" },
-  js: { type: "js", label: "JavaScript", icon: "script", glyph: "JS", language: "javascript" },
-  jsx: { type: "jsx", label: "JSX", icon: "react-solid", glyph: "JX", language: "jsx" },
-  json: { type: "json", label: "JSON", icon: "braces", glyph: "{}", language: "json" },
-  toml: { type: "toml", label: "TOML", icon: "sliders", glyph: "TM", language: "toml" },
-  yaml: { type: "yaml", label: "YAML", icon: "list-box", glyph: "YM", language: "yaml" },
-  md: { type: "md", label: "Markdown", icon: "book-open", glyph: "MD", language: "markdown" },
-  css: { type: "css", label: "CSS", icon: "brush", glyph: "CS", language: "css" },
-  scss: { type: "scss", label: "SCSS", icon: "pipette", glyph: "SC", language: "scss" },
-  html: { type: "html", label: "HTML", icon: "brackets-angle", glyph: "<>", language: "html" },
-  shell: { type: "shell", label: "Shell", icon: "terminal", glyph: "SH", language: "shell" },
-  python: { type: "python", label: "Python", icon: "snake", glyph: "PY", language: "python" },
-  go: { type: "go", label: "Go", icon: "cpu", glyph: "GO", language: "go" },
-  sql: { type: "sql", label: "SQL", icon: "database", glyph: "SQ", language: "sql" },
-  image: { type: "image", label: "Image", icon: "image", glyph: "IM", language: null },
-  pdf: { type: "pdf", label: "PDF", icon: "note", glyph: "PD", language: null },
-  csv: { type: "csv", label: "CSV", icon: "grid-2x2-2", glyph: "CV", language: null },
-  archive: { type: "archive", label: "Archive", icon: "archive", glyph: "AR", language: null },
-  lock: { type: "lock", label: "Lockfile", icon: "lock", glyph: "LK", language: null },
-  config: { type: "config", label: "Config", icon: "settings-cog", glyph: "CF", language: null },
-  unknown: { type: "unknown", label: "File", icon: "file", glyph: "??", language: null },
+  folder: { type: "folder", label: "Folder", language: null },
+  rust: { type: "rust", label: "Rust", language: "rust" },
+  ts: { type: "ts", label: "TypeScript", language: "typescript" },
+  tsx: { type: "tsx", label: "TSX", language: "tsx" },
+  js: { type: "js", label: "JavaScript", language: "javascript" },
+  jsx: { type: "jsx", label: "JSX", language: "jsx" },
+  json: { type: "json", label: "JSON", language: "json" },
+  toml: { type: "toml", label: "TOML", language: "toml" },
+  yaml: { type: "yaml", label: "YAML", language: "yaml" },
+  md: { type: "md", label: "Markdown", language: "markdown" },
+  css: { type: "css", label: "CSS", language: "css" },
+  scss: { type: "scss", label: "SCSS", language: "scss" },
+  html: { type: "html", label: "HTML", language: "html" },
+  shell: { type: "shell", label: "Shell", language: "shell" },
+  python: { type: "python", label: "Python", language: "python" },
+  go: { type: "go", label: "Go", language: "go" },
+  sql: { type: "sql", label: "SQL", language: "sql" },
+  image: { type: "image", label: "Image", language: null },
+  pdf: { type: "pdf", label: "PDF", language: null },
+  csv: { type: "csv", label: "CSV", language: null },
+  archive: { type: "archive", label: "Archive", language: null },
+  lock: { type: "lock", label: "Lockfile", language: null },
+  config: { type: "config", label: "Config", language: null },
+  unknown: { type: "unknown", label: "File", language: null },
 };
 
 const LOCK_FILES: Record<string, true> = {
@@ -207,14 +205,6 @@ export function detectFileType(path: string, directory = false): FileType {
 
 export function fileTypeDescriptor(path: string, directory = false): FileTypeDescriptor {
   return FILE_TYPES[detectFileType(path, directory)];
-}
-
-export function fileIconName(path: string, directory = false): string {
-  return fileTypeDescriptor(path, directory).icon;
-}
-
-export function fileTerminalGlyph(path: string, directory = false): string {
-  return fileTypeDescriptor(path, directory).glyph;
 }
 
 export function fileLanguage(path: string, directory = false): string | null {

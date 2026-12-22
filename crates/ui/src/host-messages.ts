@@ -2850,6 +2850,47 @@ const RULES: MessageRule[] = [
     pattern: /^unknown method: ([\s\S]+)$/,
     render: (m) => t("host.errors.unknown_method", { method: m[1] }),
   },
+  {
+    pattern: /^server already running$/,
+    render: () => t("host.errors.server_already_running"),
+  },
+  {
+    pattern: /^timed out waiting for the dot-code server$/,
+    render: () => t("host.errors.server_start_timeout"),
+  },
+  {
+    pattern: /^server closed the connection$/,
+    render: () => t("host.errors.server_connection_closed"),
+  },
+  {
+    pattern: /^server request failed$/,
+    render: () => t("host.errors.server_request_failed"),
+  },
+  {
+    pattern: /^server closed the subscription$/,
+    render: () => t("host.errors.server_subscription_closed"),
+  },
+  {
+    pattern: /^cannot create ([\s\S]+?): ([\s\S]+)$/,
+    render: (m) =>
+      t("host.errors.cannot_create_path", { path: m[1], error: m[2] }),
+  },
+  {
+    pattern: /^cannot open server lock: ([\s\S]+)$/,
+    render: (m) => t("host.errors.cannot_open_server_lock", { error: m[1] }),
+  },
+  {
+    pattern: /^cannot bind ([\s\S]+?): ([\s\S]+)$/,
+    render: (m) => t("host.errors.cannot_bind_socket", { socket: m[1], error: m[2] }),
+  },
+  {
+    pattern: /^cannot secure ([\s\S]+?): ([\s\S]+)$/,
+    render: (m) => t("host.errors.cannot_secure_socket", { socket: m[1], error: m[2] }),
+  },
+  {
+    pattern: /^cannot start dot-code server: ([\s\S]+)$/,
+    render: (m) => t("host.errors.cannot_start_server", { error: m[1] }),
+  },
 ];
 
 export function localizeHostMessage(

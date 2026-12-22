@@ -1,5 +1,5 @@
-import { platform, Text, View } from "nsh";
-import { PixelIcon } from "nsh-glyph";
+import { View } from "nsh";
+import { FileIcon } from "nsh-glyph";
 import { fileTypeDescriptor } from "./file-types";
 
 export function FileTypeIcon(props: {
@@ -15,31 +15,14 @@ export function FileTypeIcon(props: {
   const testID = () =>
     props.testID ??
     `file-type-${props.scope ? `${props.scope}-` : ""}${descriptor().type}`;
-  if (platform.idiom === "terminal") {
-    return (
-      <View
-        testID={testID()}
-        class="flex w-4 shrink-0 items-center justify-center"
-      >
-        <Text
-          class="font-mono text-[11px] leading-none text-muted-foreground"
-          accessibilityLabel={props.label ?? undefined}
-        >
-          {descriptor().glyph}
-        </Text>
-      </View>
-    );
-  }
   return (
-    <View
-      testID={testID()}
-      class="flex w-4 shrink-0 items-center justify-center"
-    >
-      <PixelIcon
-        name={descriptor().icon}
+    <View testID={testID()} class="flex w-4 shrink-0 items-center justify-center">
+      <FileIcon
+        path={props.path}
+        directory={props.directory === true}
         size={props.size ?? "sm"}
         tone={props.tone ?? "muted"}
-        accessibilityLabel={props.label ?? null}
+        accessibilityLabel={props.label ?? undefined}
       />
     </View>
   );
