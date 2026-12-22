@@ -70,6 +70,10 @@ pub enum Command {
     Untrust {
         path: Option<PathBuf>,
     },
+    Serve {
+        #[arg(long)]
+        idle_ms: Option<u64>,
+    },
 }
 
 #[derive(Args, Debug)]

@@ -35,6 +35,7 @@ fn base_options(task: &str, cwd: &Path, selection: RunSelection) -> RunOptions {
         interactive: false,
         cancel: CancelToken::new(),
         steer: None,
+        environment: None,
     }
 }
 

@@ -34,7 +34,7 @@ use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
 use dot_code_core::provider::{build_provider, Provider, ProviderConfig, ProviderKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -65,6 +65,7 @@ pub struct RunOptions {
     pub interactive: bool,
     pub cancel: CancelToken,
     pub steer: Option<Arc<Mutex<Vec<String>>>>,
+    pub environment: Option<Vec<(String, String)>>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,7 +103,7 @@ pub struct OAuthOptions {
     pub auth_base: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StatusReport {
     pub root: String,
     pub default_connection: Option<String>,
@@ -111,7 +112,7 @@ pub struct StatusReport {
     pub oauth: Vec<OAuthStatus>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConnectionStatus {
     pub name: String,
     pub provider: ProviderKind,
@@ -121,7 +122,7 @@ pub struct ConnectionStatus {
     pub credential: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OAuthStatus {
     pub service: String,
     pub email: Option<String>,
@@ -604,6 +605,7 @@ impl Host {
             questions_enabled: options.interactive,
             max_cost_usd: config.max_cost_usd,
             shell_environment_policy: config.shell_environment_policy.clone(),
+            environment: options.environment.clone(),
             price: price_for(&resolved.connection.model),
             trace: Some(trace_sink),
             steer: options.steer.clone(),

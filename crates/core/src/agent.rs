@@ -57,6 +57,7 @@ pub struct AgentOptions {
     pub questions_enabled: bool,
     pub max_cost_usd: Option<f64>,
     pub shell_environment_policy: Option<ShellEnvironmentPolicy>,
+    pub environment: Option<Vec<(String, String)>>,
     pub price: Option<Price>,
     pub trace: Option<Arc<dyn TraceSink>>,
     pub steer: Option<Arc<Mutex<Vec<String>>>>,
@@ -620,6 +621,7 @@ impl Agent {
                     preview_bytes: self.options.preview_bytes,
                     session_id: session_id.clone(),
                     env_policy: self.options.shell_environment_policy.clone(),
+                    environment: self.options.environment.clone(),
                 };
                 let result = execute_bash(&command, timeout_s, &bash_options, cancel);
                 let bash = match result {

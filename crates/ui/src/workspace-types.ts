@@ -977,7 +977,9 @@ export interface TerminalReadRow extends TerminalInfoRow {
 
 export interface WorkbenchClient {
   refresh(): string;
-  poll(since: number): string | null;
+  subscribe?(listener: (message: string) => void): boolean;
+  unsubscribe?(): boolean;
+  setUiPreference?(key: string, value: string | null): string;
   select(id: string): boolean;
   newChat(cwd: string): boolean;
   createSession?(cwd: string): string;

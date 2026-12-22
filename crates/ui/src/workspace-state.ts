@@ -290,9 +290,9 @@ export function emptyContextView(): ContextView {
   };
 }
 
-export function parseSnapshot(raw: string): Snapshot {
+export function parseSnapshot(raw: string | unknown): Snapshot {
   try {
-    const value = JSON.parse(raw) as Partial<Snapshot>;
+    const value = (typeof raw === "string" ? JSON.parse(raw) : raw) as Partial<Snapshot>;
     if (!value || !Array.isArray(value.sessions) || !Array.isArray(value.events)) {
       return EMPTY_SNAPSHOT;
     }

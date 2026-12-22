@@ -111,6 +111,12 @@ interface Fixture {
   mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts?: Record<string, ProjectScriptRow[]>;
   commands?: UserCommandRow[];
+  externalPush?: {
+    delayMs?: number;
+    sessions?: SessionRow[];
+    settings?: Partial<SettingsInfoRow>;
+    preferences?: { appearance?: string | null; shortcuts?: string | null };
+  };
 }
 
 const fallback: Fixture = {
@@ -308,7 +314,6 @@ class FakeWorkbench implements WorkbenchClient {
   holdRun: boolean;
   stream: StreamChunk[];
   streamIndex = 0;
-  pollCount = 0;
   runningSession: string | null;
   revision: number;
   directories: Record<string, DirectoryState>;
@@ -363,8 +368,12 @@ class FakeWorkbench implements WorkbenchClient {
   lastSentImages: string[] = [];
   shutdownCount = 0;
   onChange?: () => void;
+  private listener?: (message: string) => void;
+  private externalPush?: Fixture["externalPush"];
+  private externalScheduled = false;
 
   constructor(fixture: Fixture) {
+    this.externalPush = fixture.externalPush;
     this.directories = Object.fromEntries(
       Object.entries(fixture.directories ?? {}).map(([path, value]) => [path, { ...value }]),
     );
@@ -614,21 +623,65 @@ class FakeWorkbench implements WorkbenchClient {
     return JSON.stringify(this.current);
   }
 
-  poll(since: number): string | null {
-    this.pollCount += 1;
-    if (this.stream.length > 0) {
-      while (
-        this.streamIndex < this.stream.length &&
-        this.pollCount >= this.stream[this.streamIndex].afterPolls
-      ) {
-        this.appendStreamChunk(this.stream[this.streamIndex].text);
-        this.streamIndex += 1;
-      }
-      if (this.streamIndex >= this.stream.length && this.runningSession) {
-        this.finishStream();
-      }
+  subscribe(listener: (message: string) => void): boolean {
+    this.listener = listener;
+    this.notifyPush();
+    if (this.externalPush && !this.externalScheduled) {
+      this.externalScheduled = true;
+      const push = this.externalPush;
+      setTimeout(() => {
+        if (push.sessions) {
+          const projects = this.current.projects.map((project) => ({
+            ...project,
+            sessions: push.sessions!.filter(
+              (session) =>
+                session.cwd === project.cwd ||
+                project.sessions.some((existing) => existing.id === session.id),
+            ),
+          }));
+          this.current = {
+            ...this.current,
+            sessions: push.sessions,
+            totalSessions: push.sessions.length,
+            projects,
+          };
+        }
+        if (push.settings) {
+          this.settingsInfo = { ...this.settingsInfo, ...push.settings } as SettingsInfoRow;
+        }
+        this.notifyPush(push.preferences);
+      }, push.delayMs ?? 150);
     }
-    return this.revision === since ? null : JSON.stringify(this.current);
+    return true;
+  }
+
+  unsubscribe(): boolean {
+    this.listener = undefined;
+    return true;
+  }
+
+  setUiPreference(_key: string, _value: string | null): string {
+    return JSON.stringify({ ok: true });
+  }
+
+  notifyPush(preferences?: { appearance?: string | null; shortcuts?: string | null }) {
+    if (!this.listener) {
+      return;
+    }
+    let settings: unknown = null;
+    try {
+      settings = JSON.parse(this.getSettings());
+    } catch {
+      settings = null;
+    }
+    this.listener(
+      JSON.stringify({
+        type: "snapshot",
+        snapshot: this.current,
+        settings,
+        preferences: preferences ?? { appearance: null, shortcuts: null },
+      }),
+    );
   }
 
   select(id: string): boolean {
@@ -3473,6 +3526,7 @@ class FakeWorkbench implements WorkbenchClient {
       shellRunning: this.shellRunning,
     };
     this.onChange?.();
+    this.notifyPush();
   }
 }
 

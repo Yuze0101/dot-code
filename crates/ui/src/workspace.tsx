@@ -130,6 +130,33 @@ function draftKeyFor(activeId: string | null, cwd: string): string {
   return activeId ?? `new:${cwd}`;
 }
 
+interface ServerPush {
+  type?: string;
+  snapshot?: unknown;
+  settings?: SettingsInfoRow;
+  preferences?: { appearance?: string | null; shortcuts?: string | null };
+}
+
+function parseAppearance(raw: string): AppearancePrefs | null {
+  const parsed = parseJson<Partial<AppearancePrefs> | null>(raw, null);
+  if (!parsed || typeof parsed.themeId !== "string") {
+    return null;
+  }
+  return {
+    themeId: normalizeThemeId(parsed.themeId),
+    scheme:
+      parsed.scheme === "light" || parsed.scheme === "dark" ? parsed.scheme : "system",
+    font:
+      parsed.font === "serif" || parsed.font === "mono" ? parsed.font : "system",
+    size:
+      typeof parsed.size === "number" && parsed.size >= 12 && parsed.size <= 22
+        ? parsed.size
+        : 14,
+    density: parsed.density === "compact" ? "compact" : "comfortable",
+    language: parsed.language === "zh" ? "zh" : "en",
+  };
+}
+
 function modelReady(snapshot: Snapshot): boolean {
   if (snapshot.model === "NO MODEL") {
     return false;
@@ -224,31 +251,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     drawerWidth.set(next);
     Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(next))).catch(() => {});
   };
+  let appearanceFromServer = false;
+  let shortcutsFromServer = false;
 
   Promise.resolve(Storage.getItem(APPEARANCE_KEY))
     .then((raw) => {
-      if (!raw) {
+      if (!raw || appearanceFromServer) {
         return;
       }
-      const parsed = parseJson<Partial<AppearancePrefs> | null>(raw, null);
-      if (parsed && typeof parsed.themeId === "string") {
-        applyAppearance({
-          themeId: normalizeThemeId(parsed.themeId),
-          scheme:
-            parsed.scheme === "light" || parsed.scheme === "dark"
-              ? parsed.scheme
-              : "system",
-          font:
-            parsed.font === "serif" || parsed.font === "mono"
-              ? parsed.font
-              : "system",
-          size:
-            typeof parsed.size === "number" && parsed.size >= 12 && parsed.size <= 22
-              ? parsed.size
-              : 14,
-          density: parsed.density === "compact" ? "compact" : "comfortable",
-          language: parsed.language === "zh" ? "zh" : "en",
-        });
+      const parsed = parseAppearance(raw);
+      if (parsed) {
+        applyAppearance(parsed);
       }
     })
     .catch(() => {});
@@ -279,7 +292,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   Promise.resolve(Storage.getItem(SHORTCUTS_KEY))
     .then((raw) => {
-      if (!raw) return;
+      if (!raw || shortcutsFromServer) return;
       const parsed = parseJson<Record<string, string> | null>(raw, null);
       if (parsed && typeof parsed === "object") {
         shortcuts.set(parsed);
@@ -320,9 +333,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const setAppearance = (prefs: AppearancePrefs) => {
     const next = applyAppearance(prefs);
-    Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(next))).catch(
-      () => {},
-    );
+    const raw = JSON.stringify(next);
+    Promise.resolve(Storage.setItem(APPEARANCE_KEY, raw)).catch(() => {});
+    props.client.setUiPreference?.("appearance", raw);
   };
 
   const focusComposer = () => {
@@ -370,12 +383,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       next[id] = combo;
     }
     shortcuts.set(next);
-    Promise.resolve(Storage.setItem(SHORTCUTS_KEY, JSON.stringify(next))).catch(() => {});
+    const raw = JSON.stringify(next);
+    Promise.resolve(Storage.setItem(SHORTCUTS_KEY, raw)).catch(() => {});
+    props.client.setUiPreference?.("shortcuts", raw);
   };
 
   const resetShortcuts = () => {
     shortcuts.set({});
     Promise.resolve(Storage.setItem(SHORTCUTS_KEY, "{}")).catch(() => {});
+    props.client.setUiPreference?.("shortcuts", "{}");
   };
 
   const refreshSettings = () => {
@@ -609,7 +625,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       fileTabs.set([]);
       filePreview.set(null);
     }
-    seen = next.revision;
     state.set(next);
     activeId.set(next.activeId);
     if (previous.running && !next.running) {
@@ -621,30 +636,49 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  let seen = state().revision;
   const refresh = () => {
     applySnapshot(parseSnapshot(props.client.refresh()));
   };
 
-  let lastTurnRefresh = 0;
-  const timer = setInterval(() => {
-    const raw = props.client.poll(seen);
-    if (raw !== null) {
-      applySnapshot(parseSnapshot(raw));
-    }
-    const current = state();
-    if (!current.running) {
-      lastTurnRefresh = 0;
+  const applyRemotePreferences = (prefs: ServerPush["preferences"]) => {
+    if (!prefs) {
       return;
     }
-    const now = Date.now();
-    if (now - lastTurnRefresh >= 500) {
-      lastTurnRefresh = now;
-      refresh();
+    if (typeof prefs.appearance === "string") {
+      appearanceFromServer = true;
+      const parsed = parseAppearance(prefs.appearance);
+      if (parsed && JSON.stringify(parsed) !== JSON.stringify(appearance())) {
+        applyAppearance(parsed);
+      }
     }
-  }, 80);
+    if (typeof prefs.shortcuts === "string") {
+      shortcutsFromServer = true;
+      const parsed = parseJson<Record<string, string> | null>(prefs.shortcuts, null);
+      if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(shortcuts())) {
+        shortcuts.set(parsed);
+      }
+    }
+  };
+
+  const applyPush = (raw: string) => {
+    const payload = parseJson<ServerPush | null>(raw, null);
+    if (!payload) {
+      return;
+    }
+    if (payload.settings?.ok) {
+      settingsInfo.set(payload.settings);
+    }
+    applyRemotePreferences(payload.preferences);
+    if (payload.snapshot) {
+      applySnapshot(parseSnapshot(payload.snapshot));
+    }
+  };
+
+  const subscribed = props.client.subscribe ? props.client.subscribe(applyPush) : false;
   cleanup(() => {
-    clearInterval(timer);
+    if (subscribed) {
+      props.client.unsubscribe?.();
+    }
     clearTimeout(queueFlushTimer);
     props.client.shutdown();
   });

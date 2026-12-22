@@ -505,6 +505,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "dot-code-host",
+ "dot-code-server",
  "serde",
  "serde_json",
  "tempfile",
@@ -549,8 +550,20 @@ name = "dot-code-native"
 version = "0.1.0"
 dependencies = [
  "dot-code-host",
+ "dot-code-server",
  "nix 0.29.0",
  "nsh-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "dot-code-server"
+version = "0.1.0"
+dependencies = [
+ "dot-code-host",
+ "fs2",
  "serde",
  "serde_json",
  "tempfile",
