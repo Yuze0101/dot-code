@@ -1,10 +1,91 @@
 import type { JSX } from "nsh";
-import { Text, View } from "nsh";
-import { Button, Kbd, PixelIcon } from "nsh-glyph";
+import { platform, Text, View } from "nsh";
+import { Button, Kbd, NoticeBanner as GlyphNoticeBanner, PixelIcon } from "nsh-glyph";
+
+export interface NoticeBannerAction {
+  id: string;
+  label: string;
+  primary?: boolean;
+}
+
+export interface NoticeBannerProps {
+  tone?: "info" | "success" | "warning" | "danger";
+  title: string;
+  body?: string;
+  dismissible?: boolean;
+  onDismiss?: () => void;
+  actions?: NoticeBannerAction[];
+  onAction?: (event: { id: string }) => void;
+}
+
+const NOTICE_TONES = {
+  info: { symbol: "[i]", border: "border-l-foreground", ink: "text-foreground" },
+  success: { symbol: "[OK]", border: "border-l-primary", ink: "text-accent-foreground" },
+  warning: { symbol: "[~]", border: "border-l-primary", ink: "text-accent-foreground" },
+  danger: { symbol: "[!]", border: "border-l-destructive", ink: "text-destructive" },
+} as const;
+
+export function NoticeBanner(props: NoticeBannerProps) {
+  if (platform.idiom === "terminal") {
+    return (
+      <GlyphNoticeBanner
+        tone={props.tone ?? "info"}
+        title={props.title}
+        body={props.body ?? ""}
+        dismissible={props.dismissible ?? false}
+        onDismiss={props.onDismiss}
+        actions={props.actions ?? []}
+        onAction={props.onAction}
+      />
+    );
+  }
+  const tone = NOTICE_TONES[props.tone ?? "info"];
+  const actions = props.actions ?? [];
+  return (
+    <View
+      role="status"
+      class={`flex w-full min-w-0 flex-row items-start gap-3 border-l-2 bg-card px-3 py-2.5 font-mono text-foreground ${tone.border}`}
+    >
+      <Text class={`mt-0.5 shrink-0 font-mono text-[13px] font-bold ${tone.ink}`}>
+        {tone.symbol}
+      </Text>
+      <View class="flex min-w-0 flex-1 flex-col gap-1">
+        <Text class="font-mono text-[13px] font-bold text-foreground">{props.title}</Text>
+        <If when={(props.body ?? "").length > 0}>
+          <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+            {props.body ?? ""}
+          </Text>
+        </If>
+      </View>
+      <If when={actions.length > 0}>
+        <View class="ml-auto flex shrink-0 flex-row flex-wrap items-center gap-2">
+          {actions.map((action) => (
+            <Button
+              label={action.label}
+              variant={action.primary ? "default" : "outline"}
+              size="xs"
+              onPress={() => props.onAction?.({ id: action.id })}
+            />
+          ))}
+        </View>
+      </If>
+      <If when={props.dismissible === true}>
+        <Button
+          label="×"
+          variant="ghost"
+          size="xs"
+          accessibilityLabel="Dismiss notice"
+          onPress={props.onDismiss}
+        />
+      </If>
+    </View>
+  );
+}
 
 export function IconButton(props: {
   icon: string;
   label: string;
+  terminalGlyph?: string;
   onPress?: () => void;
   disabled?: boolean;
   active?: boolean;
@@ -12,10 +93,10 @@ export function IconButton(props: {
 }) {
   return (
     <Button
-      label={null}
-      icon={props.icon}
+      label={platform.idiom === "terminal" ? props.terminalGlyph ?? null : null}
+      icon={platform.idiom === "terminal" ? undefined : props.icon}
       variant={props.active ? "secondary" : "ghost"}
-      size="icon-sm"
+      size={platform.idiom === "terminal" ? "xs" : "icon-sm"}
       accessibilityLabel={props.label}
       disabled={props.disabled}
       testID={props.testID}

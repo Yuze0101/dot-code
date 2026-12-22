@@ -1,6 +1,7 @@
 import { Clipboard, effect, signal, Text, View } from "nsh";
 import { Button, CodeText, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import { tr } from "./i18n";
 import { EmptyState, MenuHeading } from "./ui-kit";
 import { formatBytes, formatTokens, parseOutputChunk } from "./workspace-state";
 
@@ -115,8 +116,8 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="file-text"
-          title="No conversation yet"
-          description="Open a conversation to look inside the transcript the model reads and edits."
+          title={tr("No conversation yet")}
+          description={tr("Open a conversation to look inside the transcript the model reads and edits.")}
         />
       </If>
       <If when={model.activeId() !== null}>

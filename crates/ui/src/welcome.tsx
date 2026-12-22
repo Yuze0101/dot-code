@@ -1,15 +1,14 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import {
   Button,
   Input,
-  NoticeBanner,
   PixelIcon,
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "nsh-glyph";
 import type { AppModel } from "./app-model";
-import { Divider, IconButton, MenuPanel, MenuRow } from "./ui-kit";
+import { Divider, IconButton, MenuPanel, MenuRow, NoticeBanner } from "./ui-kit";
 import type { ProjectRow } from "./workspace-types";
 import { tr } from "./i18n";
 
@@ -125,7 +124,13 @@ export function Welcome(props: { model: AppModel }) {
               {tr("Pick the service you have an account with to start.")}
             </Text>
           </View>
-          <View class="grid w-full grid-cols-2 gap-2">
+          <View
+            class={
+              platform.idiom === "terminal"
+                ? "flex w-full max-w-[680px] flex-col gap-1.5"
+                : "grid w-full grid-cols-2 gap-2"
+            }
+          >
             {SETUP_TILES.map((tile) => (
               <View
                 role="button"
@@ -137,17 +142,37 @@ export function Welcome(props: { model: AppModel }) {
                     openSetup(tile.id);
                   }
                 }}
-                class="flex min-w-0 cursor-pointer flex-row items-center gap-3 border border-border bg-card px-3 py-3 hover:border-primary hover:bg-secondary"
+                class={`flex min-w-0 cursor-pointer flex-row items-center border border-border hover:border-primary hover:bg-secondary ${
+                  platform.idiom === "terminal"
+                    ? "gap-2 bg-background px-2 py-1"
+                    : "gap-3 bg-card px-3 py-3"
+                }`}
               >
-                <PixelIcon name={tile.icon} size="md" tone="muted" />
-                <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <Text class="font-mono text-sm font-bold text-foreground">
-                    {tr(tile.name)}
-                  </Text>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                    {tr(tile.detail)}
-                  </Text>
-                </View>
+                <PixelIcon
+                  name={tile.icon}
+                  size={platform.idiom === "terminal" ? "sm" : "md"}
+                  tone="muted"
+                />
+                <If when={platform.idiom === "terminal"}>
+                  <View class="flex min-w-0 flex-1 flex-row items-baseline gap-2">
+                    <Text class="shrink-0 font-mono text-xs font-bold text-foreground">
+                      {tr(tile.name)}
+                    </Text>
+                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                      {tr(tile.detail)}
+                    </Text>
+                  </View>
+                </If>
+                <If when={platform.idiom !== "terminal"}>
+                  <View class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <Text class="font-mono text-sm font-bold text-foreground">
+                      {tr(tile.name)}
+                    </Text>
+                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                      {tr(tile.detail)}
+                    </Text>
+                  </View>
+                </If>
                 <PixelIcon name="chevron-right" size="sm" tone="muted" />
               </View>
             ))}
@@ -273,20 +298,22 @@ export function Welcome(props: { model: AppModel }) {
                     });
                   }}
                 />
-                <MenuRow
-                  label="Choose a folder…"
-                  icon="folder"
-                  onPress={() => {
-                    pickerOpen.set(false);
-                    projectQuery.set("");
-                    void model.addProject();
-                  }}
-                />
+                <If when={platform.idiom !== "terminal"}>
+                  <MenuRow
+                    label="Choose a folder…"
+                    icon="folder"
+                    onPress={() => {
+                      pickerOpen.set(false);
+                      projectQuery.set("");
+                      void model.addProject();
+                    }}
+                  />
+                </If>
               </MenuPanel>
             </PopoverContent>
           </Popover>
           <If when={currentProject().cwd && !currentProject().trusted && currentProject().exists}>
-            <View class="flex w-full max-w-[560px] flex-col gap-2">
+            <View class="flex w-[560px] max-w-full flex-col gap-2">
               <NoticeBanner
                 tone="warning"
                 title="Project not trusted"

@@ -9,10 +9,10 @@
     },
     {
       "name": "nsh-glyph",
-      "version": "0.5.1",
+      "version": "0.6.2",
       "source": "crates.io",
-      "checksum": "sha256-3430cd16085767fbb3d5a484ed2159e0da3d06672e7be95a56c9f40ad49f9aec",
-      "dir": "nsh-glyph/0.5.1",
+      "checksum": "sha256-b4af955df18ebeb2294e3161e1736f2d675a8eb9753c6999ab7dad930db14a17",
+      "dir": "nsh-glyph/0.6.2",
       "module": "nsh-glyph"
     }
   ]

@@ -265,6 +265,14 @@ function openHarness(
   });
 }
 
+function layoutWidthFor(app: App, width: number) {
+  return app.shows("id:terminal-shell") ? Math.floor(width / 8) * 8 : width;
+}
+
+function drawerWidthFor(app: App) {
+  return app.shows("id:terminal-shell") ? 320 : 420;
+}
+
 const sessions = [
   session("s1", "Fix login"),
   session("s2", "Session B"),
@@ -358,7 +366,8 @@ test("shell lays out sidebar, header, transcript and composer across the window"
     ),
   );
 
-  await app.waitFor("id:app-shell");
+  await app.waitFor("id:composer-dock");
+  expect(app.shows("id:app-shell") || app.shows("id:terminal-shell")).toBe(true);
   expect(app.shows("id:sidebar")).toBe(true);
   expect(app.shows("id:main-header")).toBe(true);
   expect(app.shows("id:transcript")).toBe(true);
@@ -659,7 +668,7 @@ test("side drawer files browse, preview and git diff render in the panel", async
   await app.waitFor("id:side-drawer");
   const drawer = app.layout("id:side-drawer");
   expect(drawer).not.toBeNull();
-  expect(drawer!.width).toBe(420);
+  expect(drawer!.width).toBe(drawerWidthFor(app));
   expect(app.texts()).toContain("README.md");
   expect(app.texts()).toContain("src");
 
@@ -678,6 +687,65 @@ test("side drawer files browse, preview and git diff render in the panel", async
   await app.press("label:History tab");
   await app.waitFor("text:Initial commit");
   expect(app.texts()).toContain("Initial commit");
+});
+
+test("image file preview adapts to the active dialect", async () => {
+  const listing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: ".",
+    relative: "",
+    items: [
+      {
+        name: "shot.png",
+        path: "shot.png",
+        relative: "shot.png",
+        directory: false,
+        size: 10,
+        modified: "2026-12-20T09:00:00Z",
+      },
+    ],
+  };
+  const imageContent: FileContentRow = {
+    ok: true,
+    root: "work",
+    path: "shot.png",
+    absPath: "/work/dot-code/shot.png",
+    name: "shot.png",
+    kind: "image",
+    size: 10,
+    mime: "image/png",
+    dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    truncated: false,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        fileListings: { "work:.": listing },
+        fileContents: { "work:shot.png": imageContent },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  await app.press("label:Workspace overview");
+  await app.press("Files");
+  await app.waitFor("id:side-drawer");
+  await app.press("shot.png");
+  await app.waitFor("id:image-lightbox");
+  expect(app.texts()).toContain("shot.png");
+  if (terminal) {
+    expect(app.texts().some((text) => text.includes("unavailable in the terminal"))).toBe(true);
+    expect(app.texts()).not.toContain("Zoom in");
+    expect(app.shows("Download image")).toBe(false);
+  } else {
+    expect(app.texts()).toContain("Zoom in");
+    expect(app.shows("label:Download image")).toBe(true);
+  }
+  await app.press("Close image preview");
+  await app.waitUntil(() => app.shows("id:image-lightbox") === false);
 });
 
 test("settings pages, progress toggle and trash restore work", async () => {
@@ -700,7 +768,9 @@ test("settings pages, progress toggle and trash restore work", async () => {
 
   await app.press("Settings");
   await app.waitFor("id:settings-window");
-  expect(app.layout("id:settings-window")!.width).toBe(900);
+  expect(app.layout("id:settings-window")!.width).toBe(
+    app.shows("id:terminal-shell") ? Math.min(layoutWidthFor(app, 1280), 1120) : 900,
+  );
   expect(app.texts()).toContain("General");
 
   await app.press("label:Progress updates");
@@ -744,7 +814,7 @@ test("command palette switches sessions and shortcuts toggle chrome", async () =
 
   await app.keyboard.press("mod+alt+b");
   await app.waitFor("id:side-drawer");
-  expect(app.layout("id:side-drawer")!.width).toBe(420);
+  expect(app.layout("id:side-drawer")!.width).toBe(drawerWidthFor(app));
   await app.keyboard.press("mod+alt+b");
   await app.waitUntil(() => app.shows("id:side-drawer") === false);
 
@@ -757,11 +827,20 @@ test("command palette switches sessions and shortcuts toggle chrome", async () =
 test("terminal dock opens a terminal for the active conversation", async () => {
   const app = await openHarness(activeFixture());
   await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
 
   await app.keyboard.press("mod+j");
   await app.waitFor("id:terminal-dock");
-  await app.waitFor("label:Terminal");
-  expect(app.texts()).toContain("Terminal");
+  if (terminal) {
+    await app.waitFor("label:Terminal command");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("$")));
+    await app.type("label:Terminal command", "echo tui-check");
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.texts().some((text) => text.includes("echo tui-check")));
+  } else {
+    await app.waitFor("label:Terminal");
+    expect(app.texts()).toContain("Terminal");
+  }
   expect(app.shows("label:New terminal")).toBe(true);
   expect(app.shows("label:Hide the terminal")).toBe(true);
 
@@ -978,12 +1057,22 @@ test("composer attaches an image chosen from the host", async () => {
       },
     ),
   );
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
   await app.waitFor("label:Attach images or files");
 
   await app.press("label:Attach images or files");
-  await app.press("Choose images…");
+  if (terminal) {
+    await app.press("Attach file by path…");
+    await app.waitFor("text:Attach file");
+    await app.type("label:Attach file", "/tmp/shot.png");
+    await app.press("Attach");
+  } else {
+    await app.press("Choose images…");
+  }
   await app.waitFor("text:shot.png");
   expect(app.texts()).toContain("shot.png");
+  expect(app.shows("label:Attached image shot.png")).toBe(true);
   expect(app.shows("label:Remove shot.png")).toBe(true);
   await app.press("label:Remove shot.png");
   await app.waitUntil(() => app.texts().includes("shot.png") === false);
@@ -1017,6 +1106,9 @@ test("composer slash menu, file mentions and shell commands execute", async () =
   await app.press("label:/help command");
   await app.waitFor("id:help-dialog");
   expect(app.texts()).toContain("Keys and commands");
+  expect(app.texts()).toContain("KEYBOARD");
+  expect(app.texts()).toContain("COMMANDS");
+  expect(app.texts()).toContain("/new");
   await app.waitUntil(() => app.texts().includes("/deploy"));
   await app.press("Close");
   await app.waitUntil(() => app.shows("id:help-dialog") === false);
@@ -1050,21 +1142,30 @@ test("transcript timeline, earlier history, branching and image lightbox work", 
     many.push(event("assistant", { text: `Answer ${turn}` }));
   }
   const app = await openHarness(activeFixture({ events: many }));
-  await app.waitFor("id:timeline-rail");
+  await app.waitFor("id:composer-dock");
+  await app.waitFor("text:Task 12");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.shows("id:timeline-rail")).toBe(false);
+  } else {
+    await app.waitFor("id:timeline-rail");
+  }
   expect(app.texts()).not.toContain("Task 1");
   expect(app.texts()).toContain("Task 12");
   await app.press("Load earlier messages");
   await app.waitFor("text:Task 1");
   expect(app.texts()).toContain("Task 1");
 
-  await app.hover("label:Jump to turn 12: Task 12");
-  await app.waitFor("id:timeline-preview");
-  expect(app.texts()).toContain("Answer 12");
-  expect(app.texts()).toContain("TURN 12");
+  if (!terminal) {
+    await app.hover("label:Jump to turn 12: Task 12");
+    await app.waitFor("id:timeline-preview");
+    expect(app.texts()).toContain("Answer 12");
+    expect(app.texts()).toContain("TURN 12");
 
-  await app.press("label:Jump to turn 1: Task 1");
-  await app.waitFor("text:Task 1");
-  expect(app.texts()).toContain("Answer 1");
+    await app.press("label:Jump to turn 1: Task 1");
+    await app.waitFor("text:Task 1");
+    expect(app.texts()).toContain("Answer 1");
+  }
 
   await app.press("label:Branch in new chat >> nth=0");
   await app.waitFor("text:Fix login (branch)");
@@ -1095,13 +1196,19 @@ test("transcript shows attached images and opens the lightbox", async () => {
       ],
     }),
   );
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
   await app.waitFor("label:Attached image shot.png");
   await app.press("label:Attached image shot.png");
   await app.waitFor("id:image-lightbox");
   expect(app.texts()).toContain("shot.png");
-  await app.press("Zoom in");
-  await app.waitFor("text:125%");
-  expect(app.texts()).toContain("125%");
+  if (terminal) {
+    expect(app.texts().some((text) => text.includes("unavailable in the terminal"))).toBe(true);
+  } else {
+    await app.press("Zoom in");
+    await app.waitFor("text:125%");
+    expect(app.texts()).toContain("125%");
+  }
   await app.press("Close image preview");
   await app.waitUntil(() => app.shows("id:image-lightbox") === false);
 });
@@ -1184,6 +1291,9 @@ test("dropping a local image attaches it to the composer", async () => {
     ),
   );
   await app.waitFor("id:composer-dock");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
   await app.dropFiles("id:composer-dock", ["file:///tmp/drop.png"]);
   await app.waitFor("text:drop.png");
   expect(app.shows("label:Remove drop.png")).toBe(true);
@@ -1358,4 +1468,11 @@ test("appearance language switches the interface to Chinese", async () => {
   await app.waitUntil(() => app.shows("id:settings-window") === false);
   await app.waitUntil(() => app.texts().includes("新建对话"));
   expect(app.texts()).toContain("新建对话");
+  if (app.shows("id:terminal-shell")) {
+    expect(app.texts()).toContain("[会话 ▾]");
+    expect(app.texts()).toContain("[工作区 ▾]");
+    expect(app.texts()).toContain("[面板]");
+    expect(app.texts()).toContain("设置");
+    expect(app.texts().some((text) => text.includes("Enter 发送"))).toBe(true);
+  }
 });

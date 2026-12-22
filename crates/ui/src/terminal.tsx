@@ -1,6 +1,7 @@
-import { effect, PanResponder, signal, Storage, Text, untracked, View } from "nsh";
-import { Terminal, type TerminalRef } from "nsh-glyph";
+import { effect, PanResponder, platform, Scroll, signal, Storage, Text, untracked, View } from "nsh";
+import { CodeText, Input, Terminal, type TerminalRef } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import { tr } from "./i18n";
 import { IconButton } from "./ui-kit";
 import type { TerminalInfoRow, TerminalReadRow } from "./workspace-types";
 import { parseJson } from "./workspace-state";
@@ -9,6 +10,23 @@ const TERM_HEIGHT_KEY = "dotcode.termHeight";
 const MIN_TERM_HEIGHT = 120;
 const MAX_TERM_HEIGHT = 720;
 const DEFAULT_TERM_HEIGHT = 280;
+const TUI_OUTPUT_LIMIT = 8000;
+
+function cleanTerminalOutput(raw: string): string {
+  return raw
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+}
+
+function appendTerminalOutput(current: string, addition: string): string {
+  const next = current + cleanTerminalOutput(addition);
+  return next.length > TUI_OUTPUT_LIMIT
+    ? next.slice(next.length - TUI_OUTPUT_LIMIT)
+    : next;
+}
 
 interface TerminalListResult {
   ok: boolean;
@@ -52,6 +70,8 @@ export function TerminalDock(props: { model: AppModel }) {
   const creating = signal(false);
   const height = signal(DEFAULT_TERM_HEIGHT);
   const commandTick = signal(0);
+  const tuiOutput = signal("");
+  const tuiCommand = signal("");
   let termRef: TerminalRef | undefined;
   let pollCursor = 0;
   let lastOutputAt = 0;
@@ -77,6 +97,12 @@ export function TerminalDock(props: { model: AppModel }) {
 
   const saveHeight = (value: number) => {
     Promise.resolve(Storage.setItem(TERM_HEIGHT_KEY, String(value))).catch(() => {});
+  };
+
+  const stepHeight = (delta: number) => {
+    const next = clampHeight(height() + delta);
+    height.set(next);
+    saveHeight(next);
   };
 
   const panResponder = PanResponder.create({
@@ -107,9 +133,11 @@ export function TerminalDock(props: { model: AppModel }) {
   const applyItem = (item: TerminalReadRow) => {
     if (item.reset) {
       termRef?.reset();
+      tuiOutput.set("");
     }
     if (item.output) {
       termRef?.write(item.output);
+      tuiOutput.update((current) => appendTerminalOutput(current, item.output));
       lastOutputAt = Date.now();
     }
     pollCursor = item.cursor;
@@ -161,6 +189,8 @@ export function TerminalDock(props: { model: AppModel }) {
     activeId.set(terminal.id);
     status.set(shortCwd(terminal.cwd));
     pollCursor = 0;
+    tuiOutput.set("");
+    tuiCommand.set("");
     termRef?.reset();
     lastOutputAt = Date.now();
     setTimeout(() => {
@@ -249,6 +279,8 @@ export function TerminalDock(props: { model: AppModel }) {
     if (keep !== untracked(() => activeId())) {
       activeId.set(keep);
       pollCursor = 0;
+      tuiOutput.set("");
+      tuiCommand.set("");
       termRef?.reset();
     }
     const active = items.find((item) => item.id === keep);
@@ -307,6 +339,8 @@ export function TerminalDock(props: { model: AppModel }) {
     }
     activeId.set(id);
     pollCursor = 0;
+    tuiOutput.set("");
+    tuiCommand.set("");
     termRef?.reset();
     const item = terminals().find((existing) => existing.id === id);
     if (item) {
@@ -333,6 +367,8 @@ export function TerminalDock(props: { model: AppModel }) {
       const next = remaining[0] ?? null;
       activeId.set(next ? next.id : null);
       pollCursor = 0;
+      tuiOutput.set("");
+      tuiCommand.set("");
       termRef?.reset();
       if (!next) {
         model.terminalOpen.set(false);
@@ -359,6 +395,7 @@ export function TerminalDock(props: { model: AppModel }) {
   };
 
   const clearScreen = () => {
+    tuiOutput.set("");
     termRef?.write("\u001b[H\u001b[2J\u001b[3J");
     sendData("\u000c");
     termRef?.focus();
@@ -398,13 +435,44 @@ export function TerminalDock(props: { model: AppModel }) {
         <View
           testID="terminal-grip"
           {...panResponder.panHandlers}
-          accessibilityLabel={`Resize terminal, ${height()} px`}
-          style={{ cursor: "row-resize" }}
-          class="flex h-3 w-full shrink-0 items-center justify-center border-b border-border bg-card"
+          accessibilityLabel={
+            platform.idiom === "terminal" ? undefined : `Resize terminal, ${height()} px`
+          }
+          style={platform.idiom === "terminal" ? undefined : { cursor: "row-resize" }}
+          class={`flex w-full shrink-0 items-center justify-center border-b border-border bg-card ${
+            platform.idiom === "terminal" ? "h-8" : "h-3"
+          }`}
         >
-          <Text class="font-mono text-[9px] leading-none text-muted-foreground">
-            {`${height()}px`}
-          </Text>
+          <If when={platform.idiom === "terminal"}>
+            <View class="flex h-full w-full flex-row items-center justify-center gap-3">
+              <View
+                role="button"
+                focusable
+                accessibilityLabel="Shrink terminal"
+                onPress={() => stepHeight(-40)}
+                class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+              >
+                <Text class="font-mono text-[11px] text-muted-foreground">−</Text>
+              </View>
+              <Text class="font-mono text-[9px] leading-none text-muted-foreground">
+                {`${height()}px`}
+              </Text>
+              <View
+                role="button"
+                focusable
+                accessibilityLabel="Grow terminal"
+                onPress={() => stepHeight(40)}
+                class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
+              >
+                <Text class="font-mono text-[11px] text-muted-foreground">+</Text>
+              </View>
+            </View>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <Text class="font-mono text-[9px] leading-none text-muted-foreground">
+              {`${height()}px`}
+            </Text>
+          </If>
         </View>
         <View class="flex w-full min-w-0 shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1">
           <View class="flex min-w-0 flex-1 flex-row items-center gap-0.5 flex-wrap">
@@ -434,6 +502,7 @@ export function TerminalDock(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="close"
+                  terminalGlyph="×"
                   label={`Close ${
                     item.name || `Terminal ${index + 1}`
                   }`}
@@ -441,19 +510,19 @@ export function TerminalDock(props: { model: AppModel }) {
                 />
               </View>
             ))}
+            <IconButton
+              icon="plus"
+              terminalGlyph="+"
+              label="New terminal"
+              disabled={sessionId() === null || creating()}
+              onPress={() => {
+                const current = sessionId();
+                if (current) {
+                  startTerminal(current);
+                }
+              }}
+            />
           </View>
-          <IconButton
-            icon="plus"
-            label="New terminal"
-            disabled={sessionId() === null || creating()}
-            onPress={() => {
-              const current = sessionId();
-              if (current) {
-                startTerminal(current);
-              }
-            }}
-          />
-          <View class="flex-1" />
           <View
             role="button"
             focusable
@@ -466,35 +535,67 @@ export function TerminalDock(props: { model: AppModel }) {
           <View
             role="button"
             focusable
-            accessibilityLabel="Clear the screen"
+            accessibilityLabel={tr("Clear the screen")}
             onPress={clearScreen}
             class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary"
           >
-            <Text class="font-mono text-[11px] text-muted-foreground">Clear</Text>
+            <Text class="font-mono text-[11px] text-muted-foreground">{tr("Clear")}</Text>
           </View>
           <IconButton
             icon="chevron-down"
-            label="Hide the terminal"
+            terminalGlyph={`[${tr("Hide")}]`}
+            label={tr("Hide the terminal", "隐藏终端")}
             onPress={() => model.terminalOpen.set(false)}
           />
         </View>
 
         <If when={sessionId() !== null && activeTerminal() !== null}>
-          <View class="flex min-h-0 flex-1 flex-col">
-            <Terminal
-              ref={(node) => {
-                termRef = node;
-              }}
-              class="min-h-0 flex-1"
-              scrollback={3000}
-              fontSize={12.5}
-              lineHeight={17}
-              cursorBlink
-              accessibilityLabel="Terminal"
-              onData={(event) => sendData(event.data)}
-              onResize={(event) => resize(event.cols, event.rows)}
-            />
-          </View>
+          <If when={platform.idiom === "terminal"}>
+            <View testID="terminal-tui" class="flex min-h-0 flex-1 flex-col gap-1 p-2">
+              <Scroll class="min-h-0 flex-1" contentClass="w-full min-w-0">
+                <CodeText
+                  text={tuiOutput().length > 0 ? tuiOutput() : status()}
+                  selectable
+                  wrap
+                  accessibilityLabel="Terminal output"
+                />
+              </Scroll>
+              <Input
+                value={tuiCommand()}
+                placeholder="Type a command and press Enter"
+                accessibilityLabel="Terminal command"
+                autoCorrect={false}
+                submitBehavior="submit"
+                class="h-8 w-full min-w-0"
+                onChange={(event) => tuiCommand.set(event.value)}
+                onSubmit={() => {
+                  const command = tuiCommand().trim();
+                  if (!command) {
+                    return;
+                  }
+                  tuiCommand.set("");
+                  sendData(`${command}\r`);
+                }}
+              />
+            </View>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <View class="flex min-h-0 flex-1 flex-col">
+              <Terminal
+                ref={(node) => {
+                  termRef = node;
+                }}
+                class="min-h-0 flex-1"
+                scrollback={3000}
+                fontSize={12.5}
+                lineHeight={17}
+                cursorBlink
+                accessibilityLabel="Terminal"
+                onData={(event) => sendData(event.data)}
+                onResize={(event) => resize(event.cols, event.rows)}
+              />
+            </View>
+          </If>
         </If>
         <If when={sessionId() !== null && activeTerminal() === null}>
           <View class="flex min-h-0 flex-1 items-center justify-center p-4">
@@ -512,7 +613,9 @@ export function TerminalDock(props: { model: AppModel }) {
             {status()}
           </Text>
           <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
-            Output stays local and is never sent to the model automatically.
+            {platform.idiom === "terminal"
+              ? "Output stays local."
+              : "Output stays local and is never sent to the model automatically."}
           </Text>
         </View>
       </View>

@@ -1,4 +1,4 @@
-import { Clipboard, effect, Image, openUrl, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, effect, Image, openUrl, platform, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -593,6 +593,20 @@ function WorkFold(props: {
 function UserMessage(props: { event: EventRow; model: AppModel; active: boolean }) {
   const model = props.model;
   const event = props.event;
+  const openImagePreview = (image: EventRow["images"][number]) => {
+    const items = event.images
+      .filter((item) => (item.dataUrl ?? "").length > 0)
+      .map((item) => ({
+        src: item.dataUrl ?? "",
+        title: item.name,
+        path: null,
+      }));
+    if (items.length === 0) {
+      return;
+    }
+    const index = items.findIndex((item) => item.src === image.dataUrl);
+    model.openLightbox(items, index < 0 ? 0 : index);
+  };
   return (
     <View
       testID="user-message"
@@ -600,50 +614,71 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
     >
       <If when={event.images.length > 0}>
         <View class="flex max-w-[72%] min-w-0 flex-col items-end gap-1.5">
-          <If when={event.images.some((image) => (image.dataUrl ?? "").length > 0)}>
+          <If when={platform.idiom === "terminal"}>
             <View class="flex flex-wrap flex-row justify-end gap-1.5">
-              {event.images
-                .filter((image) => (image.dataUrl ?? "").length > 0)
-                .map((image) => (
+              {event.images.map((image) =>
+                (image.dataUrl ?? "").length > 0 ? (
                   <View
                     role="button"
                     focusable
                     accessibilityLabel={`Attached image ${image.name}`}
-                    onPress={() => {
-                      const items = event.images
-                        .filter((item) => (item.dataUrl ?? "").length > 0)
-                        .map((item) => ({
-                          src: item.dataUrl ?? "",
-                          title: item.name,
-                          path: null,
-                        }));
-                      const index = items.findIndex((item) => item.src === image.dataUrl);
-                      model.openLightbox(items, index < 0 ? 0 : index);
-                    }}
-                    class="cursor-pointer border border-border bg-card"
+                    onPress={() => openImagePreview(image)}
+                    class="min-w-0 max-w-[420px] cursor-pointer border border-border bg-background px-2 py-1"
                   >
-                    <Image
-                      src={image.dataUrl ?? ""}
-                      class="max-h-[240px] max-w-[320px] object-contain"
-                    />
+                    <Text class="truncate font-mono text-[11px] text-foreground">
+                      {`IMG ${image.name} · ${imageAttachmentMeta(image)}`}
+                    </Text>
                   </View>
+                ) : (
+                  <View
+                    role="group"
+                    accessibilityLabel={`Attached image ${image.name}`}
+                    class="min-w-0 max-w-[420px] border border-border bg-background px-2 py-1"
+                  >
+                    <Text class="truncate font-mono text-[11px] text-foreground">
+                      {`IMG ${image.name} · ${imageAttachmentMeta(image)}`}
+                    </Text>
+                  </View>
+                ),
+              )}
+            </View>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <If when={event.images.some((image) => (image.dataUrl ?? "").length > 0)}>
+              <View class="flex flex-wrap flex-row justify-end gap-1.5">
+                {event.images
+                  .filter((image) => (image.dataUrl ?? "").length > 0)
+                  .map((image) => (
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={`Attached image ${image.name}`}
+                      onPress={() => openImagePreview(image)}
+                      class="cursor-pointer border border-border bg-card"
+                    >
+                      <Image
+                        src={image.dataUrl ?? ""}
+                        class="max-h-[240px] max-w-[320px] object-contain"
+                      />
+                    </View>
+                  ))}
+              </View>
+            </If>
+            <View class="flex flex-wrap flex-row justify-end gap-1.5">
+              {event.images
+                .filter((image) => (image.dataUrl ?? "").length === 0)
+                .map((image) => (
+                  <Attachment
+                    name={image.name}
+                    meta={imageAttachmentMeta(image)}
+                    glyph="IMG"
+                    status="ready"
+                    size="xs"
+                    accessibilityLabel={`Attached image ${image.name}`}
+                  />
                 ))}
             </View>
           </If>
-          <View class="flex flex-wrap flex-row justify-end gap-1.5">
-            {event.images
-              .filter((image) => (image.dataUrl ?? "").length === 0)
-              .map((image) => (
-                <Attachment
-                  name={image.name}
-                  meta={imageAttachmentMeta(image)}
-                  glyph="IMG"
-                  status="ready"
-                  size="xs"
-                  accessibilityLabel={`Attached image ${image.name}`}
-                />
-              ))}
-          </View>
         </View>
       </If>
       <If when={event.text.trim().length > 0}>
@@ -655,10 +690,10 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
       </If>
       <View class="flex flex-row items-center gap-1">
         <Button
-          label={null}
-          icon="copy"
+          label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
+          icon={platform.idiom === "terminal" ? undefined : "copy"}
           variant="ghost"
-          size="icon-xs"
+          size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
           accessibilityLabel={tr("Copy message")}
           onPress={() => {
             Promise.resolve(Clipboard.writeText(event.text))
@@ -674,10 +709,10 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
         />
         <If when={event.turn !== null && event.turn !== undefined}>
           <Button
-            label={null}
-            icon="undo"
+            label={platform.idiom === "terminal" ? tr("Rewind", "回退") : null}
+            icon={platform.idiom === "terminal" ? undefined : "undo"}
             variant="ghost"
-            size="icon-xs"
+            size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
             accessibilityLabel={tr("Go back to before this message")}
             disabled={model.state().running}
             onPress={() => model.requestRewind(event)}
@@ -971,10 +1006,10 @@ export function TranscriptView(props: { model: AppModel }) {
             <MarkdownBlock text={answer?.text ?? ""} model={model} />
             <View class="flex flex-row items-center gap-1">
               <Button
-                label={null}
-                icon="copy"
+                label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
+                icon={platform.idiom === "terminal" ? undefined : "copy"}
                 variant="ghost"
-                size="icon-xs"
+                size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
                 accessibilityLabel={tr("Copy reply")}
                 onPress={() => {
                   Promise.resolve(Clipboard.writeText(answer?.text ?? ""))
@@ -990,10 +1025,10 @@ export function TranscriptView(props: { model: AppModel }) {
               />
               <If when={turn > 0}>
                 <Button
-                  label={null}
-                  icon="git-branch"
+                  label={platform.idiom === "terminal" ? tr("Branch", "分支") : null}
+                  icon={platform.idiom === "terminal" ? undefined : "git-branch"}
                   variant="ghost"
-                  size="icon-xs"
+                  size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
                   accessibilityLabel={tr("Branch in new chat")}
                   disabled={snapshot().running}
                   onPress={() => model.branchAtTurn(turn)}
@@ -1219,7 +1254,7 @@ export function TranscriptView(props: { model: AppModel }) {
                 })}
               </View>
             </MessageScroller>
-            <If when={turns().length > 1}>
+            <If when={platform.idiom !== "terminal" && turns().length > 1}>
               <View
                 testID="timeline-rail"
                 role="navigation"

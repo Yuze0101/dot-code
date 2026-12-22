@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import { Button, PixelIcon } from "nsh-glyph";
 import type { AppModel, DrawerKind, FilePreviewTarget } from "./app-model";
 import { ActivityPanel } from "./drawer-activity";
@@ -53,9 +53,19 @@ export function SideDrawer(props: { model: AppModel }) {
   return (
     <View
       testID="side-drawer"
-      style={previewMode() ? { width: "48%" } : undefined}
+      style={
+        previewMode()
+          ? { width: platform.idiom === "terminal" ? "42%" : "48%" }
+          : undefined
+      }
       class={`flex h-full shrink-0 flex-col border-l border-border bg-card ${
-        previewMode() ? "min-w-[420px] max-w-[720px]" : "w-[420px]"
+        previewMode()
+          ? platform.idiom === "terminal"
+            ? "min-w-[320px] max-w-[520px]"
+            : "min-w-[420px] max-w-[720px]"
+          : platform.idiom === "terminal"
+            ? "w-[320px]"
+            : "w-[420px]"
       }`}
     >
       <View class="flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1.5">
@@ -101,6 +111,7 @@ export function SideDrawer(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="close"
+                  terminalGlyph="×"
                   label={`Close ${baseName(tab.path)}`}
                   onPress={() => model.closeFileTab(tab)}
                 />
@@ -116,7 +127,9 @@ export function SideDrawer(props: { model: AppModel }) {
                 focusable
                 accessibilityLabel={`${tab.label} panel`}
                 onPress={() => model.openDrawer(tab.kind, null)}
-                class={`flex h-8 cursor-pointer items-center border-b-2 px-2.5 font-mono text-xs ${
+                class={`flex h-8 cursor-pointer items-center border-b-2 font-mono text-xs ${
+                  platform.idiom === "terminal" ? "px-1" : "px-2.5"
+                } ${
                   tabbedKind() === tab.kind
                     ? "border-b-primary font-bold text-foreground"
                     : "border-b-transparent text-muted-foreground hover:text-foreground"
@@ -135,8 +148,8 @@ export function SideDrawer(props: { model: AppModel }) {
         <If when={!previewMode()}>
           <View class="flex-1" />
         </If>
-        <IconButton icon="refresh" label={tr("Refresh panel")} onPress={refresh} />
-        <IconButton icon="close" label={tr("Close the side panel")} onPress={() => model.closeDrawer()} />
+        <IconButton icon="refresh" terminalGlyph="↻" label={tr("Refresh panel")} onPress={refresh} />
+        <IconButton icon="close" terminalGlyph="×" label={tr("Close the side panel")} onPress={() => model.closeDrawer()} />
       </View>
       <Scroll class="min-h-0 flex-1">
         <View class={`flex w-full min-w-0 flex-col ${compactUi() ? "p-2" : "p-3"}`}>

@@ -8,6 +8,7 @@ import {
   keymap,
   openUrl,
   Picker,
+  platform,
   Scroll,
   signal,
   Storage,
@@ -20,7 +21,6 @@ import {
   Checkbox,
   Input,
   NativeSelect,
-  NoticeBanner,
   PixelIcon,
   Spinner,
   Switch,
@@ -36,6 +36,7 @@ import {
   EmptyState,
   IconButton,
   MenuHeading,
+  NoticeBanner,
 } from "./ui-kit";
 import type {
   ContextDetailsRow,
@@ -216,11 +217,12 @@ function SettingRow(props: {
   detail?: string | null;
   children?: JSX.Element;
 }) {
+  const terminal = platform.idiom === "terminal";
   return (
     <View
-      class={`flex w-full min-w-0 flex-row items-start justify-between gap-4 border-b border-border px-3 last:border-b-0 ${
-        compactUi() ? "py-1.5" : "py-2.5"
-      }`}
+      class={`flex w-full min-w-0 border-b border-border px-3 last:border-b-0 ${
+        terminal ? "flex-col items-stretch gap-1.5" : "flex-row items-start justify-between gap-4"
+      } ${compactUi() ? "py-1.5" : "py-2.5"}`}
     >
       <View class="flex min-w-0 flex-1 flex-col gap-0.5">
         <Text class="font-mono text-xs font-bold text-foreground">{tr(props.label)}</Text>
@@ -230,7 +232,35 @@ function SettingRow(props: {
           </Text>
         </If>
       </View>
-      <View class="flex shrink-0 flex-row flex-wrap items-center justify-end gap-2">
+      <View
+        class={`flex min-w-0 flex-row flex-wrap gap-2 gap-y-1.5 ${
+          terminal ? "w-full items-center justify-start" : "shrink-0 items-center justify-end"
+        }`}
+      >
+        {props.children}
+      </View>
+    </View>
+  );
+}
+
+function FieldRow(props: {
+  label: string;
+  detail?: string | null;
+  labelWidth?: string;
+  children?: JSX.Element;
+}) {
+  const terminal = platform.idiom === "terminal";
+  return (
+    <View
+      class={`flex w-full min-w-0 ${terminal ? "flex-col items-stretch gap-1" : "flex-row items-center gap-2"}`}
+    >
+      <View class={`flex shrink-0 flex-col gap-0.5 ${terminal ? "w-full" : props.labelWidth ?? "w-40"}`}>
+        <Text class="font-mono text-xs font-bold text-foreground">{props.label}</Text>
+        <If when={(props.detail ?? "").length > 0}>
+          <Text class="font-mono text-[10px] text-muted-foreground">{props.detail ?? ""}</Text>
+        </If>
+      </View>
+      <View class={terminal ? "flex w-full min-w-0 flex-row flex-wrap items-center gap-2" : "flex min-w-0 flex-1 flex-row items-center gap-2"}>
         {props.children}
       </View>
     </View>
@@ -2943,10 +2973,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </If>
             <If when={!addingPick() && activePreset !== null}>
               <View class="flex w-full min-w-0 flex-col gap-1.5">
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    NAME
-                  </Text>
+                <FieldRow label="NAME" labelWidth="w-32">
                   <Input
                     value={addName()}
                     placeholder="e.g. Work gateway"
@@ -2955,11 +2982,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addName.set(event.value)}
                   />
-                </View>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    PROTOCOL
-                  </Text>
+                </FieldRow>
+                <FieldRow label="PROTOCOL" labelWidth="w-32">
                   <NativeSelect
                     options={PROVIDERS}
                     value={addProvider()}
@@ -2967,11 +2991,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     size="sm"
                     onChange={(event) => addProvider.set(event.value)}
                   />
-                </View>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    ADDRESS
-                  </Text>
+                </FieldRow>
+                <FieldRow label="ADDRESS" labelWidth="w-32">
                   <Input
                     value={addBase()}
                     placeholder="https://…/v1"
@@ -2980,11 +3001,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addBase.set(event.value)}
                   />
-                </View>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    MODEL
-                  </Text>
+                </FieldRow>
+                <FieldRow label="MODEL" labelWidth="w-32">
                   <Input
                     value={addModel()}
                     placeholder="model-id"
@@ -2993,11 +3011,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addModel.set(event.value)}
                   />
-                </View>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    KEY VARIABLE
-                  </Text>
+                </FieldRow>
+                <FieldRow label="KEY VARIABLE" labelWidth="w-32">
                   <Input
                     value={addKeyEnv()}
                     placeholder="CUSTOM_API_KEY"
@@ -3006,11 +3021,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addKeyEnv.set(event.value)}
                   />
-                </View>
-                <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="w-32 shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
-                    API KEY
-                  </Text>
+                </FieldRow>
+                <FieldRow label="API KEY" labelWidth="w-32">
                   <Input
                     value={addKey()}
                     masked
@@ -3020,7 +3032,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     class="h-8 min-w-0 flex-1"
                     onChange={(event) => addKey.set(event.value)}
                   />
-                </View>
+                </FieldRow>
                 <View class="flex w-full flex-row items-center justify-between gap-2">
                   <Text class="font-mono text-xs font-bold text-foreground">
                     Use for new conversations
@@ -3656,13 +3668,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       </Section>
       <Section title="Add a server">
         <View class="flex w-full min-w-0 flex-col gap-2 p-3">
-          <View class="flex w-full flex-row items-center gap-2">
-            <View class="flex w-40 shrink-0 flex-col gap-0.5">
-              <Text class="font-mono text-xs font-bold text-foreground">Name</Text>
-              <Text class="font-mono text-[10px] text-muted-foreground">
-                How the model refers to it
-              </Text>
-            </View>
+          <FieldRow label="Name" detail="How the model refers to it">
             <Input
               value={mcpName()}
               placeholder="files"
@@ -3671,14 +3677,8 @@ export function SettingsDialog(props: { model: AppModel }) {
               class="h-8 min-w-0 flex-1"
               onChange={(event) => mcpName.set(event.value)}
             />
-          </View>
-          <View class="flex w-full flex-row items-center gap-2">
-            <View class="flex w-40 shrink-0 flex-col gap-0.5">
-              <Text class="font-mono text-xs font-bold text-foreground">Command or address</Text>
-              <Text class="font-mono text-[10px] text-muted-foreground">
-                What starts it, or its http(s) address
-              </Text>
-            </View>
+          </FieldRow>
+          <FieldRow label="Command or address" detail="What starts it, or its http(s) address">
             <Input
               value={mcpTarget()}
               placeholder="npx -y some-mcp-server ~/notes"
@@ -3688,14 +3688,8 @@ export function SettingsDialog(props: { model: AppModel }) {
               onChange={(event) => mcpTarget.set(event.value)}
               onSubmit={submitMcpServer}
             />
-          </View>
-          <View class="flex w-full flex-row items-center gap-2">
-            <View class="flex w-40 shrink-0 flex-col gap-0.5">
-              <Text class="font-mono text-xs font-bold text-foreground">Environment</Text>
-              <Text class="font-mono text-[10px] text-muted-foreground">
-                NAME=VALUE pairs (headers, for an address)
-              </Text>
-            </View>
+          </FieldRow>
+          <FieldRow label="Environment" detail="NAME=VALUE pairs (headers, for an address)">
             <Input
               value={mcpPairs()}
               placeholder="TOKEN=${MY_TOKEN}"
@@ -3705,7 +3699,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               onChange={(event) => mcpPairs.set(event.value)}
               onSubmit={submitMcpServer}
             />
-          </View>
+          </FieldRow>
           <If when={mcpFormError() !== null}>
             <Text class="font-mono text-[11px] text-destructive">{mcpFormError() ?? ""}</Text>
           </If>
@@ -3791,13 +3785,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             <Text class="font-mono text-xs font-bold text-foreground">
               {skillEditingPath() ? "Edit skill" : "Write a skill"}
             </Text>
-            <View class="flex w-full flex-row items-center gap-2">
-              <View class="flex w-32 shrink-0 flex-col gap-0.5">
-                <Text class="font-mono text-xs font-bold text-foreground">Name</Text>
-                <Text class="font-mono text-[10px] text-muted-foreground">
-                  Letters, digits and dashes
-                </Text>
-              </View>
+            <FieldRow label="Name" detail="Letters, digits and dashes" labelWidth="w-32">
               <Input
                 value={skillNameInput()}
                 placeholder="release-notes"
@@ -3806,7 +3794,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 min-w-0 flex-1"
                 onChange={(event) => skillNameInput.set(event.value)}
               />
-            </View>
+            </FieldRow>
             <Textarea
               value={skillTextInput()}
               placeholder={"---\nname: release-notes\ndescription: Write release notes from the git log\n---"}
@@ -4045,42 +4033,76 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={!loading && error === null && items.length > 0}>
           <Section title="Spending">
             <View class="flex w-full min-w-0 flex-col gap-3 p-3">
-              <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="min-w-0 flex-1 font-mono text-xs font-bold text-foreground">
+              <View
+                class={`flex w-full min-w-0 ${
+                  platform.idiom === "terminal"
+                    ? "flex-col items-stretch gap-1.5"
+                    : "flex-row flex-wrap items-center justify-between gap-2"
+                }`}
+              >
+                <Text
+                  class={`min-w-0 font-mono text-xs font-bold text-foreground ${
+                    platform.idiom === "terminal" ? "" : "flex-1"
+                  }`}
+                >
                   {serviceNames.length > 0 ? "Service" : periodCaption}
                 </Text>
                 <If when={serviceNames.length > 0}>
-                  <NativeSelect
-                    options={[
-                      { value: "", title: "All services" },
-                      ...serviceNames.map((name) => ({ value: name, title: name })),
-                    ]}
-                    value={service}
-                    accessibilityLabel="Service"
-                    size="sm"
-                    onChange={(event) => usageService.set(event.value)}
-                  />
+                  <View class={platform.idiom === "terminal" ? "w-full" : ""}>
+                    <NativeSelect
+                      options={[
+                        { value: "", title: "All services" },
+                        ...serviceNames.map((name) => ({ value: name, title: name })),
+                      ]}
+                      value={service}
+                      accessibilityLabel="Service"
+                      size="sm"
+                      onChange={(event) => usageService.set(event.value)}
+                    />
+                  </View>
                 </If>
-                <View role="group" accessibilityLabel="Period">
-                  <ToggleGroup
-                    type="single"
-                    variant="segmented"
-                    size="xs"
-                    value={[period]}
-                    onValueChange={(event) => {
-                      const next = event.value[0];
-                      if (next === "week" || next === "month" || next === "year") {
-                        usagePeriod.set(next);
-                        usageHover.set(null);
-                      }
-                    }}
-                  >
-                    <ToggleGroupItem value="week" label="7 days" />
-                    <ToggleGroupItem value="month" label="This month" />
-                    <ToggleGroupItem value="year" label="This year" />
-                  </ToggleGroup>
-                </View>
+                <If when={platform.idiom !== "terminal"}>
+                  <View role="group" accessibilityLabel="Period">
+                    <ToggleGroup
+                      type="single"
+                      variant="segmented"
+                      size="xs"
+                      value={[period]}
+                      onValueChange={(event) => {
+                        const next = event.value[0];
+                        if (next === "week" || next === "month" || next === "year") {
+                          usagePeriod.set(next);
+                          usageHover.set(null);
+                        }
+                      }}
+                    >
+                      <ToggleGroupItem value="week" label="7 days" />
+                      <ToggleGroupItem value="month" label="This month" />
+                      <ToggleGroupItem value="year" label="This year" />
+                    </ToggleGroup>
+                  </View>
+                </If>
               </View>
+              <If when={platform.idiom === "terminal"}>
+                <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                  {(["week", "month", "year"] as const).map((value) => {
+                    const label = value === "week" ? "7 days" : value === "month" ? "This month" : "This year";
+                    const selected = period === value;
+                    return (
+                      <Button
+                        label={selected ? `[${label}]` : label}
+                        variant={selected ? "secondary" : "ghost"}
+                        size="xs"
+                        accessibilityLabel={label}
+                        onPress={() => {
+                          usagePeriod.set(value);
+                          usageHover.set(null);
+                        }}
+                      />
+                    );
+                  })}
+                </View>
+              </If>
               <View class="flex w-full flex-row flex-wrap items-end justify-between gap-2">
                 <View class="flex flex-col gap-0.5">
                   <Text class="font-mono text-[10px] font-bold text-muted-foreground">
@@ -4155,7 +4177,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 {[
                   ["Conversations", found.length.toLocaleString()],
                   ["Turns", turns.toLocaleString()],
-                  ["Per conversation", found.length > 0 ? usageMoney(currentCost / found.length) : "—"],
+                  [platform.idiom === "terminal" ? "Per chat" : "Per conversation", found.length > 0 ? usageMoney(currentCost / found.length) : "—"],
                   ["Input tokens", formatTokens(inputTokens)],
                   ["Output tokens", formatTokens(outputTokens)],
                 ].map(([label, value]) => (
@@ -4675,7 +4697,9 @@ export function SettingsDialog(props: { model: AppModel }) {
       accessibilityLabel="Settings"
       accessibilityDescription="Application settings pages"
       closeOnEscape={!model.shortcutRecording()}
-      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      class={`pointer-events-none fixed inset-0 z-50 flex items-center justify-center ${
+        platform.idiom === "terminal" ? "p-0" : "p-4"
+      }`}
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => {
         model.settingsOpen.set(event.open);
@@ -4683,7 +4707,12 @@ export function SettingsDialog(props: { model: AppModel }) {
     >
       <View
         testID="settings-window"
-        class="pointer-events-auto relative z-50 flex h-[560px] max-h-full w-[900px] max-w-full min-w-0 flex-row overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none"
+        style={platform.idiom === "terminal" ? { width: "100%", height: "100%" } : undefined}
+        class={`pointer-events-auto relative z-50 flex max-h-full min-w-0 flex-row overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none ${
+          platform.idiom === "terminal"
+            ? "h-full w-full max-w-[1120px]"
+            : "h-[560px] w-[900px] max-w-full"
+        }`}
       >
         <View
           testID="settings-nav"
@@ -4729,7 +4758,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                 {tr(HEADS[page()][1])}
               </Text>
             </View>
-            <IconButton icon="close" label={tr("Close settings")} onPress={close} />
+            <IconButton
+              icon="close"
+              label={tr("Close settings")}
+              terminalGlyph={`[${tr("Close")}]`}
+              onPress={close}
+            />
           </View>
           <Scroll class="min-h-0 flex-1">
             <View class="flex w-full min-w-0 flex-col p-4">{renderPage()}</View>

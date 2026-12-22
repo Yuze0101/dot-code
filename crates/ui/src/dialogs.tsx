@@ -1,4 +1,4 @@
-import { Clipboard, cleanup, effect, keymap, signal } from "nsh";
+import { Clipboard, cleanup, effect, keymap, platform, signal } from "nsh";
 import { Dialog as ModalDialog } from "nsh/base";
 import { pickSavePath } from "nsh/desktop";
 import { writeFile } from "fs/promises";
@@ -416,7 +416,9 @@ export function GlobalHelp(props: { model: AppModel }) {
       animation="fade"
       role="dialog"
       accessibilityLabel="Keys and commands"
-      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4"
+      class={`pointer-events-none fixed inset-0 z-50 flex items-center justify-center ${
+        platform.idiom === "terminal" ? "p-0" : "p-4"
+      }`}
       backdropClass="fixed inset-0 z-50 bg-muted-foreground/50"
       onOpenChange={(event) => {
         if (!event.open) {
@@ -426,7 +428,11 @@ export function GlobalHelp(props: { model: AppModel }) {
     >
       <View
         testID="help-dialog"
-        style={{ width: 720, maxWidth: "92%", maxHeight: "86%" }}
+        style={
+          platform.idiom === "terminal"
+            ? { width: "100%", height: "100%" }
+            : { width: 720, maxWidth: "92%", height: 620, maxHeight: "86%" }
+        }
         class="pointer-events-auto relative z-50 flex min-h-0 w-full flex-col overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none"
       >
         <View class="flex shrink-0 flex-row items-center gap-2 border-b border-border px-3 py-2">
@@ -692,43 +698,47 @@ export function ImageLightbox(props: { model: AppModel }) {
               }}
             />
           </If>
-          <Button
-            label="Zoom out"
-            variant="ghost"
-            size="xs"
-            disabled={!fit() && zoom() <= 0.25}
-            onPress={() => model.updateLightbox({ fit: false, zoom: Math.max(0.25, zoom() - 0.25) })}
-          />
-          <Text class="w-10 text-center font-mono text-[11px] text-muted-foreground">
-            {fit() ? "Fit" : `${Math.round(zoom() * 100)}%`}
-          </Text>
-          <Button
-            label="Zoom in"
-            variant="ghost"
-            size="xs"
-            disabled={!fit() && zoom() >= 8}
-            onPress={() => model.updateLightbox({ fit: false, zoom: Math.min(8, zoom() + 0.25) })}
-          />
-          <Button
-            label="Actual size"
-            variant="ghost"
-            size="xs"
-            onPress={() => model.updateLightbox({ fit: false, zoom: 1 })}
-          />
-          <Button
-            label="Fit to window"
-            variant="ghost"
-            size="xs"
-            onPress={() => model.updateLightbox({ fit: true, zoom: 1 })}
-          />
-          <Button label="Copy image" variant="ghost" size="xs" onPress={copy} />
-          <Button
-            label="Download image"
-            variant="ghost"
-            size="xs"
-            loading={saving()}
-            onPress={() => void save()}
-          />
+          <If when={platform.idiom !== "terminal"}>
+            <Button
+              label="Zoom out"
+              variant="ghost"
+              size="xs"
+              disabled={!fit() && zoom() <= 0.25}
+              onPress={() => model.updateLightbox({ fit: false, zoom: Math.max(0.25, zoom() - 0.25) })}
+            />
+            <Text class="w-10 text-center font-mono text-[11px] text-muted-foreground">
+              {fit() ? "Fit" : `${Math.round(zoom() * 100)}%`}
+            </Text>
+            <Button
+              label="Zoom in"
+              variant="ghost"
+              size="xs"
+              disabled={!fit() && zoom() >= 8}
+              onPress={() => model.updateLightbox({ fit: false, zoom: Math.min(8, zoom() + 0.25) })}
+            />
+            <Button
+              label="Actual size"
+              variant="ghost"
+              size="xs"
+              onPress={() => model.updateLightbox({ fit: false, zoom: 1 })}
+            />
+            <Button
+              label="Fit to window"
+              variant="ghost"
+              size="xs"
+              onPress={() => model.updateLightbox({ fit: true, zoom: 1 })}
+            />
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <Button label="Copy image" variant="ghost" size="xs" onPress={copy} />
+            <Button
+              label="Download image"
+              variant="ghost"
+              size="xs"
+              loading={saving()}
+              onPress={() => void save()}
+            />
+          </If>
           <Button
             label="Close image preview"
             variant="ghost"
@@ -738,25 +748,42 @@ export function ImageLightbox(props: { model: AppModel }) {
         </View>
         <View class="relative flex min-h-0 w-full flex-1 items-center justify-center bg-background">
           <If when={current() !== null}>
-            <Scroll horizontal class="h-full w-full" contentClass="h-full min-w-full">
-              <Scroll class="h-full w-full" contentClass="min-h-full min-w-full items-center justify-center p-3">
-                <Image
-                  src={current()?.src ?? ""}
-                  accessibilityLabel={current()?.title ?? "Image preview"}
-                  onLoad={(event) => imageSize.set(event.size)}
-                  style={
-                    fit()
-                      ? { width: "100%", height: "100%", objectFit: "contain" }
-                      : imageSize() !== null
-                        ? {
-                            width: Math.round(imageSize()!.width * zoom()),
-                            height: Math.round(imageSize()!.height * zoom()),
-                          }
-                        : { width: "100%", height: "100%", objectFit: "contain" }
-                  }
-                />
+            <If when={platform.idiom === "terminal"}>
+              <View class="flex h-full w-full min-h-0 flex-col items-center justify-center gap-3 p-4">
+                <View class="w-full max-w-[420px] border border-border bg-background px-3 py-2">
+                  <Text class="font-mono text-xs font-bold text-foreground">
+                    {current()?.title ?? "Image preview"}
+                  </Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {current()?.path ?? "Conversation attachment"}
+                  </Text>
+                </View>
+                <Text class="max-w-[420px] text-center font-mono text-xs leading-relaxed text-muted-foreground">
+                  Image previews, copying, and downloads are unavailable in the terminal. The file remains attached to the conversation.
+                </Text>
+              </View>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <Scroll horizontal class="h-full w-full" contentClass="h-full min-w-full">
+                <Scroll class="h-full w-full" contentClass="min-h-full min-w-full items-center justify-center p-3">
+                  <Image
+                    src={current()?.src ?? ""}
+                    accessibilityLabel={current()?.title ?? "Image preview"}
+                    onLoad={(event) => imageSize.set(event.size)}
+                    style={
+                      fit()
+                        ? { width: "100%", height: "100%", objectFit: "contain" }
+                        : imageSize() !== null
+                          ? {
+                              width: Math.round(imageSize()!.width * zoom()),
+                              height: Math.round(imageSize()!.height * zoom()),
+                            }
+                          : { width: "100%", height: "100%", objectFit: "contain" }
+                    }
+                  />
+                </Scroll>
               </Scroll>
-            </Scroll>
+            </If>
           </If>
         </View>
       </View>

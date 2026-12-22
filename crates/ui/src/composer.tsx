@@ -19,7 +19,6 @@ import {
   Composer,
   Input,
   NativeSelect,
-  NoticeBanner,
   PixelIcon,
   Popover,
   PopoverContent,
@@ -38,6 +37,7 @@ import {
   MenuHeading,
   MenuPanel,
   MenuRow,
+  NoticeBanner,
 } from "./ui-kit";
 import type { ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
 import { compactUi, tr } from "./i18n";
@@ -49,6 +49,7 @@ import {
 } from "./commands";
 import {
   formatBytes,
+  formatTokens,
   parseActionResult,
   parseJson,
 } from "./workspace-state";
@@ -267,7 +268,7 @@ function ModelChip(props: { model: AppModel }) {
 
   const modelText = () => {
     const current = snapshot().model;
-    return current === "NO MODEL" ? "No model" : modelLabel(current);
+    return current === "NO MODEL" ? tr("No model") : modelLabel(current);
   };
 
   const effortHint = () => {
@@ -296,21 +297,30 @@ function ModelChip(props: { model: AppModel }) {
         label={null}
         accessibilityLabel={`Model ${snapshot().model}. Open model and reasoning effort picker.`}
         disabled={snapshot().model === "NO MODEL" || snapshot().running}
-        class={`cursor-pointer border bg-background px-2.5 py-1 ${
+        class={`cursor-pointer border bg-background ${
+          platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2.5 py-1"
+        } ${
           snapshot().model === "NO MODEL" ? "border-border" : "border-border hover:border-primary"
         }`}
       >
         <View class="flex min-w-0 flex-row items-center gap-1.5">
-          <PixelIcon name="sparkles" size="sm" tone="muted" />
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="sparkles" size="sm" tone="muted" />
+          </If>
           <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
-            {snapshot().model === "NO MODEL" ? "No model" : modelText()}
+            {snapshot().model === "NO MODEL" ? tr("No model") : modelText()}
           </Text>
           <If when={effortHint().length > 0}>
             <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
               {effortHint()}
             </Text>
           </If>
-          <PixelIcon name="chevron-down" size="xs" tone="muted" />
+          <If when={platform.idiom === "terminal"}>
+            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+          </If>
+          <If when={platform.idiom !== "terminal"}>
+            <PixelIcon name="chevron-down" size="xs" tone="muted" />
+          </If>
         </View>
       </PopoverTrigger>
       <PopoverContent contentClass="w-[360px] p-0">
@@ -386,6 +396,7 @@ function ModelChip(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="star"
+                  terminalGlyph="★"
                   label={`Remove ${id} from favorites`}
                   onPress={() => toggleFavorite(id)}
                 />
@@ -412,6 +423,7 @@ function ModelChip(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="star"
+                  terminalGlyph="☆"
                   label={`Add ${id} to favorites`}
                   onPress={() => toggleFavorite(id)}
                 />
@@ -509,28 +521,35 @@ function AttachButton(props: { model: AppModel }) {
         disabled={snapshot().status === "waiting"}
         class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
       >
-        <PixelIcon name="plus" size="sm" tone="muted" />
+        <If when={platform.idiom === "terminal"}>
+          <Text class="font-mono text-xs text-muted-foreground">+</Text>
+        </If>
+        <If when={platform.idiom !== "terminal"}>
+          <PixelIcon name="plus" size="sm" tone="muted" />
+        </If>
       </PopoverTrigger>
       <PopoverContent contentClass="min-w-[220px] p-0">
         <MenuPanel>
-          <MenuRow
-            label="Choose images…"
-            icon="attachment"
-            disabled={imageCount() >= 8}
-            onPress={() => {
-              close();
-              void model.attachImages();
-            }}
-          />
-          <MenuRow
-            label="Paste image from clipboard"
-            icon="copy"
-            disabled={imageCount() >= 8}
-            onPress={() => {
-              close();
-              void pasteImage();
-            }}
-          />
+          <If when={platform.idiom !== "terminal"}>
+            <MenuRow
+              label="Choose images…"
+              icon="attachment"
+              disabled={imageCount() >= 8}
+              onPress={() => {
+                close();
+                void model.attachImages();
+              }}
+            />
+            <MenuRow
+              label="Paste image from clipboard"
+              icon="copy"
+              disabled={imageCount() >= 8}
+              onPress={() => {
+                close();
+                void pasteImage();
+              }}
+            />
+          </If>
           <MenuRow
             label="Attach file by path…"
             icon="file-text"
@@ -629,14 +648,23 @@ function BranchChip(props: { model: AppModel }) {
         <PopoverTrigger
           label={null}
           accessibilityLabel={`On branch ${branch()}. Open branch menu.`}
-          class="cursor-pointer border border-border bg-background px-2 py-1 hover:border-primary"
+          class={`cursor-pointer border border-border bg-background hover:border-primary ${
+            platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2 py-1"
+          }`}
         >
           <View class="flex flex-row items-center gap-1">
-            <PixelIcon name="git-branch" size="sm" tone="muted" />
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="git-branch" size="sm" tone="muted" />
+            </If>
             <Text class="max-w-[130px] truncate font-mono text-xs text-foreground">
               {branch()}
             </Text>
-            <PixelIcon name="chevron-down" size="xs" tone="muted" />
+            <If when={platform.idiom === "terminal"}>
+              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">▾</Text>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="chevron-down" size="xs" tone="muted" />
+            </If>
           </View>
         </PopoverTrigger>
         <PopoverContent contentClass="min-w-[230px] p-0">
@@ -729,25 +757,33 @@ export function InteractionGate(props: { model: AppModel }) {
     <If when={pendingCount() > 0}>
       <View
         testID="interaction-gate"
-        class="flex w-full min-w-0 shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2"
+        class="flex w-full min-w-0 shrink-0 flex-col border-t border-border bg-background px-3 py-2"
       >
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
-          {`WAITING FOR YOUR DECISION · ${pendingCount()}`}
-        </Text>
-        <ApprovalQueue
-          approvals={() => model.state().approvals}
-          submitting={submitting}
-          onDecide={(decision) => decide(decision.requestId, decision.optionId, decision.note)}
-        />
-        {pendingQuestions().map((question) => (
-          <QuestionCard
-            question={() => question}
-            submitting={submitting}
-            onSubmit={(response) => answer(question.request.id, response)}
-            onSkip={(response) => answer(question.request.id, response)}
-            onCancel={(response) => answer(question.request.id, response)}
-          />
-        ))}
+        <Scroll
+          class={`w-full min-w-0 ${
+            platform.idiom === "terminal" ? "max-h-[320px]" : "max-h-[480px]"
+          }`}
+        >
+          <View class="flex w-full min-w-0 flex-col gap-2">
+            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              {`WAITING FOR YOUR DECISION · ${pendingCount()}`}
+            </Text>
+            <ApprovalQueue
+              approvals={() => model.state().approvals}
+              submitting={submitting}
+              onDecide={(decision) => decide(decision.requestId, decision.optionId, decision.note)}
+            />
+            {pendingQuestions().map((question) => (
+              <QuestionCard
+                question={() => question}
+                submitting={submitting}
+                onSubmit={(response) => answer(question.request.id, response)}
+                onSkip={(response) => answer(question.request.id, response)}
+                onCancel={(response) => answer(question.request.id, response)}
+              />
+            ))}
+          </View>
+        </Scroll>
       </View>
     </If>
   );
@@ -1416,8 +1452,8 @@ export function ComposerDock(props: { model: AppModel }) {
       return tr("Shell command running · Esc stops", "Shell 命令运行中 · Esc 停止");
     }
     return mod === "⌘"
-      ? tr("Enter sends · ⌘Enter queues · Shift+Enter new line")
-      : tr("Enter sends · Ctrl+Enter queues · Shift+Enter new line");
+      ? tr("Enter sends · ⌘Enter queues · Shift+Enter newline")
+      : tr("Enter sends · Ctrl+Enter queues · Shift+Enter newline");
   };
   const placeholder = () => {
     if (waiting()) {
@@ -1451,6 +1487,34 @@ export function ComposerDock(props: { model: AppModel }) {
         class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 pb-1"
       >
         {list.map((attachment) => {
+          if (platform.idiom === "terminal") {
+            return (
+              <View class="flex min-w-0 max-w-full flex-row items-center gap-2 border border-border bg-background px-2 py-1">
+                <View
+                  role="group"
+                  accessibilityLabel={`Attached ${attachment.kind} ${attachment.name}`}
+                  class="flex min-w-0 flex-1 flex-row items-center gap-1.5"
+                >
+                  <Text class="shrink-0 font-mono text-[10px] font-bold text-muted-foreground">
+                    {attachmentGlyph(attachment)}
+                  </Text>
+                  <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
+                    {attachment.name}
+                  </Text>
+                  <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                    {attachmentMeta(attachment)}
+                  </Text>
+                </View>
+                <Button
+                  label="Remove"
+                  variant="ghost"
+                  size="xs"
+                  accessibilityLabel={`Remove ${attachment.name}`}
+                  onPress={() => model.removeAttachment(attachment.key)}
+                />
+              </View>
+            );
+          }
           const dataUrl =
             attachment.kind === "image" ? attachment.image?.dataUrl ?? null : null;
           if (dataUrl) {
@@ -1710,7 +1774,9 @@ export function ComposerDock(props: { model: AppModel }) {
   return (
     <View
       testID="composer-dock"
-      class={`flex w-full min-w-0 shrink-0 flex-col gap-2 border-t px-4 ${
+      class={`flex w-full min-w-0 shrink-0 flex-col gap-2 border-t ${
+        platform.idiom === "terminal" ? "px-2" : "px-4"
+      } ${
         compactUi() ? "py-2" : "py-3"
       } ${dragActive() ? "border-primary bg-secondary" : "border-border bg-card"}`}
       onFileDragEnter={() => dragActive.set(true)}
@@ -1742,13 +1808,19 @@ export function ComposerDock(props: { model: AppModel }) {
         queue={queueSlot()}
         trailing={trailing()}
         footer={
-          <View class="flex w-full flex-row items-center justify-between gap-2">
-            <Text testID="shortcut-hints" class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <View
+            class={`flex w-full flex-row items-center justify-between ${
+              platform.idiom === "terminal" ? "gap-1" : "gap-2"
+            }`}
+          >
+            <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
               {waiting() ? "Answer the request above to continue." : hint()}
             </Text>
             <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
               <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {`${snapshot().contextTokens} / ${snapshot().contextWindow} ctx`}
+                {platform.idiom === "terminal" && model.drawer() !== null
+                  ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
+                  : `${formatTokens(snapshot().contextTokens)} / ${formatTokens(snapshot().contextWindow ?? 0)} ctx`}
               </Text>
             </If>
           </View>

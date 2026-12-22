@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, keymap, openUrl, signal, Storage, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, keymap, openUrl, platform, signal, Storage, Text, View } from "nsh";
 import { pickSavePath } from "nsh/desktop";
 import {
   Button,
@@ -129,14 +129,14 @@ export function MainHeader(props: { model: AppModel }) {
     active()
       ? snapshot().title && snapshot().title !== "NO SESSION"
         ? snapshot().title
-        : currentSession()?.title ?? "Untitled"
-      : "New conversation";
+        : currentSession()?.title ?? tr("Untitled", "未命名")
+      : tr("New conversation");
   const projectName = () => {
     const current = snapshot();
     if (current.currentProject.name) {
       return current.currentProject.name;
     }
-    return current.cwd ? baseName(current.cwd) : "No project";
+    return current.cwd ? baseName(current.cwd) : tr("No project", "无项目");
   };
   const projectCwd = () => snapshot().cwd || snapshot().currentProject.cwd || "";
 
@@ -597,6 +597,7 @@ export function MainHeader(props: { model: AppModel }) {
       >
         <IconButton
           icon="menu"
+          terminalGlyph="≡"
           label={model.sidebarHidden() ? tr("Show the sidebar") : tr("Sessions")}
           onPress={() => model.sidebarHidden.update((hidden) => !hidden)}
         />
@@ -659,9 +660,18 @@ export function MainHeader(props: { model: AppModel }) {
               label={null}
               accessibilityLabel={tr("Session menu")}
               disabled={!active()}
-              class="flex h-8 w-8 items-center justify-center hover:bg-secondary"
+              class={
+                platform.idiom === "terminal"
+                  ? "flex h-7 items-center px-2 hover:bg-secondary"
+                  : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
+              }
             >
-              <PixelIcon name="more-vertical" size="sm" tone="muted" />
+              <If when={platform.idiom === "terminal"}>
+                <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Session")} ▾]`}</Text>
+              </If>
+              <If when={platform.idiom !== "terminal"}>
+                <PixelIcon name="more-vertical" size="sm" tone="muted" />
+              </If>
             </PopoverTrigger>
             <PopoverContent contentClass="min-w-[260px] p-0">
               <MenuPanel>
@@ -803,9 +813,18 @@ export function MainHeader(props: { model: AppModel }) {
               label={null}
               accessibilityLabel={tr("Workspace overview")}
               disabled={!snapshot().cwd && !active()}
-              class="flex h-8 w-8 items-center justify-center hover:bg-secondary"
+              class={
+                platform.idiom === "terminal"
+                  ? "flex h-7 items-center px-2 hover:bg-secondary"
+                  : "flex h-8 w-8 items-center justify-center hover:bg-secondary"
+              }
             >
-              <PixelIcon name="layout-solid" size="sm" tone="muted" />
+              <If when={platform.idiom === "terminal"}>
+                <Text class="font-mono text-[11px] text-muted-foreground">{`[${tr("Workspace")} ▾]`}</Text>
+              </If>
+              <If when={platform.idiom !== "terminal"}>
+                <PixelIcon name="layout-solid" size="sm" tone="muted" />
+              </If>
             </PopoverTrigger>
             <PopoverContent contentClass="min-w-[260px] p-0">
               <If when={workspaceView() === "scripts"}>
@@ -907,10 +926,11 @@ export function MainHeader(props: { model: AppModel }) {
 
           <IconButton
             icon="layout"
+            terminalGlyph={`[${tr("Panel")}]`}
             label={
               model.drawer() !== null
-                ? "Hide the side panel"
-                : "Show the side panel: changes, files, Git, preview"
+                ? tr("Hide the side panel", "隐藏侧栏面板")
+                : tr("Show the side panel: changes, files, Git, preview", "显示侧栏面板：变更、文件、Git、预览")
             }
             active={model.drawer() !== null}
             onPress={() => model.toggleDrawer()}
@@ -956,6 +976,7 @@ export function MainHeader(props: { model: AppModel }) {
                   />
                   <IconButton
                     icon="close"
+                    terminalGlyph="×"
                     label="Remove"
                     onPress={() => removeDraftRow(index)}
                   />
@@ -1040,18 +1061,21 @@ export function FindBar(props: { model: AppModel }) {
       </Text>
       <IconButton
         icon="chevron-up"
+        terminalGlyph="↑"
         label="Previous match"
         disabled={count() === 0}
         onPress={() => step(-1)}
       />
       <IconButton
         icon="chevron-down"
+        terminalGlyph="↓"
         label="Next match"
         disabled={count() === 0}
         onPress={() => step(1)}
       />
       <IconButton
         icon="close"
+        terminalGlyph="×"
         label="Close find"
         onPress={() => {
           model.findOpen.set(false);

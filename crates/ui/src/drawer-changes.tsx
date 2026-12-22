@@ -2,6 +2,7 @@ import { effect, signal, Storage, Text, View } from "nsh";
 import { Badge, Button, DiffView, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import { EmptyState, baseName } from "./ui-kit";
+import { tr } from "./i18n";
 import { formatBytes, parseJson, parseOutputChunk } from "./workspace-state";
 
 const PATCH_CHUNK = 65_536;
@@ -259,11 +260,11 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="pencil"
-          title="No conversation yet"
-          description="A conversation's changed files show here. Starting one does not call a model."
+          title={tr("No conversation yet")}
+          description={tr("A conversation's changed files show here. Starting one does not call a model.")}
         >
           <Button
-            label="Start a conversation"
+            label={tr("Start a conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -273,35 +274,37 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       <If when={model.activeId() !== null && checkpoint() === null}>
         <EmptyState
           icon="pencil"
-          title="No changes yet"
-          description="No file has changed since your last message. What the model edits shows up here, to review before you keep it."
+          title={tr("No changes yet")}
+          description={tr("No file has changed since your last message. What the model edits shows up here, to review before you keep it.")}
         />
       </If>
       <If when={model.activeId() !== null && checkpoint() !== null}>
         <View testID="changes-panel" class="flex w-full min-w-0 flex-col gap-2">
-          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="min-w-0 flex-1 font-mono text-xs text-foreground">
+          <View class="flex w-full min-w-0 flex-col gap-1.5">
+            <Text class="min-w-0 font-mono text-xs text-foreground">
               {`${files().length} file${files().length === 1 ? "" : "s"} · +${added()} −${removed()}`}
             </Text>
-            <Button
-              label={layout() === "split" ? "Unified" : "Side by side"}
-              variant="outline"
-              size="xs"
-              onPress={changeLayout}
-            />
-            <Button
-              label={wrap() ? "Unwrap long lines" : "Wrap long lines"}
-              variant={wrap() ? "secondary" : "outline"}
-              size="xs"
-              onPress={changeWrap}
-            />
-            <Button
-              label="Undo these"
-              variant="destructive"
-              size="xs"
-              disabled={snapshot().running}
-              onPress={() => model.undoAllChanges()}
-            />
+            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+              <Button
+                label={layout() === "split" ? "Unified" : "Side by side"}
+                variant="outline"
+                size="xs"
+                onPress={changeLayout}
+              />
+              <Button
+                label={wrap() ? "Unwrap long lines" : "Wrap long lines"}
+                variant={wrap() ? "secondary" : "outline"}
+                size="xs"
+                onPress={changeWrap}
+              />
+              <Button
+                label="Undo these"
+                variant="destructive"
+                size="xs"
+                disabled={snapshot().running}
+                onPress={() => model.undoAllChanges()}
+              />
+            </View>
           </View>
 
           <If when={stagedOverlap().length > 0}>
@@ -320,7 +323,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           <If when={files().length > 0}>
             <View class="flex w-full min-w-0 flex-col border border-border bg-background">
               {files().map((file) => (
-                <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0">
+                <View class="flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0">
                   <View
                     role="button"
                     focusable
@@ -332,7 +335,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                         name: baseName(file.path),
                       })
                     }
-                    class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                    class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
                   >
                     <Badge
                       label={STATUS_LABEL[file.status] ?? file.status}
@@ -350,21 +353,23 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                     <Text class="shrink-0 font-mono text-[10px] text-primary">{`+${file.added}`}</Text>
                     <Text class="shrink-0 font-mono text-[10px] text-destructive">{`−${file.removed}`}</Text>
                   </View>
-                  <Button
-                    label="Revert"
-                    variant="ghost"
-                    size="xs"
-                    accessibilityLabel={`Revert this file ${file.path}`}
-                    disabled={snapshot().running}
-                    onPress={() => model.revertFiles([file.path])}
-                  />
-                  <Button
-                    label="Comment / feedback"
-                    variant="ghost"
-                    size="xs"
-                    accessibilityLabel={`Comment / feedback on ${file.path}`}
-                    onPress={() => promptFeedback(file.path, null, "")}
-                  />
+                  <View class="flex shrink-0 flex-row items-center gap-1">
+                    <Button
+                      label="Revert"
+                      variant="ghost"
+                      size="xs"
+                      accessibilityLabel={`Revert this file ${file.path}`}
+                      disabled={snapshot().running}
+                      onPress={() => model.revertFiles([file.path])}
+                    />
+                    <Button
+                      label="Comment / feedback"
+                      variant="ghost"
+                      size="xs"
+                      accessibilityLabel={`Comment / feedback on ${file.path}`}
+                      onPress={() => promptFeedback(file.path, null, "")}
+                    />
+                  </View>
                 </View>
               ))}
             </View>

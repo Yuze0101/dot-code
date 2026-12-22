@@ -1,9 +1,8 @@
-import { Clipboard, effect, Image, Scroll, signal, Storage, Text, View, WebView } from "nsh";
+import { Clipboard, effect, Image, platform, Scroll, signal, Storage, Text, View, WebView } from "nsh";
 import {
   Button,
   CodeText,
   Input,
-  NoticeBanner,
   PixelIcon,
   Popover,
   PopoverContent,
@@ -12,6 +11,7 @@ import {
   TextView,
 } from "nsh-glyph";
 import type { AppModel, FilePreviewTarget } from "./app-model";
+import { tr } from "./i18n";
 import {
   baseName,
   Divider,
@@ -20,6 +20,7 @@ import {
   MenuHeading,
   MenuPanel,
   MenuRow,
+  NoticeBanner,
 } from "./ui-kit";
 import type { FileBrowseRow, FileContentRow, FileEntryRow } from "./workspace-types";
 import { formatBytes, parseActionResult, parseJson } from "./workspace-state";
@@ -404,11 +405,11 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="folder"
-          title="No conversation yet"
-          description="A conversation's files, Git and preview show here. Starting one does not call a model."
+          title={tr("No conversation yet")}
+          description={tr("A conversation's files, Git and preview show here. Starting one does not call a model.")}
         >
           <Button
-            label="Start a conversation"
+            label={tr("Start a conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -844,6 +845,25 @@ export function FilePreviewPanel(props: {
           </EmptyState>
         );
       }
+      if (platform.idiom === "terminal") {
+        return (
+          <View testID="image-file-preview" class="flex w-full min-w-0 flex-col gap-2 p-2">
+            <View class="flex w-full min-w-0 flex-row items-center gap-2 border border-border bg-background px-2 py-1">
+              <Text class="shrink-0 font-mono text-[10px] font-bold text-muted-foreground">IMG</Text>
+              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                {loaded.name || name}
+              </Text>
+              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                {`${loaded.mime || "image"} · ${formatBytes(loaded.size)}`}
+              </Text>
+            </View>
+            <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              Image previews are unavailable in the terminal. Open the file in its default app or browser.
+            </Text>
+            {binaryActions()}
+          </View>
+        );
+      }
       return (
         <View
           role="button"
@@ -1049,6 +1069,7 @@ export function FilePreviewPanel(props: {
       <View class="flex w-full min-w-0 flex-row items-center gap-1">
         <IconButton
           icon="folder"
+          terminalGlyph="←"
           label="Browse files"
           onPress={() => model.openDrawer("files", null)}
         />
@@ -1056,7 +1077,7 @@ export function FilePreviewPanel(props: {
           accessibilityLabel={fullPath()}
           class="flex min-w-0 flex-1 flex-row items-center gap-1"
         >
-          <If when={parentName().length > 0}>
+          <If when={parentName().length > 0 && platform.idiom !== "terminal"}>
             <Text class="max-w-[130px] shrink-0 truncate font-mono text-[11px] text-muted-foreground">
               {parentName()}
             </Text>
@@ -1078,6 +1099,7 @@ export function FilePreviewPanel(props: {
         <If when={model.client.fileAction !== undefined}>
           <IconButton
             icon="external-link"
+            terminalGlyph="↗"
             label="Open in browser"
             disabled={loading()}
             onPress={() => runAction("browser")}
@@ -1085,6 +1107,7 @@ export function FilePreviewPanel(props: {
         </If>
         <IconButton
           icon="refresh"
+          terminalGlyph="↻"
           label="Refresh"
           disabled={loading()}
           onPress={() => localTick.update((value) => value + 1)}
@@ -1100,7 +1123,12 @@ export function FilePreviewPanel(props: {
             accessibilityLabel="File actions"
             class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
           >
-            <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            <If when={platform.idiom === "terminal"}>
+              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </If>
           </PopoverTrigger>
           <PopoverContent contentClass="min-w-[220px] p-0">
             <MenuPanel>

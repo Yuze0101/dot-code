@@ -378,7 +378,12 @@ export function SidebarView(props: { model: AppModel }) {
             accessibilityLabel={`Menu of ${session.title || "this session"}`}
             class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
           >
-            <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            <If when={platform.idiom === "terminal"}>
+              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+            </If>
+            <If when={platform.idiom !== "terminal"}>
+              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+            </If>
           </PopoverTrigger>
           {menuContent(session)}
         </Popover>
@@ -479,6 +484,7 @@ export function SidebarView(props: { model: AppModel }) {
           <If when={project.exists}>
             <IconButton
               icon="plus"
+              terminalGlyph="+"
               label={`New conversation in ${project.name}`}
               onPress={() => model.newChat(project.cwd)}
             />
@@ -494,7 +500,12 @@ export function SidebarView(props: { model: AppModel }) {
               accessibilityLabel={`Project menu for ${project.name}`}
               class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
             >
-              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+              <If when={platform.idiom === "terminal"}>
+                <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+              </If>
+              <If when={platform.idiom !== "terminal"}>
+                <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+              </If>
             </PopoverTrigger>
             {projectMenu(project)}
           </Popover>
@@ -620,7 +631,7 @@ export function SidebarView(props: { model: AppModel }) {
   const serviceName = () => {
     const current = snapshot();
     if (!current.connection) {
-      return "No model";
+      return tr("No model");
     }
     const profile = current.profiles.find((item) => item.name === current.connection);
     return profile?.label ?? current.connection;
@@ -688,7 +699,11 @@ export function SidebarView(props: { model: AppModel }) {
   return (
     <View
       testID="sidebar"
-      class="flex h-full w-[264px] shrink-0 flex-col border-r border-border bg-card"
+      class={`h-full w-[264px] shrink-0 flex-col border-r border-border bg-card ${
+        platform.idiom !== "terminal" && model.drawer() !== null
+          ? "hidden xl:flex"
+          : "flex"
+      }`}
     >
       <View class="flex w-full shrink-0 flex-row items-center justify-between px-2 pb-2 pt-3">
         <Text class="pl-1.5 font-mono text-sm font-bold tracking-[0.18em] text-foreground">
@@ -696,7 +711,8 @@ export function SidebarView(props: { model: AppModel }) {
         </Text>
         <IconButton
           icon="layout"
-          label={`Hide the sidebar (${mod}B)`}
+          terminalGlyph={`[${tr("Hide")}]`}
+          label={`${tr("Hide the sidebar")} (${mod}B)`}
           onPress={() => model.sidebarHidden.set(true)}
         />
       </View>
@@ -761,6 +777,7 @@ export function SidebarView(props: { model: AppModel }) {
           />
           <IconButton
             icon="close"
+            terminalGlyph="×"
             label="Close search"
             onPress={() => {
               model.sidebarFilterOpen.set(false);
@@ -810,6 +827,7 @@ export function SidebarView(props: { model: AppModel }) {
                 </View>
                 <IconButton
                   icon="plus"
+                  terminalGlyph="+"
                   label={tr("Add a project")}
                   onPress={() => {
                     if (platform.idiom === "terminal") {

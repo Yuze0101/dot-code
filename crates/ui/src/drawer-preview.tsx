@@ -1,7 +1,8 @@
 import { effect, openUrl, signal, Storage, Text, untracked, View, WebView } from "nsh";
-import { Button, Input, NoticeBanner, Spinner } from "nsh-glyph";
+import { Button, Input, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
-import { EmptyState, IconButton } from "./ui-kit";
+import { tr } from "./i18n";
+import { EmptyState, IconButton, NoticeBanner } from "./ui-kit";
 import { parseJson } from "./workspace-state";
 
 const PREVIEW_KEY = "dotcode.previewURLs";
@@ -143,11 +144,11 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       <If when={!model.activeId()}>
         <EmptyState
           icon="globe"
-          title="No conversation yet"
-          description="A conversation's web preview shows here. Starting one does not call a model."
+          title={tr("No conversation yet")}
+          description={tr("A conversation's web preview shows here. Starting one does not call a model.")}
         >
           <Button
-            label="Start a conversation"
+            label={tr("Start a conversation")}
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -157,7 +158,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       <If when={model.activeId() !== null}>
         <View testID="preview-panel" class="flex w-full min-w-0 flex-col gap-2">
           <View class="flex w-full min-w-0 flex-row items-center gap-1">
-            <IconButton icon="refresh" label="Load again" onPress={reload} />
+            <IconButton icon="refresh" terminalGlyph="↻" label="Load again" onPress={reload} />
             <Input
               value={address()}
               placeholder="localhost:3000"
@@ -189,6 +190,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
             />
             <IconButton
               icon="external-link"
+              terminalGlyph="↗"
               label="Open in your browser"
               onPress={openBrowser}
             />

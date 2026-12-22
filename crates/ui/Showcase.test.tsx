@@ -66,7 +66,7 @@ test("showcase renders every project component state matrix", async () => {
   expect(app.shows("id:turn-done-toast-sess-1")).toBe(false);
 });
 
-test("settings window is wide at desktop and wraps navigation when narrow", async () => {
+test("settings window is wide at desktop and fits navigation when narrow", async () => {
   const app = await open("./Showcase.tsx", {
     width: 1280,
     height: 800,
@@ -111,7 +111,8 @@ test("settings window is wide at desktop and wraps navigation when narrow", asyn
     const second = narrow.layout("id:settings-page-appearance")!;
     const last = narrow.layout("id:settings-page-about")!;
     expect(second.x).toBeGreaterThan(first.x);
-    expect(last.y).toBeGreaterThan(first.y);
+    expect(last.y > first.y || last.x > first.x).toBe(true);
+    expect(last.x + last.width).toBeLessThanOrEqual(narrowWindow!.width);
   }
 }, 90000);
 
