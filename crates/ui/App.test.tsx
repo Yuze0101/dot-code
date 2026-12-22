@@ -1625,12 +1625,64 @@ test("narrow terminal collapses the sidebar into command navigation", async () =
 test("copy receipt confirms message and reply copies", async () => {
   const app = await openHarness(activeFixture({ events: toolEvents }));
   await app.waitFor("id:transcript");
+  const terminal = app.shows("id:terminal-shell");
+
+  const copyMessage = app.layout("label:Copy message");
+  const rewindMessage = app.layout("label:Go back to before this message");
+  expect(copyMessage).not.toBeNull();
+  expect(rewindMessage).not.toBeNull();
+  if (copyMessage && rewindMessage) {
+    expect(copyMessage.x + copyMessage.width).toBeLessThanOrEqual(rewindMessage.x);
+  }
+  if (!terminal) {
+    expect(app.shows("text:Copy")).toBe(false);
+  }
 
   await app.press("label:Copy message");
   await app.waitFor("label:Message copied");
   expect(app.shows("label:Message copied")).toBe(true);
+  const copiedMessage = app.layout("label:Message copied");
+  const rewindAfter = app.layout("label:Go back to before this message");
+  if (copiedMessage && rewindAfter) {
+    expect(copiedMessage.x + copiedMessage.width).toBeLessThanOrEqual(rewindAfter.x);
+  }
+  if (!terminal) {
+    expect(app.shows("text:[OK] Copied")).toBe(false);
+  }
+
+  const copyReply = app.layout("label:Copy reply");
+  const branchReply = app.layout("label:Branch in new chat");
+  expect(copyReply).not.toBeNull();
+  expect(branchReply).not.toBeNull();
+  if (copyReply && branchReply) {
+    expect(copyReply.x + copyReply.width).toBeLessThanOrEqual(branchReply.x);
+  }
 
   await app.press("label:Copy reply");
   await app.waitFor("label:Reply copied");
   expect(app.shows("label:Reply copied")).toBe(true);
+});
+
+test("icon-only controls expose visible tooltips and keep their actions", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:sidebar");
+  await app.waitFor("id:composer-dock");
+
+  if (app.shows("id:terminal-shell")) {
+    expect(app.shows("label:Attach images or files")).toBe(true);
+    await app.press("label:Attach images or files");
+    await app.waitFor("text:Attach file by path…");
+    await app.keyboard.press("escape");
+    return;
+  }
+
+  await app.hover("label:Attach images or files");
+  await app.waitFor("text:Attach images or files");
+
+  await app.hover("label:Menu of Fix login");
+  await app.waitFor("text:Menu of Fix login");
+
+  const panelLabel = "Show the side panel: changes, files, Git, preview";
+  await app.hover(`label:${panelLabel}`);
+  await app.waitFor(`text:${panelLabel}`);
 });

@@ -1,4 +1,4 @@
-import { effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -23,10 +23,60 @@ import type {
 } from "./workspace-types";
 import { Welcome } from "./welcome";
 import { compactUi, tr } from "./i18n";
+import { WithTooltip } from "./ui-kit";
 
 const OUTPUT_CHUNK = 65_536;
 const DIFF_CHUNK = 65_536;
 const PAGE_SIZE = 10;
+
+function CopyActionButton(props: {
+  text: string;
+  label: string;
+  copiedLabel: string;
+  terminalLabel: string;
+  terminalCopiedLabel: string;
+}) {
+  const copied = signal(false);
+  let timer: number | null = null;
+  cleanup(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  });
+  if (platform.idiom === "terminal") {
+    return (
+      <Button
+        label={props.terminalLabel}
+        copyValue={props.text}
+        copiedLabel={props.terminalCopiedLabel}
+        copiedAccessibilityLabel={props.copiedLabel}
+        variant="ghost"
+        size="xs"
+        accessibilityLabel={props.label}
+      />
+    );
+  }
+  const copy = () => {
+    Promise.resolve(Clipboard.writeText(props.text)).catch(() => {});
+    copied.set(true);
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = setTimeout(() => copied.set(false), 1600);
+  };
+  return (
+    <WithTooltip label={copied() ? props.copiedLabel : props.label}>
+      <Button
+        label={null}
+        icon={copied() ? "check" : "copy"}
+        variant="ghost"
+        size="icon-xs"
+        accessibilityLabel={copied() ? props.copiedLabel : props.label}
+        onPress={copy}
+      />
+    </WithTooltip>
+  );
+}
 
 function durationLabel(ms: number): string {
   if (ms < 1000) {
@@ -689,26 +739,25 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
         </View>
       </If>
       <View class="flex flex-row items-center gap-1">
-        <Button
-          label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
-          icon={platform.idiom === "terminal" ? undefined : "copy"}
-          copyValue={event.text}
-          copiedLabel={tr("[OK] Copied", "[OK] 已复制")}
-          copiedAccessibilityLabel={tr("Message copied", "消息已复制")}
-          variant="ghost"
-          size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-          accessibilityLabel={tr("Copy message")}
+        <CopyActionButton
+          text={event.text}
+          label={tr("Copy message")}
+          copiedLabel={tr("Message copied", "消息已复制")}
+          terminalLabel={tr("Copy", "复制")}
+          terminalCopiedLabel={tr("[OK] Copied", "[OK] 已复制")}
         />
         <If when={event.turn !== null && event.turn !== undefined}>
-          <Button
-            label={platform.idiom === "terminal" ? tr("Rewind", "回退") : null}
-            icon={platform.idiom === "terminal" ? undefined : "undo"}
-            variant="ghost"
-            size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-            accessibilityLabel={tr("Go back to before this message")}
-            disabled={model.state().running}
-            onPress={() => model.requestRewind(event)}
-          />
+          <WithTooltip label={tr("Go back to before this message")}>
+            <Button
+              label={platform.idiom === "terminal" ? tr("Rewind", "回退") : null}
+              icon={platform.idiom === "terminal" ? undefined : "undo"}
+              variant="ghost"
+              size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
+              accessibilityLabel={tr("Go back to before this message")}
+              disabled={model.state().running}
+              onPress={() => model.requestRewind(event)}
+            />
+          </WithTooltip>
         </If>
       </View>
     </View>
@@ -997,26 +1046,25 @@ export function TranscriptView(props: { model: AppModel }) {
           <View testID="assistant-message" class="flex w-full min-w-0 flex-col gap-1">
             <MarkdownBlock text={answer?.text ?? ""} model={model} />
             <View class="flex flex-row items-center gap-1">
-              <Button
-                label={platform.idiom === "terminal" ? tr("Copy", "复制") : null}
-                icon={platform.idiom === "terminal" ? undefined : "copy"}
-                copyValue={answer?.text ?? ""}
-                copiedLabel={tr("[OK] Copied", "[OK] 已复制")}
-                copiedAccessibilityLabel={tr("Reply copied", "回复已复制")}
-                variant="ghost"
-                size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-                accessibilityLabel={tr("Copy reply")}
+              <CopyActionButton
+                text={answer?.text ?? ""}
+                label={tr("Copy reply")}
+                copiedLabel={tr("Reply copied", "回复已复制")}
+                terminalLabel={tr("Copy", "复制")}
+                terminalCopiedLabel={tr("[OK] Copied", "[OK] 已复制")}
               />
               <If when={turn > 0}>
-                <Button
-                  label={platform.idiom === "terminal" ? tr("Branch", "分支") : null}
-                  icon={platform.idiom === "terminal" ? undefined : "git-branch"}
-                  variant="ghost"
-                  size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
-                  accessibilityLabel={tr("Branch in new chat")}
-                  disabled={snapshot().running}
-                  onPress={() => model.branchAtTurn(turn)}
-                />
+                <WithTooltip label={tr("Branch in new chat")}>
+                  <Button
+                    label={platform.idiom === "terminal" ? tr("Branch", "分支") : null}
+                    icon={platform.idiom === "terminal" ? undefined : "git-branch"}
+                    variant="ghost"
+                    size={platform.idiom === "terminal" ? "xs" : "icon-xs"}
+                    accessibilityLabel={tr("Branch in new chat")}
+                    disabled={snapshot().running}
+                    onPress={() => model.branchAtTurn(turn)}
+                  />
+                </WithTooltip>
               </If>
             </View>
           </View>

@@ -27,6 +27,7 @@ import {
   MenuHeading,
   MenuPanel,
   MenuRow,
+  WithTooltip,
 } from "./ui-kit";
 import type {
   SearchResultsRow,
@@ -378,18 +379,24 @@ export function SidebarView(props: { model: AppModel }) {
           open={menuKey() === key}
           onOpenChange={({ open }) => menuKey.set(open ? key : null)}
         >
-          <PopoverTrigger
-            label={null}
-            accessibilityLabel={`Menu of ${session.title || "this session"}`}
-            class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+          <WithTooltip
+            label={`Menu of ${session.title || "this session"}`}
+            placement="top"
+            align="end"
           >
-            <If when={platform.idiom === "terminal"}>
-              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
-            </If>
-            <If when={platform.idiom !== "terminal"}>
-              <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-            </If>
-          </PopoverTrigger>
+            <PopoverTrigger
+              label={null}
+              accessibilityLabel={`Menu of ${session.title || "this session"}`}
+              class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+            >
+              <If when={platform.idiom === "terminal"}>
+                <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+              </If>
+              <If when={platform.idiom !== "terminal"}>
+                <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+              </If>
+            </PopoverTrigger>
+          </WithTooltip>
           {menuContent(session)}
         </Popover>
       </View>
@@ -496,6 +503,8 @@ export function SidebarView(props: { model: AppModel }) {
               icon="plus"
               terminalGlyph="+"
               label={`New conversation in ${project.name}`}
+              tooltipPlacement="top"
+              tooltipAlign="end"
               onPress={() => model.newChat(project.cwd)}
             />
           </If>
@@ -505,18 +514,24 @@ export function SidebarView(props: { model: AppModel }) {
             open={menuKey() === key}
             onOpenChange={({ open: next }) => menuKey.set(next ? key : null)}
           >
-            <PopoverTrigger
-              label={null}
-              accessibilityLabel={`Project menu for ${project.name}`}
-              class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+            <WithTooltip
+              label={`Project menu for ${project.name}`}
+              placement="top"
+              align="end"
             >
-              <If when={platform.idiom === "terminal"}>
-                <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
-              </If>
-              <If when={platform.idiom !== "terminal"}>
-                <PixelIcon name="more-horizontal" size="xs" tone="muted" />
-              </If>
-            </PopoverTrigger>
+              <PopoverTrigger
+                label={null}
+                accessibilityLabel={`Project menu for ${project.name}`}
+                class="flex h-7 w-7 shrink-0 items-center justify-center hover:bg-secondary"
+              >
+                <If when={platform.idiom === "terminal"}>
+                  <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+                </If>
+                <If when={platform.idiom !== "terminal"}>
+                  <PixelIcon name="more-horizontal" size="xs" tone="muted" />
+                </If>
+              </PopoverTrigger>
+            </WithTooltip>
             {projectMenu(project)}
           </Popover>
         </View>
@@ -729,6 +744,8 @@ export function SidebarView(props: { model: AppModel }) {
           icon="layout"
           terminalGlyph={`[${tr("Hide")}]`}
           label={`${tr("Hide the sidebar")} (${shortcutHint("sidebar")})`}
+          tooltipPlacement="bottom"
+          tooltipAlign="end"
           onPress={() => model.sidebarHidden.set(true)}
         />
       </View>
@@ -803,6 +820,8 @@ export function SidebarView(props: { model: AppModel }) {
             icon="close"
             terminalGlyph="×"
             label="Close search"
+            tooltipPlacement="bottom"
+            tooltipAlign="end"
             onPress={() => {
               model.sidebarFilterOpen.set(false);
               model.sidebarFilter.set("");
@@ -924,6 +943,8 @@ export function SidebarView(props: { model: AppModel }) {
                   icon="plus"
                   terminalGlyph="+"
                   label={tr("Add a project")}
+                  tooltipPlacement="top"
+                  tooltipAlign="start"
                   onPress={() => {
                     if (platform.idiom === "terminal") {
                       model.prompt({

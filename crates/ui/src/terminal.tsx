@@ -2,7 +2,7 @@ import { effect, PanResponder, platform, Scroll, signal, Storage, Text, untracke
 import { Button, CodeText, Input, Terminal, type TerminalRef } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import { tr } from "./i18n";
-import { IconButton } from "./ui-kit";
+import { IconButton, WithTooltip } from "./ui-kit";
 import type { TerminalInfoRow, TerminalReadRow } from "./workspace-types";
 import { parseJson } from "./workspace-state";
 
@@ -556,38 +556,44 @@ export function TerminalDock(props: { model: AppModel }) {
               }}
             />
           </View>
-          <View
-            role="button"
-            focusable
-            accessibilityLabel="Send Ctrl-C"
-            onPress={sendInterrupt}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                sendInterrupt();
-              }
-            }}
-            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <Text class="font-mono text-[11px] text-muted-foreground">^C</Text>
-          </View>
-          <View
-            role="button"
-            focusable
-            accessibilityLabel={tr("Clear the screen")}
-            onPress={clearScreen}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") {
-                clearScreen();
-              }
-            }}
-            class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          >
-            <Text class="font-mono text-[11px] text-muted-foreground">{tr("Clear")}</Text>
-          </View>
+          <WithTooltip label="Send Ctrl-C">
+            <View
+              role="button"
+              focusable
+              accessibilityLabel="Send Ctrl-C"
+              onPress={sendInterrupt}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  sendInterrupt();
+                }
+              }}
+              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <Text class="font-mono text-[11px] text-muted-foreground">^C</Text>
+            </View>
+          </WithTooltip>
+          <WithTooltip label={tr("Clear the screen")}>
+            <View
+              role="button"
+              focusable
+              accessibilityLabel={tr("Clear the screen")}
+              onPress={clearScreen}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  clearScreen();
+                }
+              }}
+              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <Text class="font-mono text-[11px] text-muted-foreground">{tr("Clear")}</Text>
+            </View>
+          </WithTooltip>
           <IconButton
             icon="close"
             terminalGlyph="×"
             label={`Close ${activeTerminal()?.name || "Terminal"}`}
+            tooltipPlacement="top"
+            tooltipAlign="end"
             disabled={activeTerminal() === null}
             onPress={() => {
               const current = activeTerminal();
@@ -600,6 +606,8 @@ export function TerminalDock(props: { model: AppModel }) {
             icon="chevron-down"
             terminalGlyph={`[${tr("Hide")}]`}
             label={tr("Hide the terminal", "隐藏终端")}
+            tooltipPlacement="top"
+            tooltipAlign="end"
             onPress={() => model.terminalOpen.set(false)}
           />
         </View>
