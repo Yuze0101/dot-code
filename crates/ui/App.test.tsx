@@ -2113,11 +2113,13 @@ test("context panel shows readings and file, preview validates its address", asy
             toolSchemaTokens: 200,
             toolResultTokens: 500,
             messageTokens: 2500,
+            imageTokens: 0,
           },
           freeTokens: 123800,
           cacheReadTokens: 640,
           compactionThresholdTokens: 100000,
           manualCompactionAvailable: false,
+          tokensSource: "provider_usage",
         },
       },
       { contexts: { s1: '{"system":"context body"}' } },
@@ -2131,6 +2133,7 @@ test("context panel shows readings and file, preview validates its address", asy
   await app.waitUntil(() =>
     app.texts().some((text) => text.includes("tokens in context of 128.0K")),
   );
+  expect(app.texts().join("\n")).toContain("Context size reported by provider usage.");
   expect(app.texts().join("\n")).toContain("Cache read 640");
   await app.waitFor("label:Model context file");
   expect(app.texts().join("\n")).toContain("context body");
@@ -2155,6 +2158,48 @@ test("context panel shows readings and file, preview validates its address", asy
   expect(app.texts()).toContain(
     "Credentials are not allowed in the preview address.",
   );
+});
+
+test("unknown context window shows token counts without a fake percentage", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        contextWindow: null,
+        contextTokens: 4200,
+        contextDetails: {
+          estimatedTokens: 4200,
+          breakdown: {
+            systemTokens: 1000,
+            toolSchemaTokens: 200,
+            toolResultTokens: 500,
+            messageTokens: 2500,
+            imageTokens: 0,
+          },
+          freeTokens: null,
+          cacheReadTokens: 640,
+          compactionThresholdTokens: null,
+          manualCompactionAvailable: false,
+          tokensSource: "estimated",
+        },
+      },
+      { contexts: { s1: '{"system":"context body"}' } },
+    ),
+  );
+  await app.waitFor("id:active-title");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("4.2K ctx")));
+  expect(app.texts().some((text) => text.includes("4.2K /"))).toBe(false);
+
+  await app.press("label:Session menu");
+  await app.press("Look inside the model's context");
+  await app.waitFor("id:side-drawer");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("4.2K tokens in context")),
+  );
+  expect(app.texts().some((text) => text.includes("tokens in context of"))).toBe(false);
+  expect(app.texts().join("\n")).toContain("Context size is a local estimate.");
+
+  await app.press("label:Close the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
 });
 
 test("model picker applies model and reasoning effort in two steps, and attach file prompt adds a file", async () => {

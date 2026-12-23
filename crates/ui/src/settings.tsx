@@ -3108,6 +3108,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       { label: t("settings.context.row.tool_schemas"), tokens: details.breakdown.toolSchemaTokens },
       { label: t("settings.context.row.tool_results"), tokens: details.breakdown.toolResultTokens },
       { label: t("settings.context.row.messages"), tokens: details.breakdown.messageTokens },
+      { label: t("settings.context.row.images"), tokens: details.breakdown.imageTokens ?? 0 },
     ];
   };
 
@@ -5053,6 +5054,13 @@ export function SettingsDialog(props: { model: AppModel }) {
         </Section>
         <If when={details !== null}>
           <Section title={t("settings.context.section.current_conversation")}>
+            <SettingRow label={t("settings.context.source.label")}>
+              <Text class="font-mono text-xs text-foreground">
+                {details?.tokensSource === "provider_usage"
+                  ? t("settings.context.source.provider_usage")
+                  : t("settings.context.source.estimated")}
+              </Text>
+            </SettingRow>
             <SettingRow label={t("settings.context.estimated.label")}>
               <Text class="font-mono text-xs text-foreground">
                 {`${formatTokens(details?.estimatedTokens ?? snapshot().contextTokens)} ${t("settings.common.tokens")}`}

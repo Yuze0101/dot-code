@@ -8,8 +8,8 @@ use crate::context::{
     ToolCall, INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
 };
 use crate::event::{
-    ApprovalOutcome, ContextBreakdown, ContextDetails, Event, QuestionOutcome, ReconnectPhase,
-    ReconnectStage, ReconnectStatus, Usage,
+    ApprovalOutcome, ContextBreakdown, ContextDetails, ContextTokenSource, Event, QuestionOutcome,
+    ReconnectPhase, ReconnectStage, ReconnectStatus, Usage,
 };
 use crate::images::ImageSummary;
 use crate::interaction::{
@@ -696,7 +696,46 @@ impl Agent {
 
     fn context_tokens(&self) -> u64 {
         self.last_context
-            .unwrap_or_else(|| estimate_tokens(&self.current.items))
+            .unwrap_or_else(|| self.estimated_context_tokens())
+    }
+
+    fn context_token_source(&self) -> ContextTokenSource {
+        if self.last_context.is_some() {
+            ContextTokenSource::ProviderUsage
+        } else {
+            ContextTokenSource::Estimated
+        }
+    }
+
+    fn context_breakdown(&self) -> (ContextBreakdown, u64) {
+        let system_tokens = estimate_text_tokens(&self.options.instructions);
+        let tool = serde_json::json!({
+            "name": "bash",
+            "description": BASH_TOOL_DESCRIPTION,
+            "parameters": bash_tool_schema(self.options.interactive),
+        });
+        let tool_schema_tokens = serde_json::to_string(&tool)
+            .map(|text| estimate_text_tokens(&text))
+            .unwrap_or(0);
+        let (tool_result_tokens, message_tokens, image_tokens) =
+            classify_item_tokens(&self.current.items);
+        let breakdown = ContextBreakdown {
+            system_tokens,
+            tool_schema_tokens,
+            tool_result_tokens,
+            message_tokens,
+            image_tokens,
+        };
+        let estimated_tokens = system_tokens
+            .saturating_add(tool_schema_tokens)
+            .saturating_add(tool_result_tokens)
+            .saturating_add(message_tokens)
+            .saturating_add(image_tokens);
+        (breakdown, estimated_tokens)
+    }
+
+    fn estimated_context_tokens(&self) -> u64 {
+        self.context_breakdown().1
     }
 
     fn over_window(&self) -> bool {
@@ -1088,27 +1127,7 @@ impl Agent {
     }
 
     fn context_details(&self, context_tokens: u64) -> ContextDetails {
-        let system_tokens = estimate_text_tokens(&self.options.instructions);
-        let tool = serde_json::json!({
-            "name": "bash",
-            "description": BASH_TOOL_DESCRIPTION,
-            "parameters": bash_tool_schema(self.options.interactive),
-        });
-        let tool_schema_bytes = serde_json::to_vec(&tool)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(0);
-        let tool_schema_tokens = tool_schema_bytes.div_ceil(4);
-        let (tool_result_tokens, message_tokens) = classify_item_tokens(&self.current.items);
-        let breakdown = ContextBreakdown {
-            system_tokens,
-            tool_schema_tokens,
-            tool_result_tokens,
-            message_tokens,
-        };
-        let estimated_tokens = system_tokens
-            .saturating_add(tool_schema_tokens)
-            .saturating_add(tool_result_tokens)
-            .saturating_add(message_tokens);
+        let (breakdown, estimated_tokens) = self.context_breakdown();
         ContextDetails {
             estimated_tokens,
             breakdown,
@@ -1119,6 +1138,7 @@ impl Agent {
             cache_read_tokens: self.last_cache_read,
             compaction_threshold_tokens: self.options.context_window,
             manual_compaction_available: false,
+            tokens_source: self.context_token_source(),
         }
     }
 

@@ -93,6 +93,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
       { label: t("drawer.context.row.tool_schemas"), tokens: parts?.toolSchemaTokens ?? 0, color: "bg-muted-foreground" },
       { label: t("drawer.context.row.tool_results"), tokens: parts?.toolResultTokens ?? 0, color: "bg-muted-foreground/60" },
       { label: t("drawer.context.row.messages"), tokens: parts?.messageTokens ?? 0, color: "bg-foreground/30" },
+      { label: t("drawer.context.row.images"), tokens: parts?.imageTokens ?? 0, color: "bg-primary/40" },
     ];
   };
   const tokenTotal = () => rows().reduce((sum, row) => sum + row.tokens, 0);
@@ -128,12 +129,25 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
           <Text class="font-mono text-xs text-foreground">
             {snapshot().contextWindow
               ? t("drawer.context.tokens.summary_window", {
-                  tokens: formatTokens(info()?.estimatedTokens ?? snapshot().contextTokens),
+                  tokens: formatTokens(
+                    snapshot().contextTokens > 0
+                      ? snapshot().contextTokens
+                      : info()?.estimatedTokens ?? 0,
+                  ),
                   window: formatTokens(snapshot().contextWindow!),
                 })
               : t("drawer.context.tokens.summary", {
-                  tokens: formatTokens(info()?.estimatedTokens ?? snapshot().contextTokens),
+                  tokens: formatTokens(
+                    snapshot().contextTokens > 0
+                      ? snapshot().contextTokens
+                      : info()?.estimatedTokens ?? 0,
+                  ),
                 })}
+          </Text>
+          <Text class="font-mono text-[11px] text-muted-foreground">
+            {info()?.tokensSource === "provider_usage"
+              ? t("drawer.context.source.provider_usage")
+              : t("drawer.context.source.estimated")}
           </Text>
           <View class="flex h-3 w-full min-w-0 flex-row overflow-hidden border border-border bg-background">
             {rows().map((row) => (

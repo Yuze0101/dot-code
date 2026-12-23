@@ -17,6 +17,7 @@ export interface ContextBreakdownView {
   toolSchemaTokens: number;
   toolResultTokens: number;
   messageTokens: number;
+  imageTokens?: number;
 }
 
 export interface ContextDetailsView {
@@ -26,6 +27,7 @@ export interface ContextDetailsView {
   cacheReadTokens: number;
   compactionThresholdTokens?: number | null;
   manualCompactionAvailable: boolean;
+  tokensSource?: "provider_usage" | "estimated";
 }
 
 export interface ContextMeterProps {
@@ -121,14 +123,21 @@ export function ContextMeter(props: ContextMeterProps) {
               </Text>
               <Text class="font-mono text-[11px] font-bold text-foreground">{label()}</Text>
             </View>
-            <AsciiMeter
-              value={percent()}
-              width={24}
-              style="blocks"
-              accessibilityLabel={t("components.context_meter.meter.accessibility", {
-                percent: Math.round(percent()),
-              })}
-            />
+            <If when={window() !== null}>
+              <AsciiMeter
+                value={percent()}
+                width={24}
+                style="blocks"
+                accessibilityLabel={t("components.context_meter.meter.accessibility", {
+                  percent: Math.round(percent()),
+                })}
+              />
+            </If>
+            <If when={window() === null}>
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("components.context_meter.window_unknown")}
+              </Text>
+            </If>
             <View class="flex w-full min-w-0 flex-col gap-1">
               <StatusLine
                 label={t("components.context_meter.stat.system")}
@@ -151,8 +160,22 @@ export function ContextMeter(props: ContextMeterProps) {
                 tone="active"
               />
               <StatusLine
+                label={t("components.context_meter.stat.images")}
+                value={formatTokens(details()?.breakdown.imageTokens ?? 0)}
+                tone="active"
+              />
+              <StatusLine
                 label={t("components.context_meter.stat.estimate")}
                 value={formatTokens(details()?.estimatedTokens ?? used())}
+                tone="muted"
+              />
+              <StatusLine
+                label={t("components.context_meter.stat.source")}
+                value={
+                  details()?.tokensSource === "provider_usage"
+                    ? t("components.context_meter.source.provider_usage")
+                    : t("components.context_meter.source.estimated")
+                }
                 tone="muted"
               />
               <StatusLine

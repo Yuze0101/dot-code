@@ -109,7 +109,17 @@ fn copy_workspace_symlink(source: &Path, destination: &Path) -> Result<(), HostE
 
 impl Host {
     pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
-        list_sessions(&self.home)
+        let config = Config::load(&self.home)?;
+        let mut sessions = list_sessions(&self.home)?;
+        for meta in &mut sessions {
+            if self.refresh_session_window(&config, meta) {
+                let dir = self.home.session_dir(&meta.id);
+                if let Ok(_lock) = SessionLock::acquire_existing(&dir, &meta.id) {
+                    let _ = save_session(&dir, meta);
+                }
+            }
+        }
+        Ok(sessions)
     }
 
     pub fn archive_session(&self, id: &str) -> Result<SessionMeta, HostError> {
@@ -203,6 +213,10 @@ impl Host {
                 &connection.model,
                 connection.reasoning_effort.as_deref(),
             );
+            let (context_window, context_window_source) =
+                self.resolve_connection_window(Some(&name), &connection);
+            meta.context_window = context_window;
+            meta.context_window_source = context_window_source;
             meta.connection = Some(name);
             meta.provider = connection.provider;
             meta.model = connection.model;

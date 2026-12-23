@@ -6,6 +6,16 @@ pub struct ContextBreakdown {
     pub tool_schema_tokens: u64,
     pub tool_result_tokens: u64,
     pub message_tokens: u64,
+    #[serde(default)]
+    pub image_tokens: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextTokenSource {
+    ProviderUsage,
+    #[default]
+    Estimated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +30,8 @@ pub struct ContextDetails {
     pub compaction_threshold_tokens: Option<u64>,
     #[serde(default)]
     pub manual_compaction_available: bool,
+    #[serde(default)]
+    pub tokens_source: ContextTokenSource,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

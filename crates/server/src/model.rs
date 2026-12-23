@@ -34,6 +34,14 @@ pub(crate) struct SessionData {
 }
 
 impl SessionData {
+    pub(crate) fn set_context_window(&mut self, window: Option<u64>) {
+        self.context_window = window;
+        if let Some(details) = self.context_details.as_mut() {
+            details.compaction_threshold_tokens = window;
+            details.free_tokens = window.map(|window| window.saturating_sub(self.context_tokens));
+        }
+    }
+
     pub(crate) fn from_meta(meta: &SessionMeta) -> Self {
         Self {
             events: Vec::new(),
@@ -56,6 +64,7 @@ impl SessionData {
         for event in stored {
             data.apply(&event.event, false);
         }
+        data.set_context_window(meta.context_window);
         if meta.status != "running" {
             for event in &mut data.events {
                 if matches!(event.kind, "assistant" | "thinking") {
@@ -205,7 +214,7 @@ impl SessionData {
                 ..
             } => {
                 self.context_tokens = *context_tokens;
-                self.context_window = context_window.or(self.context_window);
+                self.context_window = *context_window;
                 if let Some(context) = context {
                     self.context_details = Some(UiContextDetails::from(context));
                 }

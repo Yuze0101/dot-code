@@ -1,8 +1,8 @@
 use dot_code_host::{
     ApprovalAction, ApprovalKind, ApprovalOutcome, ApprovalRequest, ApprovalResolution,
-    ApprovalRisk, ChangeStatus, Checkpoint, ContextDetails, Plan, PlanFileAction, PlanStatus,
-    QuestionKind, QuestionOutcome, QuestionRequest, QuestionResponse, ReconnectPhase,
-    ReconnectStage, ReconnectStatus, TaskList, TaskStatus,
+    ApprovalRisk, ChangeStatus, Checkpoint, ContextDetails, ContextTokenSource, Plan,
+    PlanFileAction, PlanStatus, QuestionKind, QuestionOutcome, QuestionRequest, QuestionResponse,
+    ReconnectPhase, ReconnectStage, ReconnectStatus, TaskList, TaskStatus,
 };
 use serde::Serialize;
 
@@ -344,6 +344,7 @@ pub(crate) struct UiContextBreakdown {
     pub(crate) tool_schema_tokens: u64,
     pub(crate) tool_result_tokens: u64,
     pub(crate) message_tokens: u64,
+    pub(crate) image_tokens: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -355,6 +356,7 @@ pub(crate) struct UiContextDetails {
     pub(crate) cache_read_tokens: u64,
     pub(crate) compaction_threshold_tokens: Option<u64>,
     pub(crate) manual_compaction_available: bool,
+    pub(crate) tokens_source: ContextTokenSource,
 }
 
 impl From<&ContextDetails> for UiContextDetails {
@@ -366,11 +368,13 @@ impl From<&ContextDetails> for UiContextDetails {
                 tool_schema_tokens: context.breakdown.tool_schema_tokens,
                 tool_result_tokens: context.breakdown.tool_result_tokens,
                 message_tokens: context.breakdown.message_tokens,
+                image_tokens: context.breakdown.image_tokens,
             },
             free_tokens: context.free_tokens,
             cache_read_tokens: context.cache_read_tokens,
             compaction_threshold_tokens: context.compaction_threshold_tokens,
             manual_compaction_available: context.manual_compaction_available,
+            tokens_source: context.tokens_source,
         }
     }
 }
