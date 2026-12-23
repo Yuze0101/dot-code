@@ -538,6 +538,10 @@ mod imp {
             }
         }
 
+        pub fn count(&self) -> usize {
+            self.terminals.len()
+        }
+
         pub fn list(&self, session_id: &str) -> Vec<TerminalListItem> {
             self.terminals
                 .iter()
@@ -961,6 +965,10 @@ mod imp {
     impl TerminalRegistry {
         pub fn new() -> Self {
             Self
+        }
+
+        pub fn count(&self) -> usize {
+            0
         }
 
         pub fn list(&self, _session_id: &str) -> Vec<TerminalListItem> {

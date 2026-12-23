@@ -221,9 +221,7 @@ impl Workbench {
 
     pub fn shutdown(&mut self) -> bool {
         self.stop_subscription();
-        let closed = lock_terminals(&self.terminals).close_all();
-        let cancelled = self.call_bool("shutdown", json!([]));
-        closed || cancelled
+        false
     }
     pub fn set_query(&mut self, query: String) -> bool {
         self.call_bool("set_query", json!([query]))
@@ -530,6 +528,43 @@ impl Workbench {
 
     pub fn purge_trash(&mut self, id: String) -> String {
         self.call_string("purge_trash", json!([id]))
+    }
+
+    pub fn workspace_inventory(&mut self) -> String {
+        self.call_string("workspace_inventory", json!([]))
+    }
+
+    pub fn remove_workspace(&mut self, id: String, confirm: String) -> String {
+        self.call_string("remove_workspace", json!([id, confirm]))
+    }
+
+    pub fn transfer_workspace(
+        &mut self,
+        id: String,
+        destination: String,
+        mode: String,
+        confirm_move: bool,
+    ) -> String {
+        self.call_string(
+            "transfer_workspace",
+            json!([id, destination, mode, confirm_move]),
+        )
+    }
+
+    pub fn service_health(&mut self) -> String {
+        let raw = self.call_string("service_health", json!([]));
+        let mut value: Value = match serde_json::from_str(&raw) {
+            Ok(value) => value,
+            Err(_) => return error_json("invalid service health response"),
+        };
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            return value.to_string();
+        }
+        let terminals = lock_terminals(&self.terminals).count();
+        if let Some(object) = value.as_object_mut() {
+            object.insert("terminals".to_string(), json!(terminals));
+        }
+        value.to_string()
     }
 
     pub fn get_settings(&mut self) -> String {
@@ -1531,6 +1566,42 @@ mod tests {
         assert!(workbench.terminal_close_session(session_id.clone()));
         assert!(workbench.delete_session(session_id));
         workbench.shutdown();
+        drop(server);
+    }
+
+    #[test]
+    fn ui_shutdown_leaves_running_shell_work_and_server_alive() {
+        let home = tempfile::tempdir().unwrap();
+        let server = dot_code_server::RunningServer::start(home.path().to_path_buf()).unwrap();
+        let mut workbench = client_for(home.path(), "ui-shutdown");
+        snapshot(&mut workbench);
+        let created: Value =
+            serde_json::from_str(&workbench.create_session(String::new())).unwrap();
+        let session_id = created["id"].as_str().unwrap().to_string();
+        assert!(workbench.run_shell(session_id.clone(), "sleep 5".to_string(), false));
+        let health: Value = serde_json::from_str(&workbench.service_health()).unwrap();
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["server"]["busy"], true);
+        assert_eq!(health["server"]["shellRunning"], true);
+        assert_eq!(health["terminals"], 0);
+        assert!(!workbench.shutdown());
+        let still: Value = serde_json::from_str(&workbench.service_health()).unwrap();
+        assert_eq!(still["server"]["busy"], true);
+        assert_eq!(still["server"]["shellRunning"], true);
+        assert_eq!(still["server"]["status"], "busy");
+        assert!(workbench.cancel());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let after: Value = serde_json::from_str(&workbench.service_health()).unwrap();
+            if after["server"]["shellRunning"] == false {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "shell did not stop after cancel"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         drop(server);
     }
 }

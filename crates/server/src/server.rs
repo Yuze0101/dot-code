@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 const SOCKET_NAME: &str = "server.sock";
 const LOCK_NAME: &str = "server.lock";
 const PREFS_NAME: &str = "ui.json";
+const DEFAULT_IDLE_MS: u64 = 600_000;
 
 pub fn socket_path(root: &Path) -> PathBuf {
     root.join(SOCKET_NAME)
@@ -178,12 +179,17 @@ pub struct Server {
     root: PathBuf,
     connections: AtomicUsize,
     stopping: AtomicBool,
+    started: u64,
 }
 
 impl Server {
     fn from_host(host: Host, root: PathBuf) -> Arc<Self> {
         let core = Core::with_host(Ok(host));
         let ui_prefs = load_prefs(&root);
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
         Arc::new(Self {
             core: Mutex::new(core),
             views: Mutex::new(BTreeMap::new()),
@@ -194,6 +200,7 @@ impl Server {
             root,
             connections: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
+            started,
         })
     }
 
@@ -258,8 +265,77 @@ impl Server {
             "cli_trace" => self.cli_trace(&params),
             "cli_skills" => self.cli_skills(&params),
             "cli_set_trust" => self.cli_set_trust(&params),
+            "service_health" => self.service_health(),
             _ => self.dispatch_core(client, method, params),
         }
+    }
+
+    fn has_running_work(&self) -> bool {
+        if !lock_subscribers(&self.subscribers).is_empty() {
+            return true;
+        }
+        if self
+            .cli_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|token| !token.is_cancelled())
+        {
+            return true;
+        }
+        let core = lock_core(&self.core);
+        let state = lock_state(&core.state);
+        state.running.is_some() || state.shell.is_some()
+    }
+
+    fn service_health(&self) -> Result<Value, String> {
+        let (health, running, shell) = {
+            let core = lock_core(&self.core);
+            let host = core.host.clone()?;
+            let state = lock_state(&core.state);
+            let active_cwd = state
+                .active
+                .as_deref()
+                .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                .map(|meta| PathBuf::from(&meta.cwd))
+                .or_else(|| {
+                    (!state.current_project.is_empty())
+                        .then_some(PathBuf::from(&state.current_project))
+                });
+            (
+                host.service_health(active_cwd.as_deref()),
+                state.running.clone(),
+                state.shell.is_some(),
+            )
+        };
+        let mut value = serde_json::to_value(health).map_err(|error| error.to_string())?;
+        let subscribers = lock_subscribers(&self.subscribers);
+        let clients = subscribers
+            .values()
+            .map(|subscriber| subscriber.client.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let subscriber_count = subscribers.len();
+        drop(subscribers);
+        let busy = running.is_some() || shell;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("ok".to_string(), json!(true));
+            object.insert(
+                "server".to_string(),
+                json!({
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "started": self.started,
+                    "status": if busy { "busy" } else { "idle" },
+                    "busy": busy,
+                    "runningSession": running,
+                    "shellRunning": shell,
+                    "connections": self.connections.load(Ordering::Relaxed),
+                    "subscribers": subscriber_count,
+                    "clients": clients,
+                }),
+            );
+        }
+        Ok(value)
     }
 
     fn dispatch_core(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
@@ -736,7 +812,7 @@ impl Server {
         }
     }
 
-    fn handle_connection(self: &Arc<Self>, mut stream: UnixStream, idle: Option<Duration>) {
+    fn handle_connection(self: &Arc<Self>, mut stream: UnixStream) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(3600)));
         let reader_stream = match stream.try_clone() {
             Ok(stream) => stream,
@@ -822,7 +898,6 @@ impl Server {
             }
             break;
         }
-        let _ = idle;
     }
 }
 
@@ -975,12 +1050,6 @@ fn start_server(root: PathBuf, idle: Option<Duration>) -> Result<RunningServer, 
         .map_err(|error| format!("cannot secure {}: {error}", socket.display()))?;
     let host = Host::at(root.clone()).map_err(|error| error.to_string())?;
     let _ = host.ensure_detected_default();
-    if host.sessions().is_ok_and(|sessions| sessions.is_empty())
-        && host.recent_dirs().is_ok_and(|dirs| dirs.is_empty())
-        && let Ok(cwd) = std::env::current_dir()
-    {
-        let _ = host.remember_dir(&cwd);
-    }
     let server_root = host.home().root().to_path_buf();
     let server = Server::from_host(host, server_root);
     let signal = {
@@ -1009,13 +1078,15 @@ fn start_server(root: PathBuf, idle: Option<Duration>) -> Result<RunningServer, 
                     accept_server.connections.fetch_add(1, Ordering::Relaxed);
                     let server = Arc::clone(&accept_server);
                     thread::spawn(move || {
-                        server.handle_connection(stream, idle);
+                        server.handle_connection(stream);
                         server.connections.fetch_sub(1, Ordering::Relaxed);
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     if let Some(limit) = idle {
-                        if accept_server.connections.load(Ordering::Relaxed) == 0 {
+                        let active = accept_server.connections.load(Ordering::Relaxed) != 0
+                            || accept_server.has_running_work();
+                        if !active {
                             let since = idle_since.get_or_insert_with(Instant::now);
                             if since.elapsed() >= limit {
                                 accept_server.stopping.store(true, Ordering::Relaxed);
@@ -1110,8 +1181,16 @@ fn find_binary_in_ancestors(mut dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 pub fn ensure_server(root: &Path) -> Result<(), String> {
-    if UnixStream::connect(socket_path(root)).is_ok() {
+    let socket = socket_path(root);
+    if UnixStream::connect(&socket).is_ok() {
         return Ok(());
+    }
+    if socket.exists()
+        && UnixStream::connect(&socket)
+            .err()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+    {
+        let _ = fs::remove_file(&socket);
     }
     let binary = find_server_binary()
         .ok_or_else(|| "dot-code server binary was not found; run `dot-code serve`".to_string())?;
@@ -1119,7 +1198,7 @@ pub fn ensure_server(root: &Path) -> Result<(), String> {
     Command::new(binary)
         .arg("serve")
         .arg("--idle-ms")
-        .arg("1500")
+        .arg(DEFAULT_IDLE_MS.to_string())
         .env("DOT_CODE_HOME", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1379,6 +1458,7 @@ pub fn data_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::find_binary_in_ancestors;
+    use super::*;
 
     #[test]
     fn finds_server_binary_above_deep_nsh_host_tree() {
@@ -1391,5 +1471,73 @@ mod tests {
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         std::fs::write(&binary, "").unwrap();
         assert_eq!(find_binary_in_ancestors(Some(&host_dir)), Some(binary));
+    }
+
+    #[test]
+    fn auto_launched_server_keeps_a_ten_minute_idle_window() {
+        assert_eq!(DEFAULT_IDLE_MS, 600_000);
+    }
+
+    #[test]
+    fn fresh_server_starts_without_recording_the_launch_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let running = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        assert!(host.recent_dirs().unwrap().is_empty());
+        let client = Client::new(home.path().to_path_buf(), "fresh");
+        let raw = client.call("refresh", json!([])).unwrap();
+        let snapshot: Value = serde_json::from_str(raw.as_str().unwrap()).unwrap();
+        assert_eq!(snapshot["currentProject"]["cwd"], "");
+        assert!(snapshot["recentDirs"].as_array().unwrap().is_empty());
+        drop(running);
+    }
+
+    #[test]
+    fn idle_exit_waits_for_running_work_and_never_cancels_it() {
+        let home = tempfile::tempdir().unwrap();
+        let running =
+            start_server(home.path().to_path_buf(), Some(Duration::from_millis(120))).unwrap();
+        {
+            let core = lock_core(&running.server().core);
+            let mut state = lock_state(&core.state);
+            state.running = Some("active-session".to_string());
+        }
+        thread::sleep(Duration::from_millis(350));
+        assert!(!running.server().stopping.load(Ordering::Relaxed));
+        let client = Client::new(home.path().to_path_buf(), "observer");
+        let health = client.call("service_health", json!([])).unwrap();
+        assert_eq!(health["ok"], true);
+        assert_eq!(health["server"]["busy"], true);
+        assert_eq!(health["server"]["runningSession"], "active-session");
+        {
+            let core = lock_core(&running.server().core);
+            let mut state = lock_state(&core.state);
+            state.running = None;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !running.server().stopping.load(Ordering::Relaxed) {
+            assert!(
+                Instant::now() < deadline,
+                "server did not idle after work ended"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        running.stop();
+    }
+
+    #[test]
+    fn client_reconnects_after_server_restart_and_stale_socket_is_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path()).unwrap();
+        fs::write(socket_path(home.path()), b"stale").unwrap();
+        let first = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let client = Client::new(home.path().to_path_buf(), "reconnecting");
+        let raw = client.call("refresh", json!([])).unwrap();
+        assert!(raw.as_str().unwrap().contains("sessions"));
+        first.stop();
+        let second = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let raw = client.call("refresh", json!([])).unwrap();
+        assert!(raw.as_str().unwrap().contains("sessions"));
+        drop(second);
     }
 }

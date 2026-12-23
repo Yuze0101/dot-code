@@ -36,6 +36,46 @@ pub const PRESETS: &[Preset] = &[
         default_model: "openrouter/auto",
     },
     Preset {
+        name: "aimlapi",
+        label: "AI/ML API",
+        provider: ProviderKind::Chat,
+        api_base: "https://api.aimlapi.com/v1",
+        api_key_env: "AIMLAPI_API_KEY",
+        default_model: "anthropic/claude-opus-5.5",
+    },
+    Preset {
+        name: "kimi",
+        label: "Moonshot Kimi",
+        provider: ProviderKind::Chat,
+        api_base: "https://api.moonshot.ai/v1",
+        api_key_env: "MOONSHOT_API_KEY",
+        default_model: "kimi-k3.1-pro",
+    },
+    Preset {
+        name: "kimi-cn",
+        label: "Moonshot Kimi (CN)",
+        provider: ProviderKind::Chat,
+        api_base: "https://api.moonshot.cn/v1",
+        api_key_env: "MOONSHOT_API_KEY",
+        default_model: "kimi-k3.1-pro",
+    },
+    Preset {
+        name: "qwen",
+        label: "Alibaba Qwen",
+        provider: ProviderKind::Chat,
+        api_base: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+        api_key_env: "DASHSCOPE_API_KEY",
+        default_model: "qwen3.8-max",
+    },
+    Preset {
+        name: "qwen-cn",
+        label: "Alibaba Qwen (CN)",
+        provider: ProviderKind::Chat,
+        api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key_env: "DASHSCOPE_API_KEY",
+        default_model: "qwen3.8-max",
+    },
+    Preset {
         name: "deepseek",
         label: "DeepSeek",
         provider: ProviderKind::Chat,
@@ -76,12 +116,28 @@ pub const PRESETS: &[Preset] = &[
         default_model: "glm-4.6",
     },
     Preset {
+        name: "zhipu",
+        label: "Zhipu GLM (CN)",
+        provider: ProviderKind::Chat,
+        api_base: "https://open.bigmodel.cn/api/paas/v4",
+        api_key_env: "ZHIPU_API_KEY",
+        default_model: "glm-5.3",
+    },
+    Preset {
         name: "minimax",
         label: "MiniMax",
         provider: ProviderKind::Chat,
         api_base: "https://api.minimax.io/v1",
         api_key_env: "MINIMAX_API_KEY",
         default_model: "MiniMax-M2",
+    },
+    Preset {
+        name: "minimax-cn",
+        label: "MiniMax (CN)",
+        provider: ProviderKind::Chat,
+        api_base: "https://api.minimax.cn/v1",
+        api_key_env: "MINIMAX_API_KEY",
+        default_model: "MiniMax-M3",
     },
     Preset {
         name: "mistral",
@@ -204,6 +260,37 @@ pub fn reasoning_efforts_for(model: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presets_cover_openai_compatible_services_without_cloud_sdks() {
+        for (name, base, env) in [
+            ("aimlapi", "https://api.aimlapi.com/v1", "AIMLAPI_API_KEY"),
+            ("kimi", "https://api.moonshot.ai/v1", "MOONSHOT_API_KEY"),
+            ("kimi-cn", "https://api.moonshot.cn/v1", "MOONSHOT_API_KEY"),
+            (
+                "qwen",
+                "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+                "DASHSCOPE_API_KEY",
+            ),
+            (
+                "qwen-cn",
+                "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "DASHSCOPE_API_KEY",
+            ),
+            (
+                "zhipu",
+                "https://open.bigmodel.cn/api/paas/v4",
+                "ZHIPU_API_KEY",
+            ),
+            ("minimax-cn", "https://api.minimax.cn/v1", "MINIMAX_API_KEY"),
+        ] {
+            let preset = preset(name).unwrap_or_else(|| panic!("missing preset {name}"));
+            assert_eq!(preset.provider, ProviderKind::Chat);
+            assert_eq!(preset.api_base, base);
+            assert_eq!(preset.api_key_env, env);
+            assert!(!preset.default_model.is_empty());
+        }
+    }
 
     #[test]
     fn catalog_knows_context_windows_for_builtin_models() {

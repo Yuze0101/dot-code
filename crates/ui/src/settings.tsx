@@ -53,6 +53,7 @@ import {
   MenuHeading,
   NoticeBanner,
 } from "./ui-kit";
+import { RecoveryCard, type RecoveryView } from "./components/RecoveryCard";
 import type {
   ContextDetailsRow,
   McpServerRow,
@@ -61,13 +62,19 @@ import type {
   ModelProbe,
   ProfileInfo,
   ProjectRow,
+  ServiceHealthRow,
   SettingsInfoRow,
   SkillRow,
   TrashEntryRow,
   UsageHistoryItemRow,
   WorktreeInfoRow,
+  WorkspaceInventoryResult,
+  WorkspaceOwnerRow,
+  WorkspaceRow,
+  WorkspaceTransferResult,
 } from "./workspace-types";
 import {
+  formatBytes,
   formatTokens,
   parseActionResult,
   parseJson,
@@ -434,6 +441,30 @@ function connectionPresets(profiles: ProfileInfo[]): ConnPreset[] {
     }
   }
   return list;
+}
+
+function maskPaths(value: unknown, roots: string[]): unknown {
+  const ordered = Array.from(new Set(roots.filter((root) => root.length > 0))).sort(
+    (left, right) => right.length - left.length,
+  );
+  if (typeof value === "string") {
+    let text = value;
+    for (const root of ordered) {
+      text = text.split(root).join("$DOT_CODE_HOME");
+    }
+    return text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => maskPaths(item, ordered));
+  }
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      result[key] = maskPaths(item, ordered);
+    }
+    return result;
+  }
+  return value;
 }
 
 function usageMoney(value: number): string {
@@ -804,6 +835,19 @@ export function SettingsDialog(props: { model: AppModel }) {
   const trashLoading = signal(false);
   const trashError = signal<string | null>(null);
 
+  const workspaceItems = signal<WorkspaceRow[]>([]);
+  const workspaceTotalBytes = signal(0);
+  const workspaceLoading = signal(false);
+  const workspaceError = signal<string | null>(null);
+
+  const health = signal<ServiceHealthRow | null>(null);
+  const healthLoading = signal(false);
+  const healthError = signal<string | null>(null);
+
+  const recoveryCardState = signal<"recovering" | "recovered" | "failed" | null>(null);
+  const recoveryCardError = signal<string | null>(null);
+  const recoveryCardLabel = signal<string | null>(null);
+
   let editorLoaded = false;
   let settingsKey = "";
   let scopeSession: string | undefined;
@@ -860,6 +904,53 @@ export function SettingsDialog(props: { model: AppModel }) {
       return;
     }
     trashItems.set(parsed.items ?? []);
+  };
+
+  const loadWorkspaces = () => {
+    if (!model.client.workspaceInventory) {
+      workspaceItems.set([]);
+      workspaceTotalBytes.set(0);
+      workspaceError.set(t("settings.workspaces.unavailable"));
+      workspaceLoading.set(false);
+      return;
+    }
+    workspaceLoading.set(true);
+    workspaceError.set(null);
+    const raw = model.client.workspaceInventory();
+    const parsed = parseJson<WorkspaceInventoryResult | null>(raw, null);
+    workspaceLoading.set(false);
+    if (!parsed || parsed.ok === false || !Array.isArray(parsed.items)) {
+      workspaceItems.set([]);
+      workspaceTotalBytes.set(0);
+      workspaceError.set(
+        localizeHostMessage(parsed?.error, t("settings.workspaces.read_error")),
+      );
+      return;
+    }
+    workspaceItems.set(parsed.items);
+    workspaceTotalBytes.set(parsed.totalBytes ?? 0);
+  };
+
+  const loadHealth = () => {
+    if (!model.client.serviceHealth) {
+      health.set(null);
+      healthError.set(t("settings.about.health.unavailable"));
+      healthLoading.set(false);
+      return;
+    }
+    healthLoading.set(true);
+    healthError.set(null);
+    const raw = model.client.serviceHealth();
+    const parsed = parseJson<ServiceHealthRow | null>(raw, null);
+    healthLoading.set(false);
+    if (!parsed || parsed.ok !== true) {
+      health.set(null);
+      healthError.set(
+        localizeHostMessage(parsed?.error, t("settings.about.health.read_error")),
+      );
+      return;
+    }
+    health.set(parsed);
   };
 
   const loadMcp = () => {
@@ -1146,6 +1237,9 @@ export function SettingsDialog(props: { model: AppModel }) {
       skillError.set(null);
       skillImporting.set(false);
       mcpFormError.set(null);
+      recoveryCardState.set(null);
+      recoveryCardError.set(null);
+      recoveryCardLabel.set(null);
       if (themePreviewId() !== null) {
         Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
         themePreviewId.set(null);
@@ -1179,6 +1273,12 @@ export function SettingsDialog(props: { model: AppModel }) {
     }
     if (page() === "mcp") {
       loadMcp();
+    }
+    if (page() === "workspaces") {
+      loadWorkspaces();
+    }
+    if (page() === "about") {
+      loadHealth();
     }
     if (page() === "skills") {
       skillImporting.set(false);
@@ -2301,15 +2401,159 @@ export function SettingsDialog(props: { model: AppModel }) {
       model.toast(t("settings.trash.restore_unavailable"), undefined, "danger");
       return;
     }
-    if (
-      showResult(
-        model.client.restoreTrash(item.id),
-        t("settings.trash.restore_error"),
-        t("settings.trash.restored"),
-      )
-    ) {
-      loadTrash();
+    const raw = model.client.restoreTrash(item.id);
+    const result = parseActionResult(raw);
+    if (!result.ok) {
+      model.toast(
+        localizeHostMessage(result.error, t("settings.trash.restore_error")),
+        undefined,
+        "danger",
+      );
+      return;
     }
+    const parsed = parseJson<{ id?: string } | null>(raw, null);
+    const restoredId = parsed?.id ?? item.id;
+    loadTrash();
+    model.refresh();
+    localTick.update((value) => value + 1);
+    model.toast(t("settings.trash.restored"));
+    model.selectSession(restoredId);
+  };
+
+  const cleanupWorkspace = (item: WorkspaceRow) => {
+    if (!item.removable) {
+      return;
+    }
+    if (!model.client.removeWorkspace) {
+      model.toast(t("settings.workspaces.unavailable"), undefined, "danger");
+      return;
+    }
+    model.prompt({
+      title: t("settings.workspaces.cleanup.title"),
+      body: t("settings.workspaces.cleanup.body", { id: item.id }),
+      placeholder: item.id,
+      confirmLabel: t("settings.workspaces.cleanup.confirm_label"),
+      onConfirm: (value) => {
+        const typed = value.trim();
+        if (typed !== item.id) {
+          model.toast(t("settings.workspaces.cleanup.mismatch"), undefined, "danger");
+          return;
+        }
+        const result = parseActionResult(model.client.removeWorkspace!(item.id, typed));
+        if (!result.ok) {
+          model.toast(
+            localizeHostMessage(result.error, t("settings.workspaces.cleanup.error")),
+            undefined,
+            "danger",
+          );
+          return;
+        }
+        model.toast(result.message ?? t("settings.workspaces.cleanup.done"));
+        loadWorkspaces();
+      },
+    });
+  };
+
+  const pickWorkspaceDestination = async (): Promise<string | null> => {
+    try {
+      const raw = await Promise.resolve(model.client.chooseFolder(""));
+      const parsed = parseActionResult(raw);
+      if (!parsed.ok) {
+        model.toast(
+          localizeHostMessage(parsed.error, t("settings.workspaces.transfer.choose_error")),
+          undefined,
+          "danger",
+        );
+        return null;
+      }
+      if (parsed.cancelled || !parsed.cwd) {
+        return null;
+      }
+      return parsed.cwd;
+    } catch (error) {
+      model.toast(
+        localizeHostMessage(
+          error instanceof Error ? error.message : String(error),
+          t("settings.workspaces.transfer.choose_error"),
+        ),
+        undefined,
+        "danger",
+      );
+      return null;
+    }
+  };
+
+  const transferWorkspace = (item: WorkspaceRow, mode: "copy" | "move") => {
+    if (!model.client.transferWorkspace) {
+      model.toast(t("settings.workspaces.unavailable"), undefined, "danger");
+      return;
+    }
+    if (mode === "move" && !item.canMove) {
+      return;
+    }
+    void pickWorkspaceDestination().then((destination) => {
+      if (!destination) {
+        return;
+      }
+      model.confirm({
+        title: t(
+          mode === "move"
+            ? "settings.workspaces.transfer.move_title"
+            : "settings.workspaces.transfer.copy_title",
+        ),
+        body: t(
+          mode === "move"
+            ? "settings.workspaces.transfer.move_body"
+            : "settings.workspaces.transfer.copy_body",
+          { path: item.path, destination },
+        ),
+        confirmLabel: t(
+          mode === "move"
+            ? "settings.workspaces.transfer.move_confirm"
+            : "settings.workspaces.transfer.copy_confirm",
+        ),
+        danger: mode === "move",
+        onConfirm: () => {
+          const raw = model.client.transferWorkspace!(
+            item.id,
+            destination,
+            mode,
+            mode === "move",
+          );
+          const result = parseActionResult(raw);
+          if (!result.ok) {
+            model.toast(
+              localizeHostMessage(result.error, t("settings.workspaces.transfer.error")),
+              undefined,
+              "danger",
+            );
+            return;
+          }
+          model.toast(
+            t(
+              mode === "move"
+                ? "settings.workspaces.transfer.moved"
+                : "settings.workspaces.transfer.copied",
+              { destination },
+            ),
+          );
+          loadWorkspaces();
+          void model
+            .addProject(destination)
+            .then(() => model.newChat(destination))
+            .catch(() => {});
+        },
+      });
+    });
+  };
+
+  const openWorkspaceOwner = (owner: WorkspaceOwnerRow) => {
+    if (owner.trashed) {
+      setPage("trash");
+      return;
+    }
+    close();
+    model.selectSession(owner.id);
   };
 
   const purgeTrash = (item: TrashEntryRow) => {
@@ -2696,19 +2940,24 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const copyDiagnostics = () => {
     const current = snapshot();
-    copy(
-      JSON.stringify(
-        {
-          version: appInfo().version,
-          recovery: current.recovery,
-          inbox: current.inbox,
-          settings: info(),
-        },
-        null,
-        2,
-      ),
-      t("settings.about.diagnostics.copied"),
+    const paths = info();
+    const healthRaw = model.client.serviceHealth
+      ? parseJson<ServiceHealthRow | null>(model.client.serviceHealth(), null)
+      : null;
+    const roots = [paths?.home, paths?.dataDir].filter(
+      (value): value is string => typeof value === "string" && value.length > 0,
     );
+    const payload = maskPaths(
+      {
+        version: appInfo().version,
+        recovery: current.recovery,
+        inbox: current.inbox,
+        health: healthRaw,
+        settings: paths,
+      },
+      roots,
+    );
+    copy(JSON.stringify(payload, null, 2), t("settings.about.diagnostics.copied"));
   };
 
   const openDataDir = () => {
@@ -2726,41 +2975,95 @@ export function SettingsDialog(props: { model: AppModel }) {
     );
   };
 
+  const performRecover = () => {
+    recoveryCardState.set("recovering");
+    recoveryCardError.set(null);
+    recoveryCardLabel.set(null);
+    const raw = model.client.recoverFromBackup();
+    const result = parseActionResult(raw);
+    reloadSettings();
+    model.refresh();
+    localTick.update((value) => value + 1);
+    if (!result.ok) {
+      const message = localizeHostMessage(result.error, t("settings.about.backup.error"));
+      recoveryCardState.set("failed");
+      recoveryCardError.set(message);
+      model.toast(message, undefined, "danger");
+      return;
+    }
+    recoveryCardState.set("recovered");
+    recoveryCardLabel.set(result.message ?? t("settings.about.backup.recovered"));
+    model.toast(result.message ?? t("settings.about.backup.recovered"));
+  };
+
   const recover = () => {
     model.confirm({
       title: t("settings.about.backup.confirm_title"),
       body: t("settings.about.backup.confirm_body"),
       confirmLabel: t("settings.about.backup.confirm_label"),
-      onConfirm: () => {
-        showResult(
-          model.client.recoverFromBackup(),
-          t("settings.about.backup.error"),
-          t("settings.about.backup.recovered"),
-        );
-        reloadSettings();
-      },
+      onConfirm: performRecover,
     });
   };
 
-  const resetConfig = () => {
+  const applyResetConfig = () => {
     if (!model.client.resetConfig) {
       model.toast(t("settings.about.reset.unavailable"), undefined, "danger");
       return;
     }
-    model.confirm({
-      title: t("settings.about.reset.confirm_title"),
-      body: t("settings.about.reset.confirm_body"),
-      confirmLabel: t("settings.about.reset.confirm_label"),
-      danger: true,
-      onConfirm: () => {
-        showResult(
-          model.client.resetConfig(),
-          t("settings.about.reset.error"),
-          t("settings.about.reset.done"),
-        );
-        reloadSettings();
-      },
-    });
+    recoveryCardState.set("recovering");
+    recoveryCardError.set(null);
+    recoveryCardLabel.set(null);
+    const raw = model.client.resetConfig();
+    const result = parseActionResult(raw);
+    reloadSettings();
+    model.refresh();
+    localTick.update((value) => value + 1);
+    if (!result.ok) {
+      const message = localizeHostMessage(result.error, t("settings.about.reset.error"));
+      recoveryCardState.set("failed");
+      recoveryCardError.set(message);
+      model.toast(message, undefined, "danger");
+      return;
+    }
+    recoveryCardState.set("recovered");
+    recoveryCardLabel.set(result.message ?? t("settings.about.reset.done"));
+    model.toast(result.message ?? t("settings.about.reset.done"));
+  };
+
+  const recoveryView = (): RecoveryView | null => {
+    const current = snapshot().recovery;
+    const state = recoveryCardState();
+    if (!current.available) {
+      return null;
+    }
+    if (!current.needsRecovery && state === null) {
+      return null;
+    }
+    const tone =
+      current.tone ?? (current.needsRecovery ? "warning" : undefined);
+    return {
+      state: state ?? "idle",
+      tone,
+      title:
+        current.title ||
+        (current.needsRecovery
+          ? t("settings.about.recovery.needed")
+          : t("settings.about.recovery.healthy")),
+      detail: current.detail || current.reason || "",
+      summary: current.summary.map((item) => ({
+        label: localizeHostMessage(item.label),
+        value: localizeHostMessage(item.value),
+      })),
+      backupAvailable: current.needsRecovery && current.backupAvailable,
+      backupReason: current.backupReason,
+      dataDirAvailable: current.dataDirAvailable,
+      diagnosticsAvailable: current.diagnosticsAvailable,
+      error: state === "failed" ? recoveryCardError() : null,
+      recoveredLabel:
+        state === "recovered"
+          ? recoveryCardLabel() ?? t("settings.about.recovery.healthy")
+          : null,
+    };
   };
 
   const contextRows = (details: ContextDetailsRow | null) => {
@@ -4582,6 +4885,11 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const renderMcp = () => (
     <View class="flex w-full min-w-0 flex-col gap-4">
+      <NoticeBanner
+        tone="warning"
+        title={t("settings.mcp.unavailable_notice.title")}
+        body={t("settings.mcp.unavailable_notice.body")}
+      />
       <Section title={t("settings.mcp.section.servers")}>
         <If when={mcpError() !== null}>
           <View class="flex w-full flex-col gap-1.5 px-3 py-2.5">
@@ -4663,6 +4971,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                         {`${tool.name}: ${firstLine(tool.description)}`}
                       </Text>
                     ))}
+                    <If when={(check?.tools ?? []).length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {t("settings.mcp.not_callable_note")}
+                      </Text>
+                    </If>
                   </If>
                 </View>
               </If>
@@ -5386,6 +5699,169 @@ export function SettingsDialog(props: { model: AppModel }) {
     };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
+        <View class="flex w-full min-w-0 flex-col gap-1.5">
+          <View class="flex w-full flex-row items-baseline justify-between gap-2">
+            <MenuHeading text={t("settings.workspaces.no_project_heading")} />
+            <If when={workspaceItems().length > 0}>
+              <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                {t("settings.workspaces.total_size", {
+                  size: formatBytes(workspaceTotalBytes()),
+                })}
+              </Text>
+            </If>
+          </View>
+          <If when={workspaceLoading()}>
+            <View class="flex flex-row items-center gap-2">
+              <Spinner
+                variant="matrix"
+                size="sm"
+                accessibilityLabel={t("settings.workspaces.loading_accessibility")}
+              />
+              <Text class="font-mono text-xs text-muted-foreground">
+                {t("settings.workspaces.loading")}
+              </Text>
+            </View>
+          </If>
+          <If when={workspaceError() !== null}>
+            <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
+              <Text class="font-mono text-[11px] text-destructive">
+                {workspaceError() ?? ""}
+              </Text>
+              <Button
+                label={t("settings.common.try_again")}
+                variant="outline"
+                size="xs"
+                onPress={loadWorkspaces}
+              />
+            </View>
+          </If>
+          <If
+            when={
+              !workspaceLoading() &&
+              workspaceError() === null &&
+              workspaceItems().length === 0
+            }
+          >
+            <EmptyState
+              icon="folder"
+              title={t("settings.workspaces.no_project_empty.title")}
+              description={t("settings.workspaces.no_project_empty.description")}
+            />
+          </If>
+          <If when={workspaceItems().length > 0}>
+            <View class="flex w-full min-w-0 flex-col border border-border bg-background">
+              {workspaceItems().map((item) => {
+                const liveOwner =
+                  item.owners.find((entry) => !entry.trashed) ?? null;
+                const labels = item.owners.map((entry) => entry.title || entry.id);
+                const hasTrash = item.owners.some((entry) => entry.trashed);
+                const hasArchived = item.owners.some(
+                  (entry) => entry.archived && !entry.trashed,
+                );
+                return (
+                  <View
+                    testID={`workspace-row-${item.id}`}
+                    class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0"
+                  >
+                    <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+                        {labels.length > 0
+                          ? labels.join(", ")
+                          : t("settings.workspaces.unused")}
+                      </Text>
+                      <If when={hasTrash}>
+                        <Badge
+                          label={t("settings.workspaces.badge.trash")}
+                          variant="secondary"
+                        />
+                      </If>
+                      <If when={hasArchived}>
+                        <Badge
+                          label={t("settings.workspaces.badge.archived")}
+                          variant="outline"
+                        />
+                      </If>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {formatBytes(item.bytes)}
+                      </Text>
+                    </View>
+                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                      {`${item.path} · ${t(
+                        item.files === 1
+                          ? "settings.workspaces.file_count_one"
+                          : "settings.workspaces.file_count_many",
+                        { count: item.files },
+                      )}${item.partial ? "+" : ""}`}
+                    </Text>
+                    <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                      <If when={liveOwner !== null}>
+                        <Button
+                          label={t("settings.common.open")}
+                          variant="outline"
+                          size="xs"
+                          accessibilityLabel={t(
+                            "settings.workspaces.open_accessibility",
+                            { id: item.id },
+                          )}
+                          onPress={() => {
+                            if (liveOwner) {
+                              openWorkspaceOwner(liveOwner);
+                            }
+                          }}
+                        />
+                      </If>
+                      <Button
+                        label={t("settings.workspaces.transfer.copy_button")}
+                        variant="outline"
+                        size="xs"
+                        disabled={current.busy}
+                        accessibilityLabel={t(
+                          "settings.workspaces.transfer.copy_accessibility",
+                          { id: item.id },
+                        )}
+                        onPress={() => transferWorkspace(item, "copy")}
+                      />
+                      <Button
+                        label={t("settings.workspaces.transfer.move_button")}
+                        variant="outline"
+                        size="xs"
+                        disabled={!item.canMove || current.busy}
+                        accessibilityLabel={t(
+                          "settings.workspaces.transfer.move_accessibility",
+                          { id: item.id },
+                        )}
+                        onPress={() => transferWorkspace(item, "move")}
+                      />
+                      <Button
+                        label={t("settings.workspaces.cleanup.button")}
+                        variant="destructive"
+                        size="xs"
+                        disabled={!item.removable}
+                        accessibilityLabel={t(
+                          "settings.workspaces.cleanup.accessibility",
+                          { id: item.id },
+                        )}
+                        onPress={() => cleanupWorkspace(item)}
+                      />
+                    </View>
+                    <If when={!item.canMove && (item.moveReason ?? "").length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {localizeHostMessage(item.moveReason)}
+                      </Text>
+                    </If>
+                    <If when={!item.removable && item.owners.length > 0}>
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {t("settings.workspaces.cleanup.referenced", {
+                          count: item.owners.length,
+                        })}
+                      </Text>
+                    </If>
+                  </View>
+                );
+              })}
+            </View>
+          </If>
+        </View>
         <MenuHeading text={t("settings.workspaces.folders_heading")} />
         <If when={projects.length === 0}>
           <EmptyState
@@ -5624,8 +6100,50 @@ export function SettingsDialog(props: { model: AppModel }) {
     const inbox = snapshot().inbox;
     const app = appInfo();
     const paths = info();
-    const resetAvailable =
-      recovery.needsRecovery && typeof model.client.resetConfig === "function";
+    const service = health();
+    const serviceBusy = service?.server?.busy === true;
+    const serviceStatus = service
+      ? `${t(serviceBusy ? "settings.about.health.busy" : "settings.about.health.idle")} · ${t(
+          "settings.about.health.version",
+          { version: service.server?.version ?? service.version ?? "" },
+        )} · ${t("settings.about.health.clients", {
+          clients: service.server?.clients ?? 0,
+          terminals: service.terminals ?? 0,
+        })}`
+      : "";
+    const serviceStorage = service
+      ? `${formatBytes(service.storageBytes ?? 0)} · ${t("settings.about.health.files", {
+          count: service.storageFiles ?? 0,
+        })}${service.storagePartial ? ` · ${t("settings.about.health.partial")}` : ""}${
+          service.diskFreeBytes != null
+            ? ` · ${t("settings.about.health.disk_free", {
+                size: formatBytes(service.diskFreeBytes),
+              })}`
+            : ""
+        }`
+      : "";
+    const serviceSessions = service
+      ? t("settings.about.health.sessions_detail", {
+          sessions: service.sessionCount ?? 0,
+          trash: service.trashedCount ?? 0,
+          workspaces: service.workspaceCount ?? 0,
+          workspaceSize: formatBytes(service.workspaceBytes ?? 0),
+          workspaceFiles: service.workspaceFiles ?? 0,
+        })
+      : "";
+    const serviceGit = service
+      ? service.gitAvailable
+        ? service.gitRepo
+          ? `${service.gitRepo}${
+              service.gitBranch ? ` · ${service.gitBranch}` : ""
+            } · ${
+              service.gitDirty
+                ? t("settings.about.health.git_dirty")
+                : t("settings.about.health.git_clean")
+            }`
+          : t("settings.about.health.git_available")
+        : t("settings.about.health.git_missing")
+      : "";
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-row items-center gap-3 border border-border bg-background p-3">
@@ -5641,6 +6159,21 @@ export function SettingsDialog(props: { model: AppModel }) {
             </Text>
           </View>
         </View>
+        <If
+          when={
+            recovery.available &&
+            (recovery.needsRecovery || recoveryCardState() !== null)
+          }
+        >
+          <RecoveryCard
+            view={() => recoveryView()}
+            onRecover={performRecover}
+            onReset={applyResetConfig}
+            onExport={exportDiagnostics}
+            onOpenDataDir={openDataDir}
+            onViewDiagnostics={copyDiagnostics}
+          />
+        </If>
         <Section title={t("settings.about.section.locations")}>
           <SettingRow
             label={t("settings.about.data_dir.label")}
@@ -5723,36 +6256,22 @@ export function SettingsDialog(props: { model: AppModel }) {
           </SettingRow>
         </Section>
         <Section title={t("settings.about.section.health")}>
-          <SettingRow
-            label={t("settings.about.recovery.label")}
-            detail={
-              recovery.needsRecovery
-                ? localizeHostMessage(
-                    recovery.detail || recovery.title,
-                    t("settings.about.recovery.needed"),
-                  )
-                : localizeHostMessage(
-                    recovery.reason,
-                    t("settings.about.recovery.healthy"),
-                  )
-            }
-          >
-            <Badge
-              label={
-                recovery.needsRecovery
-                  ? t("settings.about.recovery.badge_needed")
-                  : t("settings.about.recovery.healthy")
-              }
-              variant={recovery.needsRecovery ? "destructive" : "accent"}
-            />
-          </SettingRow>
-          <If when={recovery.summary.length > 0 || recovery.issues.length > 0}>
+          <If when={!recovery.needsRecovery}>
+            <SettingRow
+              label={t("settings.about.recovery.label")}
+              detail={localizeHostMessage(
+                recovery.reason,
+                t("settings.about.recovery.healthy"),
+              )}
+            >
+              <Badge
+                label={t("settings.about.recovery.healthy")}
+                variant="accent"
+              />
+            </SettingRow>
+          </If>
+          <If when={recovery.issues.length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
-              {recovery.summary.map((item) => (
-                <Text class="font-mono text-[11px] text-muted-foreground">
-                  {`${localizeHostMessage(item.label)}: ${localizeHostMessage(item.value)}`}
-                </Text>
-              ))}
               {recovery.issues.map((issue) => (
                 <Text class="font-mono text-[11px] text-destructive">
                   {`${localizeHostMessage(issue.summary)}${issue.path ? ` (${issue.path})` : ""}`}
@@ -5799,6 +6318,70 @@ export function SettingsDialog(props: { model: AppModel }) {
               ))}
             </View>
           </If>
+          <If when={healthLoading()}>
+            <View class="flex flex-row items-center gap-2 px-3 py-2">
+              <Spinner
+                variant="matrix"
+                size="sm"
+                accessibilityLabel={t("settings.about.health.loading_accessibility")}
+              />
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {t("settings.about.health.loading")}
+              </Text>
+            </View>
+          </If>
+          <If when={healthError() !== null}>
+            <View class="flex w-full flex-col gap-1 border-b border-border px-3 py-2">
+              <Text class="font-mono text-[11px] text-destructive">
+                {healthError() ?? ""}
+              </Text>
+              <Button
+                label={t("settings.common.try_again")}
+                variant="outline"
+                size="xs"
+                onPress={loadHealth}
+              />
+            </View>
+          </If>
+          <If when={service !== null}>
+            <SettingRow
+              label={t("settings.about.health.status_label")}
+              detail={serviceStatus}
+            >
+              <Badge
+                label={t(
+                  serviceBusy
+                    ? "settings.about.health.busy_badge"
+                    : "settings.about.health.idle_badge",
+                )}
+                variant={serviceBusy ? "accent" : "outline"}
+              />
+              <Button
+                label={t("settings.about.health.refresh_button")}
+                variant="outline"
+                size="xs"
+                onPress={loadHealth}
+              />
+            </SettingRow>
+            <SettingRow
+              label={t("settings.about.health.sessions_label")}
+              detail={serviceSessions}
+            />
+            <SettingRow
+              label={t("settings.about.health.storage_label")}
+              detail={serviceStorage}
+            />
+            <SettingRow
+              label={t("settings.about.health.git_label")}
+              detail={serviceGit}
+            />
+            <SettingRow
+              label={t("settings.about.health.mcp_label")}
+              detail={t("settings.about.health.mcp_not_callable", {
+                count: service?.mcpServerCount ?? 0,
+              })}
+            />
+          </If>
           <SettingRow
             label={t("settings.about.diagnostics.label")}
             detail={t("settings.about.diagnostics.description")}
@@ -5823,32 +6406,24 @@ export function SettingsDialog(props: { model: AppModel }) {
               onPress={openDataDir}
             />
           </SettingRow>
-          <SettingRow
-            label={t("settings.about.backup.label")}
-            detail={t("settings.about.backup.description")}
-          >
-            <Button
-              label={t("settings.about.backup.button")}
-              variant="outline"
-              size="xs"
-              disabled={
-                !recovery.backupAvailable &&
-                !recovery.configBackupAvailable &&
-                !recovery.needsRecovery
-              }
-              onPress={recover}
-            />
-          </SettingRow>
-          <If when={resetAvailable}>
+          <If when={!recovery.needsRecovery}>
             <SettingRow
-              label={t("settings.about.reset.label")}
-              detail={t("settings.about.reset.description")}
+              label={t("settings.about.backup.label")}
+              detail={localizeHostMessage(
+                recovery.backupReason,
+                t("settings.about.backup.description"),
+              )}
             >
               <Button
-                label={t("settings.about.reset.button")}
-                variant="destructive"
+                label={t("settings.about.backup.button")}
+                variant="outline"
                 size="xs"
-                onPress={resetConfig}
+                disabled={
+                  !recovery.needsRecovery ||
+                  !recovery.backupAvailable ||
+                  typeof model.client.recoverFromBackup !== "function"
+                }
+                onPress={recover}
               />
             </SettingRow>
           </If>
