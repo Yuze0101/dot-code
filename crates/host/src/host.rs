@@ -22,8 +22,8 @@ use base64::Engine as _;
 use dot_code_core::agent::{Agent, AgentOptions, SteerInput};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
-    developer_message, function_calls, image_count, repair_open_calls, user_message,
-    user_message_with_images, ContextFile, ContextStore, INTERRUPTED_TOOL_OUTPUT,
+    developer_message, function_calls, repair_open_calls, user_message, user_message_with_images,
+    ContextFile, ContextStore, INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{
     ApprovalAction, ApprovalOutcome, ApprovalRequest, ApprovalResolution, Checkpoint,
@@ -725,15 +725,6 @@ impl Host {
                 startup_notes.push(format!("closed {repaired} unfinished tool call(s)"));
                 context.items.push(developer_message(&format!(
                     "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
-                )));
-            }
-            let existing_images = image_count(&context.items);
-            if existing_images + attachments.len() > images::MAX_IMAGES {
-                return Err(HostError::message(format!(
-                    "a session can contain at most {} images (existing {}, attached {})",
-                    images::MAX_IMAGES,
-                    existing_images,
-                    attachments.len()
                 )));
             }
             context_snapshot = Some(rewind::save_context_snapshot(
