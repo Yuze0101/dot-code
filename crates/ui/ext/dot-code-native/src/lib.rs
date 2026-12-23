@@ -1,9 +1,13 @@
 mod terminal;
 
+use base64::Engine as _;
 use dot_code_server::{Client, Subscription, data_root};
 use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -451,6 +455,24 @@ impl Workbench {
         self.call_string("inspect_image", json!([path]))
     }
 
+    pub fn stage_attachment(&mut self, name: String, data: String) -> String {
+        let bytes = match base64::engine::general_purpose::STANDARD.decode(data.as_bytes()) {
+            Ok(bytes) => bytes,
+            Err(error) => return error_json(format!("invalid attachment data: {error}")),
+        };
+        match stage_attachment_bytes(&self.root, &name, &bytes) {
+            Ok(path) => ok_json(json!({ "path": path.display().to_string() })),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub fn discard_attachment(&mut self, path: String) -> String {
+        match discard_staged_attachment(&self.root, Path::new(&path)) {
+            Ok(()) => ok_json(json!({})),
+            Err(error) => error_json(error),
+        }
+    }
+
     pub fn archive_session(&mut self, id: String) -> bool {
         self.call_bool("archive_session", json!([id]))
     }
@@ -885,6 +907,90 @@ fn lock_terminals(
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+const MAX_STAGED_ATTACHMENT_BYTES: usize = 20_000_000;
+const ATTACHMENTS_DIR: &str = "attachments";
+
+fn sanitize_attachment_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ' ') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut name = cleaned;
+    while name.starts_with('.') {
+        name.remove(0);
+    }
+    let name = name.trim().to_string();
+    if name.is_empty() {
+        "file".to_string()
+    } else {
+        name.chars().take(100).collect()
+    }
+}
+
+fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn stage_attachment_bytes(root: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    if bytes.len() > MAX_STAGED_ATTACHMENT_BYTES {
+        return Err(format!("{name} is too large to attach."));
+    }
+    let safe_name = sanitize_attachment_name(name);
+    let digest = Sha256::digest(bytes);
+    let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let store = root.join(ATTACHMENTS_DIR);
+    let directory = store.join(&hash[..32]);
+    ensure_private_dir(&store).map_err(|error| error.to_string())?;
+    ensure_private_dir(&directory).map_err(|error| error.to_string())?;
+    let path = directory.join(&safe_name);
+    let mut options = fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    file.flush().map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|error| error.to_string())?;
+    }
+    path.canonicalize().map_err(|error| error.to_string())
+}
+
+fn discard_staged_attachment(root: &Path, path: &Path) -> Result<(), String> {
+    let store = root.join(ATTACHMENTS_DIR);
+    let store = store.canonicalize().map_err(|error| error.to_string())?;
+    let target = path.canonicalize().map_err(|error| error.to_string())?;
+    if !target.starts_with(&store) {
+        return Err("attachment path is outside the attachment store".to_string());
+    }
+    fs::remove_file(&target).map_err(|error| error.to_string())?;
+    if let Some(parent) = target.parent()
+        && parent != store
+    {
+        let _ = fs::remove_dir(parent);
+    }
+    Ok(())
+}
+
 fn error_json(message: impl Into<String>) -> String {
     json!({"ok": false, "error": message.into()}).to_string()
 }
@@ -903,6 +1009,33 @@ fn ok_json<T: serde::Serialize>(value: T) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stages_attachments_privately_and_dedupes_by_content() {
+        let root = tempfile::tempdir().unwrap();
+        let first =
+            super::stage_attachment_bytes(root.path(), "../shot.png", &[1, 2, 3, 4]).unwrap();
+        assert_eq!(first.file_name().unwrap(), "shot.png");
+        assert_eq!(super::sanitize_attachment_name("../shot.png"), "shot.png");
+        assert_eq!(
+            super::sanitize_attachment_name("bad/name?.txt"),
+            "name_.txt"
+        );
+        let repeated =
+            super::stage_attachment_bytes(root.path(), "shot.png", &[1, 2, 3, 4]).unwrap();
+        assert_eq!(first, repeated);
+        let other = super::stage_attachment_bytes(root.path(), "shot.png", &[9, 9, 9]).unwrap();
+        assert_ne!(first, other);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&first).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        super::discard_staged_attachment(root.path(), &first).unwrap();
+        assert!(!first.exists());
+        assert!(super::discard_staged_attachment(root.path(), root.path()).is_err());
+    }
+
     use super::*;
     use dot_code_server::RunningServer;
     use serde_json::Value;

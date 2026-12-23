@@ -549,12 +549,14 @@ dependencies = [
 name = "dot-code-native"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "dot-code-host",
  "dot-code-server",
  "nix 0.29.0",
  "nsh-core",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]

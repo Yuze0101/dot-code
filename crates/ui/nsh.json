@@ -9,7 +9,7 @@
     "dot-code-native": {
       "path": "ext/dot-code-native"
     },
-    "nsh-glyph": "0.9.0"
+    "nsh-glyph": "0.10.1"
   },
   "window": {
     "title": "Dot Code",
