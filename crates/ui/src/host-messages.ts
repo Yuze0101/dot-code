@@ -402,6 +402,15 @@ const RULES: MessageRule[] = [
     render: () => t("host.errors.model_empty"),
   },
   {
+    pattern: /^reasoning effort (.+) is not supported by model (.+); supported: (.+)$/,
+    render: (m) =>
+      t("host.errors.reasoning_effort_unsupported", {
+        effort: m[1],
+        model: m[2],
+        available: m[3],
+      }),
+  },
+  {
     pattern: /^(.+) uses OAuth; sign in instead of saving an API key$/,
     render: (m) => t("host.errors.oauth_connection", { service: m[1] }),
   },
@@ -410,7 +419,7 @@ const RULES: MessageRule[] = [
     render: (m) => t("host.errors.unknown_connection_profile", { name: m[1] }),
   },
   {
-    pattern: /^unknown connection (.+)$/,
+    pattern: /^unknown connection:? (.+)$/,
     render: (m) => t("host.errors.unknown_connection", { name: m[1] }),
   },
   {

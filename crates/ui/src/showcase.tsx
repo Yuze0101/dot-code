@@ -14,7 +14,6 @@ import {
   ApprovalCard,
   CheckpointActions,
   ContextMeter,
-  ModelEffortPicker,
   OAuthDeviceFlow,
   PlanCard,
   PlanHandoff,
@@ -28,7 +27,6 @@ import {
   type ApprovalCardView,
   type CheckpointActionState,
   type ContextDetailsView,
-  type ModelPickerChoice,
   type OAuthFlowState,
   type PlanCardStatus,
   type PlanCardView,
@@ -42,7 +40,6 @@ import {
   type TrustPromptState,
   type UndoPreviewView,
 } from "./components";
-import { effortLabel } from "./reasoning";
 import { ShowcaseP1 } from "./showcase-p1";
 import { ShowcaseP2 } from "./showcase-p2";
 
@@ -342,148 +339,6 @@ function TrustPromptDemo() {
   );
 }
 
-function ModelEffortPickerDemo() {
-  const model = signal("claude-sonnet-4-5");
-  const effort = signal<string | null>("medium");
-  const offline = signal(false);
-  const switching = signal(false);
-  const loading = signal(false);
-  const log = signal(
-    t("showcase.main.log.model_effort", {
-      model: "claude-sonnet-4-5",
-      effort: effortLabel("medium"),
-    }),
-  );
-  const levelsFor = (id: string): string[] => {
-    if (id === "gpt-5-codex") {
-      return ["low", "medium", "high", "xhigh"];
-    }
-    if (id === "local-qwen") {
-      return [];
-    }
-    return ["low", "medium", "high"];
-  };
-  const models: ModelPickerChoice[] = [
-    {
-      id: "claude-sonnet-4-5",
-      label: "Claude Sonnet 4.5",
-      description: "Balanced coding model",
-      meta: "200k",
-      badge: "default",
-      favorite: true,
-    },
-    {
-      id: "gpt-5-codex",
-      label: "GPT-5 Codex",
-      description: "Long-running refactors",
-      meta: "256k",
-      favorite: true,
-    },
-    {
-      id: "gemini-2.5-pro",
-      label: "Gemini 2.5 Pro",
-      description: "Multimodal review",
-      meta: "1M",
-    },
-    {
-      id: "local-qwen",
-      label: "Local Qwen",
-      description: "Requires the local gateway",
-      meta: "32k",
-      disabled: true,
-      disabledReason: "gateway offline",
-    },
-  ];
-  return (
-    <Grid>
-      <Case
-        label={t("showcase.main.model_effort.case.interactive.label")}
-        note={t("showcase.main.model_effort.case.interactive.note")}
-      >
-        <ModelEffortPicker
-          models={models}
-          model={model}
-          connection={() => "showcase"}
-          effort={effort}
-          efforts={() => levelsFor(model())}
-          loading={loading}
-          offline={offline}
-          switching={switching}
-          defaultModel={() => "gpt-5-codex"}
-          onModelChange={(next) => {
-            const supported = levelsFor(next);
-            const clamped =
-              effort() !== null && supported.includes(effort()!)
-                ? effort()
-                : supported.includes("medium")
-                  ? "medium"
-                  : null;
-            model.set(next);
-            effort.set(clamped);
-            log.set(
-              t("showcase.main.log.model_effort", {
-                model: next,
-                effort: effortLabel(clamped),
-              }),
-            );
-          }}
-          onEffortChange={(next) => {
-            effort.set(next);
-            log.set(
-              t("showcase.main.log.effort", { effort: effortLabel(next) }),
-            );
-          }}
-          onSetDefault={(next) =>
-            log.set(t("showcase.main.log.default", { model: next }))
-          }
-        />
-        <View class="flex flex-row flex-wrap gap-2">
-          <Button
-            label={t("showcase.main.model_effort.button.toggle_offline")}
-            variant="ghost"
-            size="xs"
-            onPress={() => offline.update((value) => !value)}
-          />
-          <Button
-            label={t("showcase.main.model_effort.button.toggle_switching")}
-            variant="ghost"
-            size="xs"
-            onPress={() => switching.update((value) => !value)}
-          />
-          <Button
-            label={t("showcase.main.model_effort.button.toggle_loading")}
-            variant="ghost"
-            size="xs"
-            onPress={() => loading.update((value) => !value)}
-          />
-        </View>
-        <Text
-          testID="model-effort-log"
-          class="font-mono text-[11px] text-muted-foreground"
-        >
-          {log()}
-        </Text>
-      </Case>
-      <Case
-        label={t("showcase.main.model_effort.case.offline.label")}
-        note={t("showcase.main.model_effort.case.offline.note")}
-      >
-        <ModelEffortPicker
-          testID="model-effort-picker-offline"
-          models={models.slice(0, 2)}
-          model={() => "claude-sonnet-4-5"}
-          connection={() => "showcase"}
-          effort={() => "high"}
-          efforts={["low", "medium", "high"]}
-          offline={true}
-          defaultModel={() => "claude-sonnet-4-5"}
-          onModelChange={() => {}}
-          onEffortChange={() => {}}
-        />
-      </Case>
-    </Grid>
-  );
-}
 
 function makePlan(
   status: PlanCardStatus,
@@ -1967,13 +1822,6 @@ export function Showcase() {
             note={t("showcase.main.section.trust_prompt.note")}
           >
             <TrustPromptDemo />
-          </Section>
-          <Section
-            id="model-effort-picker"
-            title={t("showcase.main.section.model_effort_picker.title")}
-            note={t("showcase.main.section.model_effort_picker.note")}
-          >
-            <ModelEffortPickerDemo />
           </Section>
           <Section
             id="plan-card"

@@ -2485,6 +2485,205 @@ impl Core {
         }
     }
 
+    pub fn apply_model_effort(
+        &mut self,
+        connection: String,
+        model: String,
+        effort: Option<String>,
+        clamp_previous: bool,
+    ) -> String {
+        let connection = connection.trim().to_string();
+        let model = model.trim().to_string();
+        if connection.is_empty() {
+            return error_json("connection name is required");
+        }
+        if model.is_empty() {
+            return error_json("model is empty");
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        let requested = effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| normalize_reasoning_effort(value).unwrap_or_else(|| value.to_lowercase()));
+        let (running, active, meta, pending, profiles) = {
+            let state = lock_state(&self.state);
+            let active = state.active.clone();
+            let meta = active
+                .as_deref()
+                .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                .cloned();
+            let pending = active
+                .as_deref()
+                .and_then(|id| state.pending_models.get(id))
+                .cloned();
+            (
+                state.running.clone(),
+                active,
+                meta,
+                pending,
+                state.profiles.clone(),
+            )
+        };
+        let profile_effort = |name: &str| {
+            profiles
+                .iter()
+                .find(|profile| profile.name == name)
+                .and_then(|profile| profile.reasoning_effort.clone())
+        };
+        let previous_effort = pending
+            .as_ref()
+            .and_then(|value| value.effort.clone().flatten())
+            .or_else(|| {
+                meta.as_ref()
+                    .and_then(|value| value.reasoning_effort.clone())
+            })
+            .or_else(|| {
+                active
+                    .is_none()
+                    .then(|| profile_effort(&connection))
+                    .flatten()
+            });
+        let base_effort = pending
+            .as_ref()
+            .and_then(|value| value.effort.clone().flatten())
+            .or_else(|| {
+                meta.as_ref().and_then(|value| {
+                    value
+                        .reasoning_effort
+                        .clone()
+                        .or_else(|| profile_effort(&connection))
+                })
+            })
+            .or_else(|| profile_effort(&connection));
+        let supported = host.model_reasoning_efforts(Some(&connection), &model);
+        let next_effort = if clamp_previous {
+            base_effort
+                .as_deref()
+                .and_then(|value| clamp_reasoning_effort(value, &supported))
+        } else {
+            if let Some(level) = requested.as_deref()
+                && (supported.is_empty() || !supported.contains(&level.to_string()))
+            {
+                let available = if supported.is_empty() {
+                    "none".to_string()
+                } else {
+                    supported.join(", ")
+                };
+                return error_json(format!(
+                    "reasoning effort {level} is not supported by model {model}; supported: {available}"
+                ));
+            }
+            requested.clone()
+        };
+        let previous_model = pending
+            .as_ref()
+            .and_then(|value| value.model.clone())
+            .or_else(|| meta.as_ref().map(|value| value.model.clone()));
+        let previous_connection = pending
+            .as_ref()
+            .and_then(|value| value.connection.clone())
+            .or_else(|| meta.as_ref().and_then(|value| value.connection.clone()));
+        let clamped = clamp_previous && previous_effort.is_some() && next_effort != previous_effort;
+        if let Some(active_id) = active.clone() {
+            let pending_run = running.as_deref() == Some(active_id.as_str());
+            if pending_run {
+                if !profiles.iter().any(|profile| profile.name == connection) {
+                    return error_json(format!("unknown connection: {connection}"));
+                }
+                let message = format!("Model set to {model} for the next message on {connection}.");
+                let mut state = lock_state(&self.state);
+                let entry = state.pending_models.entry(active_id).or_default();
+                entry.connection = Some(connection.clone());
+                entry.model = Some(model.clone());
+                entry.effort = Some(next_effort.clone());
+                if let Some(meta) = meta
+                    && let Some(existing) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|existing| existing.id == meta.id)
+                {
+                    existing.connection = Some(connection.clone());
+                    existing.model = model.clone();
+                    existing.reasoning_effort = next_effort.clone();
+                }
+                state.error = None;
+                state.bump();
+                return json!({
+                    "ok": true,
+                    "message": message,
+                    "pending": true,
+                    "model": model,
+                    "connection": connection,
+                    "reasoningEffort": next_effort,
+                    "previousEffort": previous_effort,
+                    "previousModel": previous_model,
+                    "previousConnection": previous_connection,
+                    "clamped": clamped,
+                })
+                .to_string();
+            }
+            let message = format!("Model set to {model} for this session on {connection}.");
+            return match host.set_session_model_effort(
+                &active_id,
+                &connection,
+                &model,
+                next_effort.clone(),
+            ) {
+                Ok(updated) => {
+                    let mut state = lock_state(&self.state);
+                    state.pending_models.remove(&active_id);
+                    if let Some(existing) = state
+                        .sessions
+                        .iter_mut()
+                        .find(|existing| existing.id == updated.id)
+                    {
+                        *existing = updated;
+                    }
+                    state.error = None;
+                    state.bump();
+                    json!({
+                        "ok": true,
+                        "message": message,
+                        "model": model,
+                        "connection": connection,
+                        "reasoningEffort": next_effort,
+                        "previousEffort": previous_effort,
+                        "previousModel": previous_model,
+                        "previousConnection": previous_connection,
+                        "clamped": clamped,
+                    })
+                    .to_string()
+                }
+                Err(error) => error_json(error.to_string()),
+            };
+        }
+        match host.set_default_model_effort(&connection, &model, next_effort.clone()) {
+            Ok(message) => {
+                let mut state = lock_state(&self.state);
+                refresh_metadata(&host, &mut state);
+                state.error = None;
+                state.bump();
+                json!({
+                    "ok": true,
+                    "message": message,
+                    "model": model,
+                    "connection": connection,
+                    "reasoningEffort": next_effort,
+                    "previousEffort": previous_effort,
+                    "previousModel": previous_model,
+                    "previousConnection": previous_connection,
+                    "clamped": clamped,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn set_default_model(&mut self, connection: String, model: String) -> String {
         let host = match &self.host {
             Ok(host) => host.clone(),
@@ -6854,6 +7053,210 @@ mod tests {
         let second_meta = sessions.iter().find(|meta| meta.id == second.id).unwrap();
         assert_eq!(first_meta.reasoning_effort.as_deref(), Some("high"));
         assert_eq!(second_meta.reasoning_effort, None);
+    }
+
+    #[test]
+    fn apply_model_effort_handles_active_clamped_and_pending_paths() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some("http://127.0.0.1:1/v1".to_string()),
+            model: Some("gpt-6.1-sol".to_string()),
+            api_key_env: Some("DOT_CODE_ATOMIC_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let first = host.create_session(work.path()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.select(first.id.clone()));
+        let seeded: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("xhigh".to_string())))
+                .unwrap();
+        assert_eq!(seeded["ok"], true);
+
+        let applied: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("medium".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(applied["ok"], true);
+        assert_eq!(applied["reasoningEffort"], "medium");
+        assert_eq!(applied["previousEffort"], "xhigh");
+        let snapshot = read_snapshot(&workbench);
+        assert_eq!(snapshot["model"], "claude-sonnet-4-6");
+        assert_eq!(snapshot["reasoningEffort"], "medium");
+        let stored = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = stored.iter().find(|meta| meta.id == first.id).unwrap();
+        assert_eq!(meta.model, "claude-sonnet-4-6");
+        assert_eq!(meta.reasoning_effort.as_deref(), Some("medium"));
+
+        let rejected: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("ultra".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rejected["ok"], false);
+        let unchanged = read_snapshot(&workbench);
+        assert_eq!(unchanged["model"], "claude-sonnet-4-6");
+        assert_eq!(unchanged["reasoningEffort"], "medium");
+
+        let seed_wide: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "gpt-6.1-sol".to_string(),
+            Some("xhigh".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(seed_wide["ok"], true);
+        let clamped: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            None,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(clamped["ok"], true);
+        assert_eq!(clamped["clamped"], true);
+        assert_eq!(clamped["reasoningEffort"], "high");
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "high");
+
+        let fixed: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "gpt-4o-mini".to_string(),
+            None,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(fixed["ok"], true);
+        let cleared = read_snapshot(&workbench);
+        assert_eq!(cleared["reasoningEfforts"], json!([]));
+        assert!(cleared["reasoningEffort"].is_null());
+
+        {
+            let mut state = lock_state(&workbench.state);
+            state.running = Some(first.id.clone());
+        }
+        let pending: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("low".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(pending["ok"], true);
+        assert_eq!(pending["pending"], true);
+        assert_eq!(pending["reasoningEffort"], "low");
+        let running = read_snapshot(&workbench);
+        assert_eq!(running["running"], true);
+        assert_eq!(running["model"], "claude-sonnet-4-6");
+        assert_eq!(running["reasoningEffort"], "low");
+        assert_eq!(running["pending"]["model"], "claude-sonnet-4-6");
+        assert_eq!(running["pending"]["reasoningEffort"], "low");
+        let pending_rejected: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("ultra".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(pending_rejected["ok"], false);
+        assert_eq!(
+            read_snapshot(&workbench)["pending"]["reasoningEffort"],
+            "low"
+        );
+        {
+            let mut state = lock_state(&workbench.state);
+            state.running = None;
+        }
+    }
+
+    #[test]
+    fn apply_model_effort_updates_default_connection_model_and_effort_atomically() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some("http://127.0.0.1:1/v1".to_string()),
+            model: Some("gpt-6.1-sol".to_string()),
+            api_key_env: Some("DOT_CODE_DEFAULT_ATOMIC_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+
+        let applied: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("medium".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(applied["ok"], true);
+        let snapshot = read_snapshot(&workbench);
+        assert!(snapshot["activeId"].is_null());
+        assert_eq!(snapshot["connection"], "local");
+        assert_eq!(snapshot["model"], "claude-sonnet-4-6");
+        assert_eq!(snapshot["reasoningEffort"], "medium");
+        assert_eq!(
+            snapshot["reasoningEfforts"],
+            json!(["low", "medium", "high"])
+        );
+        let settings = workbench.host.as_ref().unwrap().settings().unwrap();
+        assert_eq!(settings.default_connection.as_deref(), Some("local"));
+        assert_eq!(settings.default_model.as_deref(), Some("claude-sonnet-4-6"));
+        let reloaded = Host::at(home.path().to_path_buf()).unwrap();
+        let created = reloaded.create_session(work.path()).unwrap();
+        assert_eq!(created.model, "claude-sonnet-4-6");
+        assert_eq!(created.reasoning_effort.as_deref(), Some("medium"));
+
+        let rejected: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("ultra".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rejected["ok"], false);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "medium");
+
+        let fixed: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "local".to_string(),
+            "gpt-4o-mini".to_string(),
+            None,
+            true,
+        ))
+        .unwrap();
+        assert_eq!(fixed["ok"], true);
+        let cleared = read_snapshot(&workbench);
+        assert_eq!(cleared["model"], "gpt-4o-mini");
+        assert!(cleared["reasoningEffort"].is_null());
+        assert_eq!(cleared["reasoningEfforts"], json!([]));
+        let reloaded = Host::at(home.path().to_path_buf()).unwrap();
+        let created = reloaded.create_session(work.path()).unwrap();
+        assert_eq!(created.model, "gpt-4o-mini");
+        assert_eq!(created.reasoning_effort, None);
+
+        let unknown: Value = serde_json::from_str(&workbench.apply_model_effort(
+            "missing".to_string(),
+            "claude-sonnet-4-6".to_string(),
+            Some("medium".to_string()),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(unknown["ok"], false);
     }
 
     #[test]

@@ -744,6 +744,32 @@ impl Host {
         ))
     }
 
+    pub fn set_default_model_effort(
+        &self,
+        connection_name: &str,
+        model: &str,
+        effort: Option<String>,
+    ) -> Result<String, HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let mut config = Config::load(&self.home)?;
+        let mut connection = self.resolve_named_connection(&config, connection_name)?;
+        let effort =
+            self.validate_reasoning_effort(Some(connection_name), model, effort.as_deref())?;
+        connection.model = model.to_string();
+        connection.reasoning_effort = effort;
+        config
+            .connections
+            .insert(connection_name.to_string(), connection);
+        config.default_connection = Some(connection_name.to_string());
+        config.save(&self.home)?;
+        Ok(format!(
+            "Default model set to {model} for new sessions on {connection_name}."
+        ))
+    }
+
     pub fn save_connection(
         &self,
         name: &str,
@@ -943,6 +969,35 @@ impl Host {
             ),
         };
         meta.model = model.to_string();
+        meta.updated_at = now_string();
+        save_session(&dir, &meta)?;
+        Ok(meta)
+    }
+
+    pub fn set_session_model_effort(
+        &self,
+        id: &str,
+        connection_name: &str,
+        model: &str,
+        effort: Option<String>,
+    ) -> Result<SessionMeta, HostError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(HostError::message("model is empty"));
+        }
+        let (meta, dir) = find_session(&self.home, id)?;
+        let _lock = SessionLock::acquire(&dir, &meta.id)?;
+        let config = Config::load(&self.home)?;
+        let connection = self.resolve_named_connection(&config, connection_name)?;
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        let effort =
+            self.validate_reasoning_effort(Some(connection_name), model, effort.as_deref())?;
+        meta.connection = Some(connection_name.to_string());
+        meta.provider = connection.provider;
+        meta.api_base = connection.api_base;
+        meta.api_key_env = connection.api_key_env;
+        meta.model = model.to_string();
+        meta.reasoning_effort = effort;
         meta.updated_at = now_string();
         save_session(&dir, &meta)?;
         Ok(meta)

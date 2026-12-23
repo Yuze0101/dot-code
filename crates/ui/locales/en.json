@@ -643,7 +643,7 @@
         "label": "Reasoning effort",
         "unavailable_apply": "Current host does not expose an interface to change reasoning effort.",
         "unreported": "Not reported",
-        "use_picker": "To change reasoning effort, use ModelEffortPicker from the session model chip.",
+        "use_picker": "To change reasoning effort, open the reasoning picker from the session model chip or run /effort.",
         "options": {
           "low": "Low",
           "medium": "Medium",
@@ -1712,7 +1712,6 @@
     },
     "untitled_session": "Untitled session",
     "retry_failed": "Could not retry the turn."
-
   },
   "components": {
     "approval_card": {
@@ -1849,49 +1848,6 @@
       "compact": {
         "trust": "Trust",
         "submitting": "Saving..."
-      }
-    },
-    "model_effort_picker": {
-      "trigger": {
-        "accessibility": "Model %{model}. Open model and effort picker.",
-        "none": "none",
-        "switching": "SWITCHING...",
-        "no_model": "NO MODEL"
-      },
-      "popover": {
-        "title": ":: MODEL",
-        "default": "DEFAULT %{model}",
-        "no_default": "NO DEFAULT"
-      },
-      "offline": {
-        "title": "OFFLINE",
-        "body": "Model changes are disabled until the connection returns."
-      },
-      "list": {
-        "placeholder": "Search models...",
-        "empty": "NO MODELS REPORTED",
-        "no_results": "NO MODELS MATCH “{query}”",
-        "accessibility": "Models"
-      },
-      "effort": {
-        "title": "REASONING EFFORT",
-        "option_accessibility": "Reasoning effort %{value}",
-        "none": "Effort options are not reported for this model.",
-        "current": "Current effort: %{effort} · fixed by connection",
-        "not_reported": "not reported"
-      },
-      "action": {
-        "set_default": "SET DEFAULT",
-        "set_default_accessibility": "Set current model as default"
-      },
-      "default": {
-        "note_is_default": "Current model is the default for new sessions.",
-        "note_session_only": "Selecting here changes this session only unless set as default."
-      },
-      "group": {
-        "favorites": "FAVORITES",
-        "all_models": "ALL MODELS",
-        "models": "MODELS"
       }
     },
     "plan_card": {
@@ -3089,15 +3045,6 @@
       "disabled_reason_fallback": "disabled",
       "empty": "No questions to answer."
     },
-    "effort_slider": {
-      "title": "REASONING",
-      "current_accessibility": "Current reasoning effort %{effort}",
-      "accessibility": "Reasoning effort %{effort}",
-      "disabled_hint": "Stop the current turn to change reasoning effort.",
-      "auto_hint": "AUTO omits an explicit effort and uses the model default.",
-      "sent_hint": "Sent as %{effort} for this model.",
-      "empty": "This model does not expose reasoning levels."
-    },
     "code_preview": {
       "lines_total": "%{count} lines",
       "showing_first": "Showing first %{shown} of %{total} lines",
@@ -3388,7 +3335,8 @@
       "attachments_store_limit": "Attachments exceed the 80 MB limit. Remove some before attaching more.",
       "drafts_total_limit": "Saved drafts exceed 96 MB. Remove some attachments before saving more.",
       "draft_value_limit": "Draft is too large (48 MB per draft). Remove some attachments.",
-      "draft_invalid": "Draft attachments must be a JSON array."
+      "draft_invalid": "Draft attachments must be a JSON array.",
+      "reasoning_effort_unsupported": "reasoning effort %{effort} is not supported by model %{model}; supported: %{available}"
     },
     "messages": {
       "api_key_saved": "Saved API key for %{service} (%{env}).",
@@ -4407,7 +4355,7 @@
           "available": "LIMIT / available · banner height 0",
           "wait": "WAIT / waiting for reset · 02:13",
           "cancel_wait": "CANCEL WAIT / cancel wait",
-          "switch_model": "SWITCH MODEL / open ModelEffortPicker",
+          "switch_model": "SWITCH MODEL / open model and reasoning picker",
           "cancel_wait_static": "CANCEL WAIT / from static matrix"
         },
         "button": {
@@ -5290,10 +5238,6 @@
           "title": "TrustPrompt",
           "note": "Pending, submitting, trusted, revoked; trust never claims to sandbox Bash"
         },
-        "model_effort_picker": {
-          "title": "ModelEffortPicker",
-          "note": "Model list, disabled choices, offline, loading, switching and reasoning effort"
-        },
         "plan_card": {
           "title": "PlanCard",
           "note": "Draft, awaiting confirmation, executing, completed; revision marks and collapse"
@@ -5360,10 +5304,6 @@
         "trusted_again": "TRUSTED AGAIN",
         "revoke_pressed": "REVOKE pressed",
         "trust_again_pressed": "TRUST AGAIN pressed",
-        "model_effort": "MODEL / %{model} · %{effort}",
-        "model": "MODEL / %{model}",
-        "effort": "EFFORT / %{effort}",
-        "default": "DEFAULT / %{model}",
         "confirm_plan": "CONFIRM PLAN",
         "revise_plan": "REVISE PLAN",
         "start_coding": "START CODING · switched to Act",
@@ -5432,23 +5372,6 @@
             "label": "Revoked",
             "note": "Instructions off; trust again is explicit"
           }
-        }
-      },
-      "model_effort": {
-        "case": {
-          "interactive": {
-            "label": "Interactive",
-            "note": "Choosing a model affects this session; SET DEFAULT stays explicit"
-          },
-          "offline": {
-            "label": "Offline",
-            "note": "Model and effort changes are disabled with a reason"
-          }
-        },
-        "button": {
-          "toggle_offline": "TOGGLE OFFLINE",
-          "toggle_switching": "TOGGLE SWITCHING",
-          "toggle_loading": "TOGGLE LOADING"
         }
       },
       "plan_card": {
@@ -5893,8 +5816,45 @@
     "unknown_command": "%{command} is not a command here. Type / to see them; start with a space to send it to the model.",
     "unknown_command_hint": "%{command} is not a command here. Did you mean %{hint}? Type / to see them; start with a space to send it to the model.",
     "turn_failed_title": "The turn did not finish",
-    "turn_failed_body": "Your last message was not completed: %{message}"
-
+    "turn_failed_body": "Your last message was not completed: %{message}",
+    "model_no_reasoning_levels": "%{model} has no reasoning levels to choose.",
+    "model_context_window": "%{tokens} context",
+    "effort_desc": {
+      "auto": "Use the provider’s default reasoning behavior.",
+      "generic": "Use this reasoning level.",
+      "none": "Turn reasoning off when the model supports it.",
+      "minimal": "Use the least reasoning effort.",
+      "low": "Lighter reasoning for faster replies.",
+      "medium": "Balance reasoning depth and speed.",
+      "high": "Deeper reasoning for harder tasks.",
+      "xhigh": "Extra-high reasoning for complex tasks.",
+      "max": "For difficult problems when quality matters more than speed.",
+      "ultra": "For demanding work with the highest reasoning budget."
+    },
+    "picker": {
+      "model_title": "Select Model",
+      "model_title_effort": "Select Model and Effort",
+      "session_scope": "this session",
+      "default_scope": "default",
+      "reasoning_title": "Select Reasoning Level for %{model}",
+      "reasoning_current": "Current model: %{model}",
+      "advanced_title": "Advanced Reasoning",
+      "advanced_warning": "⚠ Consumes usage limits faster",
+      "more_reasoning": "More reasoning…",
+      "more_reasoning_desc_one": "%{levels} consumes usage limits faster",
+      "more_reasoning_desc_many": "%{levels} consume usage limits faster",
+      "default_tag": "(default)",
+      "current_tag": "(current)",
+      "footer_model": "enter select · esc close",
+      "footer_default": "enter default · esc back",
+      "footer_apply": "enter apply · esc back",
+      "back": "Back",
+      "reasoning_list_accessibility": "Reasoning levels",
+      "advanced_list_accessibility": "Advanced reasoning levels",
+      "option_accessibility": "Reasoning effort %{effort}",
+      "default_option_accessibility": "Use default reasoning effort",
+      "more_reasoning_accessibility": "More reasoning options"
+    }
   },
   "welcome": {
     "ready_tagline": "One loop, one bash tool, and a transcript the model edits itself.",

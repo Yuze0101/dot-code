@@ -680,6 +680,19 @@ impl Workbench {
         self.call_string("select_model", json!([connection, model]))
     }
 
+    pub fn apply_model_effort(
+        &mut self,
+        connection: String,
+        model: String,
+        effort: Option<String>,
+        clamp_previous: bool,
+    ) -> String {
+        self.call_string(
+            "apply_model_effort",
+            json!([connection, model, effort, clamp_previous]),
+        )
+    }
+
     pub fn set_default_model(&mut self, connection: String, model: String) -> String {
         self.call_string("set_default_model", json!([connection, model]))
     }

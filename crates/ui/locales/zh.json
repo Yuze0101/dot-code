@@ -643,7 +643,7 @@
         "label": "推理强度",
         "unavailable_apply": "当前宿主未暴露修改推理强度的接口。",
         "unreported": "未报告",
-        "use_picker": "修改推理强度请在会话模型 chip 中通过 ModelEffortPicker 操作。",
+        "use_picker": "修改推理强度请从会话模型 chip 打开推理强度选择器，或运行 /effort。",
         "options": {
           "low": "低",
           "medium": "中",
@@ -1712,7 +1712,6 @@
     },
     "untitled_session": "未命名会话",
     "retry_failed": "无法重试该回合。"
-
   },
   "components": {
     "approval_card": {
@@ -1849,49 +1848,6 @@
       "compact": {
         "trust": "信任",
         "submitting": "正在保存..."
-      }
-    },
-    "model_effort_picker": {
-      "trigger": {
-        "accessibility": "模型 %{model}。打开模型与推理强度选择器。",
-        "none": "无",
-        "switching": "切换中...",
-        "no_model": "无模型"
-      },
-      "popover": {
-        "title": ":: 模型",
-        "default": "默认 %{model}",
-        "no_default": "无默认"
-      },
-      "offline": {
-        "title": "离线",
-        "body": "连接恢复前无法更改模型。"
-      },
-      "list": {
-        "placeholder": "搜索模型...",
-        "empty": "未报告任何模型",
-        "no_results": "没有匹配“{query}”的模型",
-        "accessibility": "模型"
-      },
-      "effort": {
-        "title": "推理强度",
-        "option_accessibility": "推理强度 %{value}",
-        "none": "此模型未报告推理强度选项。",
-        "current": "当前强度：%{effort} · 由连接固定",
-        "not_reported": "未报告"
-      },
-      "action": {
-        "set_default": "设为默认",
-        "set_default_accessibility": "将当前模型设为默认"
-      },
-      "default": {
-        "note_is_default": "当前模型是新会话的默认模型。",
-        "note_session_only": "在此选择仅更改当前会话，除非设为默认。"
-      },
-      "group": {
-        "favorites": "收藏",
-        "all_models": "全部模型",
-        "models": "模型"
       }
     },
     "plan_card": {
@@ -3089,15 +3045,6 @@
       "disabled_reason_fallback": "已禁用",
       "empty": "没有需要回答的问题。"
     },
-    "effort_slider": {
-      "title": "推理强度",
-      "current_accessibility": "当前推理强度 %{effort}",
-      "accessibility": "推理强度 %{effort}",
-      "disabled_hint": "停止当前回合后才能更改推理强度。",
-      "auto_hint": "AUTO 不指定具体强度，使用模型默认值。",
-      "sent_hint": "将作为 %{effort} 发送给此模型。",
-      "empty": "此模型未上报推理强度档位。"
-    },
     "code_preview": {
       "lines_total": "%{count} 行",
       "showing_first": "显示前 %{shown} 行，共 %{total} 行",
@@ -3388,7 +3335,8 @@
       "attachments_store_limit": "附件总量超过 80 MB 上限。请先移除一些附件再添加。",
       "drafts_total_limit": "已保存草稿超过 96 MB。保存更多前请移除一些附件。",
       "draft_value_limit": "草稿过大（单条草稿上限 48 MB）。请移除一些附件。",
-      "draft_invalid": "草稿附件必须是 JSON 数组。"
+      "draft_invalid": "草稿附件必须是 JSON 数组。",
+      "reasoning_effort_unsupported": "模型 %{model} 不支持推理强度 %{effort}；支持：%{available}"
     },
     "messages": {
       "api_key_saved": "已为 %{service} 保存 API 密钥（%{env}）。",
@@ -4407,7 +4355,7 @@
           "available": "LIMIT / available · 横幅高度 0",
           "wait": "WAIT / 等待重置 · 02:13",
           "cancel_wait": "CANCEL WAIT / 取消等待",
-          "switch_model": "SWITCH MODEL / 打开 ModelEffortPicker",
+          "switch_model": "切换模型 / 打开模型与推理强度选择器",
           "cancel_wait_static": "CANCEL WAIT / 来自静态矩阵"
         },
         "button": {
@@ -5290,10 +5238,6 @@
           "title": "TrustPrompt",
           "note": "待处理、提交中、已信任、已撤销；信任绝不声称会沙箱化 Bash"
         },
-        "model_effort_picker": {
-          "title": "ModelEffortPicker",
-          "note": "模型列表、禁用选项、离线、加载、切换中与推理强度"
-        },
         "plan_card": {
           "title": "PlanCard",
           "note": "草稿、等待确认、执行中、已完成；修订标记与折叠"
@@ -5360,10 +5304,6 @@
         "trusted_again": "再次信任",
         "revoke_pressed": "已按下撤销",
         "trust_again_pressed": "已按下再次信任",
-        "model_effort": "模型 / %{model} · %{effort}",
-        "model": "模型 / %{model}",
-        "effort": "推理强度 / %{effort}",
-        "default": "默认 / %{model}",
         "confirm_plan": "确认计划",
         "revise_plan": "修订计划",
         "start_coding": "开始编码 · 已切换到 Act",
@@ -5432,23 +5372,6 @@
             "label": "已撤销",
             "note": "指令已关闭；再次信任需明确操作"
           }
-        }
-      },
-      "model_effort": {
-        "case": {
-          "interactive": {
-            "label": "交互",
-            "note": "选择模型只影响当前会话；SET DEFAULT 仍需明确操作"
-          },
-          "offline": {
-            "label": "离线",
-            "note": "模型和推理强度更改会被禁用并显示原因"
-          }
-        },
-        "button": {
-          "toggle_offline": "切换离线状态",
-          "toggle_switching": "切换中状态",
-          "toggle_loading": "切换加载状态"
         }
       },
       "plan_card": {
@@ -5893,8 +5816,45 @@
     "unknown_command": "%{command} 不是可用的命令。输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。",
     "unknown_command_hint": "%{command} 不是可用的命令。你是不是想输入 %{hint}？输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。",
     "turn_failed_title": "回合未完成",
-    "turn_failed_body": "上一条消息未完成：%{message}"
-
+    "turn_failed_body": "上一条消息未完成：%{message}",
+    "model_no_reasoning_levels": "%{model} 没有可选的推理强度。",
+    "model_context_window": "上下文 %{tokens}",
+    "effort_desc": {
+      "auto": "使用服务提供方的默认推理行为。",
+      "generic": "使用此推理强度。",
+      "none": "在模型支持时关闭推理。",
+      "minimal": "使用最低推理强度。",
+      "low": "较轻推理，回复更快。",
+      "medium": "平衡推理深度与速度。",
+      "high": "更深推理，应对更难任务。",
+      "xhigh": "超高推理，应对复杂任务。",
+      "max": "适合更看重质量而非速度的难题。",
+      "ultra": "适合需要最高推理预算的高强度工作。"
+    },
+    "picker": {
+      "model_title": "选择模型",
+      "model_title_effort": "选择模型与推理强度",
+      "session_scope": "当前会话",
+      "default_scope": "默认",
+      "reasoning_title": "为 %{model} 选择推理强度",
+      "reasoning_current": "当前模型：%{model}",
+      "advanced_title": "高级推理",
+      "advanced_warning": "⚠ 更快消耗用量限额",
+      "more_reasoning": "更多推理选项…",
+      "more_reasoning_desc_one": "%{levels} 会更快消耗用量限额",
+      "more_reasoning_desc_many": "%{levels} 会更快消耗用量限额",
+      "default_tag": "(默认)",
+      "current_tag": "(当前)",
+      "footer_model": "enter 选择 · esc 关闭",
+      "footer_default": "enter 使用默认 · esc 返回",
+      "footer_apply": "enter 应用 · esc 返回",
+      "back": "返回",
+      "reasoning_list_accessibility": "推理强度列表",
+      "advanced_list_accessibility": "高级推理强度列表",
+      "option_accessibility": "推理强度 %{effort}",
+      "default_option_accessibility": "使用默认推理强度",
+      "more_reasoning_accessibility": "更多推理选项"
+    }
   },
   "welcome": {
     "ready_tagline": "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
