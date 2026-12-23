@@ -14,7 +14,6 @@ test("showcase renders every project component state matrix", async () => {
   for (const section of [
     "project-picker",
     "trust-prompt",
-    "model-effort-picker",
     "plan-card",
     "plan-handoff",
     "approval-card",
@@ -213,48 +212,6 @@ test("highlights dialog pages, closes on the last page and records hide version"
   await app.press("label:Don't show v0.5.0 again");
   await app.waitFor("id:highlights-dialog", { state: "gone" });
   await app.waitUntil(() => contains(app, "[!] Do not show again checked"));
-}, 120000);
-
-test("model effort picker favorites, discrete slider and disabled state stay wired", async () => {
-  const app = await open("./Showcase.tsx", {
-    width: 1280,
-    height: 800,
-    platform: "macos",
-  });
-  await app.waitFor("id:showcase-model-effort-picker");
-  await app.press(
-    "label:Model claude-sonnet-4-5. Open model and effort picker. >> nth=0",
-  );
-  await app.waitFor("id:model-effort-popover");
-  await app.waitFor("label:Add Gemini 2.5 Pro to favorites");
-  await app.press("label:Add Gemini 2.5 Pro to favorites");
-  await app.waitFor("label:Remove Gemini 2.5 Pro from favorites");
-  expect(contains(app, "FAVORITES")).toBe(true);
-  expect(contains(app, "ALL MODELS")).toBe(true);
-  expect(app.texts()).toContain("★");
-  expect(contains(app, "MODEL / claude-sonnet-4-5 · MEDIUM")).toBe(true);
-  await app.waitUntil(() =>
-    (app.storage()["dotcode.modelFavorites"] ?? "").includes("gemini-2.5-pro"),
-  );
-
-  await app.waitFor("label:Reasoning effort MEDIUM");
-  expect(app.texts()).toContain("LIGHT");
-  expect(app.texts()).toContain("MEDIUM");
-  expect(app.texts()).toContain("HIGH");
-  expect(app.texts()).not.toContain("EXTRA HIGH");
-  await app.drag("label:Reasoning effort MEDIUM", { x: 160 });
-  await app.waitUntil(() => contains(app, "EFFORT / HIGH"));
-
-  await app.press("label:GPT-5 Codex");
-  await app.waitUntil(() => contains(app, "MODEL / gpt-5-codex · HIGH"));
-  expect(app.texts()).toContain("EXTRA HIGH");
-
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => app.shows("id:model-effort-popover") === false);
-  const claudeLabel = "Model claude-sonnet-4-5. Open model and effort picker.";
-  await app.press(claudeLabel);
-  await app.waitFor("id:model-effort-popover");
-  expect(app.enabled("label:Reasoning effort HIGH")).toBe(false);
 }, 120000);
 
 test("commit box submits with undo and keeps failures visible", async () => {

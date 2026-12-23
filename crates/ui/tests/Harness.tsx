@@ -106,6 +106,7 @@ interface Fixture {
   directories?: Record<string, DirectoryState>;
   modelCatalog?: Record<string, ModelCatalogEntry>;
   modelCatalogAfterSave?: Record<string, ModelCatalogEntry>;
+  applyModelEffortError?: string;
   modelProbes?: Record<string, ModelCatalogEntry>;
   modelProbeDefault?: ModelCatalogEntry;
   draftProbeByBase?: Record<string, ModelCatalogEntry>;
@@ -421,6 +422,7 @@ class FakeWorkbench implements WorkbenchClient {
   directories: Record<string, DirectoryState>;
   modelCatalog: Record<string, ModelCatalogEntry>;
   modelCatalogAfterSave: Record<string, ModelCatalogEntry>;
+  applyModelEffortError?: string;
   modelProbes: Record<string, ModelCatalogEntry>;
   modelProbeDefault?: ModelCatalogEntry;
   draftProbeByBase: Record<string, ModelCatalogEntry>;
@@ -719,6 +721,7 @@ class FakeWorkbench implements WorkbenchClient {
         : null);
     this.modelCatalog = fixture.modelCatalog ?? {};
     this.modelCatalogAfterSave = fixture.modelCatalogAfterSave ?? {};
+    this.applyModelEffortError = fixture.applyModelEffortError;
     this.modelProbes = fixture.modelProbes ?? {};
     this.modelProbeDefault = fixture.modelProbeDefault;
     this.draftProbeByBase = fixture.draftProbeByBase ?? {};
@@ -1851,6 +1854,152 @@ class FakeWorkbench implements WorkbenchClient {
       connection,
       reasoningEffort: nextEffort,
       previousEffort: previous,
+    });
+  }
+
+  applyModelEffort(
+    connection: string,
+    model: string,
+    effort: string | null,
+    clampPrevious: boolean,
+  ): string {
+    const conn = connection.trim();
+    const trimmed = model.trim();
+    if (this.applyModelEffortError) {
+      return JSON.stringify({ ok: false, error: this.applyModelEffortError });
+    }
+    if (!conn) {
+      return JSON.stringify({ ok: false, error: "connection name is required" });
+    }
+    if (!trimmed) {
+      return JSON.stringify({ ok: false, error: "model is empty" });
+    }
+    const profile = this.current.profiles.find((item) => item.name === conn);
+    if (!profile) {
+      return JSON.stringify({
+        ok: false,
+        error: `unknown connection: ${conn}`,
+      });
+    }
+    const loaded =
+      this.current.models.connection === conn ? this.current.models.models : [];
+    const supported = catalogModelEfforts(
+      trimmed,
+      conn,
+      this.modelCatalog,
+      loaded,
+    );
+    const running = this.runningSession !== null || this.current.running;
+    const activeId = this.current.activeId;
+    const previous =
+      activeId !== null
+        ? (this.current.pending?.reasoningEffort ??
+          this.sessionReasoningEfforts[activeId] ??
+          null)
+        : (profile.reasoningEffort ?? this.current.reasoningEffort ?? null);
+    const base =
+      activeId !== null
+        ? (this.current.pending?.reasoningEffort ??
+          this.sessionReasoningEfforts[activeId] ??
+          profile.reasoningEffort ??
+          null)
+        : (profile.reasoningEffort ?? null);
+    let next: string | null;
+    if (clampPrevious) {
+      next = base === null ? null : clampEffort(base, supported);
+    } else {
+      if (effort !== null && !supported.includes(effort)) {
+        return JSON.stringify({
+          ok: false,
+          error: `reasoning effort ${effort} is not supported by model ${trimmed}; supported: ${supported.length > 0 ? supported.join(", ") : "none"}`,
+        });
+      }
+      next = effort;
+    }
+    const previousModel = activeId !== null ? this.current.model : profile.model;
+    const previousConnection = activeId !== null ? this.current.connection : profile.name;
+    const clamped = clampPrevious && previous !== null && next !== previous;
+    if (activeId !== null && running) {
+      this.current = {
+        ...this.current,
+        connection: conn,
+        model: trimmed,
+        reasoningEffort: next,
+        reasoningEfforts: supported,
+        pending: {
+          connection: conn,
+          model: trimmed,
+          reasoningEffort: next,
+        },
+      };
+      this.publish();
+      return JSON.stringify({
+        ok: true,
+        pending: true,
+        message: `Model set to ${trimmed} for the next message on ${conn}.`,
+        model: trimmed,
+        connection: conn,
+        reasoningEffort: next,
+        previousEffort: previous,
+        previousModel,
+        previousConnection,
+        clamped,
+      });
+    }
+    if (activeId !== null) {
+      this.sessionConnections[activeId] = conn;
+      this.sessionReasoningEfforts[activeId] = next;
+      this.setSession(activeId, { model: trimmed });
+      this.current = {
+        ...this.current,
+        connection: conn,
+        model: trimmed,
+        reasoningEffort: next,
+        reasoningEfforts: supported,
+        pending: null,
+      };
+      this.publish();
+      return JSON.stringify({
+        ok: true,
+        message: `Model set to ${trimmed} for this session on ${conn}.`,
+        model: trimmed,
+        connection: conn,
+        reasoningEffort: next,
+        previousEffort: previous,
+        previousModel,
+        previousConnection,
+        clamped,
+      });
+    }
+    this.current = {
+      ...this.current,
+      connection: conn,
+      model: trimmed,
+      reasoningEffort: next,
+      reasoningEfforts: supported,
+      profiles: this.current.profiles.map((item) =>
+        item.name === conn
+          ? {
+              ...item,
+              default: true,
+              model: trimmed,
+              reasoningEffort: next,
+            }
+          : { ...item, default: false },
+      ),
+      pending: null,
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      message: `Default model set to ${trimmed} for new sessions on ${conn}.`,
+      model: trimmed,
+      connection: conn,
+      reasoningEffort: next,
+      previousEffort: previous,
+      previousModel,
+      previousConnection,
+      clamped,
     });
   }
 
@@ -4148,9 +4297,10 @@ class FakeWorkbench implements WorkbenchClient {
 
   setReasoningEffort(effort: string | null): string {
     if (effort !== null && !this.current.reasoningEfforts.includes(effort)) {
+      const supported = this.current.reasoningEfforts;
       return JSON.stringify({
         ok: false,
-        error: `reasoning effort ${effort} is not supported by model ${this.current.model}`,
+        error: `reasoning effort ${effort} is not supported by model ${this.current.model}; supported: ${supported.length > 0 ? supported.join(", ") : "none"}`,
       });
     }
     const running = this.runningSession !== null || this.current.running;

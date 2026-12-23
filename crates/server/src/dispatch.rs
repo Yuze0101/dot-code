@@ -236,6 +236,12 @@ pub(crate) fn dispatch_core(
         "select_model" => Ok(json!(
             core.select_model(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
         )),
+        "apply_model_effort" => Ok(json!(core.apply_model_effort(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<Option<String>>(params, 2)?,
+            arg::<bool>(params, 3)?
+        ))),
         "set_default_model" => Ok(json!(
             core.set_default_model(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
         )),

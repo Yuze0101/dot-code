@@ -783,7 +783,14 @@ impl State {
             .unwrap_or_default();
         let reasoning_effort = pending
             .and_then(|pending| pending.effort.clone())
-            .unwrap_or_else(|| active_meta.and_then(|meta| meta.reasoning_effort.clone()));
+            .unwrap_or_else(|| match active_meta {
+                Some(meta) => meta.reasoning_effort.clone(),
+                None => self
+                    .profiles
+                    .iter()
+                    .find(|profile| profile.name == connection)
+                    .and_then(|profile| profile.reasoning_effort.clone()),
+            });
         let reasoning_efforts = if model == "NO MODEL" {
             Vec::new()
         } else {

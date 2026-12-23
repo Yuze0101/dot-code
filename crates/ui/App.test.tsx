@@ -63,6 +63,7 @@ interface Fixture {
   >;
   modelCatalog?: Record<string, ModelCatalogEntry>;
   modelCatalogAfterSave?: Record<string, ModelCatalogEntry>;
+  applyModelEffortError?: string;
   modelProbes?: Record<string, ModelCatalogEntry>;
   modelProbeDefault?: ModelCatalogEntry;
   draftProbeByBase?: Record<string, ModelCatalogEntry>;
@@ -1968,6 +1969,137 @@ test("activity panel lists unread conversations and marks them reviewed", async 
   expect(app.texts()).not.toContain("Finished summary");
 });
 
+test("activity opens as a side panel tab and stays in sync with the sidebar", async () => {
+  const app = await openHarness(activeFixture(), undefined, { platform: "linux" });
+  await app.waitFor("id:sidebar");
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-panel");
+  for (const label of [
+    "Changes panel",
+    "Files panel",
+    "Git panel",
+    "Preview panel",
+    "Activity panel",
+  ]) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+
+  await app.press("label:Files panel");
+  await app.waitFor("id:files-panel");
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).not.toBe(
+    "true",
+  );
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).not.toBe("true");
+
+  await app.press("label:Files panel");
+  await app.keyboard.press("right");
+  await app.waitUntil(
+    () => String(app.accessibility("label:Git panel")?.selected) === "true",
+  );
+  expect(String(app.accessibility("label:Git panel")?.selected)).toBe("true");
+  await app.keyboard.press("end");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+  await app.keyboard.press("right");
+  await app.waitFor("id:changes-panel");
+  expect(String(app.accessibility("label:Changes panel")?.selected)).toBe(
+    "true",
+  );
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).not.toBe("true");
+  await app.keyboard.press("left");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+});
+
+test("activity tab hides during file preview and returns when browsing files", async () => {
+  const app = await openHarness(filesPreviewFixture());
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  expect(app.shows("label:Activity panel")).toBe(true);
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview");
+  expect(app.shows("label:Activity panel")).toBe(false);
+  expect(app.shows("label:Browse files")).toBe(true);
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  expect(app.shows("label:Activity panel")).toBe(true);
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+});
+
+test("activity side panel tabs fit an 80x24 terminal", async () => {
+  const app = await openHarness(activeFixture(), { width: 640, height: 384 });
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.shows("id:sidebar")).toBe(false);
+  }
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Activity");
+  await app.press("label:Activity");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  if (terminal) {
+    const drawer = app.layout("id:side-drawer")!;
+    const right = drawer.x + drawer.width;
+    for (const label of [
+      "Changes panel",
+      "Files panel",
+      "Git panel",
+      "Preview panel",
+      "Activity panel",
+    ]) {
+      const frame = app.layout(`label:${label}`);
+      expect(frame).not.toBeNull();
+      expect(frame!.x).toBeGreaterThanOrEqual(drawer.x);
+      expect(frame!.x + frame!.width).toBeLessThanOrEqual(right + 1);
+    }
+    const refresh = app.layout("label:Refresh panel");
+    expect(refresh).not.toBeNull();
+    expect(refresh!.x + refresh!.width).toBeLessThanOrEqual(right + 1);
+  }
+});
+
 test("context panel shows readings and file, preview validates its address", async () => {
   const app = await openHarness(
     activeFixture(
@@ -2025,24 +2157,25 @@ test("context panel shows readings and file, preview validates its address", asy
   );
 });
 
-test("model picker switches model and effort, and attach file prompt adds a file", async () => {
+test("model picker applies model and reasoning effort in two steps, and attach file prompt adds a file", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium"] },
+    { id: "gpt-pro", reasoning_efforts: ["medium", "high"] },
+  ];
   const app = await openHarness(
     activeFixture(
       {
+        reasoningEffort: null,
+        reasoningEfforts: ["low", "medium"],
         models: {
           connection: "openai",
           loading: false,
-          models: [
-            { id: "gpt-test" },
-            { id: "gpt-pro" },
-          ],
+          models: catalog,
           error: null,
         },
       },
       {
-        modelCatalog: {
-          openai: [{ id: "gpt-test" }, { id: "gpt-pro" }],
-        },
+        modelCatalog: { openai: catalog },
         attachments: {
           "/work/dot-code/notes.txt": {
             ok: true,
@@ -2063,16 +2196,25 @@ test("model picker switches model and effort, and attach file prompt adds a file
   await app.waitFor("id:composer-dock");
 
   await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
-  await app.waitFor("label:Use model gpt-pro");
+  await app.waitFor("id:model-picker-view-model");
+  expect(app.texts()).toContain("Select Model and Effort");
+  expect(app.texts()).toContain("(current)");
   await app.press("label:Use model gpt-pro");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-pro");
+  expect(app.shows("label:Use default reasoning effort")).toBe(true);
+  expect(app.shows("label:Reasoning effort MEDIUM")).toBe(true);
+  expect(app.shows("label:Reasoning effort HIGH")).toBe(true);
+  expect(app.shows("label:Reasoning effort LIGHT")).toBe(false);
+  await app.press("label:Reasoning effort HIGH");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
   await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
-
-  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
-  await app.waitFor("label:Reasoning effort AUTO");
-  await app.drag("label:Reasoning effort AUTO", { x: 110 });
-  await app.waitUntil(() => app.texts().includes("LIGHT"));
-  expect(app.shows("label:Current reasoning effort LIGHT")).toBe(true);
-  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("Model set to gpt-pro") && text.includes("Reasoning effort set to HIGH"),
+    ),
+  );
+  expect(app.texts()).toContain("HIGH");
 
   await app.press("label:Attach images or files");
   await app.press("Attach file by path…");
@@ -2106,7 +2248,9 @@ test("favorite stars toggle grouping, persist and do not select the model", asyn
   await app.waitFor("label:Add gpt-pro to favorites");
   await app.press("label:Add gpt-pro to favorites");
   await app.waitFor("label:Remove gpt-pro from favorites");
+  expect(app.shows("id:model-picker-view-model")).toBe(true);
   expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  expect(String(app.accessibility("label:Use model gpt-test")?.selected)).toBe("true");
   expect(app.texts()).toContain("FAVORITES");
   expect(app.texts()).toContain("★");
   expect(app.shows("label:Remove gpt-pro from favorites")).toBe(true);
@@ -2131,14 +2275,16 @@ test("favorite stars toggle grouping, persist and do not select the model", asyn
   expect(reopened.texts()).toContain("☆");
 });
 
-test("reasoning slider follows the model, clamps on switch and supports keyboard", async () => {
+test("two-step reasoning picker stages models, separates advanced efforts and keeps state on escape", async () => {
   const catalog = [
     { id: "gpt-test", reasoning_efforts: ["low", "medium"] },
-    { id: "gpt-pro", reasoning_efforts: ["medium", "high", "xhigh", "max"] },
+    { id: "gpt-pro", reasoning_efforts: ["medium", "high", "xhigh", "max", "ultra"] },
   ];
   const app = await openHarness(
     activeFixture(
       {
+        reasoningEffort: null,
+        reasoningEfforts: ["low", "medium"],
         models: { connection: "openai", loading: false, models: catalog, error: null },
       },
       { modelCatalog: { openai: catalog } },
@@ -2146,45 +2292,392 @@ test("reasoning slider follows the model, clamps on switch and supports keyboard
   );
   await app.waitFor("id:composer-dock");
   await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
-  await app.waitFor("label:Reasoning effort AUTO");
-  const initialTexts = app.texts();
-  expect(initialTexts).toContain("LIGHT");
-  expect(initialTexts).toContain("MEDIUM");
-  expect(initialTexts).not.toContain("EXTRA HIGH");
-  expect(initialTexts).not.toContain("MAX");
+  await app.waitFor("id:model-picker-view-model");
+  expect(app.texts()).toContain("Select Model and Effort");
 
-  for (let index = 0; index < 5; index += 1) {
-    await app.keyboard.press("tab");
-  }
-  await app.keyboard.press("home");
-  await app.keyboard.press("right");
-  await app.keyboard.press("right");
-  await app.waitUntil(() => app.texts().includes("MEDIUM"));
-  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+  await app.type("label:Search models", "gpt-pro");
+  await app.waitFor("label:Use model gpt-pro");
+  expect(app.shows("id:model-picker-view-reasoning")).toBe(false);
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-pro");
+  expect(app.texts()).toContain("(default)");
+  expect(app.texts()).not.toContain("(current)");
   expect(app.texts()).toContain("MEDIUM");
+  expect(app.texts()).toContain("HIGH");
+  expect(app.texts()).toContain("EXTRA HIGH");
+  expect(app.texts()).not.toContain("MAX");
+  expect(app.texts()).not.toContain("ULTRA");
+  expect(app.shows("label:More reasoning options")).toBe(true);
 
-  await app.keyboard.press("home");
-  await app.waitFor("label:Current reasoning effort AUTO");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-model");
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-pro");
+
   await app.keyboard.press("end");
-  await app.waitFor("label:Current reasoning effort MEDIUM");
+  await app.keyboard.press("home");
+  await app.keyboard.press("end");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-advanced");
+  expect(app.texts()).toContain("Advanced Reasoning");
+  expect(app.texts()).toContain("⚠ Consumes usage limits faster");
+  expect(app.shows("label:Reasoning effort MAX")).toBe(true);
+  expect(app.shows("label:Reasoning effort ULTRA")).toBe(true);
 
-  await app.press("label:Use model gpt-pro");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-model");
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.keyboard.press("end");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-advanced");
+  await app.keyboard.press("home");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-advanced", { state: "gone" });
   await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
-  await app.waitUntil(() => app.texts().includes("MEDIUM"));
-  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
-  await app.waitFor("label:Current reasoning effort MEDIUM");
-  const proTexts = app.texts();
-  expect(proTexts).not.toContain("LIGHT");
-  expect(proTexts).toContain("EXTRA HIGH");
-  expect(proTexts).toContain("MAX");
-  expect(app.shows("label:Current reasoning effort MEDIUM")).toBe(true);
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("Model set to gpt-pro") && text.includes("Reasoning effort set to MAX"),
+    ),
+  );
+  expect(app.texts()).toContain("MAX");
 
-  await app.drag("label:Reasoning effort MEDIUM", { x: 400 });
-  await app.waitFor("label:Current reasoning effort MAX");
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-pro");
+  expect(app.texts()).toContain("(current)");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-advanced");
+  expect(app.texts()).toContain("(current)");
+  await app.press("label:Reasoning effort ULTRA");
+  await app.waitFor("id:model-picker-view-advanced", { state: "gone" });
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitFor("text:Reasoning effort set to ULTRA");
+  expect(app.texts()).toContain("ULTRA");
+});
+
+test("model picker directly applies single-effort and fixed models, clamps, and retains failure state", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium", "high"] },
+    { id: "gpt-single", reasoning_efforts: ["high"] },
+    { id: "gpt-fixed", reasoning_efforts: [] },
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        reasoningEffort: "medium",
+        reasoningEfforts: ["low", "medium", "high"],
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog } },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("id:model-picker-view-model");
+  await app.press("label:Use model gpt-single");
+  await app.waitFor("id:model-picker-view-model", { state: "gone" });
+  await app.waitFor("label:Model gpt-single. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("MEDIUM") && text.includes("HIGH")));
+  expect(app.texts()).toContain("HIGH");
+
+  await app.press("label:Model gpt-single. Open model and reasoning effort picker.");
+  await app.waitFor("id:model-picker-view-model");
+  await app.press("label:Use model gpt-fixed");
+  await app.waitFor("label:Model gpt-fixed. Open model and reasoning effort picker.");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Reasoning effort HIGH cleared")),
+  );
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+
+  await app.press("label:Model gpt-fixed. Open model and reasoning effort picker.");
+  await app.waitFor("id:model-picker-view-model");
   await app.press("label:Use model gpt-test");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.press("label:Reasoning effort MEDIUM");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
   await app.waitFor("label:Model gpt-test. Open model and reasoning effort picker.");
-  await app.waitUntil(() => app.texts().includes("MEDIUM"));
-  expect(app.shows("label:Current reasoning effort MAX")).toBe(false);
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Reasoning effort set to MEDIUM")),
+  );
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.press("label:Use default reasoning effort");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Reasoning effort set to AUTO")),
+  );
+
+  const failingCatalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium"] },
+    { id: "gpt-pro", reasoning_efforts: ["low", "medium", "high"] },
+  ];
+  const failing = await openHarness(
+    activeFixture(
+      {
+        reasoningEffort: null,
+        reasoningEfforts: ["low", "medium"],
+        models: {
+          connection: "openai",
+          loading: false,
+          models: failingCatalog,
+          error: null,
+        },
+      },
+      {
+        modelCatalog: { openai: failingCatalog },
+        applyModelEffortError:
+          "reasoning effort high is not supported by model gpt-pro; supported: low, medium",
+      },
+    ),
+  );
+  await failing.waitFor("id:composer-dock");
+  await failing.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await failing.waitFor("id:model-picker-view-model");
+  await failing.press("label:Use model gpt-pro");
+  await failing.waitFor("id:model-picker-view-reasoning");
+  await failing.press("label:Reasoning effort HIGH");
+  await failing.waitUntil(() =>
+    failing.texts().some(
+      (text) => text.includes("reasoning effort high is not supported by model gpt-pro"),
+    ),
+  );
+  expect(failing.shows("id:model-picker-view-reasoning")).toBe(true);
+  expect(failing.shows("label:Reasoning effort HIGH")).toBe(true);
+  expect(failing.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  await failing.keyboard.press("escape");
+  await failing.waitFor("id:model-picker-view-model");
+  await failing.keyboard.press("enter");
+  await failing.waitFor("id:model-picker-view-reasoning");
+  expect(failing.texts()).toContain("Select Reasoning Level for gpt-pro");
+
+  const unsupported = await openHarness(
+    activeFixture(
+      {
+        reasoningEffort: "ultra",
+        reasoningEfforts: ["low", "medium"],
+        models: {
+          connection: "openai",
+          loading: false,
+          models: [{ id: "gpt-test", reasoning_efforts: ["low", "medium"] }],
+          error: null,
+        },
+      },
+      { modelCatalog: { openai: [{ id: "gpt-test", reasoning_efforts: ["low", "medium"] }] } },
+    ),
+  );
+  await unsupported.waitFor("id:composer-dock");
+  await unsupported.type("id:composer-input", "/effort");
+  await unsupported.keyboard.press("enter");
+  await unsupported.waitFor("id:model-picker-view-reasoning");
+  await unsupported.waitFor("text:Saved ULTRA is not supported by gpt-test; it will not be sent.");
+});
+
+test("model and effort triggers open the right view and direct slash arguments validate", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium", "high"] },
+    { id: "gpt-pro", reasoning_efforts: ["low", "high"] },
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        reasoningEffort: "medium",
+        reasoningEfforts: ["low", "medium", "high"],
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog }, debugProbe: true },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+
+  await app.type("id:composer-input", "/model");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-test");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "/model");
+  await app.waitFor("text:/model · switch the model");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "/effort");
+  await app.waitFor("text:/effort · reasoning effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+
+  await app.type("id:composer-input", "/model gpt-pro");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("Model set to gpt-pro") && text.includes("MEDIUM") && text.includes("LIGHT"),
+    ),
+  );
+  await app.type("id:composer-input", "/effort high");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Reasoning effort set to HIGH")));
+  await app.type("id:composer-input", "/effort ultra");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("reasoning effort ultra is not supported by model gpt-pro")),
+  );
+  await app.type("id:composer-input", "/effort auto");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Reasoning effort set to AUTO")));
+});
+
+test("model picker fits a small terminal, keeps selections visible and exposes current accessibility state", async () => {
+  const catalog = Array.from({ length: 12 }, (_, index) => ({
+    id: `m-${index + 1}`,
+    reasoning_efforts: ["low", "medium", "high", "xhigh", "max"],
+  }));
+  const app = await openHarness(
+    activeFixture(
+      {
+        model: "m-1",
+        reasoningEffort: "medium",
+        reasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog } },
+    ),
+    { width: 640, height: 384 },
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model m-1. Open model and reasoning effort picker.");
+  await app.waitFor("id:model-picker-view-model");
+  expect(app.shows("role:listbox[Models]")).toBe(true);
+  expect(String(app.accessibility("label:Use model m-1")?.current)).toBe("true");
+  expect(String(app.accessibility("label:Use model m-1")?.selected)).toBe("true");
+
+  await app.type("label:Search models", "m-12");
+  await app.keyboard.press("down");
+  await app.keyboard.press("up");
+  await app.keyboard.press("home");
+  await app.keyboard.press("end");
+  await app.waitFor("label:Use model m-12");
+  expect(String(app.accessibility("label:Use model m-12")?.selected)).toBe("true");
+  const option = app.layout("label:Use model m-12");
+  expect(option).not.toBeNull();
+  expect(option!.y).toBeGreaterThanOrEqual(0);
+  expect(option!.y + option!.height).toBeLessThanOrEqual(384 + 1);
+  const manage = app.layout("label:Manage connections");
+  expect(manage).not.toBeNull();
+  expect(manage!.y).toBeGreaterThanOrEqual(0);
+  expect(manage!.y + manage!.height).toBeLessThanOrEqual(384 + 1);
+
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.shows("label:Use default reasoning effort")).toBe(true);
+  expect(app.shows("label:Reasoning effort EXTRA HIGH")).toBe(true);
+  expect(app.shows("label:More reasoning options")).toBe(true);
+  const reasoningView = app.layout("id:model-picker-view-reasoning");
+  expect(reasoningView).not.toBeNull();
+  expect(reasoningView!.y).toBeGreaterThanOrEqual(0);
+  expect(reasoningView!.y + reasoningView!.height).toBeLessThanOrEqual(384 + 1);
+  await app.keyboard.press("end");
+  await app.keyboard.press("up");
+  await app.keyboard.press("home");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
+  await app.waitFor("label:Model m-12. Open model and reasoning effort picker.");
+  expect(app.texts()).toContain("EXTRA HIGH");
+
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(String(app.accessibility("label:Reasoning effort EXTRA HIGH")?.current)).toBe("true");
+  expect(String(app.accessibility("label:Reasoning effort EXTRA HIGH")?.selected)).toBe("true");
+});
+
+test("model picker shows loading and error states and /effort degrades without a model", async () => {
+  const loading = await openHarness(
+    activeFixture(
+      {
+        models: { connection: "openai", loading: true, models: [], error: null },
+      },
+      { modelCatalog: { openai: { models: [], delayMs: 500 } } },
+    ),
+  );
+  await loading.waitFor("id:composer-dock");
+  await loading.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await loading.waitFor("id:model-picker-view-model");
+  await loading.waitFor("text:Loading models…");
+  expect(loading.shows("label:Loading models")).toBe(true);
+
+  const errored = await openHarness(
+    activeFixture(
+      {
+        models: {
+          connection: "openai",
+          loading: false,
+          models: [{ id: "gpt-test" }],
+          error: "could not load catalog",
+        },
+      },
+      { modelCatalog: { openai: { models: [{ id: "gpt-test" }], error: "could not load catalog" } } },
+    ),
+  );
+  await errored.waitFor("id:composer-dock");
+  await errored.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await errored.waitFor("id:model-picker-view-model");
+  await errored.waitFor("text:could not load catalog");
+
+  const noModel = await openHarness(
+    activeFixture(
+      {
+        sessions: [session("s1", "Fix login", false, "NO MODEL")],
+        model: "NO MODEL",
+        reasoningEfforts: [],
+      },
+      { modelCatalog: { openai: [{ id: "gpt-test" }] } },
+    ),
+  );
+  await noModel.waitFor("id:composer-dock");
+  await noModel.type("id:composer-input", "/effort");
+  await noModel.keyboard.press("enter");
+  await noModel.waitFor("id:model-picker-view-model");
+  await noModel.keyboard.press("escape");
+  await noModel.waitUntil(() => noModel.shows("id:model-picker-view-model") === false);
 });
 
 test("find bar counts transcript matches and closes", async () => {
@@ -5463,27 +5956,52 @@ test("model picker and effort stay usable while running and apply to the next me
   await app.waitFor("id:composer-dock");
   expect(app.shows("label:Stop")).toBe(true);
   await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
-  await app.waitFor("label:Use model gpt-other");
+  await app.waitFor("id:model-picker-view-model");
   await app.press("label:Use model gpt-other");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
+  await app.press("label:Reasoning effort LIGHT");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
   await app.waitFor("label:Model gpt-other. Open model and reasoning effort picker.");
   expect(app.shows("label:Stop")).toBe(true);
-  await app.waitUntil(() => app.texts().some((text) => text.includes("next")));
   await app.waitUntil(() =>
     app.texts().some(
-      (text) => text.includes("Reasoning effort HIGH") && text.includes("MEDIUM"),
+      (text) =>
+        text.includes("gpt-other will be used for your next message") &&
+        text.includes("Reasoning effort LIGHT will be used for your next message"),
     ),
   );
 
-  await app.type("id:composer-input", "/model");
+  await app.type("id:composer-input", "/effort");
   await app.keyboard.press("enter");
-  await app.waitFor("label:Current reasoning effort MEDIUM");
-  await app.drag("label:Reasoning effort MEDIUM", { x: -160 });
-  await app.waitFor("label:Current reasoning effort LIGHT");
-  expect(app.shows("label:Stop")).toBe(true);
-  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-reasoning");
+  expect(app.texts()).toContain("Select Reasoning Level for gpt-other");
+  expect(app.texts()).toContain("(current)");
+  await app.press("label:Reasoning effort MEDIUM");
+  await app.waitFor("id:model-picker-view-reasoning", { state: "gone" });
+  await app.waitFor("label:Model gpt-other. Open model and reasoning effort picker.");
   await app.waitUntil(() =>
-    app.shows("label:Model gpt-other. Open model and reasoning effort picker.") === true,
+    app.texts().some((text) => text.includes("Reasoning effort MEDIUM will be used for your next message")),
   );
+  expect(app.shows("label:Stop")).toBe(true);
+  expect(app.texts()).toContain("next");
+
+  await app.type("id:composer-input", "/model gpt-test");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("gpt-test will be used for your next message")),
+  );
+  expect(app.shows("label:Stop")).toBe(true);
+
+  await app.type("id:composer-input", "/effort");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:model-picker-view-reasoning");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:model-picker-view-model");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("id:model-picker-view-model") === false);
+  expect(app.shows("label:Model gpt-test. Open model and reasoning effort picker.")).toBe(true);
 });
 
 test("model picker browses and searches other connections before a session", async () => {

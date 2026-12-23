@@ -1597,7 +1597,7 @@ fn ensure_server_with_binary(root: &Path, binary: &Path) -> Result<(), String> {
         return Err(format!("server binary {} does not exist", binary.display()));
     }
     fs::create_dir_all(root).map_err(|error| error.to_string())?;
-    Command::new(binary)
+    let mut child = Command::new(binary)
         .arg("serve")
         .arg("--idle-ms")
         .arg(DEFAULT_IDLE_MS.to_string())
@@ -1610,9 +1610,23 @@ fn ensure_server_with_binary(root: &Path, binary: &Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if UnixStream::connect(socket_path(root)).is_ok() {
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
             return Ok(());
         }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!("dot-code server exited during startup ({status})"));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Err(format!("cannot observe dot-code server startup: {error}"));
+            }
+        }
         if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err("timed out waiting for the dot-code server".to_string());
         }
         thread::sleep(Duration::from_millis(20));
@@ -1939,6 +1953,18 @@ mod tests {
     #[test]
     fn auto_launched_server_keeps_a_ten_minute_idle_window() {
         assert_eq!(DEFAULT_IDLE_MS, 600_000);
+    }
+
+    #[test]
+    fn ensure_server_reports_early_exit_without_hanging() {
+        let home = tempfile::tempdir().unwrap();
+        let binary = home.path().join("failing-server");
+        fs::write(&binary, "#!/bin/sh\nexit 7\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let error = ensure_server_with_binary(home.path(), &binary).unwrap_err();
+        assert!(error.contains("exited during startup"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

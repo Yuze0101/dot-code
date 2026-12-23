@@ -1156,6 +1156,12 @@ export interface WorkbenchClient {
   saveCustomConnection(name: string, apiBase: string, apiKeyEnv: string): string;
   signOut(service: string): string;
   selectModel(connection: string, model: string): string;
+  applyModelEffort(
+    connection: string,
+    model: string,
+    effort: string | null,
+    clampPrevious: boolean,
+  ): string;
   setDefaultModel(connection: string, model: string): string;
   startOauth(noBrowser: boolean): boolean;
   resolveApproval(
