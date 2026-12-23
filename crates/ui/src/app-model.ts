@@ -234,8 +234,8 @@ export interface AppModel {
   cancelRun: () => void;
   retryRun: () => void;
   appendDraft: (text: string) => void;
-  copyLastReply: () => void;
-  exportActive: (format?: "md" | "html") => void;
+  copyLastReply: (index?: number, codeOnly?: boolean) => void;
+  exportActive: (format?: "md" | "html", destination?: string) => void;
   attachImages: (paths?: string[]) => Promise<void>;
   attachPaths: (paths: string[]) => Promise<void>;
   removeAttachment: (key: string) => void;
@@ -252,5 +252,5 @@ export interface AppModel {
   branchAtTurn: (turn: number) => void;
   suggestion: () => SuggestionRow | null;
   requestSuggestion: (turn: number) => void;
-  cancelSuggestion: (turn: number) => void;
+  cancelSuggestion: (turn: number, sessionId?: string | null) => void;
 }

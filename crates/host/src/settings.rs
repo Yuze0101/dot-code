@@ -263,6 +263,7 @@ fn normalize_shell_policy(policy: &mut ShellEnvironmentPolicy) -> Result<(), Hos
 mod tests {
     use super::*;
     use crate::host::ApiLogin;
+    use crate::Connection;
     use dot_code_core::provider::ProviderKind;
 
     fn login(host: &Host) {
@@ -306,6 +307,34 @@ mod tests {
         );
         assert!(reloaded.set_max_cost_usd(Some(-1.0)).is_err());
         assert!(reloaded.set_max_cost_usd(Some(f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn connection_image_max_bytes_is_validated_and_persisted() {
+        let root = tempfile::tempdir().unwrap();
+        let host = Host::at(root.path().to_path_buf()).unwrap();
+        login(&host);
+        let mut connection = Connection::new(
+            ProviderKind::Chat,
+            "https://api.example.test/v1",
+            "vision-model",
+        );
+        connection.image_max_bytes = Some(512);
+        assert!(host
+            .save_connection("image-too-small", connection.clone(), None, false, false)
+            .is_err());
+        connection.image_max_bytes = Some(4_000_001);
+        assert!(host
+            .save_connection("image-too-large", connection.clone(), None, false, false)
+            .is_err());
+        connection.image_max_bytes = Some(1_500_000);
+        host.save_connection("image-bounded", connection, None, false, false)
+            .unwrap();
+        let config = Config::load(&host.home).unwrap();
+        assert_eq!(
+            config.connections["image-bounded"].image_max_bytes,
+            Some(1_500_000)
+        );
     }
 
     #[test]

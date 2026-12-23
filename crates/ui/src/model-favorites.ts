@@ -5,6 +5,35 @@ export const MODEL_FAVORITES_KEY = "dotcode.modelFavorites";
 
 const favorites = signal<Record<string, string[]>>({});
 const touchedScopes = new Set<string>();
+const listeners = new Set<(map: Record<string, string[]>) => void>();
+
+export function onModelFavoritesChange(listener: (map: Record<string, string[]>) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function allModelFavorites(): Record<string, string[]> {
+  return favorites();
+}
+
+export function applyServerModelFavorites(raw: string): void {
+  const parsed = parseJson<unknown>(raw, null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return;
+  }
+  const next = sanitize(parsed);
+  if (JSON.stringify(next) === JSON.stringify(favorites())) {
+    return;
+  }
+  touchedScopes.clear();
+  for (const scope of Object.keys(next)) {
+    touchedScopes.add(scope);
+  }
+  favorites.set(next);
+  persist(next);
+}
 
 function sanitize(raw: unknown): Record<string, string[]> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -69,6 +98,13 @@ export function writeModelFavorites(scope: string, ids: string[]) {
   const map = { ...current, [scope]: clean };
   favorites.set(map);
   persist(map);
+  for (const listener of listeners) {
+    try {
+      listener(map);
+    } catch {
+      void 0;
+    }
+  }
 }
 
 export function setModelFavorite(scope: string, modelId: string, favorite: boolean) {

@@ -51,7 +51,9 @@ pub use dot_code_core::event::{
 };
 pub use dot_code_core::images::ImageSummary;
 pub use dot_code_core::interaction::{ApprovalPolicy, UserInput};
-pub use dot_code_core::provider::{ModelInfo, ProviderKind};
+pub use dot_code_core::provider::{
+    clamp_reasoning_effort, normalize_reasoning_effort, ModelInfo, ProviderKind,
+};
 pub use error::HostError;
 pub use files::{ContextChunk, OutputChunk};
 pub use git::{

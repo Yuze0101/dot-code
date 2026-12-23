@@ -16,8 +16,27 @@ const LANGUAGE_CHOICES = [
 ] as const;
 
 const selectedLanguage = signal<LanguagePreference>("system");
+const languageListeners = new Set<(preference: LanguagePreference) => void>();
 
 let revision = 0;
+
+export function onLanguagePreferenceChange(
+  listener: (preference: LanguagePreference) => void,
+): () => void {
+  languageListeners.add(listener);
+  return () => {
+    languageListeners.delete(listener);
+  };
+}
+
+export function applyServerLanguagePreference(value: string): void {
+  if (!isLanguagePreference(value)) {
+    return;
+  }
+  revision += 1;
+  applyLanguage(value);
+  Promise.resolve(Storage.setItem(LANGUAGE_STORAGE_KEY, value)).catch(() => {});
+}
 
 function isLanguagePreference(value: string | null): value is LanguagePreference {
   return value === "system" || value === "en" || value === "zh-CN";
@@ -67,6 +86,13 @@ export async function chooseLanguagePreference(next: LanguagePreference) {
       applyLanguage(previous);
     }
     throw error;
+  }
+  for (const listener of languageListeners) {
+    try {
+      listener(next);
+    } catch {
+      void 0;
+    }
   }
 }
 

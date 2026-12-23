@@ -633,7 +633,7 @@ impl Host {
     }
 
     pub fn inspect_image(&self, path: &Path) -> Result<ImageInfo, HostError> {
-        Ok(attachment::prepare(path)?.info)
+        Ok(attachment::prepare(path, dot_code_core::images::MAX_OUTPUT_BYTES)?.info)
     }
 
     fn session_output_path(&self, path: &Path) -> Result<PathBuf, HostError> {

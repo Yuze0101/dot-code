@@ -211,6 +211,9 @@ pub(crate) fn dispatch_core(
         "inspect_dir" => Ok(json!(core.inspect_dir(arg::<String>(params, 0)?))),
         "trust_project" => Ok(json!(core.trust_project(arg::<String>(params, 0)?))),
         "load_models" => Ok(json!(core.load_models(arg::<String>(params, 0)?))),
+        "load_connection_models" => Ok(json!(
+            core.load_connection_models(arg::<String>(params, 0)?)
+        )),
         "probe_models" => Ok(json!(
             core.probe_models(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
         )),

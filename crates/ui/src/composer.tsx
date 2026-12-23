@@ -31,10 +31,12 @@ import {
   stageAttachmentBytes,
 } from "./attachment-staging";
 import { FileTypeIcon } from "./file-type-icon";
+import { localizeHostMessage } from "./host-messages";
 import { ApprovalQueue } from "./components/ApprovalQueue";
 import { EffortSlider } from "./components/EffortSlider";
 import { QuestionCard, type QuestionCardResponse } from "./components/QuestionCard";
 import { effortLabel } from "./reasoning";
+import { THEME_IDS, normalizeThemeId, themeName } from "./theme";
 import {
   modelFavorites,
   toggleModelFavorite,
@@ -54,6 +56,8 @@ import {
   BUILTIN_COMMANDS,
   BUILTIN_MESSAGE_COMMANDS,
   expandMessageCommand,
+  isBuiltinCommand,
+  resolveBuiltinAlias,
   type MessageCommand,
 } from "./commands";
 import {
@@ -170,7 +174,7 @@ async function attachClipboardImage(model: AppModel, quiet = false): Promise<boo
       model.toast(
         staged.error === "attachment_too_large"
           ? t("composer.attachment_too_large", { name: format.name })
-          : t("composer.paste_image_failed"),
+          : localizeHostMessage(staged.error ?? "", t("composer.paste_image_failed")),
         undefined,
         "danger",
       );
@@ -209,7 +213,10 @@ async function stageClipboardFile(model: AppModel, file: File): Promise<string |
       model.toast(
         staged.error === "attachment_too_large"
           ? t("composer.attachment_too_large", { name })
-          : t("composer.attachment_read_failed", { name }),
+          : localizeHostMessage(
+              staged.error ?? "",
+              t("composer.attachment_read_failed", { name }),
+            ),
         undefined,
         "danger",
       );
@@ -227,8 +234,8 @@ async function stageClipboardFile(model: AppModel, file: File): Promise<string |
 }
 
 function modelLabel(id: string): string {
-  const name = String(id || "").split("/").pop() ?? "";
-  return name || id || t("composer.model_unknown");
+  const value = String(id || "").trim();
+  return value || t("composer.model_unknown");
 }
 
 function currentConnection(snapshot: Snapshot): string {
@@ -246,63 +253,270 @@ function ModelChip(props: { model: AppModel }) {
   const pickedConnection = signal("");
   const query = signal("");
   const handledPanel = signal(0);
+  const highlight = signal(0);
+  const highlightTouched = signal(false);
+  const sliderFocused = signal(false);
 
   const snapshot = () => model.state();
   const profiles = () => snapshot().profiles;
   const connection = () => pickedConnection() || currentConnection(snapshot());
-  const profile = (): ProfileInfo | null =>
-    profiles().find((item) => item.name === connection()) ?? null;
-  const catalog = () => snapshot().models;
-  const loading = () => catalog().loading;
-  const error = () =>
-    catalog().connection && catalog().connection !== connection()
-      ? null
-      : catalog().error;
-  const favoriteIds = () => modelFavorites(connection());
-  const toggleFavorite = (modelId: string) => {
-    toggleModelFavorite(connection(), modelId);
-  };
-  const availableModels = () => {
-    const ids = catalog().models.map((item) => item.id);
-    const fallback = profile()?.model;
-    if (fallback && !ids.includes(fallback)) {
-      ids.unshift(fallback);
+  const profileFor = (name: string): ProfileInfo | null =>
+    profiles().find((item) => item.name === name) ?? null;
+  const profileLabel = (name: string) => profileFor(name)?.label ?? name;
+  const catalogFor = (name: string) => {
+    const current = snapshot();
+    if (!current.activeId) {
+      if (current.modelCatalogs[name]) {
+        return current.modelCatalogs[name];
+      }
+      return current.models.connection === name ? current.models : null;
     }
-    const current = snapshot().model;
-    if (current && current !== "NO MODEL" && !ids.includes(current)) {
-      ids.unshift(current);
+    if (current.models.connection === name) {
+      return current.models;
+    }
+    return current.modelCatalogs[name] ?? null;
+  };
+  const loadingFor = (name: string) => catalogFor(name)?.loading === true;
+  const errorFor = (name: string) => {
+    const catalog = catalogFor(name);
+    return catalog?.error ?? null;
+  };
+  const favoriteIds = (name: string) => modelFavorites(name);
+  const isFavorite = (name: string, modelId: string) =>
+    modelFavorites(name).includes(modelId);
+  const toggleFavoriteFor = (name: string, modelId: string) => {
+    toggleModelFavorite(name, modelId);
+    const rows = orderedRows();
+    const index = rows.findIndex(
+      (row) => !row.custom && row.connection === name && row.model === modelId,
+    );
+    if (index >= 0) {
+      highlight.set(index);
+    }
+  };
+  const modelIdsFor = (name: string) => {
+    const ids: string[] = [];
+    const add = (id: string | null | undefined) => {
+      const value = String(id || "").trim();
+      if (value && !ids.includes(value)) {
+        ids.push(value);
+      }
+    };
+    const catalog = catalogFor(name);
+    for (const item of catalog?.models ?? []) {
+      add(item.id);
+    }
+    const profile = profileFor(name);
+    for (const id of profile?.models ?? []) {
+      add(id);
+    }
+    add(profile?.model);
+    const current = snapshot();
+    if (name === currentConnection(current) && current.model !== "NO MODEL") {
+      add(current.model);
     }
     return ids;
   };
-  const filteredModels = () => {
-    const q = query().trim().toLowerCase();
-    const ids = availableModels();
-    if (!q) {
-      return ids;
+  const sourceFor = (name: string, modelId: string) => {
+    const profile = profileFor(name);
+    const prefix = modelId.includes("/") ? modelId.split("/")[0] : "";
+    if (query().trim().length > 0 && !snapshot().activeId) {
+      return profileLabel(name);
     }
-    return ids.filter((id) => id.toLowerCase().includes(q));
+    if (snapshot().activeId && profiles().length > 1) {
+      return profileLabel(name);
+    }
+    return prefix;
   };
-  const favoriteModels = () => {
-    const filtered = new Set(filteredModels());
-    return favoriteIds().filter((id) => filtered.has(id));
+  const profileOrderForSearch = () => {
+    const list = profiles();
+    if (!snapshot().activeId) {
+      const selected = connection();
+      const first = list.find((item) => item.name === selected);
+      return first ? [first, ...list.filter((item) => item !== first)] : list;
+    }
+    const selected = list.find((item) => item.name === currentConnection(snapshot()));
+    return selected ? [selected] : [];
   };
-  const otherModels = () => {
-    const stars = new Set(favoriteIds());
-    return filteredModels().filter((id) => !stars.has(id));
+  const matchesQuery = (name: string, modelId: string, q: string) => {
+    const profile = profileFor(name);
+    const item = catalogFor(name)?.models.find((entry) => entry.id === modelId);
+    const haystack = [
+      modelId,
+      item?.display_name ?? "",
+      name,
+      profile?.label ?? "",
+      profile?.provider ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  };
+  const candidateModels = () => {
+    const current = snapshot();
+    const q = query().trim().toLowerCase();
+    const names = current.activeId
+      ? [currentConnection(current)]
+      : profiles().map((profile) => profile.name);
+    const result: string[] = [];
+    for (const name of names) {
+      for (const id of modelIdsFor(name)) {
+        if (!q || matchesQuery(name, id, q)) {
+          if (!result.includes(id)) {
+            result.push(id);
+          }
+        }
+      }
+    }
+    return result;
   };
   const exactMatch = () => {
     const q = query().trim().toLowerCase();
-    return availableModels().some((id) => id.toLowerCase() === q);
+    if (!q) {
+      return false;
+    }
+    return candidateModels().some((id) => id.toLowerCase() === q);
   };
+  const rows = (): {
+    connection: string;
+    model: string;
+    custom?: boolean;
+    source: string;
+  }[] => {
+    const current = snapshot();
+    const q = query().trim().toLowerCase();
+    if (q) {
+      const list: {
+        connection: string;
+        model: string;
+        custom?: boolean;
+        source: string;
+      }[] = [];
+      for (const profile of profileOrderForSearch()) {
+        const ids = modelIdsFor(profile.name).filter((id) =>
+          matchesQuery(profile.name, id, q),
+        );
+        const favorites = favoriteIds(profile.name);
+        const ordered = [
+          ...ids.filter((id) => favorites.includes(id)),
+          ...ids.filter((id) => !favorites.includes(id)),
+        ];
+        for (const id of ordered) {
+          if (
+            list.some(
+              (row) => !row.custom && row.connection === profile.name && row.model === id,
+            )
+          ) {
+            continue;
+          }
+          list.push({
+            connection: profile.name,
+            model: id,
+            source: sourceFor(profile.name, id),
+          });
+        }
+      }
+      if (!exactMatch()) {
+        const target =
+          current.activeId !== null
+            ? currentConnection(current)
+            : connection() || currentConnection(current);
+        list.push({
+          connection: target,
+          model: query().trim(),
+          custom: true,
+          source: target ? profileLabel(target) : "",
+        });
+      }
+      return list;
+    }
+    const name = connection();
+    const ids = modelIdsFor(name);
+    const favorites = favoriteIds(name);
+    return [
+      ...ids.filter((id) => favorites.includes(id)).map((id) => ({
+        connection: name,
+        model: id,
+        source: sourceFor(name, id),
+      })),
+      ...ids.filter((id) => !favorites.includes(id)).map((id) => ({
+        connection: name,
+        model: id,
+        source: sourceFor(name, id),
+      })),
+    ];
+  };
+  const sections = () => {
+    const list = rows();
+    const q = query().trim();
+    if (q) {
+      return [{ heading: null as string | null, rows: list }];
+    }
+    const name = connection();
+    const favorites = favoriteIds(name);
+    const favoriteRows = list.filter((row) => favorites.includes(row.model));
+    const otherRows = list.filter((row) => !favorites.includes(row.model));
+    const result: {
+      heading: string | null;
+      rows: ReturnType<typeof rows>;
+    }[] = [];
+    if (favoriteRows.length > 0) {
+      result.push({ heading: t("composer.favorites_heading"), rows: favoriteRows });
+    }
+    if (otherRows.length > 0) {
+      result.push({
+        heading:
+          favoriteRows.length > 0
+            ? t("composer.all_models_heading")
+            : profileLabel(name) || t("composer.models_heading"),
+        rows: otherRows,
+      });
+    }
+    return result;
+  };
+  const orderedRows = () => sections().flatMap((section) => section.rows);
+  const selectedIndex = () => {
+    const list = orderedRows();
+    if (list.length === 0) {
+      return -1;
+    }
+    return Math.max(0, Math.min(highlight(), list.length - 1));
+  };
+  const selectedRow = () => orderedRows()[selectedIndex()] ?? null;
 
   const loadFor = (conn: string) => {
     pickedConnection.set(conn);
     if (conn) {
-      model.client.loadModels(conn);
+      model.client.loadConnectionModels?.(conn) ?? model.client.loadModels(conn);
     }
   };
 
   const close = () => open.set(false);
+
+  const loadOpenCatalogs = () => {
+    const current = snapshot();
+    if (current.activeId) {
+      const conn = currentConnection(current);
+      if (conn && catalogFor(conn) === null && !current.models.loading) {
+        model.client.loadModels(conn);
+      }
+      return;
+    }
+    for (const profile of current.profiles) {
+      if (model.client.loadConnectionModels) {
+        model.client.loadConnectionModels(profile.name);
+      }
+    }
+    const conn = currentConnection(current);
+    if (
+      conn &&
+      !model.client.loadConnectionModels &&
+      catalogFor(conn) === null &&
+      !current.models.loading
+    ) {
+      model.client.loadModels(conn);
+    }
+  };
 
   effect(() => {
     const request = model.composerPanel();
@@ -318,29 +532,124 @@ function ModelChip(props: { model: AppModel }) {
     const conn = currentConnection(snapshot());
     pickedConnection.set(conn);
     query.set("");
-    if (conn && !snapshot().models.loading) {
-      model.client.loadModels(conn);
+    highlight.set(0);
+    loadOpenCatalogs();
+    if (request.target === "model") {
+      open.set(true);
     }
-    open.set(true);
   });
 
-  const chooseModel = (modelId: string) => {
-    const conn = connection();
+  let lastHighlightKey = "";
+  effect(() => {
+    const current = snapshot();
+    const key = `${open()}|${query()}|${connection()}|${current.activeId ?? ""}|${current.model}`;
+    if (key === lastHighlightKey) {
+      return;
+    }
+    lastHighlightKey = key;
+    if (!open()) {
+      highlight.set(0);
+      highlightTouched.set(false);
+      return;
+    }
+    if (highlightTouched()) {
+      return;
+    }
+    const list = orderedRows();
+    const q = query().trim().toLowerCase();
+    if (q) {
+      const exact = list.findIndex((row) => !row.custom && row.model.toLowerCase() === q);
+      highlight.set(exact >= 0 ? exact : 0);
+      return;
+    }
+    const currentIndex = list.findIndex((row) => currentRow(row));
+    highlight.set(currentIndex >= 0 ? currentIndex : 0);
+  });
+
+  effect(() => {
+    if (!open()) {
+      return;
+    }
+    const unbindings = [
+      keymap.bind(
+        "escape",
+        () => close(),
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "mod+d",
+        () => {
+          const row = selectedRow();
+          if (row && !row.custom) {
+            toggleFavoriteFor(row.connection, row.model);
+          }
+        },
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "down",
+        () => moveHighlight(selectedIndex() + 1),
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "up",
+        () => moveHighlight(selectedIndex() - 1),
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "home",
+        () => {
+          if (sliderFocused()) {
+            setEffort(null);
+            return;
+          }
+          highlightTouched.set(true);
+          highlight.set(0);
+        },
+        { when: "always", overFocused: true },
+      ),
+      keymap.bind(
+        "end",
+        () => {
+          if (sliderFocused()) {
+            const efforts = supportedEfforts();
+            setEffort(efforts.length > 0 ? efforts[efforts.length - 1] : null);
+            return;
+          }
+          highlightTouched.set(true);
+          highlight.set(Math.max(0, orderedRows().length - 1));
+        },
+        { when: "always", overFocused: true },
+      ),
+    ];
+    cleanup(() => {
+      for (const unbind of unbindings) {
+        unbind();
+      }
+    });
+  });
+
+  const chooseModel = (conn: string, modelIdRaw: string) => {
+    const modelId = modelIdRaw.trim();
     if (!conn) {
       model.toast(t("composer.choose_connection_first"), undefined, "danger");
       return;
     }
-    if (snapshot().running) {
-      model.toast(
-        t("composer.wait_turn_before_switch_model"),
-        undefined,
-        "danger",
-      );
+    if (!modelId) {
       return;
     }
-    if (snapshot().activeId) {
+    const before = snapshot();
+    const wasRunning = before.running;
+    const previousEffort = before.reasoningEffort;
+    if (before.activeId) {
       const raw = model.client.selectModel(conn, modelId);
-      const result = parseJson<{ ok: boolean; error?: string }>(raw, { ok: false });
+      const result = parseJson<{
+        ok: boolean;
+        error?: string;
+        pending?: boolean;
+        reasoningEffort?: string | null;
+        previousEffort?: string | null;
+      }>(raw, { ok: false });
       if (!result.ok) {
         model.toast(
           result.error ?? t("composer.select_model_failed"),
@@ -348,6 +657,42 @@ function ModelChip(props: { model: AppModel }) {
           "danger",
         );
         return;
+      }
+      model.refresh();
+      const afterEffort =
+        "reasoningEffort" in result
+          ? result.reasoningEffort ?? null
+          : snapshot().reasoningEffort;
+      const fromEffort =
+        "previousEffort" in result
+          ? result.previousEffort ?? null
+          : previousEffort;
+      const notices: string[] = [];
+      if (wasRunning || result.pending) {
+        notices.push(
+          t("composer.model_for_next_message", { model: modelLabel(modelId) }),
+        );
+      }
+      if (fromEffort && afterEffort !== fromEffort) {
+        if (afterEffort) {
+          notices.push(
+            t("composer.effort_clamped", {
+              before: effortLabel(fromEffort),
+              after: effortLabel(afterEffort),
+              model: modelLabel(modelId),
+            }),
+          );
+        } else {
+          notices.push(
+            t("composer.effort_cleared_for_model", {
+              before: effortLabel(fromEffort),
+              model: modelLabel(modelId),
+            }),
+          );
+        }
+      }
+      if (notices.length > 0) {
+        model.setNotice(notices.join(" · "));
       }
     } else {
       const saved = parseJson<{ ok: boolean; error?: string }>(
@@ -371,17 +716,23 @@ function ModelChip(props: { model: AppModel }) {
           connectionResult.error ?? t("composer.select_connection_failed"),
           undefined,
           "danger",
+          );
+      }
+      model.refresh();
+      if (connectionResult.ok) {
+        model.setNotice(
+          t("composer.model_default_set", {
+            model: modelLabel(modelId),
+            connection: profileLabel(conn),
+          }),
         );
       }
+      pickedConnection.set(conn);
     }
-    model.refresh();
     close();
   };
 
   const setEffort = (effort: string | null) => {
-    if (snapshot().running) {
-      return;
-    }
     if (!model.client.setReasoningEffort) {
       model.toast(
         t("composer.reasoning_effort_unavailable"),
@@ -408,7 +759,9 @@ function ModelChip(props: { model: AppModel }) {
     if (current.reasoningEfforts.length > 0) {
       return current.reasoningEfforts;
     }
-    const entry = catalog().models.find((item) => item.id === current.model);
+    const entry = catalogFor(current.connection)?.models.find(
+      (item) => item.id === current.model,
+    );
     if (entry?.reasoning_efforts) {
       return entry.reasoning_efforts;
     }
@@ -428,6 +781,149 @@ function ModelChip(props: { model: AppModel }) {
     return effort ? effortLabel(effort) : "";
   };
 
+  const chooseHighlighted = () => {
+    const row = selectedRow();
+    if (row) {
+      if (row.custom) {
+        chooseModel(row.connection, query().trim());
+      } else {
+        chooseModel(row.connection, row.model);
+      }
+    } else if (query().trim().length > 0) {
+      chooseModel(
+        snapshot().activeId ? currentConnection(snapshot()) : connection(),
+        query().trim(),
+      );
+    }
+  };
+
+  const moveHighlight = (next: number) => {
+    highlightTouched.set(true);
+    const count = orderedRows().length;
+    if (count === 0) {
+      highlight.set(0);
+      return;
+    }
+    highlight.set(((next % count) + count) % count);
+  };
+
+  const currentRow = (row: { connection: string; model: string; custom?: boolean }) =>
+    !row.custom &&
+    row.connection === (snapshot().activeId ? currentConnection(snapshot()) : currentConnection(snapshot())) &&
+    row.model === snapshot().model;
+
+  const renderBody = () => {
+    const current = snapshot();
+    const name = connection();
+    const loading = loadingFor(name);
+    const error = errorFor(name);
+    const sectionsList = sections();
+    const total = orderedRows().length;
+    const active = selectedIndex();
+    let index = 0;
+    return (
+      <Scroll class="max-h-[280px] w-full min-w-0">
+        <View
+          role="listbox"
+          accessibilityLabel={t("composer.model_list_accessibility")}
+          class="flex w-full min-w-0 flex-col"
+        >
+          <If when={loading}>
+            <View class="flex flex-row items-center gap-2 px-2.5 py-2">
+              <Spinner
+                variant="matrix"
+                size="sm"
+                accessibilityLabel={t("composer.loading_models_accessibility")}
+              />
+              <Text class="font-mono text-xs text-muted-foreground">
+                {t("composer.loading_models")}
+              </Text>
+            </View>
+          </If>
+          <If when={!loading && (error ?? "").length > 0}>
+            <Text class="px-2.5 py-2 font-mono text-[11px] text-destructive">
+              {error ?? ""}
+            </Text>
+          </If>
+          {sectionsList.map((section) => (
+            <View
+          role="listbox"
+          accessibilityLabel={t("composer.model_list_accessibility")}
+          class="flex w-full min-w-0 flex-col"
+        >
+              <If when={section.heading !== null}>
+                <MenuHeading text={section.heading ?? ""} />
+              </If>
+              {section.rows.map((row) => {
+                const rowIndex = index++;
+                const selected = currentRow(row);
+                const highlighted = rowIndex === active;
+                const source = row.source;
+                return (
+                  <View class="flex w-full min-w-0 flex-row items-center gap-1">
+                    <View
+                      role="option"
+                      focusable
+                      accessibilityLabel={
+                        row.custom
+                          ? t("composer.use_query_label", { query: row.model })
+                          : t("composer.use_model_accessibility", { model: row.model })
+                      }
+                      accessibilityState={{ selected: selected || highlighted }}
+                      onPress={() => chooseModel(row.connection, row.model)}
+                      class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        highlighted ? "bg-secondary" : "hover:bg-secondary"
+                      }`}
+                    >
+                      <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        {row.custom
+                          ? t("composer.use_query_label", { query: row.model })
+                          : modelLabel(row.model)}
+                      </Text>
+                      <If when={source.length > 0}>
+                        <Text class="max-w-[100px] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+                          {source}
+                        </Text>
+                      </If>
+                      <If when={selected}>
+                        <PixelIcon name="check" size="xs" tone="primary" />
+                      </If>
+                    </View>
+                    <If when={!row.custom}>
+                      <IconButton
+                        icon="star"
+                        glyph={isFavorite(row.connection, row.model) ? "★" : "☆"}
+                        terminalGlyph={isFavorite(row.connection, row.model) ? "★" : "☆"}
+                        active={isFavorite(row.connection, row.model)}
+                        label={
+                          isFavorite(row.connection, row.model)
+                            ? t("composer.remove_favorite_label", { model: row.model })
+                            : t("composer.add_favorite_label", { model: row.model })
+                        }
+                        onPress={() => toggleFavoriteFor(row.connection, row.model)}
+                      />
+                    </If>
+                  </View>
+                );
+              })}
+            </View>
+          ))}
+          <If
+            when={
+              !loading &&
+              total === 0 &&
+              query().trim().length === 0
+            }
+          >
+            <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+              {t("composer.connection_no_models")}
+            </Text>
+          </If>
+        </View>
+      </Scroll>
+    );
+  };
+
   return (
     <Popover
       placement="top"
@@ -439,9 +935,10 @@ function ModelChip(props: { model: AppModel }) {
           const conn = currentConnection(snapshot());
           pickedConnection.set(conn);
           query.set("");
-          if (conn && !snapshot().models.loading) {
-            model.client.loadModels(conn);
-          }
+          highlight.set(0);
+          highlightTouched.set(false);
+          sliderFocused.set(false);
+          loadOpenCatalogs();
         }
       }}
     >
@@ -450,9 +947,7 @@ function ModelChip(props: { model: AppModel }) {
         accessibilityLabel={t("composer.model_picker_accessibility", {
           model: snapshot().model,
         })}
-        disabled={
-          snapshot().running || (snapshot().model === "NO MODEL" && !hasReadyProfile())
-        }
+        disabled={snapshot().model === "NO MODEL" && !hasReadyProfile()}
         class={`cursor-pointer border bg-background ${
           platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2.5 py-1"
         } ${
@@ -471,6 +966,11 @@ function ModelChip(props: { model: AppModel }) {
               {effortHint()}
             </Text>
           </If>
+          <If when={snapshot().pending !== null}>
+            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+              {t("composer.next_message_tag")}
+            </Text>
+          </If>
           <If when={platform.idiom === "terminal"}>
             <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
           </If>
@@ -479,8 +979,8 @@ function ModelChip(props: { model: AppModel }) {
           </If>
         </View>
       </PopoverTrigger>
-      <PopoverContent contentClass="w-[360px] p-0">
-        <MenuPanel class="w-full max-w-[360px]">
+      <PopoverContent contentClass="w-[380px] p-0">
+        <MenuPanel class="w-full max-w-[380px]">
           <View class="flex w-full min-w-0 flex-col gap-2 p-2">
             <If when={!snapshot().activeId && profiles().length > 0}>
               <NativeSelect
@@ -503,126 +1003,46 @@ function ModelChip(props: { model: AppModel }) {
               autoFocus
               autoCorrect={false}
               class="h-8 w-full"
-              onChange={(event) => query.set(event.value)}
               onKeyPress={(event) => {
-                if (event.key === "Enter") {
-                  const first = filteredModels()[0];
-                  if (first) {
-                    chooseModel(first);
-                  } else if (query().trim().length > 0) {
-                    chooseModel(query().trim());
-                  }
-                } else if (event.key === "Escape") {
+                const key = event.key.length > 1 ? event.key.toLowerCase() : event.key;
+                if (key === "down" || key === "arrowdown") {
+                  moveHighlight(selectedIndex() + 1);
+                } else if (key === "up" || key === "arrowup") {
+                  moveHighlight(selectedIndex() - 1);
+                } else if (key === "home") {
+                  highlightTouched.set(true);
+                  highlight.set(0);
+                } else if (key === "end") {
+                  highlightTouched.set(true);
+                  highlight.set(Math.max(0, orderedRows().length - 1));
+                } else if (key === "enter") {
+                  chooseHighlighted();
+                } else if (key === "escape") {
                   close();
                 }
               }}
+              onChange={(event) => {
+                query.set(event.value);
+                highlightTouched.set(false);
+                highlight.set(0);
+              }}
             />
           </View>
-          <Scroll class="max-h-[280px] w-full min-w-0">
-            <View class="flex w-full min-w-0 flex-col">
-            <If when={loading()}>
-              <View class="flex flex-row items-center gap-2 px-2.5 py-2">
-                <Spinner
-                  variant="matrix"
-                  size="sm"
-                  accessibilityLabel={t("composer.loading_models_accessibility")}
-                />
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t("composer.loading_models")}
-                </Text>
-              </View>
-            </If>
-            <If when={!loading() && (error() ?? "").length > 0}>
-              <Text class="px-2.5 py-2 font-mono text-[11px] text-destructive">
-                {error() ?? ""}
-              </Text>
-            </If>
-            <If when={!loading() && favoriteModels().length > 0 && query().trim().length === 0}>
-              <MenuHeading text={t("composer.favorites_heading")} />
-            </If>
-            {favoriteModels().map((id) => (
-              <View class="flex w-full min-w-0 flex-row items-center gap-1">
-                <View
-                  role="button"
-                  focusable
-                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
-                  onPress={() => chooseModel(id)}
-                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
-                >
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    {modelLabel(id)}
-                  </Text>
-                  <If when={id === snapshot().model}>
-                    <PixelIcon name="check" size="xs" tone="primary" />
-                  </If>
-                </View>
-                <IconButton
-                  icon="star"
-                  glyph="★"
-                  terminalGlyph="★"
-                  active={true}
-                  label={t("composer.remove_favorite_label", { model: id })}
-                  onPress={() => toggleFavorite(id)}
-                />
-              </View>
-            ))}
-            <If when={!loading() && otherModels().length > 0 && query().trim().length === 0}>
-              <MenuHeading
-                text={
-                  favoriteModels().length > 0
-                    ? t("composer.all_models_heading")
-                    : connection() || t("composer.models_heading")
-                }
-              />
-            </If>
-            {otherModels().map((id) => (
-              <View class="flex w-full min-w-0 flex-row items-center gap-1">
-                <View
-                  role="button"
-                  focusable
-                  accessibilityLabel={t("composer.use_model_accessibility", { model: id })}
-                  onPress={() => chooseModel(id)}
-                  class="flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
-                >
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    {modelLabel(id)}
-                  </Text>
-                  <If when={id === snapshot().model}>
-                    <PixelIcon name="check" size="xs" tone="primary" />
-                  </If>
-                </View>
-                <IconButton
-                  icon="star"
-                  glyph="☆"
-                  terminalGlyph="☆"
-                  label={t("composer.add_favorite_label", { model: id })}
-                  onPress={() => toggleFavorite(id)}
-                />
-              </View>
-            ))}
-            <If when={!loading() && query().trim().length > 0 && !exactMatch()}>
-              <MenuRow
-                label={t("composer.use_query_label", { query: query().trim() })}
-                icon="plus-box"
-                onPress={() => chooseModel(query().trim())}
-              />
-            </If>
-            <If when={!loading() && filteredModels().length === 0 && query().trim().length === 0}>
-              <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
-                {t("composer.connection_no_models")}
-              </Text>
-            </If>
-            </View>
-          </Scroll>
+          {renderBody()}
           <Divider />
           <View class="flex w-full flex-col gap-1.5 p-2">
-            <EffortSlider
-              value={() => snapshot().reasoningEffort}
-              efforts={() => supportedEfforts()}
-              disabled={snapshot().running}
-              onChange={(next) => setEffort(next)}
-              testID="composer-effort-slider"
-            />
+            <View
+              class="w-full min-w-0"
+              onFocusIn={() => sliderFocused.set(true)}
+              onFocusOut={() => sliderFocused.set(false)}
+            >
+              <EffortSlider
+                value={() => snapshot().reasoningEffort}
+                efforts={() => supportedEfforts()}
+                onChange={(next) => setEffort(next)}
+                testID="composer-effort-slider"
+              />
+            </View>
             <If
               when={
                 snapshot().reasoningEffort !== null &&
@@ -1295,12 +1715,28 @@ function parseMention(text: string): { start: number; query: string } | null {
   return { start: index, query };
 }
 
-function slashQuery(text: string): string | null {
-  const trimmed = text.trimStart();
-  if (trimmed !== text || !text.startsWith("/") || /\s/.test(text)) {
+interface SlashCompletion {
+  start: number;
+  query: string;
+  atStart: boolean;
+}
+
+function slashCompletion(text: string): SlashCompletion | null {
+  if (!text || /^\s/.test(text)) {
     return null;
   }
-  return text.slice(1).toLowerCase();
+  let start = text.length;
+  while (start > 0 && !/\s/.test(text[start - 1] ?? "")) {
+    start -= 1;
+  }
+  const token = text.slice(start);
+  if (!token.startsWith("/")) {
+    return null;
+  }
+  if (token.indexOf("/", 1) >= 0) {
+    return null;
+  }
+  return { start, query: token.slice(1).toLowerCase(), atStart: start === 0 };
 }
 
 export function ComposerDock(props: { model: AppModel }) {
@@ -1316,9 +1752,14 @@ export function ComposerDock(props: { model: AppModel }) {
   const dismissedKey = signal<string | null>(null);
   const expandedQueue = signal<Record<number, true>>({});
   const dragActive = signal(false);
+  const shiftHeld = signal(false);
   const requestedSuggestion = signal<Record<string, true>>({});
   let lastCommandsKey = "";
   let lastSearchKey = "";
+  let suggestionTimer: ReturnType<typeof setTimeout> | undefined;
+  let suggestionGeneration = 0;
+  let lastSuggestionTarget = { sessionId: null as string | null, turn: 0 };
+  let lastSendAt = 0;
 
   const mod = platform.os === "macos" ? "⌘" : "Ctrl+";
   const waiting = () =>
@@ -1327,7 +1768,10 @@ export function ComposerDock(props: { model: AppModel }) {
   const activeQueued = () =>
     model.queued().filter((entry) => entry.sessionId === snapshot().activeId);
   const canStop = () => snapshot().running || snapshot().shellRunning !== null;
-  const shellMode = () => model.draft().trimStart().startsWith("!");
+  const shellMode = () => {
+    const text = model.draft();
+    return !/^\s/.test(text) && text.startsWith("!");
+  };
   const busyModal = () =>
     model.settingsOpen() ||
     model.paletteOpen() ||
@@ -1338,7 +1782,8 @@ export function ComposerDock(props: { model: AppModel }) {
     model.lightbox() !== null;
 
   const commands = () => dynamicCommands();
-  const commandQuery = () => slashQuery(model.draft());
+  const commandCompletion = () => slashCompletion(model.draft());
+  const commandQuery = () => commandCompletion()?.query ?? null;
   const fileQuery = () => {
     if (commandQuery() !== null || shellMode()) {
       return null;
@@ -1489,14 +1934,49 @@ export function ComposerDock(props: { model: AppModel }) {
 
   effect(() => {
     const current = snapshot();
+    const sid = current.activeId;
+    const turn = lastTurn();
+    const previous = lastSuggestionTarget;
+    if (sid !== previous.sessionId || turn !== previous.turn) {
+      if (previous.sessionId) {
+        const old = model.suggestion();
+        if (
+          old &&
+          old.sessionId === previous.sessionId &&
+          old.turn === previous.turn &&
+          old.status === "pending"
+        ) {
+          model.cancelSuggestion(previous.turn, previous.sessionId);
+        }
+      }
+      lastSuggestionTarget = { sessionId: sid, turn };
+    }
+  });
+
+  effect(() => {
+    const current = snapshot();
     const key = suggestionKeyFor(current.activeId, lastTurn());
+    const generation = ++suggestionGeneration;
+    if (suggestionTimer !== undefined) {
+      clearTimeout(suggestionTimer);
+      suggestionTimer = undefined;
+    }
+    cleanup(() => {
+      if (suggestionTimer !== undefined) {
+        clearTimeout(suggestionTimer);
+        suggestionTimer = undefined;
+      }
+    });
+    const empty = model.draft().trim().length === 0 && model.attachments().length === 0;
     if (
       !current.activeId ||
       !key ||
+      !empty ||
       current.running ||
       waiting() ||
       !model.nextQuestion() ||
       dismissedKey() === key ||
+      popupOpen() ||
       current.retryText !== null ||
       ["error", "failed", "cancelled", "refused", "stopped_max_cost"].includes(current.status)
     ) {
@@ -1506,8 +1986,38 @@ export function ComposerDock(props: { model: AppModel }) {
     if (requested[key]) {
       return;
     }
-    requestedSuggestion.set({ ...requested, [key]: true });
-    model.requestSuggestion(lastTurn());
+    const turn = lastTurn();
+    suggestionTimer = setTimeout(() => {
+      if (generation !== suggestionGeneration) {
+        return;
+      }
+      const latest = requestedSuggestion();
+      if (latest[key]) {
+        return;
+      }
+      requestedSuggestion.set({ ...latest, [key]: true });
+      model.requestSuggestion(turn);
+    }, 150);
+  });
+
+  effect(() => {
+    const current = snapshot();
+    const sid = current.activeId;
+    const turn = lastTurn();
+    const key = suggestionKeyFor(sid, turn);
+    const suggestion = model.suggestion();
+    if (!key || !suggestion || suggestion.sessionId !== sid || suggestion.turn !== turn) {
+      return;
+    }
+    if (model.attachments().length > 0) {
+      if (dismissedKey() !== key) {
+        dismissedKey.set(key);
+      }
+      if (suggestion.status === "pending" || suggestion.status === "ready") {
+        model.cancelSuggestion(turn, sid);
+      }
+      return;
+    }
   });
 
   effect(() => {
@@ -1531,6 +2041,43 @@ export function ComposerDock(props: { model: AppModel }) {
     cleanup(unbind);
   });
 
+  effect(() => {
+    if (platform.idiom !== "terminal") {
+      return;
+    }
+    const unbind = keymap.bind(
+      "ctrl+j",
+      () => {
+        if (busyModal()) {
+          return;
+        }
+        model.draft.set(`${model.draft()}\n`);
+        focus();
+      },
+      { when: "always", overFocused: true },
+    );
+    cleanup(unbind);
+  });
+
+  effect(() => {
+    const running = snapshot().running;
+    const empty =
+      model.draft().trim().length === 0 && model.attachments().length === 0;
+    const queued = activeQueued();
+    if (!running || !empty || queued.length === 0 || busyModal()) {
+      return;
+    }
+    const last = queued[queued.length - 1];
+    const unbind = keymap.bind(
+      "up",
+      () => {
+        model.takeBackQueued(last.id);
+      },
+      { when: "always", overFocused: true },
+    );
+    cleanup(unbind);
+  });
+
   const focus = () => {
     setTimeout(() => composerRef()?.focus(), 0);
   };
@@ -1539,19 +2086,155 @@ export function ComposerDock(props: { model: AppModel }) {
     popupSuppressed.set(model.draft());
   };
 
+  const applyModelArg = (name: string) => {
+    const current = snapshot();
+    const modelId = name.trim();
+    if (!modelId) {
+      model.openComposerPanel("model");
+      return;
+    }
+    const conn = currentConnection(current);
+    if (!conn) {
+      model.toast(t("composer.choose_connection_first"), undefined, "danger");
+      return;
+    }
+    if (current.activeId) {
+      const raw = model.client.selectModel(conn, modelId);
+      const result = parseJson<{
+        ok: boolean;
+        error?: string;
+        pending?: boolean;
+        reasoningEffort?: string | null;
+        previousEffort?: string | null;
+      }>(raw, { ok: false });
+      if (!result.ok) {
+        model.toast(
+          result.error ?? t("composer.select_model_failed"),
+          undefined,
+          "danger",
+        );
+        return;
+      }
+      model.refresh();
+      const after =
+        "reasoningEffort" in result
+          ? result.reasoningEffort ?? null
+          : snapshot().reasoningEffort;
+      const before =
+        "previousEffort" in result
+          ? result.previousEffort ?? null
+          : current.reasoningEffort;
+      const notices: string[] = [
+        current.running || result.pending
+          ? t("composer.model_for_next_message", { model: modelLabel(modelId) })
+          : t("composer.model_set", { model: modelLabel(modelId) }),
+      ];
+      if (before && after !== before) {
+        notices.push(
+          after
+            ? t("composer.effort_clamped", {
+                before: effortLabel(before),
+                after: effortLabel(after),
+                model: modelLabel(modelId),
+              })
+            : t("composer.effort_cleared_for_model", {
+                before: effortLabel(before),
+                model: modelLabel(modelId),
+              }),
+        );
+      }
+      model.setNotice(notices.join(" · "));
+      return;
+    }
+    const saved = parseJson<{ ok: boolean; error?: string }>(
+      model.client.setDefaultModel(conn, modelId),
+      { ok: false },
+    );
+    if (!saved.ok) {
+      model.toast(
+        saved.error ?? t("composer.set_default_model_failed"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    const connectionResult = parseJson<{ ok: boolean; error?: string }>(
+      model.client.setDefaultConnection(conn),
+      { ok: false },
+    );
+    model.refresh();
+    if (!connectionResult.ok) {
+      model.toast(
+        connectionResult.error ?? t("composer.select_connection_failed"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    model.setNotice(
+      t("composer.model_default_set", {
+        model: modelLabel(modelId),
+        connection: currentConnection(snapshot()),
+      }),
+    );
+  };
+
+  const applyEffortArg = (raw: string) => {
+    let value = raw.trim().toLowerCase();
+    if (!value) {
+      model.openComposerPanel("effort");
+      return;
+    }
+    if (value === "off") {
+      value = "none";
+    } else if (value === "on") {
+      value = "high";
+    }
+    if (!model.client.setReasoningEffort) {
+      model.toast(
+        t("composer.reasoning_effort_unavailable"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    const result = parseJson<{
+      ok: boolean;
+      error?: string;
+      reasoningEffort?: string | null;
+      pending?: boolean;
+    }>(model.client.setReasoningEffort(value), { ok: false });
+    if (!result.ok) {
+      model.toast(
+        result.error ?? t("composer.change_effort_failed"),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    model.refresh();
+    const effort = result.reasoningEffort ?? snapshot().reasoningEffort;
+    model.setNotice(
+      t(snapshot().running || result.pending ? "composer.effort_set_next" : "composer.effort_set", {
+        effort: effortLabel(effort),
+      }),
+    );
+  };
+
   const executeBuiltin = (name: string, args: string): boolean => {
     const current = snapshot();
     const id = current.activeId;
+    const resolved = resolveBuiltinAlias(name);
     model.draft.set("");
-    switch (name) {
+    switch (resolved) {
       case "/new":
         model.newChat();
         return true;
       case "/model":
-        model.openComposerPanel("model");
+        applyModelArg(args);
         return true;
       case "/effort":
-        model.openComposerPanel("effort");
+        applyEffortArg(args);
         return true;
       case "/diff":
         model.openDrawer("changes");
@@ -1587,12 +2270,33 @@ export function ComposerDock(props: { model: AppModel }) {
         }
         return true;
       }
-      case "/export":
-        model.exportActive("html");
+      case "/export": {
+        const target = args.trim();
+        const lower = target.toLowerCase();
+        const format = lower.endsWith(".md") || lower.endsWith(".markdown") ? "md" : "html";
+        if (target) {
+          model.exportActive(format, target);
+        } else {
+          model.exportActive("html");
+        }
         return true;
-      case "/copy":
-        model.copyLastReply();
+      }
+      case "/copy": {
+        const parts = args.trim().split(/\s+/).filter(Boolean);
+        const code = parts[0]?.toLowerCase() === "code";
+        const countRaw = code ? parts[1] : parts[0];
+        if (countRaw && !/^\d+$/.test(countRaw)) {
+          model.toast(t("composer.copy_usage"));
+          return true;
+        }
+        const count = countRaw ? Number(countRaw) : 1;
+        if (count < 1) {
+          model.toast(t("composer.copy_usage"));
+          return true;
+        }
+        model.copyLastReply(count, code);
         return true;
+      }
       case "/pin": {
         if (!id) {
           model.toast(t("composer.open_conversation_first"), undefined, "danger");
@@ -1625,6 +2329,103 @@ export function ComposerDock(props: { model: AppModel }) {
       case "/help":
         model.openHelp();
         return true;
+      case "/fork": {
+        if (!id) {
+          model.toast(t("composer.open_conversation_first"), undefined, "danger");
+          return true;
+        }
+        const turn = lastTurn();
+        if (turn === 0) {
+          model.toast(t("composer.nothing_to_fork"));
+          return true;
+        }
+        model.branchAtTurn(turn);
+        return true;
+      }
+      case "/resume":
+        model.paletteOpen.set(true);
+        return true;
+      case "/status":
+        model.openSettings("about");
+        return true;
+      case "/usage":
+        model.openSettings("usage");
+        return true;
+      case "/logout": {
+        const service =
+          current.connection ||
+          current.profiles.find((profile) => profile.default)?.name ||
+          current.profiles[0]?.name ||
+          "";
+        if (!service) {
+          model.toast(t("composer.no_connection_to_logout"), undefined, "danger");
+          return true;
+        }
+        model.confirm({
+          title: t("composer.logout_title"),
+          body: t("composer.logout_body", { connection: service }),
+          confirmLabel: t("composer.logout_confirm"),
+          danger: true,
+          onConfirm: () => {
+            const result = parseJson<{ ok: boolean; message?: string; error?: string }>(
+              model.client.signOut(service),
+              { ok: true },
+            );
+            model.refresh();
+            if (result.ok) {
+              model.toast(result.message ?? t("composer.logged_out", { connection: service }));
+            } else {
+              model.toast(
+                result.error ?? t("composer.logout_failed"),
+                undefined,
+                "danger",
+              );
+            }
+          },
+        });
+        return true;
+      }
+      case "/theme": {
+        const arg = args.trim().toLowerCase();
+        const appearance = model.appearance();
+        if (!arg) {
+          const index = THEME_IDS.indexOf(appearance.themeId);
+          const next = THEME_IDS[(index + 1) % THEME_IDS.length];
+          model.setAppearance({ ...appearance, themeId: next });
+          model.setNotice(t("composer.theme_set", { theme: themeName(next) }));
+          return true;
+        }
+        if (arg === "dark" || arg === "light" || arg === "auto" || arg === "system") {
+          const scheme = arg === "auto" || arg === "system" ? "system" : arg;
+          model.setAppearance({ ...appearance, scheme });
+          model.setNotice(t("composer.scheme_set", { scheme }));
+          return true;
+        }
+        if ((THEME_IDS as string[]).includes(arg)) {
+          const themeId = normalizeThemeId(arg);
+          model.setAppearance({ ...appearance, themeId });
+          model.setNotice(t("composer.theme_set", { theme: themeName(themeId) }));
+          return true;
+        }
+        model.setNotice(t("composer.theme_usage"));
+        return true;
+      }
+      case "/thinking":
+      case "/vim":
+      case "/mouse":
+        model.setNotice(t("composer.command_unsupported", { command: resolved }));
+        return true;
+      case "/quit":
+        model.confirm({
+          title: t("composer.quit_title"),
+          body: t("composer.quit_body"),
+          confirmLabel: t("composer.quit_confirm"),
+          danger: true,
+          onConfirm: () => {
+            model.client.shutdown?.();
+          },
+        });
+        return true;
       default:
         return false;
     }
@@ -1640,6 +2441,23 @@ export function ComposerDock(props: { model: AppModel }) {
     focus();
   };
 
+  const replaceSlashToken = (name: string) => {
+    const completion = commandCompletion();
+    const text = model.draft();
+    if (!completion) {
+      model.draft.set(`/${name} `);
+      popupSuppressed.set(null);
+      focus();
+      return;
+    }
+    const rest = text.slice(completion.start + completion.query.length + 1);
+    const prefix = text.slice(0, completion.start);
+    const tail = rest.trimStart();
+    model.draft.set(`${prefix}/${name}${tail ? ` ${tail}` : " "}`);
+    popupSuppressed.set(null);
+    focus();
+  };
+
   const choosePopup = (index: number, viaTab: boolean) => {
     const kind = popupKind();
     if (kind === "command") {
@@ -1647,16 +2465,20 @@ export function ComposerDock(props: { model: AppModel }) {
       if (!item) {
         return;
       }
+      const completion = commandCompletion();
+      const atStart = completion?.atStart ?? true;
       if (item.builtin) {
-        popupSuppressed.set(null);
-        executeBuiltin(item.name, "");
-        focus();
+        if (atStart) {
+          popupSuppressed.set(null);
+          executeBuiltin(item.name, "");
+          focus();
+        } else {
+          replaceSlashToken(item.name.slice(1));
+        }
         return;
       }
       if (item.command) {
-        model.draft.set(`/${item.command.name} `);
-        popupSuppressed.set(null);
-        focus();
+        replaceSlashToken(item.command.name);
       }
       return;
     }
@@ -1725,8 +2547,9 @@ export function ComposerDock(props: { model: AppModel }) {
   });
 
   const submitText = (value: string) => {
+    const literal = /^\s/.test(value);
     const trimmed = value.trim();
-    if (trimmed.startsWith("!")) {
+    if (!literal && trimmed.startsWith("!")) {
       const share = !trimmed.startsWith("!!");
       const command = share ? trimmed.slice(1).trim() : trimmed.slice(2).trim();
       if (command.length === 0) {
@@ -1740,13 +2563,14 @@ export function ComposerDock(props: { model: AppModel }) {
       }
       return;
     }
-    if (trimmed.startsWith("/")) {
+    if (!literal && trimmed.startsWith("/")) {
       const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
-      if (match) {
+      if (match && !match[1].includes("/")) {
         const token = `/${match[1].toLowerCase()}`;
+        const resolved = resolveBuiltinAlias(token);
         const args = (match[2] ?? "").trim();
-        if (BUILTIN_COMMANDS.some((command) => command.name === token)) {
-          executeBuiltin(token, args);
+        if (isBuiltinCommand(token)) {
+          executeBuiltin(resolved, args);
           focus();
           return;
         }
@@ -1760,11 +2584,32 @@ export function ComposerDock(props: { model: AppModel }) {
           }
           return;
         }
+        const candidates = [
+          ...BUILTIN_COMMANDS.map((command) => command.name),
+          ...commands().map((command) => `/${command.name}`),
+        ];
+        const near = candidates.find(
+          (candidate) =>
+            candidate.slice(1, 3) === token.slice(1, 3) &&
+            candidate.toLowerCase() !== token,
+        );
+        model.toast(
+          near
+            ? t("composer.unknown_command_hint", { command: token, hint: near })
+            : t("composer.unknown_command", { command: token }),
+        );
+        model.draft.set(value);
+        return;
       }
     }
     if (!trimmed && model.attachments().length === 0) {
       return;
     }
+    const now = Date.now();
+    if (now - lastSendAt < 250) {
+      return;
+    }
+    lastSendAt = now;
     if (snapshot().running) {
       model.sendMode("steer");
     } else {
@@ -1775,8 +2620,23 @@ export function ComposerDock(props: { model: AppModel }) {
   const handleDrop = async (event: {
     uris: string[];
     files: { file: File | null; name: string; type: string; size: number; status: string }[];
+    shiftKey?: boolean;
+    modifiers?: { shift?: boolean };
   }) => {
     const paths: string[] = fileUrisToPaths(event.uris ?? []);
+    const asPaths = event.shiftKey === true || event.modifiers?.shift === true || shiftHeld();
+    if (asPaths) {
+      if (paths.length > 0) {
+        const quoted = paths
+          .map((path) => (/\s/.test(path) ? JSON.stringify(path) : path))
+          .join(" ");
+        const current = model.draft();
+        const before = current.length > 0 && !/\s$/.test(current) ? " " : "";
+        model.draft.set(`${current}${before}${quoted} `);
+        focus();
+      }
+      return;
+    }
     for (const item of event.files ?? []) {
       const file = item.file;
       if (!file || item.size > MAX_STAGE_BYTES) {
@@ -1800,7 +2660,10 @@ export function ComposerDock(props: { model: AppModel }) {
           model.toast(
             staged.error === "attachment_too_large"
               ? t("composer.attachment_too_large", { name: item.name })
-              : t("composer.attachment_read_failed", { name: item.name }),
+              : localizeHostMessage(
+                  staged.error ?? "",
+                  t("composer.attachment_read_failed", { name: item.name }),
+                ),
             undefined,
             "danger",
           );
@@ -2052,7 +2915,11 @@ export function ComposerDock(props: { model: AppModel }) {
             {commandMode ? t("composer.commands_heading") : t("composer.files_heading")}
           </Text>
           <Scroll class="max-h-[220px] w-full min-w-0">
-            <View class="flex w-full min-w-0 flex-col">
+            <View
+          role="listbox"
+          accessibilityLabel={t("composer.model_list_accessibility")}
+          class="flex w-full min-w-0 flex-col"
+        >
               {items.length === 0
                 ? (
                     <Text class="px-2 py-1.5 font-mono text-xs text-muted-foreground">
@@ -2171,6 +3038,12 @@ export function ComposerDock(props: { model: AppModel }) {
         dragActive.set(false);
         void handleDrop(event);
       }}
+      onKeyDown={(event) => {
+        shiftHeld.set(event.modifiers.shift);
+      }}
+      onKeyUp={(event) => {
+        shiftHeld.set(event.key === "Shift" ? false : event.modifiers.shift);
+      }}
     >
       <View
         class={`flex w-full min-w-0 flex-col gap-2 ${
@@ -2233,21 +3106,35 @@ export function ComposerDock(props: { model: AppModel }) {
           onChange={(event) => {
             const before = model.draft();
             const next = event.value;
+            if (before.length === 0 && next === "?" && !busyModal() && !popupOpen()) {
+              model.openHelp();
+              model.draft.set(next);
+              setTimeout(() => model.draft.set(""), 0);
+              return;
+            }
             model.draft.set(next);
             const sid = snapshot().activeId;
             const turn = lastTurn();
             const key = suggestionKeyFor(sid, turn);
             if (key && before.trim().length === 0 && next.trim().length > 0) {
               const suggestion = model.suggestion();
-              if (
-                suggestion &&
+              const matches =
+                !!suggestion &&
                 suggestion.sessionId === sid &&
-                suggestion.turn === turn &&
-                (suggestion.status === "pending" || suggestion.status === "ready")
-              ) {
-                model.cancelSuggestion(turn);
+                suggestion.turn === turn;
+              const accepted =
+                matches &&
+                suggestion?.status === "ready" &&
+                next.trim() === (suggestion.text ?? "").trim();
+              if (!accepted) {
+                if (
+                  matches &&
+                  (suggestion?.status === "pending" || suggestion?.status === "ready")
+                ) {
+                  model.cancelSuggestion(turn, sid);
+                }
+                dismissedKey.set(key);
               }
-              dismissedKey.set(key);
             }
           }}
           onSubmit={(event) => {

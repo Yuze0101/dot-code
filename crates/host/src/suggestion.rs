@@ -14,9 +14,19 @@ const MAX_ITEMS: usize = 8;
 const MAX_CHARS_PER_ITEM: usize = 2_000;
 const MAX_TOTAL_CHARS: usize = 12_000;
 const MAX_SUGGESTION_CHARS: usize = 160;
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl Host {
     pub fn suggest_next(&self, session_id: &str, turn: u32) -> Result<String, HostError> {
+        self.suggest_next_with_cancel(session_id, turn, &CancelToken::new())
+    }
+
+    pub fn suggest_next_with_cancel(
+        &self,
+        session_id: &str,
+        turn: u32,
+        cancel: &CancelToken,
+    ) -> Result<String, HostError> {
         if turn == 0 {
             return Err(HostError::message("turn must be at least 1"));
         }
@@ -56,19 +66,32 @@ impl Host {
             }),
         };
         let instructions = "You predict the user's next message in this conversation. Reply with only the suggested message text on one line, without quotes, markdown, or commentary.";
-        let cancel = CancelToken::new();
+        let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let timer_cancel = cancel.clone();
+        let timer_flag = std::sync::Arc::clone(&timed_out);
+        let timer = std::thread::spawn(move || {
+            std::thread::sleep(TIMEOUT);
+            if !timer_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                timer_cancel.cancel();
+            }
+        });
         let request = ProviderRequest {
             instructions,
             items: &items,
             tool: &tool,
             trace: None,
-            cancel: &cancel,
+            cancel,
         };
-        let output = provider.complete(&request, &mut |_| {}).map_err(|error| {
-            HostError::message(format!(
-                "failed to suggest a next message: {}",
-                error.message
-            ))
+        let result = provider.complete(&request, &mut |_| {});
+        timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(timer);
+        let output = result.map_err(|error| {
+            let message = if cancel.is_cancelled() {
+                "suggestion cancelled".to_string()
+            } else {
+                format!("failed to suggest a next message: {}", error.message)
+            };
+            HostError::message(message)
         })?;
         let suggestion = clean_suggestion(&output.text)?;
         Ok(suggestion)

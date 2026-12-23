@@ -362,3 +362,132 @@ fn cli_run_task_streams_through_the_shared_server() {
     });
     server.stop();
 }
+
+#[test]
+fn drafts_and_preferences_persist_sync_and_reject_stale_sequences() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().to_path_buf();
+    let server = RunningServer::start(root.clone()).unwrap();
+    let client_a = Client::new(root.clone(), "client-a");
+    let client_b = Client::new(root.clone(), "client-b");
+    client_a.call("refresh", json!([])).unwrap();
+    client_b.call("refresh", json!([])).unwrap();
+    let mut waiter = Waiter::subscribe(root.clone(), "client-b");
+    waiter.wait_for(Duration::from_secs(3), |value| {
+        value["type"] == "snapshot" && value["settings"]["ok"] == true
+    });
+
+    let saved_raw = parse_result_string(
+        client_a
+            .call(
+                "set_draft",
+                json!([
+                    "s1",
+                    "hello draft",
+                    "[{\"kind\":\"image\",\"name\":\"shot.png\",\"path\":\"/tmp/shot.png\",\"mime\":\"image/png\",\"size\":10}]",
+                    5
+                ]),
+            )
+            .unwrap(),
+    );
+    let saved: Value = serde_json::from_str(&saved_raw).unwrap();
+    assert_eq!(saved["ok"], true);
+    let pushed = waiter.wait_for(Duration::from_secs(3), |value| {
+        value["drafts"]["s1"]["text"] == "hello draft"
+    });
+    assert_eq!(pushed["drafts"]["s1"]["seq"], 5);
+    assert_eq!(pushed["drafts"]["s1"]["attachments"][0]["name"], "shot.png");
+
+    let stale_raw = parse_result_string(
+        client_a
+            .call("set_draft", json!(["s1", "stale edit", "[]", 4]))
+            .unwrap(),
+    );
+    let stale: Value = serde_json::from_str(&stale_raw).unwrap();
+    assert_eq!(stale["ok"], true);
+    assert_eq!(stale["stale"], true);
+    let still = parse_result_string(client_b.call("get_drafts", json!([])).unwrap());
+    let still: Value = serde_json::from_str(&still).unwrap();
+    assert_eq!(still["s1"]["text"], "hello draft");
+
+    let newer_raw = parse_result_string(
+        client_b
+            .call("set_draft", json!(["s1", "newer draft", "[]", 6]))
+            .unwrap(),
+    );
+    let newer: Value = serde_json::from_str(&newer_raw).unwrap();
+    assert_eq!(newer["ok"], true);
+    waiter.wait_for(Duration::from_secs(3), |value| {
+        value["drafts"]["s1"]["text"] == "newer draft" && value["drafts"]["s1"]["seq"] == 6
+    });
+
+    client_a
+        .call("set_ui_preference", json!(["notify", "true"]))
+        .unwrap();
+    client_a
+        .call("set_ui_preference", json!(["editor", "vim"]))
+        .unwrap();
+    let prefs = waiter.wait_for(Duration::from_secs(3), |value| {
+        value["preferences"]["notify"] == "true" && value["preferences"]["editor"] == "vim"
+    });
+    assert_eq!(prefs["preferences"]["notify"], "true");
+    assert!(
+        client_a
+            .call("set_ui_preference", json!(["not-a-preference", "x"]))
+            .is_err()
+    );
+
+    for name in ["ui.json", "drafts.json"] {
+        let mode = fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{name} should be private");
+    }
+
+    server.stop();
+    let restarted = RunningServer::start(root.clone()).unwrap();
+    let after_restart = Client::new(root.clone(), "client-c");
+    after_restart.call("refresh", json!([])).unwrap();
+    let drafts = parse_result_string(after_restart.call("get_drafts", json!([])).unwrap());
+    let drafts: Value = serde_json::from_str(&drafts).unwrap();
+    assert_eq!(drafts["s1"]["text"], "newer draft");
+    let prefs = parse_result_string(after_restart.call("get_ui_preferences", json!([])).unwrap());
+    let prefs: Value = serde_json::from_str(&prefs).unwrap();
+    assert_eq!(prefs["notify"], "true");
+    assert_eq!(prefs["editor"], "vim");
+    let stale_after_restart: Value = serde_json::from_str(&parse_result_string(
+        client_b
+            .call("set_draft", json!(["s1", "old across restart", "[]", 6]))
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(stale_after_restart["stale"], true);
+    restarted.stop();
+}
+
+#[test]
+fn draft_save_failure_is_reported_without_losing_the_draft() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().to_path_buf();
+    let server = RunningServer::start(root.clone()).unwrap();
+    let client = Client::new(root.clone(), "client-a");
+    client.call("refresh", json!([])).unwrap();
+    fs::create_dir(root.join("drafts.json")).unwrap();
+    let error = client
+        .call("set_draft", json!(["s1", "kept", "[]", 1]))
+        .unwrap_err();
+    assert!(!error.is_empty());
+    server.stop();
+    fs::remove_dir(root.join("drafts.json")).unwrap();
+    let restarted = RunningServer::start(root.clone()).unwrap();
+    let client = Client::new(root.clone(), "client-b");
+    client.call("refresh", json!([])).unwrap();
+    let raw = parse_result_string(
+        client
+            .call("set_draft", json!(["s1", "kept", "[]", 1]))
+            .unwrap(),
+    );
+    let saved: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(saved["ok"], true);
+    let drafts = parse_result_string(client.call("get_drafts", json!([])).unwrap());
+    assert!(drafts.contains("kept"));
+    restarted.stop();
+}

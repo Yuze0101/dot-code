@@ -1697,7 +1697,16 @@
       "rewound_replaced_one": "已回退；你对 %{count} 个文件的更改已被替换",
       "shell_queued": "shell 命令已排队",
       "shell_queued_after_turn": "shell 命令已排队，将在本轮结束后运行",
-      "unpinned": "已取消固定"
+      "unpinned": "已取消固定",
+      "copy_reply_range": "该位置没有可复制的回复（共有 %{count} 条回复）。",
+      "no_code_block": "该回复中没有代码块。",
+      "code_block_copied": "代码块已复制",
+      "choose_code_block_title": "复制哪个代码块？",
+      "choose_code_block_body": "该回复包含 %{count} 个代码块。请输入从 1 开始的编号。",
+      "choose_code_block_confirm": "复制"
+    },
+    "drafts": {
+      "save_failed": "无法保存草稿。请移除一些附件或重试。"
     }
   },
   "components": {
@@ -3369,7 +3378,12 @@
       "cannot_open_server_lock": "无法打开服务器锁：%{error}",
       "cannot_bind_socket": "无法绑定 %{socket}：%{error}",
       "cannot_secure_socket": "无法设置 %{socket} 权限：%{error}",
-      "cannot_start_server": "无法启动 dot-code 服务器：%{error}"
+      "cannot_start_server": "无法启动 dot-code 服务器：%{error}",
+      "attachment_text_too_large": "%{name} 过大；上限 %{limit} KB",
+      "attachments_store_limit": "附件总量超过 80 MB 上限。请先移除一些附件再添加。",
+      "drafts_total_limit": "已保存草稿超过 96 MB。保存更多前请移除一些附件。",
+      "draft_value_limit": "草稿过大（单条草稿上限 48 MB）。请移除一些附件。",
+      "draft_invalid": "草稿附件必须是 JSON 数组。"
     },
     "messages": {
       "api_key_saved": "已为 %{service} 保存 API 密钥（%{env}）。",
@@ -5846,7 +5860,33 @@
     "wait_turn_before_switch_model": "请等待当前回合结束后再切换模型。",
     "waiting_for_decision": "等待你的决定 · %{count}",
     "worktree_created": "已创建工作树。",
-    "effort_unsupported_saved": "已保存的 %{effort} 不受 %{model} 支持；不会发送。"
+    "effort_unsupported_saved": "已保存的 %{effort} 不受 %{model} 支持；不会发送。",
+    "model_list_accessibility": "模型",
+    "next_message_tag": "下一条",
+    "model_for_next_message": "下一条消息将使用 %{model}",
+    "model_set": "模型已切换为 %{model}",
+    "model_default_set": "新对话将使用 %{connection} 的 %{model}",
+    "effort_clamped": "推理强度 %{before} → %{after}（%{model} 已自动调整为最接近的支持级别）",
+    "effort_cleared_for_model": "已清除推理强度 %{before}（%{model} 不支持推理强度）",
+    "effort_set": "推理强度已设为 %{effort}",
+    "effort_set_next": "下一条消息将使用推理强度 %{effort}",
+    "no_connection_to_logout": "没有可登出的连接。",
+    "logout_title": "退出此连接？",
+    "logout_body": "移除 %{connection} 已保存的凭据。",
+    "logout_confirm": "登出",
+    "logged_out": "已登出 %{connection}",
+    "logout_failed": "无法退出此连接。",
+    "copy_usage": "用法：/copy、/copy N（倒数第 N 条回复）或 /copy code。",
+    "nothing_to_fork": "暂无可分支的内容：请先发送一条消息。",
+    "theme_set": "主题：%{theme}",
+    "scheme_set": "配色方案：%{scheme}",
+    "theme_usage": "用法：/theme [dark|light|auto] 或主题名称（ascii、amber、monochrome）。",
+    "command_unsupported": "此界面不支持 %{command}。",
+    "quit_title": "退出 Dot Code？",
+    "quit_body": "正在运行的任务将被取消。",
+    "quit_confirm": "退出",
+    "unknown_command": "%{command} 不是可用的命令。输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。",
+    "unknown_command_hint": "%{command} 不是可用的命令。你是不是想输入 %{hint}？输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。"
   },
   "welcome": {
     "ready_tagline": "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
@@ -6473,6 +6513,36 @@
       },
       "help": {
         "description": "快捷键与命令"
+      },
+      "fork": {
+        "description": "将此对话复制到新会话并继续"
+      },
+      "resume": {
+        "description": "切换到之前的会话"
+      },
+      "status": {
+        "description": "查看本次会话的模型、凭据、上下文和费用"
+      },
+      "usage": {
+        "description": "查看本次会话的 token 用量和费用"
+      },
+      "logout": {
+        "description": "移除某个连接已保存的凭据"
+      },
+      "thinking": {
+        "description": "显示或隐藏推理摘要"
+      },
+      "theme": {
+        "description": "切换深色、浅色或自动配色"
+      },
+      "vim": {
+        "description": "在输入框中使用 Vim 按键"
+      },
+      "mouse": {
+        "description": "切换终端鼠标捕获"
+      },
+      "quit": {
+        "description": "退出 Dot Code"
       }
     },
     "message": {

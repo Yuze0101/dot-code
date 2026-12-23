@@ -119,6 +119,8 @@ pub struct Connection {
     pub request_extra: Option<Value>,
     #[serde(default)]
     pub models: Vec<String>,
+    #[serde(default)]
+    pub image_max_bytes: Option<u32>,
 }
 
 impl Connection {
@@ -144,6 +146,7 @@ impl Connection {
             headers: BTreeMap::new(),
             request_extra: None,
             models: Vec::new(),
+            image_max_bytes: None,
         }
     }
 }

@@ -4333,10 +4333,10 @@ fn oversized_excess_and_invalid_images_are_rejected() {
 }
 
 #[test]
-fn a_session_accepts_at_most_eight_images_across_turns() {
+fn a_session_accepts_eight_images_per_message_across_turns() {
     let server = FakeServer::start(vec![
         Reply::sse(text_reply("First turn.")),
-        Reply::sse(text_reply("Must not be requested.")),
+        Reply::sse(text_reply("Second turn.")),
     ]);
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -4348,34 +4348,39 @@ fn a_session_accepts_at_most_eight_images_across_turns() {
         &server.v1(),
         "gpt-4o",
     );
-    let five: Vec<PathBuf> = (0..5)
+    let eight: Vec<PathBuf> = (0..8)
         .map(|index| write_png(work.path(), &format!("first-{index}.png")))
         .collect();
     let first = host
         .run(
-            options_with_images("five images", work.path(), RunSelection::New, five),
+            options_with_images("eight images", work.path(), RunSelection::New, eight),
             &mut |_| {},
         )
         .unwrap();
     assert_eq!(first.status, "completed");
-    let four: Vec<PathBuf> = (0..4)
+    let eight_more: Vec<PathBuf> = (0..8)
         .map(|index| write_png(work.path(), &format!("second-{index}.png")))
         .collect();
-    let error = host
+    let second = host
         .run(
             options_with_images(
-                "four more",
+                "eight more",
                 work.path(),
                 RunSelection::Resume(Some(first.session_id.clone())),
-                four,
+                eight_more,
             ),
             &mut |_| {},
         )
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("at most 8 images"));
-    assert!(error.contains("existing 5"));
-    assert_eq!(server.requests().len(), 1);
+        .unwrap();
+    assert_eq!(second.status, "completed");
+    assert_eq!(server.requests().len(), 2);
+    let meta = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == first.session_id)
+        .unwrap();
+    assert_eq!(meta.user_turns, 2);
 }
 
 #[test]
@@ -6157,6 +6162,28 @@ fn suggest_next_uses_the_session_model_and_cleans_the_reply() {
     let input = serde_json::to_string(&body["input"]).unwrap();
     assert!(input.contains("hello suggestion"));
     assert!(input.contains("First reply."));
+}
+
+#[test]
+fn suggest_next_honors_cancellation_without_a_second_request() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let (host, server) = host_with_server(
+        home.path(),
+        vec![
+            Reply::sse(text_reply("First reply.")),
+            Reply::sse(text_reply("Should never be requested.")),
+        ],
+    );
+    let outcome = run_task(&host, work.path(), RunSelection::New, "hello cancel");
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let error = host
+        .suggest_next_with_cancel(&outcome.session_id, 1, &cancel)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("suggestion cancelled"), "{error}");
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]

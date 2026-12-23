@@ -64,7 +64,7 @@ pub trait ContextStore {
 }
 
 pub fn validate_items(items: &[Value]) -> Result<(), String> {
-    let mut images_count = 0usize;
+    let mut total_images = 0usize;
     for (index, item) in items.iter().enumerate() {
         let object = item
             .as_object()
@@ -81,6 +81,7 @@ pub fn validate_items(items: &[Value]) -> Result<(), String> {
                 if let Some(text) = content.as_str() {
                     let _ = text;
                 } else if let Some(parts) = content.as_array() {
+                    let mut images_count = 0usize;
                     for (part_index, part) in parts.iter().enumerate() {
                         let part_object = part.as_object().ok_or_else(|| {
                             format!("item {index} content part {part_index} is not an object")
@@ -96,10 +97,17 @@ pub fn validate_items(items: &[Value]) -> Result<(), String> {
                             }
                             Some("input_image") => {
                                 images_count += 1;
+                                total_images += 1;
                                 if images_count > images::MAX_IMAGES {
                                     return Err(format!(
-                                        "context has more than {} images",
+                                        "message has more than {} images",
                                         images::MAX_IMAGES
+                                    ));
+                                }
+                                if total_images > images::MAX_CONTEXT_IMAGES {
+                                    return Err(format!(
+                                        "context has more than {} images",
+                                        images::MAX_CONTEXT_IMAGES
                                     ));
                                 }
                                 validate_image_part(part_object).map_err(|reason| {
@@ -583,10 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn contexts_accept_at_most_eight_images() {
+    fn contexts_accept_at_most_eight_images_per_message() {
         let mut context = ContextFile::empty();
         let urls = vec![PNG_DATA_URL.to_string(); 8];
         context.items.push(user_message_with_images("eight", &urls));
+        assert!(context.validate().is_ok());
+        context
+            .items
+            .push(user_message_with_images("eight more", &urls));
         assert!(context.validate().is_ok());
         let nine = vec![PNG_DATA_URL.to_string(); 9];
         context.items.push(user_message_with_images("nine", &nine));
@@ -594,6 +606,19 @@ mod tests {
             .validate()
             .unwrap_err()
             .contains("more than 8 images"));
+        let mut total = ContextFile::empty();
+        for _ in 0..images::MAX_CONTEXT_IMAGES / images::MAX_IMAGES {
+            total.items.push(user_message_with_images("batch", &urls));
+        }
+        assert!(total.validate().is_ok());
+        total.items.push(user_message_with_images(
+            "last",
+            &vec![PNG_DATA_URL.to_string(); 1],
+        ));
+        assert!(total
+            .validate()
+            .unwrap_err()
+            .contains("more than 64 images"));
     }
 
     #[test]

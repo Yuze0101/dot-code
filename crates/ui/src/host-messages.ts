@@ -237,6 +237,27 @@ const RULES: MessageRule[] = [
     render: (m) => t("host.errors.attachment_encode_failed", { name: m[1] }),
   },
   {
+    pattern: /^(.+) is too large; limit (\d+) KB$/,
+    render: (m) =>
+      t("host.errors.attachment_text_too_large", { name: m[1], limit: m[2] }),
+  },
+  {
+    pattern: /^Attachments exceed the 80 MB limit\.[\s\S]*$/,
+    render: () => t("host.errors.attachments_store_limit"),
+  },
+  {
+    pattern: /^Saved drafts exceed 96 MB\.[\s\S]*$/,
+    render: () => t("host.errors.drafts_total_limit"),
+  },
+  {
+    pattern: /^Draft is too large \(48 MB per draft\)\.[\s\S]*$/,
+    render: () => t("host.errors.draft_value_limit"),
+  },
+  {
+    pattern: /^Draft attachments must be a JSON array$/,
+    render: () => t("host.errors.draft_invalid"),
+  },
+  {
     pattern: /^Allow this command\?$/,
     render: () => t("host.approval.title.command"),
   },

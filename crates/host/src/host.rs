@@ -13,16 +13,16 @@ use crate::project::{initial_message, project_root};
 use crate::rewind;
 use crate::session_store::DiskContextStore;
 use crate::session_store::{
-    canonical_string, clean_title, context_image_count, find_session, fork_session, latest_for_cwd,
-    new_session_dir, now_string, outputs_dir, save_session, try_load_session, EventLog,
-    SessionLock, SessionMeta, StoredEvent,
+    canonical_string, clean_title, find_session, fork_session, latest_for_cwd, new_session_dir,
+    now_string, outputs_dir, save_session, try_load_session, EventLog, SessionLock, SessionMeta,
+    StoredEvent,
 };
 use crate::trace::FileTraceSink;
 use dot_code_core::agent::{Agent, AgentOptions};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
-    developer_message, image_count, repair_open_calls, user_message_with_images, ContextFile,
-    ContextStore, INTERRUPTED_TOOL_OUTPUT,
+    developer_message, repair_open_calls, user_message_with_images, ContextFile, ContextStore,
+    INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{
     ApprovalAction, ApprovalOutcome, ApprovalRequest, ApprovalResolution, Checkpoint,
@@ -457,7 +457,7 @@ impl Host {
         };
         if image_inputs > images::MAX_IMAGES {
             return Err(HostError::message(format!(
-                "at most {} images can be attached to a session",
+                "at most {} images can be attached to a message",
                 images::MAX_IMAGES
             )));
         }
@@ -467,15 +467,6 @@ impl Host {
             .cwd
             .canonicalize()
             .unwrap_or_else(|_| options.cwd.clone());
-        let mut attachments = Vec::with_capacity(image_inputs);
-        for raw in &options.images {
-            let path = if raw.is_absolute() {
-                raw.clone()
-            } else {
-                cwd.join(raw)
-            };
-            attachments.push(attachment::prepare(&path)?);
-        }
         let (meta, session_dir, fresh_context, resumed) = match &options.selection {
             RunSelection::New => {
                 if options.fork {
@@ -515,20 +506,22 @@ impl Host {
         };
         let _lock = SessionLock::acquire(&session_dir, &meta.id)?;
         let mut meta = try_load_session(&session_dir)?.unwrap_or(meta);
-        if !fresh_context && !attachments.is_empty() {
-            if let Some(existing_images) = context_image_count(&session_dir) {
-                if existing_images + attachments.len() > images::MAX_IMAGES {
-                    return Err(HostError::message(format!(
-                        "a session can contain at most {} images (existing {}, attached {})",
-                        images::MAX_IMAGES,
-                        existing_images,
-                        attachments.len()
-                    )));
-                }
-            }
-        }
         let existing = if fresh_context { None } else { Some(&meta) };
         let resolved = self.resolve_runtime(&config, &mut auth, existing, &options)?;
+        let image_budget = resolved
+            .connection
+            .image_max_bytes
+            .map(|limit| (limit as usize).clamp(images::MIN_OUTPUT_BYTES, images::MAX_OUTPUT_BYTES))
+            .unwrap_or(images::MAX_OUTPUT_BYTES);
+        let mut attachments = Vec::with_capacity(image_inputs);
+        for raw in &options.images {
+            let path = if raw.is_absolute() {
+                raw.clone()
+            } else {
+                cwd.join(raw)
+            };
+            attachments.push(attachment::prepare(&path, image_budget)?);
+        }
         meta.connection = resolved.connection_name.clone();
         meta.provider = resolved.connection.provider;
         meta.model = resolved.connection.model.clone();
@@ -587,15 +580,6 @@ impl Host {
                 startup_notes.push(format!("closed {repaired} unfinished tool call(s)"));
                 context.items.push(developer_message(&format!(
                     "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
-                )));
-            }
-            let existing_images = image_count(&context.items);
-            if existing_images + attachments.len() > images::MAX_IMAGES {
-                return Err(HostError::message(format!(
-                    "a session can contain at most {} images (existing {}, attached {})",
-                    images::MAX_IMAGES,
-                    existing_images,
-                    attachments.len()
                 )));
             }
             if git_backed {

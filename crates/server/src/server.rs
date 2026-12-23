@@ -26,6 +26,10 @@ const SOCKET_NAME: &str = "server.sock";
 const LOCK_NAME: &str = "server.lock";
 const PREFS_NAME: &str = "ui.json";
 const DEFAULT_IDLE_MS: u64 = 600_000;
+const DRAFTS_NAME: &str = "drafts.json";
+const MAX_PREFERENCE_BYTES: usize = 1_000_000;
+const MAX_DRAFT_VALUE_BYTES: usize = 48_000_000;
+const MAX_DRAFTS_BYTES: usize = 96_000_000;
 
 pub fn socket_path(root: &Path) -> PathBuf {
     root.join(SOCKET_NAME)
@@ -142,25 +146,156 @@ impl ClientView {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct UiPrefs {
-    #[serde(default)]
-    appearance: Option<String>,
-    #[serde(default)]
-    shortcuts: Option<String>,
+    #[serde(default, flatten)]
+    values: BTreeMap<String, Value>,
+}
+
+const PREFERENCE_KEYS: &[&str] = &[
+    "appearance",
+    "shortcuts",
+    "notify",
+    "editor",
+    "sidebarWidth",
+    "drawerWidth",
+    "sidebarHidden",
+    "nextQuestion",
+    "favorites",
+    "modelFavorites",
+    "language",
+    "sessionPrefs",
+    "layout",
+    "folds",
+    "theme",
+    "codeWrap",
+];
+
+fn allowed_preference_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 200
+        && !key.chars().any(char::is_control)
+        && (PREFERENCE_KEYS.contains(&key) || key.starts_with("dotcode."))
 }
 
 impl UiPrefs {
     fn json(&self) -> String {
-        format!(
-            "{{\"appearance\":{},\"shortcuts\":{}}}",
-            self.appearance
-                .as_deref()
-                .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string()))
-                .unwrap_or_else(|| "null".to_string()),
-            self.shortcuts
-                .as_deref()
-                .map(|value| serde_json::to_string(value).unwrap_or_else(|_| "null".to_string()))
-                .unwrap_or_else(|| "null".to_string())
-        )
+        serde_json::to_string(&self.values).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    fn set(&mut self, key: &str, value: Option<String>) -> Result<(), String> {
+        if !allowed_preference_key(key) {
+            return Err(format!("unknown preference: {key}"));
+        }
+        if let Some(value) = value.as_deref()
+            && value.len() > MAX_PREFERENCE_BYTES
+        {
+            return Err("preference is too large".to_string());
+        }
+        self.values.insert(
+            key.to_string(),
+            match value {
+                Some(value) => Value::String(value),
+                None => Value::Null,
+            },
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct DraftEntry {
+    #[serde(default)]
+    seq: u64,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    attachments: Vec<Value>,
+    #[serde(default)]
+    updated: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct DraftsFile {
+    #[serde(default)]
+    drafts: BTreeMap<String, DraftEntry>,
+    #[serde(default)]
+    revisions: BTreeMap<String, u64>,
+}
+
+impl DraftsFile {
+    fn json(&self) -> String {
+        serde_json::to_string(&self.drafts).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    fn set(
+        &mut self,
+        client: &str,
+        key: String,
+        text: String,
+        attachments_json: String,
+        seq: u64,
+    ) -> Result<(String, bool), String> {
+        let key = key.trim().to_string();
+        if key.is_empty() || key.len() > 200 || key.chars().any(char::is_control) {
+            return Err("invalid draft key".to_string());
+        }
+        let attachments: Value = serde_json::from_str(&attachments_json)
+            .map_err(|error| format!("invalid draft attachments: {error}"))?;
+        let Value::Array(attachments) = attachments else {
+            return Err("draft attachments must be a JSON array".to_string());
+        };
+        let revision_key = format!("{key}\u{1f}{client}");
+        if self
+            .revisions
+            .get(&revision_key)
+            .is_some_and(|previous| *previous >= seq)
+        {
+            return Ok((
+                json!({"ok": true, "stale": true, "seq": self.drafts.get(&key).map_or(0, |entry| entry.seq)})
+                    .to_string(),
+                false,
+            ));
+        }
+        let entry = DraftEntry {
+            seq,
+            text,
+            attachments,
+            updated: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0),
+        };
+        let encoded_entry = serde_json::to_vec(&entry).map_err(|error| error.to_string())?;
+        if encoded_entry.len() > MAX_DRAFT_VALUE_BYTES {
+            return Err(
+                "Draft is too large (48 MB per draft). Remove some attachments.".to_string(),
+            );
+        }
+        let previous_entry = self.drafts.insert(key.clone(), entry);
+        let previous_revision = self.revisions.insert(revision_key.clone(), seq);
+        let encoded = serde_json::to_vec(&self.drafts).map_err(|error| error.to_string())?;
+        if encoded.len() > MAX_DRAFTS_BYTES {
+            match previous_entry {
+                Some(entry) => {
+                    self.drafts.insert(key, entry);
+                }
+                None => {
+                    self.drafts.remove(&key);
+                }
+            }
+            match previous_revision {
+                Some(revision) => {
+                    self.revisions.insert(revision_key, revision);
+                }
+                None => {
+                    self.revisions.remove(&revision_key);
+                }
+            }
+            return Err(
+                "Saved drafts exceed 96 MB. Remove some attachments before saving more."
+                    .to_string(),
+            );
+        }
+        Ok((json!({"ok": true, "seq": seq}).to_string(), true))
     }
 }
 
@@ -175,6 +310,7 @@ pub struct Server {
     subscribers: Mutex<BTreeMap<u64, Subscriber>>,
     next_subscriber: AtomicU64,
     ui_prefs: Mutex<UiPrefs>,
+    drafts: Mutex<DraftsFile>,
     cli_cancels: Mutex<Vec<CancelToken>>,
     root: PathBuf,
     connections: AtomicUsize,
@@ -186,6 +322,7 @@ impl Server {
     fn from_host(host: Host, root: PathBuf) -> Arc<Self> {
         let core = Core::with_host(Ok(host));
         let ui_prefs = load_prefs(&root);
+        let drafts = load_drafts(&root);
         let started = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|duration| duration.as_secs())
@@ -196,6 +333,7 @@ impl Server {
             subscribers: Mutex::new(BTreeMap::new()),
             next_subscriber: AtomicU64::new(1),
             ui_prefs: Mutex::new(ui_prefs),
+            drafts: Mutex::new(drafts),
             cli_cancels: Mutex::new(Vec::new()),
             root,
             connections: AtomicUsize::new(0),
@@ -242,17 +380,39 @@ impl Server {
                         .ui_prefs
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    match key.as_str() {
-                        "appearance" => prefs.appearance = value,
-                        "shortcuts" => prefs.shortcuts = value,
-                        _ => return Err(format!("unknown preference: {key}")),
-                    }
+                    prefs.set(&key, value)?;
                     prefs.json()
                 };
                 save_prefs(&self.root, &self.ui_prefs)?;
                 let mut core = lock_core(&self.core);
                 self.bump(&mut core);
                 Ok(json!(json))
+            }
+            "get_drafts" => {
+                let drafts = self
+                    .drafts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                Ok(json!(drafts.json()))
+            }
+            "set_draft" => {
+                let key: String = arg(&params, 0)?;
+                let text: String = arg(&params, 1)?;
+                let attachments: String = arg(&params, 2)?;
+                let seq: u64 = arg(&params, 3)?;
+                let (result, changed) = {
+                    let mut drafts = self
+                        .drafts
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    drafts.set(client, key, text, attachments, seq)?
+                };
+                if changed {
+                    save_drafts(&self.root, &self.drafts)?;
+                    let mut core = lock_core(&self.core);
+                    self.bump(&mut core);
+                }
+                Ok(json!(result))
             }
             "cli_login" => self.cli_login(&params),
             "cli_logout" => self.cli_logout(&params),
@@ -553,8 +713,13 @@ impl Server {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .json();
+        let drafts = self
+            .drafts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .json();
         format!(
-            "{{\"type\":\"snapshot\",\"revision\":{revision},\"snapshot\":{snapshot},\"settings\":{settings},\"preferences\":{prefs}}}"
+            "{{\"type\":\"snapshot\",\"revision\":{revision},\"snapshot\":{snapshot},\"settings\":{settings},\"preferences\":{prefs},\"drafts\":{drafts}}}"
         )
     }
 
@@ -930,11 +1095,44 @@ fn prefs_path(root: &Path) -> PathBuf {
     root.join(PREFS_NAME)
 }
 
+fn drafts_path(root: &Path) -> PathBuf {
+    root.join(DRAFTS_NAME)
+}
+
 fn load_prefs(root: &Path) -> UiPrefs {
     fs::read_to_string(prefs_path(root))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default()
+}
+
+fn load_drafts(root: &Path) -> DraftsFile {
+    fs::read_to_string(drafts_path(root))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write_private_atomic(
+    root: &Path,
+    prefix: &str,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let temp = root.join(format!(
+        ".{prefix}.{}.{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::write(&temp, bytes).map_err(|error| error.to_string())?;
+    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
+    fs::rename(&temp, path).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        error.to_string()
+    })
 }
 
 fn save_prefs(root: &Path, prefs: &Mutex<UiPrefs>) -> Result<(), String> {
@@ -944,21 +1142,17 @@ fn save_prefs(root: &Path, prefs: &Mutex<UiPrefs>) -> Result<(), String> {
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
     )
     .map_err(|error| error.to_string())?;
-    let path = prefs_path(root);
-    let temp = root.join(format!(
-        ".ui.{}.{}.tmp",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    fs::write(&temp, text).map_err(|error| error.to_string())?;
-    let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o600));
-    fs::rename(&temp, &path).map_err(|error| {
-        let _ = fs::remove_file(&temp);
-        error.to_string()
-    })
+    write_private_atomic(root, "ui", &prefs_path(root), &text)
+}
+
+fn save_drafts(root: &Path, drafts: &Mutex<DraftsFile>) -> Result<(), String> {
+    let text = serde_json::to_vec_pretty(
+        &*drafts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    )
+    .map_err(|error| error.to_string())?;
+    write_private_atomic(root, "drafts", &drafts_path(root), &text)
 }
 
 pub struct RunningServer {
@@ -1457,8 +1651,24 @@ pub fn data_root() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::find_binary_in_ancestors;
     use super::*;
+
+    #[test]
+    fn drafts_reject_oversized_values_without_keeping_them() {
+        let mut drafts = DraftsFile::default();
+        let error = drafts
+            .set(
+                "client",
+                "s1".to_string(),
+                "a".repeat(MAX_DRAFT_VALUE_BYTES + 1),
+                "[]".to_string(),
+                1,
+            )
+            .unwrap_err();
+        assert!(error.contains("48 MB"));
+        assert!(drafts.drafts.is_empty());
+        assert!(drafts.revisions.is_empty());
+    }
 
     #[test]
     fn finds_server_binary_above_deep_nsh_host_tree() {

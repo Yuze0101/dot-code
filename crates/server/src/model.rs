@@ -384,6 +384,21 @@ pub(crate) struct ModelCatalog {
     pub(crate) request: u64,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PendingModel {
+    pub(crate) connection: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UiPendingModel {
+    pub(crate) connection: String,
+    pub(crate) model: String,
+    pub(crate) reasoning_effort: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ModelProbe {
@@ -488,6 +503,8 @@ pub(crate) struct State {
     pub(crate) archived_view: bool,
     pub(crate) initialized: bool,
     pub(crate) models: ModelCatalog,
+    pub(crate) model_catalogs: BTreeMap<String, ModelCatalog>,
+    pub(crate) pending_models: BTreeMap<String, PendingModel>,
     pub(crate) model_probes: BTreeMap<String, ModelProbe>,
     pub(crate) next_model_request: u64,
     pub(crate) oauth: OAuthState,
@@ -507,6 +524,7 @@ pub(crate) struct State {
     pub(crate) recap: RecapStatus,
     pub(crate) suggestion_cache: BTreeMap<(String, u32), UiSuggestion>,
     pub(crate) suggestion_last: Option<UiSuggestion>,
+    pub(crate) suggestion_cancels: BTreeMap<(String, u32), CancelToken>,
     pub(crate) shell: Option<ShellState>,
     pub(crate) signal: Option<Arc<RevisionSignal>>,
 }
@@ -705,24 +723,35 @@ impl State {
             command: shell.command.clone(),
             share: shell.share,
         });
-        let model = active_meta
-            .map(|meta| {
-                if meta.model.is_empty() {
-                    self.default_model.clone()
-                } else {
-                    meta.model.clone()
-                }
+        let pending = self
+            .active
+            .as_deref()
+            .and_then(|id| self.pending_models.get(id));
+        let model = pending
+            .and_then(|pending| pending.model.clone())
+            .or_else(|| {
+                active_meta.map(|meta| {
+                    if meta.model.is_empty() {
+                        self.default_model.clone()
+                    } else {
+                        meta.model.clone()
+                    }
+                })
             })
             .filter(|model| !model.is_empty())
             .or_else(|| (!self.default_model.is_empty()).then(|| self.default_model.clone()))
             .unwrap_or_else(|| "NO MODEL".to_string());
+        let connection = pending
+            .and_then(|pending| pending.connection.clone())
+            .or_else(|| active_meta.and_then(|meta| meta.connection.clone()))
+            .or_else(|| self.default_connection.clone())
+            .unwrap_or_default();
+        let reasoning_effort = pending
+            .and_then(|pending| pending.effort.clone())
+            .unwrap_or_else(|| active_meta.and_then(|meta| meta.reasoning_effort.clone()));
         let reasoning_efforts = if model == "NO MODEL" {
             Vec::new()
         } else {
-            let connection = active_meta
-                .and_then(|meta| meta.connection.clone())
-                .or_else(|| self.default_connection.clone())
-                .unwrap_or_default();
             let reported = self
                 .models
                 .connection
@@ -734,9 +763,23 @@ impl State {
                         .find(|item| item.id == model)
                         .and_then(|info| info.reasoning_efforts.clone())
                 })
-                .flatten();
+                .flatten()
+                .or_else(|| {
+                    self.model_catalogs.get(&connection).and_then(|catalog| {
+                        catalog
+                            .models
+                            .iter()
+                            .find(|item| item.id == model)
+                            .and_then(|info| info.reasoning_efforts.clone())
+                    })
+                });
             reported.unwrap_or_else(|| dot_code_host::reasoning_efforts_for(&model))
         };
+        let pending_row = pending.map(|_| UiPendingModel {
+            connection: connection.clone(),
+            model: model.clone(),
+            reasoning_effort: reasoning_effort.clone(),
+        });
         Snapshot {
             revision: self.revision,
             loading: self.loading && active_running,
@@ -752,10 +795,7 @@ impl State {
             query: self.query.clone(),
             active_id: self.active.clone(),
             active_archived: active_meta.is_some_and(|meta| meta.archived),
-            connection: active_meta
-                .and_then(|meta| meta.connection.clone())
-                .or_else(|| self.default_connection.clone())
-                .unwrap_or_default(),
+            connection,
             cwd: active_meta
                 .map(|meta| meta.cwd.clone())
                 .filter(|cwd| !cwd.is_empty())
@@ -775,6 +815,8 @@ impl State {
             archived_view: self.archived_view,
             profiles: self.profiles.clone(),
             models: self.models.clone(),
+            model_catalogs: self.model_catalogs.clone(),
+            pending: pending_row,
             model_probes: self.model_probes.clone(),
             oauth: self.oauth.clone(),
             approval_policy: self.approval_policy.as_str().to_string(),
@@ -787,7 +829,7 @@ impl State {
             context_tokens: active_data.map_or(0, |data| data.context_tokens),
             context_window: active_data.and_then(|data| data.context_window),
             cost_usd: active_data.and_then(|data| data.cost_usd),
-            reasoning_effort: active_meta.and_then(|meta| meta.reasoning_effort.clone()),
+            reasoning_effort,
             reasoning_efforts,
             approvals: active_data
                 .map(|data| data.approvals.clone())
@@ -937,6 +979,8 @@ struct Snapshot {
     archived_view: bool,
     profiles: Vec<ProfileInfo>,
     models: ModelCatalog,
+    model_catalogs: BTreeMap<String, ModelCatalog>,
+    pending: Option<UiPendingModel>,
     model_probes: BTreeMap<String, ModelProbe>,
     oauth: OAuthState,
     approval_policy: String,

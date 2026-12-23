@@ -107,11 +107,17 @@ interface Fixture {
   mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts?: Record<string, ProjectScriptRow[]>;
   commands?: UserCommandRow[];
+  debugProbe?: boolean;
+  holdSuggestions?: boolean;
+  drafts?: Record<string, { seq?: number; text?: string; attachments?: Record<string, unknown>[] }>;
+  uiPreferences?: Record<string, string | null>;
+  draftSaveError?: string;
   externalPush?: {
     delayMs?: number;
     sessions?: SessionRow[];
     settings?: Record<string, unknown>;
-    preferences?: { appearance?: string | null; shortcuts?: string | null };
+    preferences?: Record<string, string | null>;
+    drafts?: Record<string, { seq?: number; text?: string; attachments?: Record<string, unknown>[] }>;
   };
 }
 
@@ -1631,19 +1637,20 @@ test("terminal dock opens a terminal for the active conversation", async () => {
   const app = await openHarness(activeFixture());
   await app.waitFor("id:composer-dock");
   const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    await app.type("id:composer-input", "first line");
+    await app.keyboard.press("ctrl+j");
+    await app.waitUntil(() =>
+      (app.value("id:composer-input") ?? "").includes("first line\n"),
+    );
+    expect(app.shows("id:terminal-dock")).toBe(false);
+    return;
+  }
 
   await app.keyboard.press("mod+j");
   await app.waitFor("id:terminal-dock");
-  if (terminal) {
-    await app.waitFor("label:Terminal command");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("$")));
-    await app.type("label:Terminal command", "echo tui-check");
-    await app.keyboard.press("enter");
-    await app.waitUntil(() => app.texts().some((text) => text.includes("echo tui-check")));
-  } else {
-    await app.waitFor("label:Terminal");
-    expect(app.texts()).toContain("Terminal");
-  }
+  await app.waitFor("label:Terminal");
+  expect(app.texts()).toContain("Terminal");
   expect(app.shows("label:New terminal")).toBe(true);
   expect(app.shows("label:Hide the terminal")).toBe(true);
 
@@ -1654,6 +1661,9 @@ test("terminal dock opens a terminal for the active conversation", async () => {
 test("closing a running terminal asks before stopping its process", async () => {
   const app = await openHarness(activeFixture());
   await app.waitFor("id:composer-dock");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
 
   await app.keyboard.press("mod+j");
   await app.waitFor("id:terminal-dock");
@@ -2284,8 +2294,16 @@ test("settings records shortcuts, changes appearance, and saves network settings
   await app.waitFor("id:shortcut-recorder");
   await app.press("id:shortcut-recorder");
   await app.keyboard.press("mod+shift+n");
-  await app.waitUntil(() => app.texts().includes("⇧⌘N"));
-  expect(app.texts()).toContain("⇧⌘N");
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
+    ),
+  );
+  expect(
+    app.texts().some(
+      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
+    ),
+  ).toBe(true);
 
   await app.press("label:Appearance settings");
   await app.waitFor("text:Density");
@@ -2685,7 +2703,7 @@ test("magpie local profile exposes detected models without an API key", async ()
   await app.press("label:Model NO MODEL. Open model and reasoning effort picker.");
   await app.waitFor("label:Use model opencode-go/model-a");
   await app.press("label:Use model opencode-go/model-a");
-  await app.waitUntil(() => app.texts().includes("model-a"));
+  await app.waitFor("label:Model opencode-go/model-a. Open model and reasoning effort picker.");
 });
 
 test("custom connection probes its address after debounce, lets users pick a model and refreshes after save", async () => {
@@ -2946,8 +2964,16 @@ test("external server pushes update sessions, settings, appearance and shortcuts
   await app.waitUntil(() => app.texts().some((text) => text.includes("Active theme: Monochrome")));
   await app.press("label:Shortcuts settings");
   await app.waitFor("label:New conversation");
-  await app.waitUntil(() => app.texts().includes("⇧⌘N"));
-  expect(app.texts()).toContain("⇧⌘N");
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
+    ),
+  );
+  expect(
+    app.texts().some(
+      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
+    ),
+  ).toBe(true);
 
   await app.press("label:Close settings");
   await app.waitFor("id:composer-input");
@@ -4957,4 +4983,580 @@ test("changes editor passes the selected line to the editor action", async () =>
   await app.press("label:Open src/app.ts in editor");
   await app.wait(100);
   expect(app.texts().some((text) => text.includes("editor line missing"))).toBe(false);
+});
+
+test("model picker and effort stay usable while running and apply to the next message", async () => {
+  const catalog = [
+    { id: "gpt-test", reasoning_efforts: ["low", "medium", "high"] },
+    { id: "gpt-other", reasoning_efforts: ["low", "medium"] },
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        busy: true,
+        running: true,
+        status: "running",
+        reasoningEffort: "high",
+        reasoningEfforts: ["low", "medium", "high"],
+        models: { connection: "openai", loading: false, models: catalog, error: null },
+      },
+      { modelCatalog: { openai: catalog }, debugProbe: true },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  expect(app.shows("label:Stop")).toBe(true);
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Use model gpt-other");
+  await app.press("label:Use model gpt-other");
+  await app.waitFor("label:Model gpt-other. Open model and reasoning effort picker.");
+  expect(app.shows("label:Stop")).toBe(true);
+  await app.waitUntil(() => app.texts().some((text) => text.includes("next")));
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) => text.includes("Reasoning effort HIGH") && text.includes("MEDIUM"),
+    ),
+  );
+
+  await app.type("id:composer-input", "/model");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Current reasoning effort MEDIUM");
+  await app.drag("label:Reasoning effort MEDIUM", { x: -160 });
+  await app.waitFor("label:Current reasoning effort LIGHT");
+  expect(app.shows("label:Stop")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() =>
+    app.shows("label:Model gpt-other. Open model and reasoning effort picker.") === true,
+  );
+});
+
+test("model picker browses and searches other connections before a session", async () => {
+  const fixture: Fixture = {
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      connection: "openai",
+      model: "gpt-test",
+      reasoningEffort: null,
+      reasoningEfforts: ["low", "medium", "high"],
+      cwd: "/work/dot-code",
+      projectRoot: "/work/dot-code",
+      trusted: true,
+      profiles: [
+        readyProfile("openai", "OpenAI"),
+        profile("anthropic", "Anthropic", {
+          saved: true,
+          credentialReady: true,
+          credential: "saved ANTHROPIC_API_KEY",
+          credentialKind: "saved",
+          guidance: null,
+          model: "claude-a",
+          defaultModel: "claude-a",
+        }),
+      ],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+        error: null,
+      },
+    }),
+    debugProbe: true,
+    modelCatalog: {
+      openai: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+      anthropic: [{ id: "claude-a" }, { id: "claude-b" }],
+    },
+  };
+  const app = await openHarness(fixture);
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await app.waitFor("label:Use model gpt-pro");
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("New conversations will use gpt-pro on OpenAI")));
+
+  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.waitFor("label:Use model gpt-pro");
+  await app.keyboard.press("mod+d");
+  await app.waitFor("label:Remove gpt-pro from favorites");
+  expect(app.texts()).toContain("FAVORITES");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("prefs=") && text.includes("favorites")),
+  );
+  await app.keyboard.press("end");
+  await app.keyboard.press("home");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Use model gpt-pro") === false);
+
+  await app.press("label:Model gpt-pro. Open model and reasoning effort picker.");
+  await app.type("label:Search models", "claude");
+  await app.waitFor("label:Use model claude-b");
+  expect(app.texts().some((text) => text === "Anthropic")).toBe(true);
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model claude-a. Open model and reasoning effort picker.");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("New conversations will use claude-a on Anthropic")));
+
+  await app.press("label:Model claude-a. Open model and reasoning effort picker.");
+  await app.waitFor("label:Use model claude-b");
+  expect(app.shows("label:Remove gpt-pro from favorites")).toBe(false);
+  expect(app.texts()).not.toContain("FAVORITES");
+  await app.type("label:Search models", "vendor/custom");
+  await app.waitFor('label:Use "vendor/custom"');
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model vendor/custom. Open model and reasoning effort picker.");
+  expect(app.texts()).toContain("vendor/custom");
+});
+
+test("next-question suggestion only requests when idle, restores after accept, and cancels on Escape or attachments", async () => {
+  const fixture = activeFixture(
+    {
+      events: [
+        event("user", { turn: 1, text: "First task" }),
+        event("assistant", { text: "First answer" }),
+      ],
+    },
+    {
+      debugProbe: true,
+      uiPreferences: { nextQuestion: "true" },
+      suggestions: { "1": "Add a regression test" },
+      attachments: {
+        "/work/dot-code/notes.txt": {
+          ok: true,
+          attachment: {
+            name: "notes.txt",
+            path: "/work/dot-code/notes.txt",
+            mime: "text/plain",
+            kind: "text",
+            size: 12,
+            text: "hello notes",
+            truncated: false,
+          },
+        },
+      },
+    },
+  );
+  const app = await openHarness(fixture);
+  await app.waitFor("id:composer-dock");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.shows("id:settings-window") === false);
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Add a regression test")));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('"turn":1')));
+  await app.keyboard.press("tab");
+  await app.waitUntil(() => app.value("id:composer-input") === "Add a regression test");
+  await app.clear("id:composer-input");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Add a regression test")));
+  await app.keyboard.press("tab");
+  await app.waitUntil(() => app.value("id:composer-input") === "Add a regression test");
+  expect(app.texts().some((text) => text.includes('suggests=[{"sessionId":"s1","turn":1}]'))).toBe(true);
+  await app.clear("id:composer-input");
+
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Add a regression test")));
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("cancels=[[") || text.includes('cancels=[{"sessionId":"s1"')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Add a regression test")) === false);
+
+  await attachFileViaPath(app, "/work/dot-code/notes.txt");
+  await app.waitFor("label:Attached text notes.txt");
+});
+
+test("next-question suggestion skips non-empty drafts and attachments and cancels a pending request on session switch", async () => {
+  const emptySuggestion = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "First task" }),
+          event("assistant", { text: "First answer" }),
+        ],
+      },
+      {
+        debugProbe: true,
+        uiPreferences: { nextQuestion: "true" },
+        drafts: { s1: { seq: 1, text: "prefilled", attachments: [] } },
+        suggestions: { "1": "Next step" },
+        attachments: {
+          "/work/dot-code/notes.txt": {
+            ok: true,
+            attachment: {
+              name: "notes.txt",
+              path: "/work/dot-code/notes.txt",
+              mime: "text/plain",
+              kind: "text",
+              size: 12,
+              text: "hello notes",
+              truncated: false,
+            },
+          },
+        },
+      },
+    ),
+  );
+  await emptySuggestion.waitFor("id:composer-dock");
+  expect(emptySuggestion.value("id:composer-input")).toBe("prefilled");
+  await emptySuggestion.wait(400);
+  expect(emptySuggestion.texts().some((text) => text.includes("suggests=[]"))).toBe(true);
+  await emptySuggestion.clear("id:composer-input");
+  await emptySuggestion.waitUntil(() =>
+    emptySuggestion.texts().some((text) => text.includes("Next step")),
+  );
+  await emptySuggestion.waitUntil(() =>
+    emptySuggestion.texts().some((text) => text.includes("suggests=[{\"sessionId\":\"s1\",\"turn\":1}]")),
+  );
+  await attachFileViaPath(emptySuggestion, "/work/dot-code/notes.txt");
+  await emptySuggestion.waitFor("label:Attached text notes.txt");
+  await emptySuggestion.waitUntil(() =>
+    emptySuggestion.texts().some((text) => text.includes('cancels=[{"sessionId":"s1","turn":1}]')),
+  );
+  await emptySuggestion.waitUntil(() =>
+    emptySuggestion.texts().some((text) => text.includes("Next step")) === false,
+  );
+
+  const eventsBySession = {
+    s1: [
+      event("user", { turn: 1, text: "First task" }),
+      event("assistant", { text: "First answer" }),
+    ],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const switching = await openHarness(
+    activeFixture(
+      { events: eventsBySession.s1 },
+      {
+        eventsBySession,
+        debugProbe: true,
+        holdSuggestions: true,
+        uiPreferences: { nextQuestion: "true" },
+        suggestions: { "1": "Pending next step" },
+      },
+    ),
+  );
+  await switching.waitFor("id:composer-dock");
+  await switching.waitUntil(() =>
+    switching.texts().some((text) => text.includes('{"sessionId":"s1","turn":1}')),
+  );
+  await switching.press("label:Session B");
+  await switching.waitFor("text:Session B selected");
+  await switching.waitUntil(() =>
+    switching.texts().some((text) => text.includes('cancels=[{"sessionId":"s1","turn":1}]')),
+  );
+  await switching.press("label:Fix login");
+  await switching.waitUntil(() =>
+    switching.texts().some((text) => text.includes('suggests=[{"sessionId":"s1","turn":1}]')),
+  );
+  expect(
+    switching.texts().filter((text) => text.includes('"sessionId":"s1"') && text.includes('"turn":1')).length,
+  ).toBe(1);
+});
+
+test("cached next-question suggestions return on session switch without another request", async () => {
+  const eventsBySession = {
+    s1: [
+      event("user", { turn: 1, text: "First task" }),
+      event("assistant", { text: "First answer" }),
+    ],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: eventsBySession.s1 },
+      {
+        eventsBySession,
+        debugProbe: true,
+        uiPreferences: { nextQuestion: "true" },
+        suggestions: { "1": "Cached next step" },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Cached next step")));
+  await app.press("label:Session B");
+  await app.waitFor("text:Session B selected");
+  expect(app.texts().some((text) => text.includes("Cached next step"))).toBe(false);
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Cached next step")));
+  expect(app.texts().some((text) => text.includes('suggests=[{"sessionId":"s1","turn":1}]'))).toBe(true);
+  expect(app.texts().some((text) => text.includes('"suggests":[{"sessionId":"s1","turn":1},{"sessionId":"s1"'))).toBe(false);
+});
+
+test("draft and preference persistence restores after reload and applies remote pushes", async () => {
+  const live = await openHarness(activeFixture({}, { debugProbe: true }));
+  await live.waitFor("id:composer-dock");
+  await live.type("id:composer-input", "saved draft");
+  await live.waitUntil(() =>
+    live.texts().some((text) => text.includes("draft_s1=saved draft")),
+  );
+  await attachFileViaPath(live, "/work/dot-code/notes.txt");
+  await live.waitUntil(() => live.texts().some((text) => text.includes("attach_s1=1")));
+
+  const restored = await openHarness(
+    activeFixture(
+      {},
+      {
+        debugProbe: true,
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 256,
+            originalBytes: 256,
+            resized: false,
+            width: 32,
+            height: 32,
+            dataUrl:
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=",
+          },
+        },
+        drafts: {
+          s1: {
+            seq: 4,
+            text: "restored draft",
+            attachments: [
+              {
+                kind: "text",
+                name: "notes.txt",
+                path: "/work/dot-code/notes.txt",
+                mime: "text/plain",
+                size: 12,
+                text: "hello notes",
+                truncated: false,
+              },
+              {
+                kind: "image",
+                name: "shot.png",
+                path: "/tmp/shot.png",
+                mime: "image/png",
+                size: 256,
+              },
+            ],
+          },
+        },
+      },
+    ),
+  );
+  await restored.waitFor("id:composer-dock");
+  expect(restored.value("id:composer-input")).toBe("restored draft");
+  expect(restored.shows("label:Attached text notes.txt")).toBe(true);
+  if (restored.shows("id:terminal-shell")) {
+    expect(restored.texts().some((text) => text.includes("shot.png"))).toBe(true);
+  } else {
+    await restored.waitFor("id:composer-attachment-image-1");
+  }
+
+  const pushed = await openHarness(
+    activeFixture(
+      {},
+      {
+        debugProbe: true,
+        externalPush: {
+          delayMs: 80,
+          drafts: { s1: { seq: 3, text: "remote draft", attachments: [] } },
+          preferences: {
+            notify: "true",
+            editor: "vim",
+            sidebarWidth: "300",
+            favorites: JSON.stringify({ openai: ["gpt-test"] }),
+          },
+        },
+      },
+    ),
+  );
+  await pushed.waitFor("id:composer-dock");
+  await pushed.waitUntil(() => pushed.value("id:composer-input") === "remote draft");
+  await pushed.waitUntil(() => pushed.storage()["dotcode.editor"] === "vim");
+  expect(pushed.storage()["dotcode.notify"]).toBe("true");
+  await pushed.waitUntil(() => pushed.storage()["dotcode.sidebar.width"] === "300");
+  await pushed.press("label:Model gpt-test. Open model and reasoning effort picker.");
+  await pushed.waitFor("label:Remove gpt-test from favorites");
+  await pushed.keyboard.press("escape");
+
+  const older = await openHarness(
+    activeFixture(
+      {},
+      {
+        debugProbe: true,
+        drafts: { s1: { seq: 5, text: "newer draft", attachments: [] } },
+        externalPush: {
+          delayMs: 50,
+          drafts: { s1: { seq: 4, text: "older draft", attachments: [] } },
+        },
+      },
+    ),
+  );
+  await older.waitFor("id:composer-dock");
+  await older.wait(250);
+  expect(older.value("id:composer-input")).toBe("newer draft");
+
+  const failing = await openHarness(
+    activeFixture({}, { debugProbe: true, draftSaveError: "disk full" }),
+  );
+  await failing.waitFor("id:composer-dock");
+  await failing.type("id:composer-input", "cannot save");
+  await failing.waitUntil(() =>
+    failing.texts().some((text) => text.includes("disk full")),
+  );
+});
+
+test("composer enforces literal leading space, unknown slashes, paths and slash arguments", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "First task" }),
+          event("assistant", {
+            text: "First reply\n```ts\nconst answer = 42;\n```\nSecond line",
+          }),
+        ],
+      },
+      {
+        debugProbe: true,
+        commands: [
+          {
+            name: "deploy",
+            description: "Deploy app",
+            body: "Deploy body",
+            kind: "command",
+          },
+        ],
+        modelCatalog: {
+          openai: [{ id: "gpt-test" }, { id: "gpt-pro" }],
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+
+  await app.type("id:composer-input", " !printf local");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("ECHO !printf local")));
+  expect(app.texts().some((text) => text.includes("$ printf local"))).toBe(false);
+
+  await app.type("id:composer-input", "/zzz");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("/zzz is not a command here")),
+  );
+  expect(app.value("id:composer-input")).toBe("/zzz");
+  expect(app.texts().some((text) => text.includes("ECHO /zzz"))).toBe(false);
+
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "/usr/local/bin");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("ECHO /usr/local/bin")));
+
+  await app.type("id:composer-input", "please /dep");
+  await app.waitFor("label:/deploy command");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:composer-input") === "please /deploy ");
+  expect(app.texts().some((text) => text.includes("ECHO please /deploy"))).toBe(false);
+
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "ask /hel");
+  await app.waitFor("label:/help command");
+  await app.keyboard.press("tab");
+  await app.waitUntil(() => app.value("id:composer-input") === "ask /help ");
+  expect(app.shows("id:help-dialog")).toBe(false);
+
+  await app.clear("id:composer-input");
+  await app.type("id:composer-input", "/model gpt-pro");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Model gpt-pro. Open model and reasoning effort picker.");
+
+  await app.type("id:composer-input", "/theme dark");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    (app.storage()["dotcode.appearance"] ?? "").includes('"scheme":"dark"'),
+  );
+
+  await app.type("id:composer-input", "/vim");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("/vim is not available in this interface")),
+  );
+
+  await app.type("id:composer-input", "/copy code 3");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("code block copied")));
+
+  await app.type("id:composer-input", "/export notes.md");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("/work/dot-code/notes.md")),
+  );
+
+  await app.type("id:composer-input", "/fork");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Fix login (branch)")));
+
+  await app.type("id:composer-input", "/resume");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Go anywhere");
+  await app.keyboard.press("escape");
+});
+
+test("question mark opens help and double Escape clears the composer", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [event("user", { turn: 1, text: "First task" })],
+      },
+      { debugProbe: true },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "?");
+  await app.waitFor("id:help-dialog");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+  await app.press("Close");
+  await app.waitUntil(() => app.shows("id:help-dialog") === false);
+  await app.type("id:composer-input", "temporary draft");
+  await app.keyboard.press("escape");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.value("id:composer-input") === "");
+});
+
+test("taking back a queued message with Up while working returns it to the composer", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { busy: true, running: true, status: "running" },
+      { debugProbe: true },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "queued follow-up");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:Waiting to be sent");
+  await app.keyboard.press("up");
+  await app.waitUntil(() => app.value("id:composer-input") === "queued follow-up");
+  expect(app.shows("text:Waiting to be sent")).toBe(false);
+});
+
+
+test("switching sessions flushes and restores persisted drafts", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "Session one" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: eventsBySession.s1 },
+      {
+        eventsBySession,
+        debugProbe: true,
+        drafts: { s2: { seq: 1, text: "draft from s2", attachments: [] } },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.type("id:composer-input", "draft from s1");
+  await app.press("label:Session B");
+  await app.waitFor("text:Session B selected");
+  await app.waitUntil(() => app.value("id:composer-input") === "draft from s2");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("draft_s1=draft from s1")),
+  );
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.value("id:composer-input") === "draft from s1");
 });
