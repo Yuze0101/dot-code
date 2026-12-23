@@ -75,15 +75,15 @@ export function NoticeBanner(props: NoticeBannerProps) {
   return (
     <View
       role="status"
-      class={`flex w-full min-w-0 flex-row items-start gap-3 border-l-2 bg-card px-3 py-2.5 font-mono text-foreground ${tone.border}`}
+      class={`flex w-full min-w-0 flex-row items-start gap-3 border-l-2 bg-card px-3 py-2 font-mono text-foreground ${tone.border}`}
     >
-      <Text class={`mt-0.5 shrink-0 font-mono text-[13px] font-bold ${tone.ink}`}>
+      <Text class={`mt-1 shrink-0 font-mono text-body font-bold ${tone.ink}`}>
         {tone.symbol}
       </Text>
       <View class="flex min-w-0 flex-1 flex-col gap-1">
-        <Text class="font-mono text-[13px] font-bold text-foreground">{props.title}</Text>
+        <Text class="font-mono text-body font-bold text-foreground">{props.title}</Text>
         <If when={(props.body ?? "").length > 0}>
-          <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+          <Text class="font-mono text-body leading-relaxed text-muted-foreground">
             {props.body ?? ""}
           </Text>
         </If>
@@ -185,7 +185,7 @@ export function MenuRow(props: {
           activate();
         }
       }}
-      class={`flex min-h-8 w-full min-w-0 flex-row items-center gap-2 px-2.5 py-1.5 text-left focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+      class={`flex min-h-8 w-full min-w-0 flex-row items-center gap-2 p-2 text-left focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
         props.disabled ? "opacity-60" : "cursor-pointer hover:bg-secondary"
       }`}
     >
@@ -193,14 +193,14 @@ export function MenuRow(props: {
         <PixelIcon name={props.icon ?? ""} size="sm" tone="muted" />
       </If>
       <Text
-        class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+        class={`min-w-0 flex-1 truncate font-mono text-body ${
           props.danger ? "text-destructive" : "text-foreground"
         }`}
       >
         {props.selected ? `✓ ${props.label}` : props.label}
       </Text>
       <If when={(props.hint ?? "").length > 0}>
-        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
           {props.hint ?? ""}
         </Text>
       </If>
@@ -210,7 +210,7 @@ export function MenuRow(props: {
 
 export function MenuHeading(props: { text: string }) {
   return (
-    <Text class="w-full px-2.5 pb-1 pt-2 font-mono text-[11px] font-bold text-muted-foreground">
+    <Text class="w-full px-2 pb-1 pt-2 font-mono text-meta font-bold text-muted-foreground">
       {props.text}
     </Text>
   );
@@ -226,7 +226,7 @@ export function MenuPanel(props: {
 }) {
   return (
     <View
-      class={`flex min-w-[220px] max-w-[380px] flex-col gap-0.5 p-1 text-popover-foreground ${
+      class={`flex min-w-menu max-w-95 flex-col gap-1 p-1 text-popover-foreground ${
         props.class ?? ""
       }`}
     >
@@ -244,9 +244,9 @@ export function EmptyState(props: {
   return (
     <View class="flex min-h-40 w-full flex-col items-center justify-center gap-2 p-6 text-center">
       <PixelIcon name={props.icon} size="lg" tone="muted" />
-      <Text class="font-mono text-sm font-bold text-foreground">{props.title}</Text>
+      <Text class="font-mono text-body font-bold text-foreground">{props.title}</Text>
       <If when={(props.description ?? "").length > 0}>
-        <Text class="max-w-[420px] font-mono text-[13px] leading-relaxed text-muted-foreground">
+        <Text class="max-w-compact font-mono text-body leading-relaxed text-muted-foreground">
           {props.description ?? ""}
         </Text>
       </If>

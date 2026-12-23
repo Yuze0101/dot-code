@@ -34,7 +34,7 @@ export function TrustPrompt(props: TrustPromptProps) {
       >
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Badge label={t("components.trust_prompt.trusted.badge")} variant="accent" />
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
             {t("components.trust_prompt.trusted.detail", { name: name() })}
           </Text>
           <If when={props.onRevoke !== undefined}>
@@ -54,7 +54,7 @@ export function TrustPrompt(props: TrustPromptProps) {
       <If when={state() === "revoked"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-border bg-card px-3 py-2">
           <Badge label={t("components.trust_prompt.revoked.badge")} variant="outline" dot />
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {t("components.trust_prompt.revoked.detail", { name: name() })}
           </Text>
           <Button
@@ -71,7 +71,7 @@ export function TrustPrompt(props: TrustPromptProps) {
 
       <If when={compact && (state() === "pending" || state() === "submitting")}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+          <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
             {t("components.trust_prompt.pending.title", { name: name() })}
           </Text>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1">
@@ -106,7 +106,7 @@ export function TrustPrompt(props: TrustPromptProps) {
       <If when={!compact && (state() === "pending" || state() === "submitting")}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="font-mono text-xs font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-foreground">
               {t("components.trust_prompt.pending.title", { name: name() })}
             </Text>
             <Badge
@@ -114,21 +114,21 @@ export function TrustPrompt(props: TrustPromptProps) {
               variant="outline"
             />
           </View>
-          <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+          <Text class="font-mono text-body leading-relaxed text-muted-foreground">
             {t("components.trust_prompt.pending.body")}
           </Text>
           <View class="flex w-full min-w-0 flex-col gap-1">
-            <Text class="font-mono text-[11px] text-foreground">
+            <Text class="font-mono text-meta text-foreground">
               {t("components.trust_prompt.pending.agents")}
             </Text>
-            <Text class="font-mono text-[11px] text-foreground">
+            <Text class="font-mono text-meta text-foreground">
               {t("components.trust_prompt.pending.skills")}
             </Text>
-            <Text class="font-mono text-[11px] text-foreground">
+            <Text class="font-mono text-meta text-foreground">
               {t("components.trust_prompt.pending.commands")}
             </Text>
           </View>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.trust_prompt.pending.note")}
           </Text>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">

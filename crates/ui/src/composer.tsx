@@ -307,16 +307,16 @@ function ComposerFileChip(props: {
         kind: attachment.kind,
         name: attachment.name,
       })}
-      class="flex h-14 min-w-0 max-w-[240px] shrink-0 flex-row items-center gap-2 bg-secondary px-2 hover:bg-accent focus-within:bg-accent"
+      class="flex h-14 min-w-0 max-w-60 shrink-0 flex-row items-center gap-2 bg-secondary px-2 hover:bg-accent focus-within:bg-accent"
     >
       <View class="flex h-9 w-9 shrink-0 items-center justify-center bg-background">
         <FileTypeIcon path={attachment.path} size="sm" tone="muted" />
       </View>
-      <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+      <View class="flex min-w-0 flex-1 flex-col gap-1">
+        <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
           {attachment.name}
         </Text>
-        <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
           {attachmentMeta(attachment)}
         </Text>
       </View>
@@ -357,7 +357,7 @@ function ComposerTerminalChip(props: {
   return (
     <View
       testID={`composer-attachment-${props.index}`}
-      class="flex min-w-0 max-w-full shrink-0 flex-row items-center gap-1 bg-secondary px-1.5 py-0.5"
+      class="flex min-w-0 max-w-full shrink-0 flex-row items-center gap-1 bg-secondary px-2 py-1"
     >
       <View
         role={interactive() ? "button" : "group"}
@@ -373,13 +373,13 @@ function ComposerTerminalChip(props: {
         onPress={interactive() ? open : undefined}
         class="flex min-w-0 flex-row items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="shrink-0 font-mono text-meta font-bold text-muted-foreground">
           {attachmentGlyph(attachment)}
         </Text>
-        <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
+        <Text class="min-w-0 max-w-40 truncate font-mono text-meta font-bold text-foreground">
           {attachment.name}
         </Text>
-        <Text class="min-w-0 max-w-[120px] truncate font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 max-w-30 truncate font-mono text-meta text-muted-foreground">
           {attachmentMeta(attachment)}
         </Text>
       </View>
@@ -421,14 +421,14 @@ function AttachButton(props: { model: AppModel }) {
           class="flex h-8 w-8 items-center justify-center border border-border bg-background hover:border-primary"
         >
           <If when={platform.idiom === "terminal"}>
-            <Text class="font-mono text-xs text-muted-foreground">+</Text>
+            <Text class="font-mono text-meta text-muted-foreground">+</Text>
           </If>
           <If when={platform.idiom !== "terminal"}>
             <PixelIcon name="plus" size="sm" tone="muted" />
           </If>
         </PopoverTrigger>
       </WithTooltip>
-      <PopoverContent contentClass="min-w-[220px] p-0">
+      <PopoverContent contentClass="min-w-menu p-0">
         <MenuPanel>
           <If when={platform.idiom !== "terminal"}>
             <MenuRow
@@ -610,25 +610,25 @@ function BranchChip(props: { model: AppModel }) {
             branch: branch(),
           })}
           class={`cursor-pointer border border-border bg-background hover:border-primary ${
-            platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2 py-1"
+            platform.idiom === "terminal" ? "px-2 py-1" : "px-2 py-1"
           }`}
         >
           <View class="flex flex-row items-center gap-1">
             <If when={platform.idiom !== "terminal"}>
               <PixelIcon name="git-branch" size="sm" tone="muted" />
             </If>
-            <Text class="max-w-[130px] truncate font-mono text-xs text-foreground">
+            <Text class="max-w-33 truncate font-mono text-meta text-foreground">
               {branch()}
             </Text>
             <If when={platform.idiom === "terminal"}>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">▾</Text>
             </If>
             <If when={platform.idiom !== "terminal"}>
               <PixelIcon name="chevron-down" size="xs" tone="muted" />
             </If>
           </View>
         </PopoverTrigger>
-        <PopoverContent contentClass="min-w-[230px] p-0">
+        <PopoverContent contentClass="min-w-58 p-0">
           <MenuPanel>
             <MenuHeading text={t("composer.on_branch_heading")} />
             <MenuRow
@@ -736,11 +736,11 @@ export function InteractionGate(props: { model: AppModel }) {
       >
         <Scroll
           class={`w-full min-w-0 ${
-            platform.idiom === "terminal" ? "max-h-[320px]" : "max-h-[480px]"
+            platform.idiom === "terminal" ? "max-h-80" : "max-h-120"
           }`}
         >
           <View class="flex w-full min-w-0 flex-col gap-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("composer.waiting_for_decision", { count: pendingCount() })}
             </Text>
             <ApprovalQueue
@@ -780,7 +780,7 @@ function NoticeStack(props: { model: AppModel }) {
       : null;
   };
   return (
-    <View class="flex w-full shrink-0 flex-col gap-1.5">
+    <View class="flex w-full shrink-0 flex-col gap-2">
       <If when={snapshot().error !== null && snapshot().error !== dismissedError()}>
         <NoticeBanner
           tone="danger"
@@ -1953,14 +1953,14 @@ export function ComposerDock(props: { model: AppModel }) {
     return (
       <View
         testID="composer-attachments"
-        class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5 pb-0.5"
+        class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 pb-1"
       >
         <If when={dragActive()}>
           <View
             testID="composer-drop-hint"
-            class="flex min-w-0 flex-1 items-center justify-center border border-dashed border-primary bg-card px-2 py-1.5"
+            class="flex min-w-0 flex-1 items-center justify-center border border-dashed border-primary bg-card p-2"
           >
-            <Text class="min-w-0 truncate font-mono text-[11px] font-bold text-foreground">
+            <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
               {t("composer.drop_hint")}
             </Text>
           </View>
@@ -2041,12 +2041,12 @@ export function ComposerDock(props: { model: AppModel }) {
                     })
                 : t("composer.queue_waiting");
           return (
-            <View class="flex w-full min-w-0 flex-row items-start gap-2 border border-border bg-background px-2 py-1.5">
-              <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <View class="flex w-full min-w-0 flex-row items-start gap-2 border border-border bg-background p-2">
+              <View class="flex min-w-0 flex-1 flex-col gap-1">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {heading}
                 </Text>
-                <Text class="min-w-0 font-mono text-xs text-foreground">
+                <Text class="min-w-0 font-mono text-meta text-foreground">
                   {expanded || !long
                     ? entry.text || t("composer.queue_attachments_only")
                     : `${entry.text.slice(0, 160)}…`}
@@ -2102,10 +2102,10 @@ export function ComposerDock(props: { model: AppModel }) {
           testID="composer-popup"
           class="flex w-full min-w-0 flex-col border border-border bg-popover"
         >
-          <Text class="px-2 py-1 font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="px-2 py-1 font-mono text-meta font-bold text-muted-foreground">
             {commandMode ? t("composer.commands_heading") : t("composer.files_heading")}
           </Text>
-          <Scroll class="max-h-[220px] w-full min-w-0">
+          <Scroll class="max-h-55 w-full min-w-0">
             <View
           role="listbox"
           accessibilityLabel={t("composer.model_list_accessibility")}
@@ -2113,7 +2113,7 @@ export function ComposerDock(props: { model: AppModel }) {
         >
               {items.length === 0
                 ? (
-                    <Text class="px-2 py-1.5 font-mono text-xs text-muted-foreground">
+                    <Text class="p-2 font-mono text-meta text-muted-foreground">
                       {t("composer.no_files_match")}
                     </Text>
                   )
@@ -2127,14 +2127,14 @@ export function ComposerDock(props: { model: AppModel }) {
                         })}
                         onMouseEnter={() => popupIndex.set(index)}
                         onPress={() => choosePopup(index, false)}
-                        class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
+                        class={`flex w-full min-w-0 flex-row items-center gap-2 p-2 ${
                           index === selected ? "bg-secondary" : "hover:bg-secondary"
                         }`}
                       >
-                        <Text class="w-28 shrink-0 truncate font-mono text-xs font-bold text-foreground">
+                        <Text class="w-28 shrink-0 truncate font-mono text-meta font-bold text-foreground">
                           {item.name}
                         </Text>
-                        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                           {item.description}
                         </Text>
                       </View>
@@ -2148,11 +2148,11 @@ export function ComposerDock(props: { model: AppModel }) {
                         })}
                         onMouseEnter={() => popupIndex.set(index)}
                         onPress={() => choosePopup(index, false)}
-                        class={`flex w-full min-w-0 flex-row items-center gap-2 px-2 py-1.5 ${
+                        class={`flex w-full min-w-0 flex-row items-center gap-2 p-2 ${
                           index === selected ? "bg-secondary" : "hover:bg-secondary"
                         }`}
                       >
-                        <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                           {`@${path}`}
                         </Text>
                       </View>
@@ -2208,7 +2208,7 @@ export function ComposerDock(props: { model: AppModel }) {
   const stopRunning = () => canStop() && model.draft().trim().length === 0 && model.attachments().length === 0;
 
   const trailing = () => (
-    <View class="flex flex-row items-center gap-1.5">
+    <View class="flex flex-row items-center gap-2">
       <AttachButton model={model} />
       <BranchChip model={model} />
       <ModelChip model={model} />
@@ -2235,8 +2235,8 @@ export function ComposerDock(props: { model: AppModel }) {
       }}
     >
       <View
-        class={`mx-auto flex w-full min-w-0 max-w-[880px] flex-col gap-2 ${
-          compactUi() ? "px-3" : "px-5"
+        class={`mx-auto flex w-full min-w-0 max-w-content flex-col gap-2 ${
+          compactUi() ? "px-3" : "px-4"
         }`}
       >
         <NoticeStack model={model} />
@@ -2277,7 +2277,7 @@ export function ComposerDock(props: { model: AppModel }) {
                 platform.idiom === "terminal" ? "gap-1" : "gap-2"
               }`}
             >
-              <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
+              <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-meta leading-tight text-muted-foreground">
                 {waiting() ? t("composer.answer_to_continue") : hint()}
               </Text>
               <If
@@ -2286,7 +2286,7 @@ export function ComposerDock(props: { model: AppModel }) {
                   (snapshot().contextWindow ?? 0) > 0
                 }
               >
-                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   {(snapshot().contextWindow ?? 0) > 0
                     ? platform.idiom === "terminal" && model.drawer() !== null
                       ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`

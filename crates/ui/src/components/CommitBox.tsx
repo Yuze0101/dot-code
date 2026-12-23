@@ -84,7 +84,7 @@ export function CommitBox(props: CommitBoxProps) {
     <View testID="commit-box" class="flex w-full min-w-0 flex-col">
       <If when={!isRepo()}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-b border-border px-1 py-2">
-          <Text class="font-mono text-[11px] font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {t("components.commit_box.heading")}
           </Text>
           <Button
@@ -97,7 +97,7 @@ export function CommitBox(props: CommitBoxProps) {
             )}
             accessibilityHint={blockedReason() ?? undefined}
           />
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {blockedReason() ?? ""}
           </Text>
         </View>
@@ -106,18 +106,18 @@ export function CommitBox(props: CommitBoxProps) {
       <If when={isRepo()}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-t border-b border-border px-1 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="font-mono text-[13px] font-bold text-foreground">
+            <Text class="font-mono text-body font-bold text-foreground">
               {t("components.commit_box.heading")}
             </Text>
-            <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
+            <Text class="font-mono text-meta tabular-nums text-muted-foreground">
               {t("components.commit_box.staged_count", {
                 count: view().stagedCount,
               })}
             </Text>
-            <Text class="font-mono text-[11px] tabular-nums text-primary">
+            <Text class="font-mono text-meta tabular-nums text-accent-foreground">
               {`+${view().additions}`}
             </Text>
-            <Text class="font-mono text-[11px] tabular-nums text-destructive">
+            <Text class="font-mono text-meta tabular-nums text-destructive">
               {`−${view().deletions}`}
             </Text>
             <If when={props.onUnstage !== undefined && view().stagedCount > 0}>
@@ -148,7 +148,7 @@ export function CommitBox(props: CommitBoxProps) {
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
             <If when={firstLine().length > 0}>
               <Text
-                class={`font-mono text-[11px] tabular-nums ${
+                class={`font-mono text-meta tabular-nums ${
                   overlong() ? "text-destructive" : "text-muted-foreground"
                 }`}
               >
@@ -156,24 +156,24 @@ export function CommitBox(props: CommitBoxProps) {
               </Text>
             </If>
             <If when={overlong()}>
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {t("components.commit_box.overlong_warning", {
                   length: firstLine().length,
                 })}
               </Text>
             </If>
             <View class="flex-1" />
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("components.commit_box.shortcut_hint")}
             </Text>
           </View>
 
           <If when={(view().unstagedCount ?? 0) > 0}>
-            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-2 py-1.5">
-              <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card p-2">
+              <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
                 [~]
               </Text>
-              <Text class="min-w-0 flex-1 font-mono text-[11px] text-foreground">
+              <Text class="min-w-0 flex-1 font-mono text-meta text-foreground">
                 {t(
                   (view().unstagedCount ?? 0) === 1
                     ? "components.commit_box.unstaged_note_one"
@@ -198,7 +198,7 @@ export function CommitBox(props: CommitBoxProps) {
                 onPress={props.onViewUnstaged}
               />
               <If when={props.onViewUnstaged === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.commit_box.view_unavailable")}
                 </Text>
               </If>
@@ -206,7 +206,7 @@ export function CommitBox(props: CommitBoxProps) {
           </If>
 
           <If when={view().conflict === true}>
-            <Text class="font-mono text-[11px] text-destructive">
+            <Text class="font-mono text-meta text-destructive">
               {t("components.commit_box.conflict_warning")}
             </Text>
           </If>
@@ -227,21 +227,21 @@ export function CommitBox(props: CommitBoxProps) {
               onPress={submit}
             />
             <If when={blockedReason() !== null && !submitting()}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {blockedReason() ?? ""}
               </Text>
             </If>
           </View>
 
           <If when={(view().error ?? "").length > 0}>
-            <Text class="w-full font-mono text-[11px] text-destructive">
+            <Text class="w-full font-mono text-meta text-destructive">
               {`[!] ${view().error ?? ""}`}
             </Text>
           </If>
 
           <If when={(view().notice ?? "").length > 0}>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
-              <Text class="font-mono text-[11px] font-bold text-primary">
+              <Text class="font-mono text-meta font-bold text-accent-foreground">
                 {`[OK] ${view().notice ?? ""}`}
               </Text>
               <View class="flex-1" />
@@ -256,7 +256,7 @@ export function CommitBox(props: CommitBoxProps) {
                 />
               </If>
               <If when={view().canUndo !== true || props.onUndo === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {view().undoExpired === true
                     ? t("components.commit_box.undo_expired")
                     : t("components.commit_box.undo_unavailable", {

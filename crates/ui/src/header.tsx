@@ -663,7 +663,7 @@ export function MainHeader(props: { model: AppModel }) {
     <View testID="main-header" class="flex w-full shrink-0 flex-col">
       <View
         class={`flex w-full min-w-0 flex-row items-center gap-2 border-b border-border bg-background px-3 ${
-          compactUi() ? "py-1.5" : "py-2"
+          compactUi() ? "py-2" : "py-2"
         }`}
       >
         <If when={narrowTerminal() || model.sidebarHidden()}>
@@ -685,7 +685,7 @@ export function MainHeader(props: { model: AppModel }) {
         <View class="flex min-w-0 flex-1 flex-row items-center gap-2">
           <Text
             testID="header-crumb"
-            class="shrink-0 font-mono text-[11px] text-muted-foreground"
+            class="shrink-0 font-mono text-meta text-muted-foreground"
           >
             {projectName()}
           </Text>
@@ -697,11 +697,11 @@ export function MainHeader(props: { model: AppModel }) {
               onPress={startEdit}
               class={`min-w-0 truncate ${
                 active() ? "cursor-text hover:bg-secondary" : ""
-              } px-1 py-0.5`}
+              } p-1`}
             >
               <Text
                 testID="active-title"
-                class={`min-w-0 truncate font-mono text-sm font-bold ${
+                class={`min-w-0 truncate font-mono text-body font-bold ${
                   snapshot().activeArchived ? "text-muted-foreground" : "text-foreground"
                 }`}
               >
@@ -718,7 +718,7 @@ export function MainHeader(props: { model: AppModel }) {
               selectTextOnFocus
               autoCorrect={false}
               submitBehavior="submit"
-              class="h-7 min-w-[220px] max-w-[420px] flex-1"
+              class="h-7 min-w-menu max-w-compact flex-1"
               onChange={(event) => editValue.set(event.value)}
               onSubmit={commitEdit}
               onBlur={commitEdit}
@@ -749,14 +749,14 @@ export function MainHeader(props: { model: AppModel }) {
                 }
               >
                 <If when={platform.idiom === "terminal"}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${t("header.session")} ▾]`}</Text>
+                  <Text class="font-mono text-meta text-muted-foreground">{`[${t("header.session")} ▾]`}</Text>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
                   <PixelIcon name="more-vertical" size="sm" tone="muted" />
                 </If>
               </PopoverTrigger>
             </WithTooltip>
-            <PopoverContent contentClass="min-w-[260px] p-0">
+            <PopoverContent contentClass="min-w-65 p-0">
               <MenuPanel>
                 <If when={contextUsage().length > 0}>
                   <MenuRow label={contextUsage()} icon="cpu" disabled />
@@ -904,14 +904,14 @@ export function MainHeader(props: { model: AppModel }) {
                 }
               >
                 <If when={platform.idiom === "terminal"}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">{`[${t("header.workspace")} ▾]`}</Text>
+                  <Text class="font-mono text-meta text-muted-foreground">{`[${t("header.workspace")} ▾]`}</Text>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
                   <PixelIcon name="folder" size="sm" tone="muted" />
                 </If>
               </PopoverTrigger>
             </WithTooltip>
-            <PopoverContent contentClass="min-w-[260px] p-0">
+            <PopoverContent contentClass="min-w-65 p-0">
               <If when={workspaceView() === "scripts"}>
                 <MenuPanel>
                   {scripts().map((item) => (
@@ -1055,7 +1055,7 @@ export function MainHeader(props: { model: AppModel }) {
           scriptsOpen.set(open);
         }}
       >
-        <DialogContent showCloseButton={false} class="w-[720px] max-w-[720px]">
+        <DialogContent showCloseButton={false} class="w-dialog-wide max-w-dialog-wide">
           <DialogHeader>
             <DialogTitle text={t("header.project_scripts_title")} />
             <DialogDescription text={t("header.scripts_description")} />
@@ -1069,7 +1069,7 @@ export function MainHeader(props: { model: AppModel }) {
                     placeholder={t("header.script_name_placeholder")}
                     accessibilityLabel={t("header.script_name_placeholder")}
                     autoCorrect={false}
-                    class="h-8 min-w-[150px] flex-1"
+                    class="h-8 min-w-38 flex-1"
                     onChange={(event) => updateDraft(index, { name: event.value })}
                   />
                   <Input
@@ -1077,7 +1077,7 @@ export function MainHeader(props: { model: AppModel }) {
                     placeholder="npm run dev"
                     accessibilityLabel="npm run dev"
                     autoCorrect={false}
-                    class="h-8 min-w-[180px] flex-[2] font-mono"
+                    class="h-8 min-w-45 flex-2 font-mono"
                     onChange={(event) => updateDraft(index, { command: event.value })}
                   />
                   <Checkbox
@@ -1161,7 +1161,7 @@ export function FindBar(props: { model: AppModel }) {
     });
   });
   return (
-    <View testID="find-bar" class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-card px-3 py-1.5">
+    <View testID="find-bar" class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-card px-3 py-2">
       <Input
         value={model.findQuery()}
         placeholder={t("header.find_in_conversation")}
@@ -1182,7 +1182,7 @@ export function FindBar(props: { model: AppModel }) {
           }
         }}
       />
-      <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
         {count() === 0
           ? model.findQuery().trim().length > 0
             ? t("header.find_no_matches")

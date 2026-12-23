@@ -116,15 +116,15 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
           class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border bg-card px-3 py-2"
         >
           <Text
-            class={`font-mono text-[11px] font-bold ${
+            class={`font-mono text-meta font-bold ${
               expiredPending().length > 0 || resolved().length === 0
                 ? "text-muted-foreground"
-                : "text-primary"
+                : "text-accent-foreground"
             }`}
           >
             {expiredPending().length > 0 && resolved().length === 0 ? "[~]" : "[OK]"}
           </Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
             {collapsedText()}
           </Text>
         </View>
@@ -132,7 +132,7 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
 
       <If when={pending().length > 1}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-2">
-          <Text class="font-mono text-[11px] font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {t("components.approval_queue.pending_heading", {
               count: pending().length,
             })}
@@ -143,7 +143,7 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
             })}
             variant="outline"
           />
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {t("components.approval_queue.pending_note")}
           </Text>
         </View>
@@ -164,17 +164,17 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
           {pending()
             .slice(1)
             .map((approval, index) => (
-              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-1.5 last:border-b-0">
-                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
+                <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                   {index + 2}
                 </Text>
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                   {t("components.approval_queue.request_row", {
                     title: localizeHostMessage(approval.request.title),
                     kind: kindLabel(approval.request.kind),
                   })}
                 </Text>
-                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   {approval.request.tool}
                 </Text>
               </View>
@@ -185,12 +185,12 @@ export function ApprovalQueue(props: ApprovalQueueProps) {
       <If when={expiredPending().length > 0 && pending().length > 0}>
         <View class="flex w-full min-w-0 flex-col">
           {expiredPending().map((approval) => (
-            <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-1.5 last:border-b-0">
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">/</Text>
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground line-through">
+            <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">/</Text>
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground line-through">
                 {localizeHostMessage(approval.request.title)}
               </Text>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {t("components.approval_queue.expired_denied")}
               </Text>
             </View>

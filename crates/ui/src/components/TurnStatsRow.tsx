@@ -155,7 +155,7 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
     <View testID="turn-stats-row" class="w-full min-w-0">
       <If when={hasAnyData(stats())}>
         <View class="flex w-full min-w-0 flex-col bg-background">
-          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-1 py-1">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 p-1">
             <View
               role="button"
               focusable={hasDetail(stats())}
@@ -185,7 +185,7 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
                   : ""
               }`}
             >
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {hasDetail(stats()) ? (expanded() ? "▾" : "▸") : "·"}
               </Text>
               <If when={elapsed() !== null}>
@@ -198,19 +198,19 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
                 />
               </If>
               <If when={elapsed() === null}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {`${prefix()}…`}
                 </Text>
               </If>
               <If when={showSteps()}>
-                <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
+                <Text class="font-mono text-meta tabular-nums text-muted-foreground">
                   {t("components.turn_stats_row.steps_count", {
                     count: stats().steps ?? 0,
                   })}
                 </Text>
               </If>
               <If when={failedSteps() > 0}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("components.turn_stats_row.failed_steps", {
                     count: failedSteps(),
                   })}
@@ -227,7 +227,7 @@ export function TurnStatsRow(props: TurnStatsRowProps) {
           <If when={expanded() && hasDetail(stats())}>
             <View
               testID="turn-stats-details"
-              class="flex w-full min-w-0 flex-col border-t border-border bg-card px-2 py-2"
+              class="flex w-full min-w-0 flex-col border-t border-border bg-card p-2"
             >
               <KeyValueList groups={usageGroups(stats())} dense />
             </View>

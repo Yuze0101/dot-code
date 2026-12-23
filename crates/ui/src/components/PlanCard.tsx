@@ -161,7 +161,7 @@ export function PlanCard(props: PlanCardProps) {
           }
           onPress={() => setCollapsed(!collapsed())}
         />
-        <Text class="font-mono text-[11px] font-bold text-primary">
+        <Text class="font-mono text-meta font-bold text-accent-foreground">
           {t("components.plan_card.header.title")}
         </Text>
         <Badge
@@ -180,14 +180,14 @@ export function PlanCard(props: PlanCardProps) {
           variant="outline"
         />
         <View class="flex-1" />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {involving()}
         </Text>
       </View>
 
       <If when={collapsed()}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 bg-background px-3 py-2">
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
             {plan().tasks.items.length === 1
               ? t("components.plan_card.collapsed.one", {
                   count: 1,
@@ -198,7 +198,7 @@ export function PlanCard(props: PlanCardProps) {
                   goal: plan().goal,
                 })}
           </Text>
-          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
             {statusLabel(plan().status)}
           </Text>
         </View>
@@ -206,16 +206,16 @@ export function PlanCard(props: PlanCardProps) {
 
       <If when={!collapsed()}>
         <View class="flex w-full min-w-0 flex-col gap-2 px-3 pb-3 pt-1">
-          <Text class="font-mono text-sm font-bold leading-relaxed text-foreground">
+          <Text class="font-mono text-body font-bold leading-relaxed text-foreground">
             {plan().goal}
           </Text>
           <If when={(plan().summary ?? "").length > 0}>
-            <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {plan().summary ?? ""}
             </Text>
           </If>
           <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.plan_card.steps.title")}
             </Text>
             <Checklist

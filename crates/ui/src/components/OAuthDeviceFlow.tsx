@@ -126,7 +126,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
     return (
       <View testID="oauth-device-flow" class="flex w-full min-w-0 flex-col gap-3">
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-          <Text class="font-mono text-xs font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {provider()}
           </Text>
           <Badge label={badge.label} variant={badge.variant} dot={badge.dot} />
@@ -151,7 +151,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           }
         >
           <View class="flex w-full min-w-0 flex-col gap-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.oauth_device_flow.step.open_link")}
             </Text>
             <If when={(url() ?? "").length > 0}>
@@ -163,12 +163,12 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                   accessibilityLabel={t(
                     "components.oauth_device_flow.accessibility.authorization_url",
                   )}
-                  class="w-full text-[11px]"
+                  class="w-full text-meta"
                 />
               </View>
             </If>
             <If when={(url() ?? "").length === 0}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.oauth_device_flow.waiting_url")}
               </Text>
             </If>
@@ -189,7 +189,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
                   )}
                   onPress={props.onOpenBrowser}
                 />
-                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                   {state() === "browserUnavailable"
                     ? t("components.oauth_device_flow.browser_unavailable_note")
                     : t("components.oauth_device_flow.browser_manual_note")}
@@ -197,14 +197,14 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
               </View>
             </If>
 
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.oauth_device_flow.step.enter_code")}
             </Text>
             <If when={(code() ?? "").length > 0}>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 bg-card px-3 py-2">
                 <Text
                   testID="oauth-user-code"
-                  class="min-w-0 flex-1 truncate font-mono text-xl font-bold tracking-[0.22em] text-foreground"
+                  class="min-w-0 flex-1 truncate font-mono text-heading font-bold tracking-caps text-foreground"
                 >
                   {code() ?? ""}
                 </Text>
@@ -230,7 +230,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
               </View>
             </If>
             <If when={(code() ?? "").length === 0}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.oauth_device_flow.no_code")}
               </Text>
             </If>
@@ -352,7 +352,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           open={open()}
           onOpenChange={({ open: next }) => props.onOpenChange?.(next)}
         >
-          <DialogContent showCloseButton={false} class="max-w-[640px]">
+          <DialogContent showCloseButton={false} class="max-w-dialog">
             <DialogHeader>
               <DialogTitle
                 text={t("components.oauth_device_flow.dialog.title", {

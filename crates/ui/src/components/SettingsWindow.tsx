@@ -561,11 +561,11 @@ export function SettingsWindow(props: SettingsWindowProps) {
       <View class="flex w-full min-w-0 flex-col gap-1">
         <Text
           testID="settings-page-title"
-          class="font-mono text-[20px] font-bold leading-tight text-foreground"
+          class="font-mono text-heading font-bold leading-tight text-foreground"
         >
           {t(copy.titleKey)}
         </Text>
-        <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t(copy.purposeKey)}
         </Text>
       </View>
@@ -708,7 +708,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.appearance.theme.section")}
           </Text>
           <View
@@ -738,7 +738,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               />
             ))}
           </View>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("settings.appearance.theme.status", {
               theme: current.themeId,
               preview:
@@ -746,12 +746,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
             })}
           </Text>
           <If when={props.onThemeSelect === undefined}>
-            <Text class="font-mono text-[11px] text-destructive">
+            <Text class="font-mono text-meta text-destructive">
               {t("settings.appearance.theme.unavailable")}
             </Text>
           </If>
           <If when={rowErrors()["appearance.theme"] !== undefined}>
-            <Text class="font-mono text-[11px] font-bold text-destructive">
+            <Text class="font-mono text-meta font-bold text-destructive">
               {t("settings.appearance.theme.error_kept", {
                 error: rowErrors()["appearance.theme"] ?? "",
                 theme: current.themeId,
@@ -760,7 +760,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           </If>
         </View>
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.appearance.scheme.section")}
           </Text>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
@@ -796,12 +796,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
               />
             </ToggleGroup>
             <If when={props.onColorSchemeChange === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.appearance.scheme.unavailable")}
               </Text>
             </If>
             <If when={rowErrors()["appearance.scheme"] !== undefined}>
-              <Text class="font-mono text-[11px] font-bold text-destructive">
+              <Text class="font-mono text-meta font-bold text-destructive">
                 {t("settings.common.error_rolled_back", {
                   error: rowErrors()["appearance.scheme"] ?? "",
                 })}
@@ -1027,7 +1027,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onChange={handlePageChange}
         />
         <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.models.connections.section")}
           </Text>
           <ListPicker
@@ -1057,13 +1057,13 @@ export function SettingsWindow(props: SettingsWindowProps) {
             onSelect={(event) => props.onSelectConnection?.(event.id)}
           />
           <If when={props.onSelectConnection === undefined}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.models.connections.unavailable")}
             </Text>
           </If>
         </View>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.models.list.section", {
               connection:
                 connection || t("settings.models.list.no_connection"),
@@ -1102,24 +1102,24 @@ export function SettingsWindow(props: SettingsWindowProps) {
             />
           </If>
           <If when={!current.activeSession}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.models.list.no_active_session")}
             </Text>
           </If>
           <If when={props.onModelSelect === undefined}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.models.list.unavailable")}
             </Text>
           </If>
           <If when={current.models.models.length === 0 && !current.models.loading}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.models.list.empty_hint")}
             </Text>
           </If>
         </View>
         <If when={profile !== null}>
           <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border pt-3">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("settings.models.credentials.section", {
                 profile: profile?.label || profile?.name || "",
               })}
@@ -1174,7 +1174,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   }}
                 />
                 <If when={props.onOAuthSignIn === undefined}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("settings.models.oauth.unavailable")}
                   </Text>
                 </If>
@@ -1189,7 +1189,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   accessibilityLabel={t("settings.models.api_key.accessibility")}
                   autoCorrect={false}
                   disabled={props.onSaveApiKey === undefined}
-                  class="min-w-[220px] flex-1"
+                  class="min-w-menu flex-1"
                   onChange={(event) => {
                     apiKey.set(event.value);
                     apiKeyErrorClear();
@@ -1235,12 +1235,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 </If>
               </View>
               <If when={props.onSaveApiKey === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("settings.models.api_key.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["models.api_key"] !== undefined}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("settings.common.error", {
                     error: rowErrors()["models.api_key"] ?? "",
                   })}
@@ -1248,7 +1248,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               </If>
             </If>
             <If when={rowErrors()["models.oauth"] !== undefined}>
-              <Text class="font-mono text-[11px] font-bold text-destructive">
+              <Text class="font-mono text-meta font-bold text-destructive">
                 {t("settings.common.error", {
                   error: rowErrors()["models.oauth"] ?? "",
                 })}
@@ -1375,10 +1375,10 @@ export function SettingsWindow(props: SettingsWindowProps) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-col gap-1 bg-card px-3 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline justify-between gap-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("settings.context.header")}
             </Text>
-            <Text class="font-mono text-[13px] font-bold tabular-nums text-foreground">
+            <Text class="font-mono text-body font-bold tabular-nums text-foreground">
               {contextText}
             </Text>
           </View>
@@ -1393,7 +1393,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
             />
           </If>
           <If when={percent === null}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.context.window_unknown")}
             </Text>
           </If>
@@ -1443,7 +1443,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
             placeholder={t("settings.shortcuts.search.placeholder")}
             accessibilityLabel={t("settings.shortcuts.search.accessibility")}
             autoCorrect={false}
-            class="min-w-[220px] flex-1"
+            class="min-w-menu flex-1"
             onChange={(event) => search.set(event.value)}
           />
           <Button
@@ -1454,7 +1454,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
             accessibilityLabel={t("settings.shortcuts.clear_accessibility")}
             onPress={() => search.set("")}
           />
-          <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <Text class="font-mono text-meta tabular-nums text-muted-foreground">
             {t("settings.shortcuts.count", {
               shown: filtered.length,
               total: all.length,
@@ -1480,7 +1480,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
         <View class="flex w-full min-w-0 flex-col gap-3">
           {groups.map((group) => (
             <View class="flex w-full min-w-0 flex-col">
-              <Text class="pb-1 font-mono text-[11px] font-bold tracking-[0.12em] text-muted-foreground">
+              <Text class="pb-1 font-mono text-meta font-bold tracking-label text-muted-foreground">
                 {`:: ${group.name}`}
               </Text>
               {group.items.map((entry) => (
@@ -1488,12 +1488,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
                   testID={`settings-shortcut-${entry.id}`}
                   class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border py-2 last:border-b-0"
                 >
-                  <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <Text class="font-mono text-[13px] text-foreground">
+                  <View class="flex min-w-0 flex-1 flex-col gap-1">
+                    <Text class="font-mono text-body text-foreground">
                       {entry.label}
                     </Text>
                     <If when={(entry.description ?? "").length > 0}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {entry.description ?? ""}
                       </Text>
                     </If>
@@ -1605,11 +1605,11 @@ export function SettingsWindow(props: SettingsWindowProps) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <If when={props.toolPermissions !== undefined}>
           <View class="flex w-full min-w-0 flex-col gap-1">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("settings.tools.permissions.section")}
             </Text>
             <If when={toolPermissionsReason() !== null}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.tools.permissions.unavailable", {
                   reason: toolPermissionsReason() ?? "",
                 })}
@@ -1630,12 +1630,12 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onChange={handlePageChange}
         />
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border pt-3">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.tools.integrations.section")}
           </Text>
           <Text
             testID="integration-readonly-reason"
-            class="font-mono text-[11px] text-muted-foreground"
+            class="font-mono text-meta text-muted-foreground"
           >
             {t("settings.tools.integrations.readonly_reason")}
           </Text>
@@ -1755,20 +1755,20 @@ export function SettingsWindow(props: SettingsWindowProps) {
         />
         <View class="flex w-full min-w-0 flex-col border-t border-border">
           <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-3 border-b border-border py-2">
-            <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Text class="font-mono text-[13px] text-foreground">
+            <View class="flex min-w-0 flex-1 flex-col gap-1">
+              <Text class="font-mono text-body text-foreground">
                 {t("settings.data.all_sessions.label")}
               </Text>
-              <Text class="font-mono text-[13px] leading-snug text-muted-foreground">
+              <Text class="font-mono text-body leading-snug text-muted-foreground">
                 {t("settings.data.all_sessions.description")}
               </Text>
               <If when={props.onAllSessionsChange === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("settings.data.all_sessions.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["data.all_sessions"] !== undefined}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("settings.common.error_rolled_back", {
                     error: rowErrors()["data.all_sessions"] ?? "",
                   })}
@@ -1790,20 +1790,20 @@ export function SettingsWindow(props: SettingsWindowProps) {
             />
           </View>
           <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-3 border-b border-border py-2">
-            <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Text class="font-mono text-[13px] text-foreground">
+            <View class="flex min-w-0 flex-1 flex-col gap-1">
+              <Text class="font-mono text-body text-foreground">
                 {t("settings.data.archived_view.label")}
               </Text>
-              <Text class="font-mono text-[13px] leading-snug text-muted-foreground">
+              <Text class="font-mono text-body leading-snug text-muted-foreground">
                 {t("settings.data.archived_view.description")}
               </Text>
               <If when={props.onArchivedViewChange === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("settings.data.archived_view.unavailable")}
                 </Text>
               </If>
               <If when={rowErrors()["data.archived_view"] !== undefined}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("settings.common.error_rolled_back", {
                     error: rowErrors()["data.archived_view"] ?? "",
                   })}
@@ -1833,7 +1833,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           onSearchChange={(event) => search.set(event.query)}
           onChange={handlePageChange}
         />
-        <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t("settings.data.footer")}
         </Text>
       </View>
@@ -1967,18 +1967,18 @@ export function SettingsWindow(props: SettingsWindowProps) {
     >
       <View
         testID="settings-window"
-        class="pointer-events-auto relative z-50 flex h-[680px] max-h-full w-full min-w-0 flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none md:w-[1000px] md:max-w-full"
+        class="pointer-events-auto relative z-50 flex h-170 max-h-full w-full min-w-0 flex-col gap-4 overflow-hidden border border-border bg-background p-6 font-mono text-foreground outline-none md:w-250 md:max-w-full"
       >
         <View class="flex shrink-0 flex-col gap-1">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight text-foreground">
+            <Text class="font-display text-heading font-bold tracking-tight text-foreground">
               {t("settings.window.title")}
             </Text>
             <Badge label={t("settings.window.badge")} variant="outline" />
             <View class="flex-1" />
-            <View class="flex flex-row items-center gap-1.5">
+            <View class="flex flex-row items-center gap-2">
               <Kbd label="Ctrl+," />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.window.command_palette_hint")}
               </Text>
             </View>
@@ -1991,7 +1991,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               onPress={() => handleOpenChange(false)}
             />
           </View>
-          <Text class="text-sm leading-relaxed text-muted-foreground">
+          <Text class="font-mono text-body leading-relaxed text-muted-foreground">
             {t("settings.window.description")}
           </Text>
         </View>
@@ -2002,7 +2002,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
         >
           <View
             testID="settings-nav"
-            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border pb-2 md:w-[168px] md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:border-r md:pb-0 md:pr-2"
+            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-1 border-b border-border pb-2 md:w-42 md:flex-col md:flex-nowrap md:items-stretch md:border-b-0 md:border-r md:pb-0 md:pr-2"
             captureKeys="all"
             onKeyDown={navKey}
           >
@@ -2024,13 +2024,13 @@ export function SettingsWindow(props: SettingsWindowProps) {
                       selectPage(entry.id);
                     }
                   }}
-                  class={`flex min-h-8 min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full ${
+                  class={`flex min-h-8 min-w-0 cursor-pointer flex-row items-center gap-2 p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:w-full ${
                     selected
-                      ? "bg-secondary text-primary"
+                      ? "bg-secondary text-accent-foreground"
                       : "text-foreground hover:bg-secondary"
                   }`}
                 >
-                  <Text class="w-3 shrink-0 font-mono text-[11px] font-bold text-primary">
+                  <Text class="w-3 shrink-0 font-mono text-meta font-bold text-accent-foreground">
                     {selected ? "▸" : " "}
                   </Text>
                   <PixelIcon
@@ -2039,9 +2039,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
                     tone={selected ? "primary" : "muted"}
                   />
                   <Text
-                    class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+                    class={`min-w-0 flex-1 truncate font-mono text-body ${
                       selected
-                        ? "font-bold text-primary"
+                        ? "font-bold text-accent-foreground"
                         : "text-foreground"
                     }`}
                   >
@@ -2051,7 +2051,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
               );
             })}
             <View class="hidden md:flex md:flex-1" />
-            <Text class="hidden font-mono text-[11px] text-muted-foreground md:block">
+            <Text class="hidden font-mono text-meta text-muted-foreground md:block">
               {t("settings.nav.escape_hint")}
             </Text>
           </View>
@@ -2067,7 +2067,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
         </View>
 
         <View class="flex shrink-0 flex-row flex-wrap items-center justify-end gap-2 pt-2">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("settings.window.footer_hint")}
           </Text>
           <View class="flex-1" />

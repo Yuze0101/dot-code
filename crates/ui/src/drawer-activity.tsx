@@ -238,7 +238,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   filter.set(list[(index - 1 + list.length) % list.length].id);
                 }
               }}
-              class={`flex cursor-pointer flex-row items-center gap-1 border-b-2 px-1.5 py-1.5 font-mono text-xs focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              class={`flex cursor-pointer flex-row items-center gap-1 border-b-2 p-2 font-mono text-meta focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 filter() === tab.id
                   ? "border-b-primary font-bold text-foreground"
                   : "border-b-transparent text-muted-foreground hover:text-foreground"
@@ -299,7 +299,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
           return (
             <View
               testID={`activity-card-${session.id}`}
-              class="flex w-full min-w-0 flex-col gap-1 border border-border bg-background p-2.5"
+              class="flex w-full min-w-0 flex-col gap-1 border border-border bg-background p-3"
             >
               <View
                 role="button"
@@ -318,38 +318,38 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
                   <View class="flex w-4 shrink-0 items-center justify-center">
                     <If when={running}>
-                      <Text class="font-mono text-[13px] text-primary">●</Text>
+                      <Text class="font-mono text-body text-accent-foreground">●</Text>
                     </If>
                     <If when={failed}>
-                      <Text class="font-mono text-[13px] text-destructive">×</Text>
+                      <Text class="font-mono text-body text-destructive">×</Text>
                     </If>
                     <If when={!running && !failed && unread}>
-                      <Text class="font-mono text-[13px] text-primary">○</Text>
+                      <Text class="font-mono text-body text-accent-foreground">○</Text>
                     </If>
                   </View>
-                  <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+                  <View class="flex min-w-0 flex-1 flex-col gap-1">
+                    <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
                       {session.title || t("drawer.activity.no_title")}
                     </Text>
-                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                       {[project || t("drawer.activity.no_project"), session.branch, session.model]
                         .filter(Boolean)
                         .join(" · ")}
                     </Text>
                   </View>
                   <If when={running}>
-                    <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                       {clockText(now() - sinceFor(session))}
                     </Text>
                   </If>
                   <If when={!running && updated > 0}>
-                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                       {agoText(updated, now())}
                     </Text>
                   </If>
                 </View>
                 <If when={running}>
-                  <View class="flex min-w-0 flex-row items-center gap-1.5 pl-6">
+                  <View class="flex min-w-0 flex-row items-center gap-2 pl-6">
                     <ShimmerLabel
                       label={progressText(session)}
                       state="running"
@@ -359,7 +359,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                 </If>
                 <If when={!running}>
                   <Text
-                    class={`min-w-0 pl-6 font-mono text-[11px] ${
+                    class={`min-w-0 pl-6 font-mono text-meta ${
                       failed ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
@@ -367,13 +367,13 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   </Text>
                 </If>
                 <If when={(message ?? "").length > 0}>
-                  <Text class="min-w-0 pl-6 font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 pl-6 font-mono text-meta text-muted-foreground">
                     {message ?? ""}
                   </Text>
                 </If>
               </View>
               <If when={running || unread}>
-                <View class="flex w-full flex-row items-center justify-end gap-1.5 pl-6">
+                <View class="flex w-full flex-row items-center justify-end gap-2 pl-6">
                   <If when={running}>
                     <Button
                       testID={`activity-stop-${session.id}`}

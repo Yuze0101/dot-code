@@ -638,12 +638,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       }
     >
     <View testID="git-panel" class="flex w-full min-w-0 flex-col gap-2">
-      <View class="flex w-full min-w-0 flex-row items-center gap-1.5">
+      <View class="flex w-full min-w-0 flex-row items-center gap-2">
         <PixelIcon name="git-branch" size="sm" tone="muted" />
-        <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+        <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
           {repo().branch ?? t("drawer.git.detached_head")}
         </Text>
-        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
           {syncText()}
         </Text>
         <View class="flex-1" />
@@ -657,7 +657,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               <PixelIcon name="more-horizontal" size="xs" tone="muted" />
             </PopoverTrigger>
           </WithTooltip>
-          <PopoverContent contentClass="min-w-[210px] p-0">
+          <PopoverContent contentClass="min-w-53 p-0">
             <MenuPanel>
               <MenuRow label={t("drawer.git.fetch")} icon="refresh" onPress={() => runAction("fetch")} />
               <MenuRow label={t("drawer.git.pull_fast_forward")} icon="arrow-down" onPress={() => runAction("pull")} />
@@ -702,13 +702,13 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               tab.set(item.id);
               error.set(null);
             }}
-            class={`flex cursor-pointer items-center border-b-2 px-2 py-1.5 font-mono text-xs ${
+            class={`flex cursor-pointer items-center border-b-2 p-2 font-mono text-meta ${
               tab() === item.id
                 ? "border-b-primary font-bold text-foreground"
                 : "border-b-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
-            <Text class="font-mono text-xs">{t(item.labelKey)}</Text>
+            <Text class="font-mono text-meta">{t(item.labelKey)}</Text>
           </View>
         ))}
       </View>
@@ -716,12 +716,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
       <If when={loading()}>
         <View class="flex flex-row items-center gap-2">
           <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.git.loading_panel")} />
-          <Text class="font-mono text-xs text-muted-foreground">{t("drawer.git.loading")}</Text>
+          <Text class="font-mono text-meta text-muted-foreground">{t("drawer.git.loading")}</Text>
         </View>
       </If>
       <If when={error() !== null}>
         <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-          <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
+          <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
           <Button
             label={t("drawer.common.try_again")}
             variant="outline"
@@ -766,7 +766,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                       }
                       class="flex h-8 w-7 shrink-0 cursor-pointer items-center justify-center hover:bg-secondary"
                     >
-                      <Text class="font-mono text-xs text-foreground">
+                      <Text class="font-mono text-meta text-foreground">
                         {checked ? "[x]" : "[ ]"}
                       </Text>
                     </View>
@@ -775,12 +775,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                       focusable
                       accessibilityLabel={t("drawer.git.inspect_file_a11y", { path: file.path })}
                       onPress={() => loadDiff(file.path, file.staged && !file.unstaged)}
-                      class="flex min-h-8 min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary"
+                      class="flex min-h-8 min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 p-1 hover:bg-secondary"
                     >
-                      <Text class="w-6 shrink-0 font-mono text-[11px] font-bold text-primary">
+                      <Text class="w-6 shrink-0 font-mono text-meta font-bold text-accent-foreground">
                         {statusCode(file)}
                       </Text>
-                      <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                         {file.path}
                       </Text>
                       <If when={file.staged}>
@@ -790,8 +790,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                         <Badge label={t("drawer.git.badge_working")} variant="outline" />
                       </If>
                       <If when={!file.binary}>
-                        <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
-                        <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
+                        <Text class="shrink-0 font-mono text-meta text-accent-foreground">{`+${file.added}`}</Text>
+                        <Text class="shrink-0 font-mono text-meta text-destructive">{`−${file.removed}`}</Text>
                       </If>
                     </View>
                   </View>
@@ -799,14 +799,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               })}
             </View>
             <If when={activeChosen()}>
-              <View class="flex w-full flex-row flex-wrap items-center gap-1.5 border border-border bg-secondary p-1.5">
+              <View class="flex w-full flex-row flex-wrap items-center gap-2 border border-border bg-secondary p-2">
                 <Button label={t("drawer.git.stage_selected")} variant="outline" size="xs" onPress={stageSelected} />
                 <Button label={t("drawer.git.unstage")} variant="outline" size="xs" onPress={unstageSelected} />
                 <Button label={t("drawer.git.discard_unstaged")} variant="destructive" size="xs" onPress={discardSelected} />
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("drawer.git.commit_message_heading")}
               </Text>
               <Input
@@ -830,23 +830,23 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   }
                   onPress={commitStaged}
                 />
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {snapshot().commit.commitReason ?? t("drawer.git.staged_count", { count: snapshot().commit.stagedCount })}
                 </Text>
               </View>
             </View>
             <If when={files().some((file) => `${file.index}${file.worktree}`.includes("U"))}>
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {t("drawer.git.resolve_conflicts")}
               </Text>
             </If>
             <If when={selectedFile() !== null}>
               <View class="flex w-full flex-col gap-1 border-t border-border pt-2">
                 <View class="flex w-full flex-row items-center gap-2">
-                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {selectedStaged() ? t("drawer.git.staged_heading") : t("drawer.git.working_tree_heading")}
                   </Text>
-                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                     {selectedFile() ?? ""}
                   </Text>
                   <Button
@@ -890,7 +890,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </View>
                 <If when={diffSelection() !== null && selectedDiffQuote() !== null}>
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
-                    <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                       {selectedFile() ?? selectedDiffQuote()?.path ?? ""}
                       {selectedDiffQuote()?.start === selectedDiffQuote()?.end
                         ? `:${selectedDiffQuote()?.start ?? 0}`
@@ -918,7 +918,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   </View>
                 </If>
                 <If when={diffError() !== null}>
-                  <Text class="font-mono text-[11px] text-destructive">{diffError() ?? ""}</Text>
+                  <Text class="font-mono text-meta text-destructive">{diffError() ?? ""}</Text>
                 </If>
                 <If when={diffText().length > 0}>
                   <DiffView
@@ -935,12 +935,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                 </If>
                 <If when={diffText().length === 0 && diffError() === null && !diffLoading()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("drawer.git.no_text_diff")}
                   </Text>
                 </If>
                 <If when={diffCut()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">{t("drawer.git.diff_truncated")}</Text>
+                  <Text class="font-mono text-meta text-muted-foreground">{t("drawer.git.diff_truncated")}</Text>
                 </If>
               </View>
             </If>
@@ -965,17 +965,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   focusable
                   accessibilityLabel={t("drawer.git.commit_a11y", { hash: entry.shortHash, subject: entry.subject })}
                   onPress={() => openCommit(entry)}
-                  class="flex min-h-8 w-full min-w-0 cursor-pointer flex-col gap-0.5 border-b border-border px-2 py-1.5 last:border-b-0 hover:bg-secondary"
+                  class="flex min-h-8 w-full min-w-0 cursor-pointer flex-col gap-1 border-b border-border p-2 last:border-b-0 hover:bg-secondary"
                 >
                   <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                    <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+                    <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
                       {entry.shortHash}
                     </Text>
-                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                       {entry.subject}
                     </Text>
                   </View>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                     {`${entry.author} · ${entry.date}`}
                   </Text>
                 </View>
@@ -1020,10 +1020,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 />
               </View>
               <View class="flex w-full flex-col gap-1 border border-border bg-card p-2">
-                <Text class="font-mono text-xs font-bold text-foreground">
+                <Text class="font-mono text-meta font-bold text-foreground">
                   {commitDetail()?.subject ?? selectedCommit()?.subject ?? ""}
                 </Text>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {`${commitDetail()?.hash ?? selectedCommit()?.hash ?? ""} · ${
                     commitDetail()?.author ?? selectedCommit()?.author ?? ""
                   } · ${commitDetail()?.date ?? selectedCommit()?.date ?? ""}`}
@@ -1036,14 +1036,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     size="sm"
                     accessibilityLabel={t("drawer.git.loading_panel")}
                   />
-                  <Text class="font-mono text-xs text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("drawer.git.loading")}
                   </Text>
                 </View>
               </If>
               <If when={commitError() !== null}>
                 <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-                  <Text class="font-mono text-[11px] text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {commitError() ?? ""}
                   </Text>
                   <Button
@@ -1064,17 +1064,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   <View class="flex w-full min-w-0 flex-col border border-border bg-background">
                     {commitDetail()?.files.map((file) => (
                       <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
-                        <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                           {file.path}
                         </Text>
                         <If when={file.binary}>
                           <Badge label={t("drawer.git.binary")} variant="secondary" />
                         </If>
                         <If when={!file.binary}>
-                          <Text class="shrink-0 font-mono text-[11px] text-primary">
+                          <Text class="shrink-0 font-mono text-meta text-accent-foreground">
                             {`+${file.added}`}
                           </Text>
-                          <Text class="shrink-0 font-mono text-[11px] text-destructive">
+                          <Text class="shrink-0 font-mono text-meta text-destructive">
                             {`−${file.removed}`}
                           </Text>
                         </If>
@@ -1094,7 +1094,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                 </If>
                 <If when={!commitLoading() && (commitDetail()?.patch.length ?? 0) === 0}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("drawer.git.no_text_diff")}
                   </Text>
                 </If>
@@ -1113,7 +1113,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                       }}
                     />
                   </If>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("drawer.git.commit_patch_size", {
                       size: formatBytes(
                         commitDetail()?.size ?? commitDetail()?.patch.length ?? 0,
@@ -1132,8 +1132,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           <Button label={t("drawer.git.create_switch_branch")} variant="outline" size="xs" onPress={createBranch} />
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {branches().map((branch) => (
-              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-1.5 border-b border-border px-2 py-1.5 last:border-b-0">
-                <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border p-2 last:border-b-0">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                   {branch.name}
                 </Text>
                 <If when={branch.current}>
@@ -1189,16 +1189,16 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
       <If when={tab() === "remotes"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("drawer.git.remotes_note")}
           </Text>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {remotes().map((remote) => (
-              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-2 py-1.5 last:border-b-0">
-                <Text class="shrink-0 font-mono text-xs font-bold text-foreground">
+              <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border p-2 last:border-b-0">
+                <Text class="shrink-0 font-mono text-meta font-bold text-foreground">
                   {remote.name}
                 </Text>
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                   {remote.url}
                 </Text>
                 <Button
@@ -1231,7 +1231,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
       <If when={tab() === "worktrees"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+          <Text class="font-mono text-body leading-relaxed text-muted-foreground">
             {t("drawer.git.worktrees_note")}
           </Text>
           <If when={snapshot().worktrees.worktrees.length === 0}>
@@ -1243,19 +1243,19 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           </If>
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {snapshot().worktrees.worktrees.map((worktree) => (
-              <View class="flex min-h-9 w-full min-w-0 flex-col gap-1 border-b border-border px-2 py-1.5 last:border-b-0">
+              <View class="flex min-h-9 w-full min-w-0 flex-col gap-1 border-b border-border p-2 last:border-b-0">
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                     {worktree.branch ?? t("drawer.git.detached_head")}
                   </Text>
                   <If when={worktree.isCurrent}>
                     <Badge label={t("drawer.git.current")} variant="accent" />
                   </If>
                 </View>
-                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                   {worktree.path}
                 </Text>
-                <View class="flex flex-row flex-wrap items-center gap-1.5">
+                <View class="flex flex-row flex-wrap items-center gap-2">
                   <Button
                     label={t("drawer.git.open_project")}
                     variant="outline"
@@ -1306,12 +1306,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                 </View>
                 <If when={worktree.mergeReason && !worktree.canMerge}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {worktree.mergeReason}
                   </Text>
                 </If>
                 <If when={worktree.removeReason && !worktree.canRemove}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {worktree.removeReason}
                   </Text>
                 </If>

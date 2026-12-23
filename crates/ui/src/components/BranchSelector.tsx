@@ -161,7 +161,7 @@ export function BranchSelector(props: BranchSelectorProps) {
             class="min-w-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <View
-              class={`flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border bg-background px-2 py-1 hover:border-primary ${
+              class={`flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-2 border bg-background px-2 py-1 hover:border-primary ${
                 error() !== null ? "border-destructive" : "border-border"
               }`}
             >
@@ -170,38 +170,38 @@ export function BranchSelector(props: BranchSelectorProps) {
                 size="xs"
                 tone={error() !== null ? "danger" : "muted"}
               />
-              <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
+              <Text class="min-w-0 max-w-40 truncate font-mono text-meta font-bold text-foreground">
                 {branch() ?? ""}
               </Text>
               <If when={dirty()}>
-                <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+                <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
                   [!]
                 </Text>
               </If>
               <If when={aheadCount() > 0}>
-                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                   {`↑${aheadCount()}`}
                 </Text>
               </If>
               <If when={behindCount() > 0}>
-                <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                   {`↓${behindCount()}`}
                 </Text>
               </If>
               <If when={switching()}>
-                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   [~]
                 </Text>
               </If>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 ▾
               </Text>
             </View>
           </PopoverTrigger>
-          <PopoverContent contentClass="w-[360px]">
+          <PopoverContent contentClass="w-90">
             <View class="flex w-full min-w-0 flex-col gap-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {branchListReason() === null
                     ? t("components.branch_selector.header")
                     : t("components.branch_selector.header_unavailable")}
@@ -231,12 +231,12 @@ export function BranchSelector(props: BranchSelectorProps) {
                 onSelect={(event) => switchTo(event.id)}
               />
               <If when={dirty()}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.branch_selector.dirty_hint")}
                 </Text>
               </If>
               <If when={branchListReason() !== null}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {branchListReason() ?? ""}
                 </Text>
               </If>
@@ -266,7 +266,7 @@ export function BranchSelector(props: BranchSelectorProps) {
                   onPress={props.onCreateBranch}
                 />
                 <If when={newBranchReason() !== null || !canCreateBranch()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {newBranchReason() ??
                       t("components.branch_selector.new_branch_unavailable")}
                   </Text>
@@ -302,7 +302,7 @@ export function BranchSelector(props: BranchSelectorProps) {
                     newWorktreeReason() !== null || !canCreateWorktree()
                   }
                 >
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {newWorktreeReason() ??
                       t("components.branch_selector.new_worktree_unavailable")}
                   </Text>
@@ -313,7 +313,7 @@ export function BranchSelector(props: BranchSelectorProps) {
         </Popover>
       </If>
       <If when={error() !== null}>
-        <Text class="mt-1 font-mono text-[11px] font-bold text-destructive">
+        <Text class="mt-1 font-mono text-meta font-bold text-destructive">
           {t("components.branch_selector.switch_failed", {
             error: error() ?? "",
             branch: branch() ?? t("components.branch_selector.original_branch"),
@@ -321,7 +321,7 @@ export function BranchSelector(props: BranchSelectorProps) {
         </Text>
       </If>
       <If when={disabledReason() !== null}>
-        <Text class="mt-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="mt-1 font-mono text-meta text-muted-foreground">
           {disabledReason() ?? ""}
         </Text>
       </If>

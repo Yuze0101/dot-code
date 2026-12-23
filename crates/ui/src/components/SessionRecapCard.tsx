@@ -69,13 +69,13 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
               }}
               class="flex min-h-7 min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {expanded() ? "▾" : "▸"}
               </Text>
-              <Text class="shrink-0 font-mono text-[11px] font-bold text-foreground">
+              <Text class="shrink-0 font-mono text-meta font-bold text-foreground">
                 {t("components.session_recap_card.while_away")}
               </Text>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {`· ${recap().agoLabel}`}
               </Text>
               <If when={recap().notificationWake === true && !expanded()}>
@@ -106,12 +106,12 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
               }}
               class={`flex min-h-7 shrink-0 flex-row items-center gap-1 px-1 ${
                 busy() || props.onRegenerate === undefined
-                  ? "opacity-40"
+                  ? "opacity-60"
                   : "cursor-pointer hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               }`}
             >
               <Kbd label="/recap" />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.session_recap_card.regenerate")}
               </Text>
             </View>
@@ -136,11 +136,11 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
               testID="session-recap-body"
               class="flex w-full min-w-0 flex-col gap-2 border-t border-border px-3 py-2"
             >
-              <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+              <Text class="font-mono text-body leading-relaxed text-foreground">
                 {recap().summary}
               </Text>
               <If when={(recap().detail ?? "").length > 0}>
-                <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+                <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                   {recap().detail ?? ""}
                 </Text>
               </If>
@@ -157,12 +157,12 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
                   />
                 </If>
                 <If when={props.onMarkRead === undefined && recap().state !== "read"}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.session_recap_card.mark_read_unavailable")}
                   </Text>
                 </If>
                 <View class="flex-1" />
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.session_recap_card.eligibility_note")}
                 </Text>
               </View>

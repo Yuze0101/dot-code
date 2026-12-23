@@ -97,7 +97,7 @@ export function SideDrawer(props: { model: AppModel }) {
       class="flex h-full min-w-0 w-full flex-col bg-card"
     >
       <View
-        class={`flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card py-1.5 ${
+        class={`flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card py-2 ${
           platform.idiom === "terminal" ? "px-1" : "px-2"
         }`}
       >
@@ -113,7 +113,7 @@ export function SideDrawer(props: { model: AppModel }) {
             horizontal
             scrollbar={false}
             class="h-8 min-w-0 flex-1"
-            contentClass="flex flex-row items-center gap-0.5"
+            contentClass="flex flex-row items-center gap-1"
           >
             {model.fileTabs().map((tab, index) => (
               <View
@@ -142,10 +142,10 @@ export function SideDrawer(props: { model: AppModel }) {
                       selectAdjacentTab(index, event.key);
                     }
                   }}
-                  class="flex h-8 max-w-[180px] cursor-pointer flex-row items-center gap-1.5 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  class="flex h-8 max-w-45 cursor-pointer flex-row items-center gap-2 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <FileTypeIcon path={tab.path} scope="tab" />
-                  <Text class="truncate font-mono text-xs text-foreground">
+                  <Text class="truncate font-mono text-meta text-foreground">
                     {baseName(tab.path)}
                   </Text>
                 </View>
@@ -191,22 +191,22 @@ export function SideDrawer(props: { model: AppModel }) {
                       selectPanelTab(index, event.key);
                     }
                   }}
-                  class={`flex h-8 shrink-0 cursor-pointer items-center border-b-2 font-mono text-xs focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                    platform.idiom === "terminal" ? "px-0" : "px-2.5"
+                  class={`flex h-8 shrink-0 cursor-pointer items-center border-b-2 font-mono text-meta focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    platform.idiom === "terminal" ? "px-0" : "px-3"
                   } ${
                     tabbedKind() === tab.kind
                       ? "border-b-primary font-bold text-foreground"
                       : "border-b-transparent text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  <Text class="font-mono text-xs">{t(tab.labelKey)}</Text>
+                  <Text class="font-mono text-meta">{t(tab.labelKey)}</Text>
                 </View>
               ))}
             </View>
           </Scroll>
         </If>
         <If when={!previewMode() && !showTabs()}>
-          <Text class="min-w-0 max-w-[240px] truncate px-1.5 font-mono text-xs font-bold text-foreground">
+          <Text class="min-w-0 max-w-60 truncate px-2 font-mono text-meta font-bold text-foreground">
             {title()}
           </Text>
           <View class="flex-1" />

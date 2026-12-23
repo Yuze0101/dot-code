@@ -88,11 +88,11 @@ export function HomeStart(props: HomeStartProps) {
         <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-3">
           <Text
             testID="home-wordmark"
-            class="font-[family-name:Doto,monospace] text-[32px] font-bold leading-none tracking-tight text-foreground"
+            class="font-display text-hero font-bold leading-none tracking-tight text-foreground"
           >
             DOT CODE
           </Text>
-          <Text class="font-mono text-[20px] font-bold text-primary">▸_</Text>
+          <Text class="font-mono text-heading font-bold text-accent-foreground">▸_</Text>
           <View class="flex-1" />
           <If when={project() !== null}>
             <Badge
@@ -105,7 +105,7 @@ export function HomeStart(props: HomeStartProps) {
             />
           </If>
         </View>
-        <Text class="font-mono text-[13px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {project()
             ? t("home.subtitle.project", {
                 project: project()!.name,
@@ -149,16 +149,16 @@ export function HomeStart(props: HomeStartProps) {
             />
             <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
               <PixelIcon name="folder" size="sm" tone="muted" />
-              <Text class="min-w-0 max-w-[320px] truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 max-w-80 truncate font-mono text-meta text-muted-foreground">
                 {project()!.cwd}
               </Text>
               <PixelIcon name="git-branch" size="sm" tone="muted" />
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {project()!.branch || t("home.branch.none")}
               </Text>
             </View>
           </View>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {project()!.trusted
               ? t("home.trust.detail_granted")
               : t("home.trust.detail_pending")}
@@ -168,10 +168,10 @@ export function HomeStart(props: HomeStartProps) {
         <If when={samples().length > 0}>
           <View class="flex w-full min-w-0 flex-col gap-1">
             <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline justify-between gap-2">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("home.samples.title")}
               </Text>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("home.samples.hint")}
               </Text>
             </View>
@@ -199,7 +199,7 @@ export function HomeStart(props: HomeStartProps) {
                       props.onSampleFill?.(sample);
                     }
                   }}
-                  class={`flex min-h-9 w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 px-2 py-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex min-h-9 w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     activeSample() === sample.id
                       ? "border-l-primary bg-secondary"
                       : index === clampedIndex()
@@ -207,17 +207,17 @@ export function HomeStart(props: HomeStartProps) {
                         : "border-l-transparent"
                   }`}
                 >
-                  <Text class="shrink-0 font-mono text-[13px] font-bold text-primary">
+                  <Text class="shrink-0 font-mono text-body font-bold text-accent-foreground">
                     &gt;
                   </Text>
-                  <Text class="min-w-0 flex-1 truncate font-mono text-[13px] text-foreground">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-body text-foreground">
                     {sample.label}
                   </Text>
                   <If when={activeSample() === sample.id}>
                     <Badge label={t("home.samples.selected")} variant="accent" />
                   </If>
                   <If when={(sample.hint ?? "").length > 0}>
-                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                       {sample.hint ?? ""}
                     </Text>
                   </If>
@@ -229,7 +229,7 @@ export function HomeStart(props: HomeStartProps) {
 
         <If when={projects().length > 0}>
           <View class="flex w-full min-w-0 flex-col gap-1">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("home.recent.title")}
             </Text>
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
@@ -248,9 +248,9 @@ export function HomeStart(props: HomeStartProps) {
                       props.onSelectProject?.(entry);
                     }
                   }}
-                  class={`flex min-h-8 cursor-pointer flex-row items-center gap-1.5 border px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex min-h-8 cursor-pointer flex-row items-center gap-2 border px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     entry.cwd === project()!.cwd
-                      ? "border-primary bg-secondary text-primary"
+                      ? "border-primary bg-secondary text-accent-foreground"
                       : "border-border bg-card text-foreground hover:border-foreground"
                   }`}
                 >
@@ -259,9 +259,9 @@ export function HomeStart(props: HomeStartProps) {
                     size="xs"
                     tone={entry.cwd === project()!.cwd ? "primary" : "muted"}
                   />
-                  <Text class="font-mono text-[11px] font-bold">{entry.name}</Text>
+                  <Text class="font-mono text-meta font-bold">{entry.name}</Text>
                   <If when={(entry.branch ?? "").length > 0}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {entry.branch ?? ""}
                     </Text>
                   </If>

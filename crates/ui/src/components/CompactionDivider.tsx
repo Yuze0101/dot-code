@@ -81,15 +81,15 @@ export function CompactionDivider(props: CompactionDividerProps) {
           />
         </If>
         <If when={state() === "done"}>
-          <View class="flex min-w-0 flex-row flex-wrap items-baseline gap-1.5">
-            <Text class="font-[family-name:Doto,monospace] text-[18px] font-bold leading-none tabular-nums text-foreground">
+          <View class="flex min-w-0 flex-row flex-wrap items-baseline gap-2">
+            <Text class="font-display text-heading font-bold leading-none tabular-nums text-foreground">
               {formatTokens(before())}
             </Text>
-            <Text class="font-mono text-[13px] text-muted-foreground">→</Text>
-            <Text class="font-[family-name:Doto,monospace] text-[18px] font-bold leading-none tabular-nums text-foreground">
+            <Text class="font-mono text-body text-muted-foreground">→</Text>
+            <Text class="font-display text-heading font-bold leading-none tabular-nums text-foreground">
               {formatTokens(after())}
             </Text>
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.compaction_divider.tokens_label")}
             </Text>
           </View>
@@ -118,12 +118,12 @@ export function CompactionDivider(props: CompactionDividerProps) {
 
       <If when={state() === "done"}>
         <If when={summaryDeleted()}>
-          <Text class="bg-secondary px-3 py-2 font-mono text-[11px] text-muted-foreground">
+          <Text class="bg-secondary px-3 py-2 font-mono text-meta text-muted-foreground">
             {t("components.compaction_divider.summary.removed")}
           </Text>
         </If>
         <If when={!summaryDeleted() && summary() === null}>
-          <Text class="bg-secondary px-3 py-2 font-mono text-[11px] text-muted-foreground">
+          <Text class="bg-secondary px-3 py-2 font-mono text-meta text-muted-foreground">
             {t("components.compaction_divider.summary.none")}
           </Text>
         </If>
@@ -145,63 +145,63 @@ export function CompactionDivider(props: CompactionDividerProps) {
                   toggle();
                 }
               }}
-              class="flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              class="flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 p-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {expanded() ? "▾" : "▸"}
               </Text>
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                 {t("components.compaction_divider.summary.toggle", {
                   count: withCommas(charCount()),
                 })}
               </Text>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {t("components.compaction_divider.summary.keep_recent")}
               </Text>
             </View>
             <If when={expanded()}>
               <View
                 testID="compaction-summary"
-                class="flex w-full min-w-0 flex-col gap-2 bg-secondary px-3 py-3"
+                class="flex w-full min-w-0 flex-col gap-2 bg-secondary p-3"
               >
-                <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+                <Text class="font-mono text-body leading-relaxed text-foreground">
                   {summary()!.body}
                 </Text>
                 <If when={(summary()!.goal ?? "").length > 0}>
-                  <View class="flex w-full min-w-0 flex-col gap-0.5">
-                    <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <View class="flex w-full min-w-0 flex-col gap-1">
+                    <Text class="font-mono text-meta font-bold text-muted-foreground">
                       {t("components.compaction_divider.summary.goal")}
                     </Text>
-                    <Text class="font-mono text-[13px] text-foreground">
+                    <Text class="font-mono text-body text-foreground">
                       {summary()!.goal ?? ""}
                     </Text>
                   </View>
                 </If>
                 <If when={(summary()!.done ?? []).length > 0}>
-                  <View class="flex w-full min-w-0 flex-col gap-0.5">
-                    <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <View class="flex w-full min-w-0 flex-col gap-1">
+                    <Text class="font-mono text-meta font-bold text-muted-foreground">
                       {t("components.compaction_divider.summary.done")}
                     </Text>
                     {(summary()!.done ?? []).map((item) => (
-                      <Text class="font-mono text-[11px] text-foreground">
+                      <Text class="font-mono text-meta text-foreground">
                         {`[OK] ${item}`}
                       </Text>
                     ))}
                   </View>
                 </If>
                 <If when={(summary()!.todo ?? []).length > 0}>
-                  <View class="flex w-full min-w-0 flex-col gap-0.5">
-                    <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <View class="flex w-full min-w-0 flex-col gap-1">
+                    <Text class="font-mono text-meta font-bold text-muted-foreground">
                       {t("components.compaction_divider.summary.todo")}
                     </Text>
                     {(summary()!.todo ?? []).map((item) => (
-                      <Text class="font-mono text-[11px] text-foreground">
+                      <Text class="font-mono text-meta text-foreground">
                         {`[ ] ${item}`}
                       </Text>
                     ))}
                   </View>
                 </If>
-                <Text class="border-t border-border pt-2 font-mono text-[11px] text-muted-foreground">
+                <Text class="border-t border-border pt-2 font-mono text-meta text-muted-foreground">
                   {t("components.compaction_divider.summary.footer")}
                 </Text>
               </View>

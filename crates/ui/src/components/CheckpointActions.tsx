@@ -70,8 +70,8 @@ export function CheckpointActions(props: CheckpointActionsProps) {
     <View testID="checkpoint-actions" class="flex w-full min-w-0 flex-col gap-1">
       <If when={state() === "kept"}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+          <Text class="font-mono text-meta font-bold text-accent-foreground">[OK]</Text>
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
             {checkpoint().fileCount === 1
               ? t("components.checkpoint_actions.kept.one", {
                   turn: checkpoint().turn,
@@ -81,7 +81,7 @@ export function CheckpointActions(props: CheckpointActionsProps) {
                   count: checkpoint().fileCount,
                 })}
           </Text>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {formatClock(checkpoint().createdAt)}
           </Text>
         </View>
@@ -89,8 +89,8 @@ export function CheckpointActions(props: CheckpointActionsProps) {
 
       <If when={state() === "discarded"}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-l-2 border-l-destructive bg-card px-3 py-2">
-          <Text class="font-mono text-[11px] font-bold text-destructive">[~]</Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+          <Text class="font-mono text-meta font-bold text-destructive">[~]</Text>
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
             {t("components.checkpoint_actions.discarded", {
               turn: checkpoint().turn,
             })}

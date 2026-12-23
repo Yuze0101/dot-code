@@ -150,32 +150,32 @@ export function ReviewHeader(props: ReviewHeaderProps) {
     <View testID="review-header" class="flex w-full min-w-0 flex-col">
       <If when={view() === null}>
         <View class="flex w-full min-w-0 flex-row items-center gap-2 border-t border-b border-border px-1 py-2">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.review_header.no_linked_pr")}
           </Text>
         </View>
       </If>
       <If when={view() !== null}>
-        <View class="flex w-full min-w-0 flex-col gap-1.5 border-t border-b border-border px-1 py-2">
+        <View class="flex w-full min-w-0 flex-col gap-2 border-t border-b border-border px-1 py-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
-            <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta font-bold text-muted-foreground">
               {`#${view()?.number ?? 0}`}
             </Text>
-            <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold leading-relaxed text-foreground">
+            <Text class="min-w-0 flex-1 font-mono text-body font-bold leading-relaxed text-foreground">
               {view()?.title ?? ""}
             </Text>
           </View>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-x-2 gap-y-1">
-            <Text class="font-mono text-[11px] font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-foreground">
               {`@${view()?.author ?? ""}`}
             </Text>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {`${view()?.headBranch ?? ""} → ${view()?.baseBranch ?? ""}`}
             </Text>
-            <Text class="font-mono text-[11px] tabular-nums text-primary">
+            <Text class="font-mono text-meta tabular-nums text-accent-foreground">
               {`+${view()?.additions ?? 0}`}
             </Text>
-            <Text class="font-mono text-[11px] tabular-nums text-destructive">
+            <Text class="font-mono text-meta tabular-nums text-destructive">
               {`−${view()?.deletions ?? 0}`}
             </Text>
           </View>
@@ -189,7 +189,7 @@ export function ReviewHeader(props: ReviewHeaderProps) {
             </If>
             <View class="flex-1" />
             <If when={view()?.readOnly === true}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.review_header.read_only")}
               </Text>
             </If>
@@ -216,13 +216,13 @@ export function ReviewHeader(props: ReviewHeaderProps) {
               />
             </If>
             <If when={copied()}>
-              <Text class="font-mono text-[11px] font-bold text-primary">
+              <Text class="font-mono text-meta font-bold text-accent-foreground">
                 {t("components.review_header.copied")}
               </Text>
             </If>
           </View>
           <If when={openReason() !== null || copyReason() !== null}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {[openReason(), copyReason()]
                 .filter((part) => part !== null)
                 .join(" · ")}

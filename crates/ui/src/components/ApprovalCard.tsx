@@ -266,12 +266,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
           }`}
         >
           <Text
-            class={`font-mono text-[11px] font-bold ${
+            class={`font-mono text-meta font-bold ${
               resolvedState()?.outcome === "denied" ||
               resolvedState()?.outcome === "expired" ||
               resolvedState()?.outcome === "cancelled"
                 ? "text-destructive"
-                : "text-primary"
+                : "text-accent-foreground"
             }`}
           >
             {resolvedState()?.outcome === "denied"
@@ -281,14 +281,14 @@ export function ApprovalCard(props: ApprovalCardProps) {
                 ? "[~]"
                 : "[OK]"}
           </Text>
-          <Text class="font-mono text-[11px] font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {outcomeLabel(resolvedState()!.outcome)}
           </Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {request().command ?? localizeHostMessage(request().title)}
           </Text>
           <If when={(resolvedState()?.note ?? "").length > 0}>
-            <Text class="max-w-[50%] truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="max-w-1/2 truncate font-mono text-meta text-muted-foreground">
               {resolvedState()?.note ?? ""}
             </Text>
           </If>

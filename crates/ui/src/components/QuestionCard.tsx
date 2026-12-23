@@ -370,7 +370,7 @@ export function QuestionCard(props: QuestionCardProps) {
   const statusTone = () => {
     const outcome = response()?.outcome;
     if (outcome === "answered") {
-      return { mark: "[OK]", color: "text-primary", border: "border-l-primary" };
+      return { mark: "[OK]", color: "text-accent-foreground", border: "border-l-primary" };
     }
     if (outcome === "skipped") {
       return { mark: "[~]", color: "text-muted-foreground", border: "border-l-border" };
@@ -386,17 +386,17 @@ export function QuestionCard(props: QuestionCardProps) {
         <View
           class={`flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 bg-card px-3 py-2 ${statusTone().border}`}
         >
-          <Text class={`font-mono text-[11px] font-bold ${statusTone().color}`}>
+          <Text class={`font-mono text-meta font-bold ${statusTone().color}`}>
             {statusTone().mark}
           </Text>
-          <Text class="font-mono text-[11px] font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {statusLabel()}
           </Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {request().title}
           </Text>
           <If when={response()?.outcome === "answered"}>
-            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta text-muted-foreground">
               {(response()?.answers.length ?? 0) === 1
                 ? t("components.question_card.answer_count.one", {
                     count: response()?.answers.length ?? 0,
@@ -466,7 +466,7 @@ export function QuestionCard(props: QuestionCardProps) {
 
         <If when={currentPrompt() !== null && otherSelected()}>
           <View class="flex w-full min-w-0 flex-col gap-1 px-3 pb-2">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.question_card.other.section", {
                 label:
                   currentPrompt()?.otherLabel ??
@@ -508,9 +508,9 @@ export function QuestionCard(props: QuestionCardProps) {
         </If>
 
         <If when={disabledOptions().length > 0}>
-          <View class="flex w-full min-w-0 flex-col gap-0.5 px-3 pb-2">
+          <View class="flex w-full min-w-0 flex-col gap-1 px-3 pb-2">
             {disabledOptions().map((option) => (
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.question_card.option_unavailable", {
                   label: option.label,
                   reason:
@@ -523,7 +523,7 @@ export function QuestionCard(props: QuestionCardProps) {
         </If>
 
         <If when={questions().length === 0}>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.question_card.empty")}
           </Text>
         </If>

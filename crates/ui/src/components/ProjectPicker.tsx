@@ -122,7 +122,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
   return (
     <View testID="project-picker" class="flex w-full min-w-0 flex-col gap-3">
       <View class="flex w-full min-w-0 flex-col gap-1">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="font-mono text-meta font-bold text-muted-foreground">
           {t("components.project_picker.header")}
         </Text>
         <Input
@@ -193,14 +193,14 @@ export function ProjectPicker(props: ProjectPickerProps) {
       <If when={inspection() !== null || error() !== null}>
         <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-primary bg-card px-3 py-2">
           <If when={inspecting()}>
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.project_picker.status.checking")}
             </Text>
           </If>
           <If when={!inspecting() && inspection() !== null}>
             <Text
               testID="project-picker-status"
-              class={`font-mono text-[11px] font-bold ${
+              class={`font-mono text-meta font-bold ${
                 inspection()?.exists === false ? "text-destructive" : "text-foreground"
               }`}
             >
@@ -208,7 +208,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
             </Text>
           </If>
           <If when={inspection()?.exists === true}>
-            <Text class="truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="truncate font-mono text-meta text-muted-foreground">
               {inspection()?.cwd ?? ""}
             </Text>
             <View class="flex flex-row flex-wrap items-center gap-2 pt-1">
@@ -262,7 +262,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
       </If>
 
       <View class="flex w-full min-w-0 flex-col gap-1">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="font-mono text-meta font-bold text-muted-foreground">
           {t("components.project_picker.recent.title")}
         </Text>
         <ListPicker

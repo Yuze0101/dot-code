@@ -1128,9 +1128,9 @@ export function ModelChip(props: { model: AppModel }) {
   const listHeightClass = () => {
     const height = windowSize().height;
     if (platform.idiom === "terminal") {
-      return height < 480 ? "max-h-[112px]" : "max-h-[180px]";
+      return height < 480 ? "max-h-28" : "max-h-45";
     }
-    return height < 680 ? "max-h-[180px]" : "max-h-[280px]";
+    return height < 680 ? "max-h-45" : "max-h-70";
   };
 
   const footerHint = () => {
@@ -1146,8 +1146,8 @@ export function ModelChip(props: { model: AppModel }) {
 
   const renderError = () => (
     <If when={pickerError().length > 0}>
-      <View role="alert" class="px-2.5 py-1.5">
-        <Text class="font-mono text-[11px] text-destructive">
+      <View role="alert" class="px-3 py-2">
+        <Text class="font-mono text-meta text-destructive">
           {pickerError()}
         </Text>
       </View>
@@ -1160,16 +1160,16 @@ export function ModelChip(props: { model: AppModel }) {
         testID="model-picker-view-model"
         class="flex w-full min-w-0 flex-col"
       >
-        <View class="flex w-full min-w-0 flex-row items-center gap-2 px-2.5 pt-2">
+        <View class="flex w-full min-w-0 flex-row items-center gap-2 px-3 pt-2">
           <Text
             testID="model-picker-title"
-            class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+            class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground"
           >
             {hasEffortHeader()
               ? t("composer.picker.model_title_effort")
               : t("composer.picker.model_title")}
           </Text>
-          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
             {snapshot().activeId
               ? t("composer.picker.session_scope")
               : t("composer.picker.default_scope")}
@@ -1228,7 +1228,7 @@ export function ModelChip(props: { model: AppModel }) {
             class="flex w-full min-w-0 flex-col"
           >
             <If when={loadingFor(connection())}>
-              <View class="flex flex-row items-center gap-2 px-2.5 py-2">
+              <View class="flex flex-row items-center gap-2 px-3 py-2">
                 <Spinner
                   variant="matrix"
                   size="sm"
@@ -1236,7 +1236,7 @@ export function ModelChip(props: { model: AppModel }) {
                     "composer.loading_models_accessibility",
                   )}
                 />
-                <Text class="font-mono text-xs text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("composer.loading_models")}
                 </Text>
               </View>
@@ -1247,7 +1247,7 @@ export function ModelChip(props: { model: AppModel }) {
                 (errorFor(connection()) ?? "").length > 0
               }
             >
-              <Text class="px-2.5 py-2 font-mono text-[11px] text-destructive">
+              <Text class="px-3 py-2 font-mono text-meta text-destructive">
                 {localizeHostMessage(
                   errorFor(connection()),
                   errorFor(connection()) ?? "",
@@ -1297,12 +1297,12 @@ export function ModelChip(props: { model: AppModel }) {
                           current: selected,
                         }}
                         onPress={() => chooseModelAtIndex(row, rowIndex)}
-                        class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        class={`flex min-w-0 flex-1 cursor-pointer flex-row items-center gap-2 px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                           highlighted ? "bg-secondary" : "hover:bg-secondary"
                         }`}
                       >
                         <View class="flex min-w-0 flex-1 flex-col">
-                          <Text class="min-w-0 truncate font-mono text-xs text-foreground">
+                          <Text class="min-w-0 truncate font-mono text-meta text-foreground">
                             {row.custom
                               ? t("composer.use_query_label", {
                                   query: row.model,
@@ -1310,18 +1310,18 @@ export function ModelChip(props: { model: AppModel }) {
                               : modelLabel(row.model)}
                           </Text>
                           <If when={description.length > 0}>
-                            <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                            <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                               {description}
                             </Text>
                           </If>
                         </View>
                         <If when={source.length > 0}>
-                          <Text class="max-w-[100px] shrink-0 truncate font-mono text-[10px] text-muted-foreground">
+                          <Text class="max-w-25 shrink-0 truncate font-mono text-meta text-muted-foreground">
                             {source}
                           </Text>
                         </If>
                         <If when={selected}>
-                          <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                             {t("composer.picker.current_tag")}
                           </Text>
                           <PixelIcon name="check" size="xs" tone="primary" />
@@ -1363,15 +1363,15 @@ export function ModelChip(props: { model: AppModel }) {
                 query().trim().length === 0
               }
             >
-              <Text class="px-2.5 py-2 font-mono text-[11px] text-muted-foreground">
+              <Text class="px-3 py-2 font-mono text-meta text-muted-foreground">
                 {t("composer.connection_no_models")}
               </Text>
             </If>
           </View>
         </Scroll>
         {renderError()}
-        <View class="flex w-full min-w-0 flex-row items-center justify-between gap-2 px-2.5 pb-1.5">
-          <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+        <View class="flex w-full min-w-0 flex-row items-center justify-between gap-2 px-3 pb-2">
+          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
             {footerHint()}
           </Text>
         </View>
@@ -1425,14 +1425,14 @@ export function ModelChip(props: { model: AppModel }) {
           <View class="flex min-w-0 flex-1 flex-col">
             <Text
               testID="model-picker-title"
-              class="min-w-0 truncate font-mono text-xs font-bold text-foreground"
+              class="min-w-0 truncate font-mono text-meta font-bold text-foreground"
             >
               {t("composer.picker.reasoning_title", {
                 model: modelLabel(stagedModel()?.model ?? snapshot().model),
               })}
             </Text>
             <If when={stagedModel() !== null && !isCurrent()}>
-              <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+              <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                 {t("composer.picker.reasoning_current", {
                   model: modelLabel(snapshot().model),
                 })}
@@ -1476,21 +1476,21 @@ export function ModelChip(props: { model: AppModel }) {
                     current: row.current,
                   }}
                   onPress={() => applyReasoningRow(row, rowIndex)}
-                  class={`flex w-full min-w-0 cursor-pointer flex-col gap-0.5 px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex w-full min-w-0 cursor-pointer flex-col gap-1 px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     highlighted ? "bg-secondary" : "hover:bg-secondary"
                   }`}
                 >
                   <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                       {row.label}
                     </Text>
                     <If when={row.defaultTag}>
-                      <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                         {t("composer.picker.default_tag")}
                       </Text>
                     </If>
                     <If when={row.current}>
-                      <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                         {t("composer.picker.current_tag")}
                       </Text>
                     </If>
@@ -1501,7 +1501,7 @@ export function ModelChip(props: { model: AppModel }) {
                       <PixelIcon name="check" size="xs" tone="primary" />
                     </If>
                   </View>
-                  <Text class="min-w-0 font-mono text-[10px] text-muted-foreground">
+                  <Text class="min-w-0 font-mono text-meta text-muted-foreground">
                     {row.description}
                   </Text>
                 </View>
@@ -1510,7 +1510,7 @@ export function ModelChip(props: { model: AppModel }) {
           </View>
         </Scroll>
         <If when={unsupported()}>
-          <Text class="px-2.5 py-1 font-mono text-[10px] text-destructive">
+          <Text class="px-3 py-1 font-mono text-meta text-destructive">
             {t("composer.effort_unsupported_saved", {
               effort: effortLabel(effectiveEffort()),
               model: modelLabel(stagedModel()?.model ?? snapshot().model),
@@ -1518,8 +1518,8 @@ export function ModelChip(props: { model: AppModel }) {
           </Text>
         </If>
         {renderError()}
-        <View class="flex w-full min-w-0 flex-row items-center px-2.5 py-1.5">
-          <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+        <View class="flex w-full min-w-0 flex-row items-center px-3 py-2">
+          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
             {footerHint()}
           </Text>
         </View>
@@ -1543,12 +1543,12 @@ export function ModelChip(props: { model: AppModel }) {
           />
           <Text
             testID="model-picker-title"
-            class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground"
+            class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground"
           >
             {t("composer.picker.advanced_title")}
           </Text>
         </View>
-        <Text class="px-2.5 py-1 font-mono text-[11px] text-destructive">
+        <Text class="px-3 py-1 font-mono text-meta text-destructive">
           {t("composer.picker.advanced_warning")}
         </Text>
         <Scroll class={`${listHeightClass()} w-full min-w-0`}>
@@ -1582,22 +1582,22 @@ export function ModelChip(props: { model: AppModel }) {
                     current: row.current,
                   }}
                   onPress={() => applyAdvancedRow(row, rowIndex)}
-                  class={`flex w-full min-w-0 cursor-pointer flex-col gap-0.5 px-2.5 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex w-full min-w-0 cursor-pointer flex-col gap-1 px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     highlighted ? "bg-secondary" : "hover:bg-secondary"
                   }`}
                 >
                   <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                       {row.label}
                     </Text>
                     <If when={row.current}>
-                      <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                         {t("composer.picker.current_tag")}
                       </Text>
                       <PixelIcon name="check" size="xs" tone="primary" />
                     </If>
                   </View>
-                  <Text class="min-w-0 font-mono text-[10px] text-muted-foreground">
+                  <Text class="min-w-0 font-mono text-meta text-muted-foreground">
                     {row.description}
                   </Text>
                 </View>
@@ -1606,8 +1606,8 @@ export function ModelChip(props: { model: AppModel }) {
           </View>
         </Scroll>
         {renderError()}
-        <View class="flex w-full min-w-0 flex-row items-center px-2.5 py-1.5">
-          <Text class="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+        <View class="flex w-full min-w-0 flex-row items-center px-3 py-2">
+          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
             {footerHint()}
           </Text>
         </View>
@@ -1642,32 +1642,32 @@ export function ModelChip(props: { model: AppModel }) {
         })}
         disabled={snapshot().model === "NO MODEL" && !hasReadyProfile()}
         class={`cursor-pointer border bg-background ${
-          platform.idiom === "terminal" ? "px-1.5 py-0.5" : "px-2.5 py-1"
+          platform.idiom === "terminal" ? "px-2 py-1" : "px-3 py-1"
         } ${
           snapshot().model === "NO MODEL"
             ? "border-border"
             : "border-border hover:border-primary"
         }`}
       >
-        <View class="flex min-w-0 flex-row items-center gap-1.5">
+        <View class="flex min-w-0 flex-row items-center gap-2">
           <If when={platform.idiom !== "terminal"}>
             <PixelIcon name="sparkles" size="sm" tone="muted" />
           </If>
-          <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
+          <Text class="max-w-45 truncate font-mono text-meta font-bold text-foreground">
             {snapshot().model === "NO MODEL" ? t("composer.no_model") : modelText()}
           </Text>
           <If when={effortHint().length > 0}>
-            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta text-muted-foreground">
               {effortHint()}
             </Text>
           </If>
           <If when={snapshot().pending !== null}>
-            <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta text-muted-foreground">
               {t("composer.next_message_tag")}
             </Text>
           </If>
           <If when={platform.idiom === "terminal"}>
-            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta text-muted-foreground">
               ▾
             </Text>
           </If>
@@ -1678,7 +1678,7 @@ export function ModelChip(props: { model: AppModel }) {
       </PopoverTrigger>
       <PopoverContent
         contentClass={
-          platform.idiom === "terminal" ? "w-[352px] p-0" : "w-[380px] p-0"
+          platform.idiom === "terminal" ? "w-88 p-0" : "w-95 p-0"
         }
       >
         <MenuPanel class="w-full min-w-0">

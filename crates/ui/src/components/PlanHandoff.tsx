@@ -53,7 +53,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
       <If when={state() === "started"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
           <Badge label={t("components.plan_handoff.started.badge")} variant="accent" />
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {t("components.plan_handoff.started.detail", {
               title:
                 planTitle() ??
@@ -67,7 +67,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
       <If when={state() === "cancelled"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-border bg-card px-3 py-2">
           <Badge label={t("components.plan_handoff.cancelled.badge")} variant="outline" />
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {t("components.plan_handoff.cancelled.detail")}
           </Text>
         </View>
@@ -75,11 +75,11 @@ export function PlanHandoff(props: PlanHandoffProps) {
 
       <If when={state() === "awaiting"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-            <Text class="font-sans text-sm font-semibold text-foreground">
+          <View class="flex min-w-0 flex-1 flex-col gap-1">
+            <Text class="font-mono text-body font-semibold text-foreground">
               {prompt()}
             </Text>
-            <Text class="truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="truncate font-mono text-meta text-muted-foreground">
               {planTitle() ?? t("components.plan_handoff.review_ready")}
             </Text>
           </View>
@@ -122,7 +122,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
 
       <If when={state() === "editing"}>
         <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <Text class="font-mono text-[11px] font-bold text-primary">
+          <Text class="font-mono text-meta font-bold text-accent-foreground">
             {t("components.plan_handoff.editing.title")}
           </Text>
           <Textarea

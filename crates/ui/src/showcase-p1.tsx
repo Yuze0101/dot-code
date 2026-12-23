@@ -81,10 +81,10 @@ function Section(props: {
       class="flex w-full min-w-0 flex-col gap-3 border-t border-border pt-4"
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
-        <Text class="font-mono text-[13px] font-bold text-foreground">
+        <Text class="font-mono text-body font-bold text-foreground">
           {props.title}
         </Text>
-        <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -99,12 +99,12 @@ function Case(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="flex min-w-[280px] flex-1 flex-col gap-2 bg-card p-3">
-      <View class="flex w-full min-w-0 flex-col gap-0.5">
-        <Text class="font-mono text-[11px] font-bold text-foreground">
+    <View class="flex min-w-70 flex-1 flex-col gap-2 bg-card p-3">
+      <View class="flex w-full min-w-0 flex-col gap-1">
+        <Text class="font-mono text-meta font-bold text-foreground">
           {props.label}
         </Text>
-        <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -131,7 +131,7 @@ function Bar(props: { children?: JSX.Element }) {
 
 function Log(props: { children: string }) {
   return (
-    <Text class="font-mono text-[11px] text-muted-foreground">
+    <Text class="font-mono text-meta text-muted-foreground">
       {props.children}
     </Text>
   );
@@ -592,7 +592,7 @@ function PermissionRuleRowDemo() {
           ]);
         }}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.permission_rules.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -891,7 +891,7 @@ function SubagentBarDemo() {
         }}
       />
       <Log>{log()}</Log>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.subagent_bar.footnote")}
       </Text>
     </View>
@@ -928,7 +928,7 @@ function SubagentChipDemo() {
         <SubagentChip name="review" status="completed" readonly />
       </Bar>
       <Log>{log()}</Log>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.subagent_chip.footnote")}
       </Text>
     </View>
@@ -1470,7 +1470,7 @@ function TurnStatsRowDemo() {
         />
       </Bar>
       <TurnStatsRow stats={stats} />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.turn_stats.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -1589,7 +1589,7 @@ function CheckpointTimelineDemo() {
           log.set(t("showcase.p1.checkpoints.log.reverted", { id }));
         }}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.checkpoints.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -1705,7 +1705,7 @@ function RewindButtonDemo() {
         />
         <Log>{log()}</Log>
       </View>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.rewind.footnote")}
       </Text>
     </View>
@@ -1927,7 +1927,7 @@ function BranchSelectorDemo() {
         onCreateBranch={() => log.set(t("showcase.p1.branch_selector.log.new_branch"))}
         onCreateWorktree={() => log.set(t("showcase.p1.branch_selector.log.new_worktree"))}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.branch_selector.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -2128,7 +2128,7 @@ function FilePreviewPaneDemo() {
         onOpenExternal={() => log.set(t("showcase.p1.file_preview.log.open_external"))}
         onDownload={() => log.set(t("showcase.p1.file_preview.log.download"))}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.file_preview.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -2251,7 +2251,7 @@ function TurnDoneToastDemo() {
         onDismiss={remove}
       />
       <Log>{log()}</Log>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.turn_toast.footnote")}
       </Text>
     </View>
@@ -2490,7 +2490,7 @@ function TerminalTabsDemo() {
         }}
         onReopen={() => log.set(t("showcase.p1.terminal_tabs.log.reopen"))}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.terminal_tabs.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -2615,7 +2615,7 @@ function IntegrationListDemo() {
         }}
         onAdd={() => log.set(t("showcase.p1.integrations.log.add"))}
       />
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("showcase.p1.integrations.footnote")}
       </Text>
       <Log>{log()}</Log>
@@ -2920,13 +2920,13 @@ function SettingsWindowDemo() {
           note={t("showcase.p1.settings.case.assembly.note")}
         >
           <View class="flex w-full min-w-0 flex-col gap-1">
-            <Text class="font-mono text-[11px] text-foreground">
+            <Text class="font-mono text-meta text-foreground">
               {t("showcase.p1.settings.case.assembly.library_parts")}
             </Text>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("showcase.p1.settings.case.assembly.real_data_callbacks")}
             </Text>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("showcase.p1.settings.case.assembly.unavailable")}
             </Text>
           </View>
@@ -2936,7 +2936,7 @@ function SettingsWindowDemo() {
           note={t("showcase.p1.settings.case.interaction.note")}
         >
           <Log>{log()}</Log>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("showcase.p1.settings.case.interaction.footnote")}
           </Text>
         </Case>
@@ -3156,16 +3156,16 @@ export function ShowcaseP1() {
     >
       <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card p-3 pt-4">
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-          <Text class="font-mono text-[13px] font-bold text-foreground">
+          <Text class="font-mono text-body font-bold text-foreground">
             {t("showcase.p1.header.title")}
           </Text>
           <Badge label={t("showcase.p1.header.glyph_badge")} variant="accent" />
           <Badge label={t("showcase.p1.header.badge_themes")} variant="outline" />
         </View>
-        <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+        <Text class="font-mono text-body leading-relaxed text-foreground">
           {t("showcase.p1.header.intro")}
         </Text>
-        <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t("showcase.p1.header.note")}
         </Text>
       </View>

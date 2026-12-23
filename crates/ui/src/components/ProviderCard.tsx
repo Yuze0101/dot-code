@@ -100,7 +100,7 @@ export function ProviderCard(props: ProviderCardProps) {
     >
       <View class="flex w-full min-w-0 flex-col gap-2">
         <If when={providers().length === 0}>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.provider_card.empty")}
           </Text>
         </If>
@@ -126,11 +126,11 @@ export function ProviderCard(props: ProviderCardProps) {
                 }
               >
                 <Text
-                  class={`font-mono text-[11px] font-bold ${
+                  class={`font-mono text-meta font-bold ${
                     provider.state === "error"
                       ? "text-destructive"
                       : provider.state === "signedIn"
-                        ? "text-primary"
+                        ? "text-accent-foreground"
                         : "text-muted-foreground"
                   }`}
                 >
@@ -143,7 +143,7 @@ export function ProviderCard(props: ProviderCardProps) {
                         : "[ ]"}
                 </Text>
               </If>
-              <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                 {provider.label || provider.name}
               </Text>
               <Badge
@@ -154,18 +154,18 @@ export function ProviderCard(props: ProviderCardProps) {
                 <Badge label={t("components.provider_card.default_badge")} variant="accent" />
               </If>
             </View>
-            <Text class="truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="truncate font-mono text-meta text-muted-foreground">
               {providerSummary(provider)}
             </Text>
             <If when={(provider.credential ?? "").length > 0}>
-              <Text class="truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="truncate font-mono text-meta text-muted-foreground">
                 {t("components.provider_card.auth", {
                   credential: localizeCredential(provider.credential ?? ""),
                 })}
               </Text>
             </If>
             <If when={(provider.error ?? provider.reason ?? "").length > 0}>
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {localizeHostMessage(provider.error ?? provider.reason ?? "")}
               </Text>
             </If>
@@ -258,7 +258,7 @@ export function ProviderCard(props: ProviderCardProps) {
               onPress={props.onAdd}
             />
             <If when={!canAdd()}>
-              <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                 {props.addReason ?? t("components.provider_card.add_unavailable")}
               </Text>
             </If>

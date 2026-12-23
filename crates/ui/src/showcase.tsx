@@ -60,10 +60,10 @@ function Section(props: {
       class="flex w-full min-w-0 flex-col gap-3 border-t border-border pt-4"
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
-        <Text class="font-mono text-[13px] font-bold text-foreground">
+        <Text class="font-mono text-body font-bold text-foreground">
           {props.title}
         </Text>
-        <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -78,12 +78,12 @@ function Case(props: {
   children?: Node;
 }) {
   return (
-    <View class="flex min-w-[280px] flex-1 flex-col gap-3 bg-card p-3">
-      <View class="flex w-full min-w-0 flex-col gap-0.5">
-        <Text class="font-mono text-[11px] font-bold text-foreground">
+    <View class="flex min-w-70 flex-1 flex-col gap-3 bg-card p-3">
+      <View class="flex w-full min-w-0 flex-col gap-1">
+        <Text class="font-mono text-meta font-bold text-foreground">
           {props.label}
         </Text>
-        <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -239,7 +239,7 @@ function ProjectPickerDemo() {
         </View>
         <Text
           testID="project-picker-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -310,7 +310,7 @@ function TrustPromptDemo() {
         />
         <Text
           testID="trust-prompt-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -418,7 +418,7 @@ function PlanCardDemo() {
           onConfirm={() => log.set(t("showcase.main.log.confirm_plan"))}
           onRevise={() => log.set(t("showcase.main.log.revise_plan"))}
         />
-        <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
+        <Text class="font-mono text-meta text-muted-foreground">{log()}</Text>
       </Case>
       <Case
         label={t("showcase.main.plan_card.case.executing.label")}
@@ -528,7 +528,7 @@ function PlanHandoffDemo() {
             onPress={() => state.set("cancelled")}
           />
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
+        <Text class="font-mono text-meta text-muted-foreground">{log()}</Text>
       </Case>
       <Case
         label={t("showcase.main.plan_handoff.case.cancelled.label")}
@@ -673,7 +673,7 @@ function ApprovalCardDemo() {
         />
         <Text
           testID="approval-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -905,7 +905,7 @@ function CheckpointActionsDemo() {
             onPress={() => state.set("expired")}
           />
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
+        <Text class="font-mono text-meta text-muted-foreground">{log()}</Text>
       </Case>
       <Case
         label={t("showcase.main.checkpoint_actions.case.editing.label")}
@@ -1059,7 +1059,7 @@ function UndoPreviewDemo() {
           onPress={() => openWith("error")}
         />
       </View>
-      <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
+      <Text class="font-mono text-meta text-muted-foreground">{log()}</Text>
       <UndoPreviewDialog
         open={open}
         preview={preview}
@@ -1167,7 +1167,7 @@ function ActivityInboxDemo() {
         />
         <Text
           testID="activity-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -1271,7 +1271,7 @@ function ProviderCardDemo() {
         />
         <Text
           testID="provider-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -1389,7 +1389,7 @@ function OAuthDeviceFlowDemo() {
         </View>
         <Text
           testID="oauth-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -1570,7 +1570,7 @@ function QuestionCardDemo() {
         </View>
         <Text
           testID="question-log"
-          class="font-mono text-[11px] text-muted-foreground"
+          class="font-mono text-meta text-muted-foreground"
         >
           {log()}
         </Text>
@@ -1703,7 +1703,7 @@ function ReconnectDemo() {
             onPress={() => state.set("abandoned")}
           />
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">{log()}</Text>
+        <Text class="font-mono text-meta text-muted-foreground">{log()}</Text>
       </Case>
       <Case
         label={t("showcase.main.reconnect.case.host_degradation.label")}
@@ -1714,7 +1714,7 @@ function ReconnectDemo() {
           title={t("showcase.main.reconnect.notice.title")}
           body={t("showcase.main.reconnect.notice.body")}
         />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           can_retry_now=false · can_cancel=true
         </Text>
       </Case>
@@ -1740,11 +1740,11 @@ export function Showcase() {
       class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
     >
       <View class="flex w-full shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-3">
-        <Text class="font-mono text-sm font-bold text-foreground">
+        <Text class="font-mono text-body font-bold text-foreground">
           {t("showcase.main.header.title")}
         </Text>
         <Badge label={t("showcase.main.header.badge")} variant="accent" />
-        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
           {t("showcase.main.header.note")}
         </Text>
         <ToggleGroup
@@ -1796,15 +1796,15 @@ export function Showcase() {
         </ToggleGroup>
       </View>
       <Scroll class="min-h-0 flex-1">
-        <View class="flex w-full min-w-0 flex-col gap-6 px-6 py-5">
+        <View class="flex w-full min-w-0 flex-col gap-6 p-6">
           <View class="flex w-full min-w-0 flex-col gap-2 bg-card p-3">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("showcase.main.scope.title")}
             </Text>
-            <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+            <Text class="font-mono text-body leading-relaxed text-foreground">
               {t("showcase.main.scope.prerequisites")}
             </Text>
-            <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {t("showcase.main.scope.defaults")}
             </Text>
           </View>

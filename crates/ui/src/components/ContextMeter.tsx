@@ -67,7 +67,7 @@ export function ContextMeter(props: ContextMeterProps) {
       return "text-destructive";
     }
     if (window() !== null && percent() >= 80) {
-      return "text-primary";
+      return "text-accent-foreground";
     }
     return "text-foreground";
   };
@@ -99,9 +99,9 @@ export function ContextMeter(props: ContextMeterProps) {
           accessibilityLabel={t("components.context_meter.trigger.accessibility", {
             label: label(),
           })}
-          class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border border-border bg-background px-2 py-1 hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-2 border border-border bg-background px-2 py-1 hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <View class={`min-w-0 truncate font-mono text-[11px] font-bold ${tone()}`}>
+          <View class={`min-w-0 truncate font-mono text-meta font-bold ${tone()}`}>
             <If when={compacting()}>
               <ShimmerLabel
                 label={t("components.context_meter.label.compacting")}
@@ -110,18 +110,18 @@ export function ContextMeter(props: ContextMeterProps) {
               />
             </If>
             <If when={!compacting()}>
-              <Text class={`font-mono text-[11px] font-bold ${tone()}`}>{label()}</Text>
+              <Text class={`font-mono text-meta font-bold ${tone()}`}>{label()}</Text>
             </If>
           </View>
-          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">▾</Text>
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">▾</Text>
         </PopoverTrigger>
         <PopoverContent contentClass="w-80">
           <View testID="context-popover" class="flex w-full min-w-0 flex-col gap-2">
             <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("components.context_meter.popover.title")}
               </Text>
-              <Text class="font-mono text-[11px] font-bold text-foreground">{label()}</Text>
+              <Text class="font-mono text-meta font-bold text-foreground">{label()}</Text>
             </View>
             <If when={window() !== null}>
               <AsciiMeter
@@ -134,7 +134,7 @@ export function ContextMeter(props: ContextMeterProps) {
               />
             </If>
             <If when={window() === null}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.context_meter.window_unknown")}
               </Text>
             </If>
@@ -206,7 +206,7 @@ export function ContextMeter(props: ContextMeterProps) {
                   )}
                   onPress={() => props.onCompact?.()}
                 />
-                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                   {compactAvailable()
                     ? t("components.context_meter.compact.available")
                     : compactReason()}
@@ -221,7 +221,7 @@ export function ContextMeter(props: ContextMeterProps) {
                   "components.context_meter.action.clear_output_accessibility",
                 )}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.context_meter.clear.unavailable")}
               </Text>
             </View>

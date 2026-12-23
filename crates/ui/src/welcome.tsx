@@ -79,25 +79,25 @@ export function Welcome(props: { model: AppModel }) {
       class="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-6 px-6 py-8"
     >
       <If when={!ready()}>
-        <View class="flex w-full max-w-[680px] flex-col items-center gap-5">
+        <View class="flex w-full max-w-panel flex-col items-center gap-6">
           <View class="flex flex-row items-baseline gap-2">
-            <Text class="font-[family-name:Doto,monospace] text-3xl font-bold tracking-tight text-foreground">
+            <Text class="font-display text-hero font-bold tracking-tight text-foreground">
               DOT CODE
             </Text>
-            <Text class="font-mono text-base font-bold text-primary">&gt;_</Text>
+            <Text class="font-mono text-heading font-bold text-accent-foreground">&gt;_</Text>
           </View>
-          <View class="flex w-full flex-col items-center gap-1.5 text-center">
-            <Text class="font-mono text-lg font-bold text-foreground">
+          <View class="flex w-full flex-col items-center gap-2 text-center">
+            <Text class="font-mono text-heading font-bold text-foreground">
               {t("welcome.title")}
             </Text>
-            <Text class="font-mono text-[13px] text-muted-foreground">
+            <Text class="font-mono text-body text-muted-foreground">
               {t("welcome.subtitle")}
             </Text>
           </View>
           <View
             class={
               platform.idiom === "terminal"
-                ? "flex w-full max-w-[680px] flex-col gap-1.5"
+                ? "flex w-full max-w-panel flex-col gap-2"
                 : "grid w-full grid-cols-2 gap-2"
             }
           >
@@ -115,7 +115,7 @@ export function Welcome(props: { model: AppModel }) {
                 class={`flex min-w-0 cursor-pointer flex-row items-center border border-border hover:border-primary hover:bg-secondary ${
                   platform.idiom === "terminal"
                     ? "gap-2 bg-background px-2 py-1"
-                    : "gap-3 bg-card px-3 py-3"
+                    : "gap-3 bg-card p-3"
                 }`}
               >
                 <PixelIcon
@@ -125,20 +125,20 @@ export function Welcome(props: { model: AppModel }) {
                 />
                 <If when={platform.idiom === "terminal"}>
                   <View class="flex min-w-0 flex-1 flex-row items-baseline gap-2">
-                    <Text class="shrink-0 font-mono text-xs font-bold text-foreground">
+                    <Text class="shrink-0 font-mono text-meta font-bold text-foreground">
                       {t(tile.nameKey)}
                     </Text>
-                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                       {t(tile.detailKey)}
                     </Text>
                   </View>
                 </If>
                 <If when={platform.idiom !== "terminal"}>
-                  <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <Text class="font-mono text-sm font-bold text-foreground">
+                  <View class="flex min-w-0 flex-1 flex-col gap-1">
+                    <Text class="font-mono text-body font-bold text-foreground">
                       {t(tile.nameKey)}
                     </Text>
-                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                       {t(tile.detailKey)}
                     </Text>
                   </View>
@@ -147,7 +147,7 @@ export function Welcome(props: { model: AppModel }) {
               </View>
             ))}
           </View>
-          <Text class="max-w-[560px] text-center font-mono text-[11px] leading-relaxed text-muted-foreground">
+          <Text class="max-w-reading text-center font-mono text-body leading-relaxed text-muted-foreground">
             {t("welcome.setup_note")}
           </Text>
         </View>
@@ -156,15 +156,15 @@ export function Welcome(props: { model: AppModel }) {
       <If when={ready()}>
         <View
           testID="welcome-ready"
-          class="flex w-full max-w-[680px] flex-col items-center gap-4"
+          class="flex w-full max-w-panel flex-col items-center gap-4"
         >
           <View class="flex flex-row items-baseline gap-2">
-            <Text class="font-[family-name:Doto,monospace] text-3xl font-bold tracking-tight text-foreground">
+            <Text class="font-display text-hero font-bold tracking-tight text-foreground">
               DOT CODE
             </Text>
-            <Text class="font-mono text-base font-bold text-primary">&gt;_</Text>
+            <Text class="font-mono text-heading font-bold text-accent-foreground">&gt;_</Text>
           </View>
-          <Text class="max-w-[560px] text-center font-mono text-[13px] leading-relaxed text-muted-foreground">
+          <Text class="max-w-reading text-center font-mono text-body leading-relaxed text-muted-foreground">
             {t("welcome.ready_tagline")}
           </Text>
         </View>

@@ -54,7 +54,7 @@ export function CodePreview(props: {
         <CodeBlockActions>
           <Text
             testID="file-code-language"
-            class="font-mono text-[11px] text-muted-foreground"
+            class="font-mono text-meta text-muted-foreground"
           >
             {languageLabel(language())}
           </Text>
@@ -86,7 +86,7 @@ export function CodePreview(props: {
       />
       <If when={total() > shownCount()}>
         <CodeBlockFooter>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.code_preview.showing_first", {
               shown: shownCount(),
               total: total(),
