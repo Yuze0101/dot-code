@@ -512,6 +512,163 @@ test("shell lays out sidebar, header, transcript and composer across the window"
   }
 });
 
+test("composer dock is flat and aligned with the chat column from desktop to an 80x24 terminal", async () => {
+  const images = {
+    "/tmp/drop.png": {
+      name: "drop.png",
+      mime: "image/png",
+      path: "/tmp/drop.png",
+      bytes: 256,
+      originalBytes: 256,
+      resized: false,
+      width: 32,
+      height: 32,
+    },
+  };
+  for (const size of [
+    { width: 1280, height: 800 },
+    { width: 640, height: 384 },
+  ]) {
+    const app = await openHarness(
+      activeFixture(
+        { events: toolEvents, checkpoints: [baseCheckpoint] },
+        {
+          outputs: { [outputPath]: fullOutput },
+          patches: { "s1:1": patchText },
+          images,
+        },
+      ),
+      size,
+    );
+    await app.waitFor("id:composer-dock");
+    await app.waitFor("id:turn");
+    const terminal = app.shows("id:terminal-shell");
+
+    const dock = app.layout("id:composer-dock");
+    expect(dock).not.toBeNull();
+    if (!dock) {
+      continue;
+    }
+    const dockStyle = app.viewStyle("id:composer-dock");
+    expect(dockStyle).not.toBeNull();
+    expect(dockStyle!.borderWidths ?? null).toBeNull();
+    expect(dockStyle!.backgroundColor ?? null).toBeNull();
+
+    const frame = app.layout("label:Message composer");
+    expect(frame).not.toBeNull();
+    if (!frame) {
+      continue;
+    }
+    const frameStyle = app.viewStyle("label:Message composer");
+    expect(frameStyle).not.toBeNull();
+    expect(frameStyle!.backgroundColor ?? null).not.toBeNull();
+    expect(
+      frameStyle!.borderWidths?.every((width) => width > 0) ?? false,
+    ).toBe(true);
+
+    expect(frame.x).toBeGreaterThanOrEqual(dock.x - 0.5);
+    expect(frame.y).toBeGreaterThanOrEqual(dock.y - 0.5);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(dock.x + dock.width + 0.5);
+    expect(frame.y + frame.height).toBeLessThanOrEqual(dock.y + dock.height + 0.5);
+
+    const turn = app.layout("id:turn");
+    expect(turn).not.toBeNull();
+    if (turn) {
+      expect(Math.abs(frame.x - turn.x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(frame.width - turn.width)).toBeLessThanOrEqual(1);
+    }
+
+    const insideFrame = (selector: string) => {
+      const current = app.layout("label:Message composer");
+      expect(current).not.toBeNull();
+      const box = app.layout(selector);
+      expect(box).not.toBeNull();
+      if (!current || !box) {
+        return;
+      }
+      expect(box.x).toBeGreaterThanOrEqual(current.x - 0.5);
+      expect(box.y).toBeGreaterThanOrEqual(current.y - 0.5);
+      expect(box.x + box.width).toBeLessThanOrEqual(current.x + current.width + 0.5);
+      expect(box.y + box.height).toBeLessThanOrEqual(
+        current.y + current.height + 0.5,
+      );
+    };
+    insideFrame("id:composer-input");
+    insideFrame("label:Attach images or files");
+    insideFrame("label:Model gpt-test. Open model and reasoning effort picker.");
+    insideFrame("label:Send");
+    insideFrame("id:shortcut-hints");
+
+    expect(dock.x).toBeGreaterThanOrEqual(-0.5);
+    expect(dock.y).toBeGreaterThanOrEqual(-0.5);
+    expect(dock.x + dock.width).toBeLessThanOrEqual(size.width + 0.5);
+    expect(dock.y + dock.height).toBeLessThanOrEqual(size.height + 0.5);
+
+    if (!terminal) {
+      const findNode = (
+        nodes: LayoutTreeNode[],
+        testID: string,
+      ): LayoutTreeNode | null => {
+        for (const node of nodes) {
+          if (node.testID === testID) {
+            return node;
+          }
+          const found = findNode(node.children, testID);
+          if (found) {
+            return found;
+          }
+        }
+        return null;
+      };
+      const dockNode = findNode(app.layoutTree(), "composer-dock");
+      expect(dockNode).not.toBeNull();
+      if (dockNode) {
+        const check = (nodes: LayoutTreeNode[]) => {
+          for (const node of nodes) {
+            if (node.hidden) {
+              continue;
+            }
+            expect(node.frame.x).toBeGreaterThanOrEqual(dockNode.frame.x - 1);
+            expect(node.frame.y).toBeGreaterThanOrEqual(dockNode.frame.y - 1);
+            expect(node.frame.x + node.frame.width).toBeLessThanOrEqual(
+              dockNode.frame.x + dockNode.frame.width + 1,
+            );
+            expect(node.frame.y + node.frame.height).toBeLessThanOrEqual(
+              dockNode.frame.y + dockNode.frame.height + 1,
+            );
+            check(node.children);
+          }
+        };
+        check(dockNode.children);
+      }
+    }
+
+    if (!terminal) {
+      const inputBefore = app.layout("id:composer-input");
+      const hintsBefore = app.layout("id:shortcut-hints");
+      await app.dropFiles("id:composer-dock", ["file:///tmp/drop.png"]);
+      await app.waitFor("label:Attached image drop.png");
+      expect(app.shows("id:composer-attachments")).toBe(true);
+      insideFrame("id:composer-attachments");
+      const inputAfter = app.layout("id:composer-input");
+      const hintsAfter = app.layout("id:shortcut-hints");
+      expect(inputAfter).not.toBeNull();
+      expect(hintsAfter).not.toBeNull();
+      if (inputBefore && inputAfter) {
+        expect(Math.abs(inputAfter.y - inputBefore.y)).toBeLessThanOrEqual(1);
+      }
+      if (hintsBefore && hintsAfter) {
+        expect(Math.abs(hintsAfter.y - hintsBefore.y)).toBeLessThanOrEqual(1);
+      }
+    }
+
+    await app.type("id:composer-input", "Composer layout check");
+    await app.press("Send");
+    await app.waitFor("text:ECHO Composer layout check");
+    await app.waitUntil(() => app.value("id:composer-input") === "");
+  }
+});
+
 test("new conversation works without a project and lists under Conversations", async () => {
   const app = await openHarness({
     snapshot: snapshot({
