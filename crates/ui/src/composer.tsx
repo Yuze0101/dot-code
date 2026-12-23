@@ -552,8 +552,12 @@ function ModelChip(props: { model: AppModel }) {
     }
     lastHighlightKey = key;
     if (!open()) {
-      highlight.set(0);
-      highlightTouched.set(false);
+      if (highlight() !== 0) {
+        highlight.set(0);
+      }
+      if (highlightTouched()) {
+        highlightTouched.set(false);
+      }
       return;
     }
     if (highlightTouched()) {
@@ -563,11 +567,17 @@ function ModelChip(props: { model: AppModel }) {
     const q = query().trim().toLowerCase();
     if (q) {
       const exact = list.findIndex((row) => !row.custom && row.model.toLowerCase() === q);
-      highlight.set(exact >= 0 ? exact : 0);
+      const next = exact >= 0 ? exact : 0;
+      if (highlight() !== next) {
+        highlight.set(next);
+      }
       return;
     }
     const currentIndex = list.findIndex((row) => currentRow(row));
-    highlight.set(currentIndex >= 0 ? currentIndex : 0);
+    const next = currentIndex >= 0 ? currentIndex : 0;
+    if (highlight() !== next) {
+      highlight.set(next);
+    }
   });
 
   effect(() => {
@@ -2051,9 +2061,10 @@ export function ComposerDock(props: { model: AppModel }) {
       return;
     }
     if (model.attachments().length > 0) {
-      if (dismissedKey() !== key) {
-        dismissedKey.set(key);
+      if (dismissedKey() === key) {
+        return;
       }
+      dismissedKey.set(key);
       if (suggestion.status === "pending" || suggestion.status === "ready") {
         model.cancelSuggestion(turn, sid);
       }

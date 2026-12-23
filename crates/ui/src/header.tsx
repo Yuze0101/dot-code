@@ -188,7 +188,9 @@ export function MainHeader(props: { model: AppModel }) {
     const id = model.state().activeId;
     if (id !== lastActive) {
       lastActive = id;
-      editing.set(false);
+      if (editing()) {
+        editing.set(false);
+      }
     }
   });
 
