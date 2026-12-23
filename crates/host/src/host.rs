@@ -1,7 +1,7 @@
 use crate::attachment;
 use crate::auth::AuthStore;
 use crate::catalog::{context_window as catalog_context_window, preset, reasoning_efforts_for};
-use crate::changes::{self, ChangeTracker};
+use crate::changes::ChangeTracker;
 use crate::config::{preset_connection, Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
@@ -22,8 +22,8 @@ use base64::Engine as _;
 use dot_code_core::agent::{Agent, AgentOptions, SteerInput};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
-    developer_message, function_calls, repair_open_calls, user_message, user_message_with_images,
-    ContextFile, ContextStore, INTERRUPTED_TOOL_OUTPUT,
+    developer_message, function_calls, image_count, repair_open_calls, user_message,
+    user_message_with_images, ContextFile, ContextStore, INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{
     ApprovalAction, ApprovalOutcome, ApprovalRequest, ApprovalResolution, Checkpoint,
