@@ -147,9 +147,13 @@ export function MainHeader(props: { model: AppModel }) {
     if (current.currentProject.name) {
       return current.currentProject.name;
     }
-    return current.cwd ? baseName(current.cwd) : t("header.no_project");
+    if (current.currentProject.cwd) {
+      return baseName(current.currentProject.cwd);
+    }
+    return t("header.no_project");
   };
-  const projectCwd = () => snapshot().cwd || snapshot().currentProject.cwd || "";
+  const projectCwd = () =>
+    snapshot().currentProject.cwd || snapshot().currentProject.root || "";
 
   const readEditorPref = () => {
     Promise.resolve(Storage.getItem("dotcode.editor"))

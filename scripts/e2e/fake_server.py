@@ -158,6 +158,12 @@ def choose_reply(body):
         f"request={request_number} user={user_text!r} tool_after_user={tool_after_user} "
         f"images={images} long={long_number}"
     )
+    if "Start projectless chat" in user_text:
+        return text_chunks(
+            "Projectless reply. ",
+            "Ready for a task.",
+            [message_item("Projectless reply. Ready for a task.")],
+        )
     if "Update notes and run the check" in user_text:
         if tool_after_user:
             return text_chunks(

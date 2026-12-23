@@ -25,7 +25,7 @@ import { Welcome } from "./welcome";
 import { compactUi } from "./i18n";
 import { t } from "nsh/i18n";
 import { localizeHostMessage } from "./host-messages";
-import { WithTooltip } from "./ui-kit";
+import { NoticeBanner, WithTooltip } from "./ui-kit";
 
 const OUTPUT_CHUNK = 65_536;
 const DIFF_CHUNK = 65_536;
@@ -881,6 +881,10 @@ export function TranscriptView(props: { model: AppModel }) {
   const snapshot = () => model.state();
   const active = () => snapshot().activeId !== null;
   const events = () => snapshot().events;
+  const untrustedProject = () => {
+    const project = snapshot().currentProject;
+    return project.cwd.length > 0 && project.exists && !project.trusted ? project : null;
+  };
   const visibleCount = signal(PAGE_SIZE);
   const hoverTurn = signal<number | null>(null);
   const railFocus = signal(-1);
@@ -1281,6 +1285,24 @@ export function TranscriptView(props: { model: AppModel }) {
 
   return (
     <View testID="transcript" class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <If when={untrustedProject() !== null}>
+        <View class="flex w-full shrink-0 flex-col p-3 pb-0">
+          <NoticeBanner
+            tone="warning"
+            title={t("transcript.trust.title")}
+            body={t("transcript.trust.body")}
+            actions={[
+              { id: "trust", label: t("transcript.trust.action"), primary: true },
+            ]}
+            onAction={() => {
+              const project = untrustedProject();
+              if (project) {
+                model.trustProject(project.cwd);
+              }
+            }}
+          />
+        </View>
+      </If>
       <If when={!active()}>
         <Welcome model={model} />
       </If>
@@ -1302,14 +1324,6 @@ export function TranscriptView(props: { model: AppModel }) {
             <Text class="font-mono text-xs text-muted-foreground">
               {t("transcript.empty.no_messages")}
             </Text>
-            <If when={snapshot().currentProject.cwd.length > 0 && !snapshot().currentProject.trusted}>
-              <Button
-                label={t("transcript.empty.trust_project")}
-                variant="outline"
-                size="sm"
-                onPress={() => model.trustProject(snapshot().currentProject.cwd)}
-              />
-            </If>
           </View>
         </If>
         <If when={events().length > 0}>

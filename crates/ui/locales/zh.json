@@ -34,9 +34,8 @@
         "language": "启动与语言"
       },
       "new_chat": {
-        "description": "使用当前项目创建一个新会话。",
+        "description": "在不选择项目的情况下开始新对话。",
         "label": "新建对话",
-        "no_project_reason": "尚未选择项目，无法新建对话。",
         "unavailable_reason": "宿主未提供新建对话回调。"
       },
       "open_project": {
@@ -5723,21 +5722,7 @@
     "effort_unsupported_saved": "已保存的 %{effort} 不受 %{model} 支持；不会发送。"
   },
   "welcome": {
-    "add_project_body": "项目文件夹的绝对路径。",
-    "add_project_by_path": "按路径添加项目…",
-    "add_project_confirm": "添加项目",
-    "add_project_path_placeholder": "/path/to/project",
-    "add_project_title": "添加项目",
-    "choose_folder": "选择文件夹…",
-    "choose_project": "选择项目",
-    "no_project": "无项目",
-    "no_project_matches": "没有匹配的项目",
-    "project": "项目",
-    "project_not_trusted_body": "你可以打开此文件夹，但在信任之前，其中的 AGENTS.md 和技能不会启用。Bash 仍会以你的完整权限运行。",
-    "project_not_trusted_title": "项目尚未信任",
     "ready_tagline": "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
-    "search_projects_accessibility": "搜索项目",
-    "search_projects_placeholder": "搜索项目",
     "setup_note": "Dot Code 直接连接服务，使用你自己的账号或 API Key。设置会打开到“模型”页，连接后可以再回来。",
     "setup_tile": {
       "anthropic_detail": "Claude 模型",
@@ -5752,18 +5737,20 @@
       "openai_name": "OpenAI"
     },
     "subtitle": "选择你已有账号的服务以开始使用。",
-    "title": "欢迎使用 Dot Code",
-    "trust_and_continue": "信任项目并继续",
-    "work_in": "工作于"
+    "title": "欢迎使用 Dot Code"
   },
   "palette": {
     "actions": {
+      "add_project": {
+        "detail": "将本地文件夹注册为项目",
+        "label": "按路径添加项目…"
+      },
       "filter_sessions": {
         "detail": "搜索侧边栏",
         "label": "筛选会话"
       },
       "new_conversation": {
-        "detail": "在当前项目中开始",
+        "detail": "不选择项目开始",
         "label": "新建对话"
       },
       "panel": {
@@ -5912,6 +5899,7 @@
       "preview_in_sidebar": "在侧栏中预览",
       "preview_unavailable_host": "此宿主版本不支持预览文件。",
       "preview_unavailable_title": "无法预览",
+      "local_workspace": "本地工作区",
       "project_fallback": "项目",
       "read_file_failed": "无法读取此文件。",
       "read_folder_failed": "无法读取此文件夹。",
@@ -6321,7 +6309,7 @@
     "action": {
       "new": {
         "label": "新建对话",
-        "detail": "在当前文件夹中开始新对话"
+        "detail": "在不选择项目的情况下开始新对话"
       },
       "switcher": {
         "label": "前往任意位置",
@@ -6424,8 +6412,7 @@
       "unavailable": "差异不可用。"
     },
     "empty": {
-      "no_messages": "还没有消息。在下方输入任务开始对话。",
-      "trust_project": "信任项目并继续"
+      "no_messages": "还没有消息。在下方输入任务开始对话。"
     },
     "error": {
       "open_link_failed": "无法打开此链接。"
@@ -6502,6 +6489,11 @@
         "files": "文件",
         "output": "输出"
       }
+    },
+    "trust": {
+      "action": "信任项目并继续",
+      "body": "你可以打开此文件夹，但在信任之前，其中的 AGENTS.md 和技能不会启用。Bash 仍会以你的完整权限运行。",
+      "title": "项目尚未信任"
     },
     "turn": {
       "fallback": "回合",
@@ -6691,6 +6683,7 @@
     "show_archived": "显示已归档对话",
     "show_more": "显示另外 %{count} 个",
     "show_more_sessions": "显示另外 %{count} 个对话",
+    "trust_project": "信任项目",
     "unarchive": "取消归档",
     "unarchive_conversation": "取消归档对话",
     "unpin": "取消固定",

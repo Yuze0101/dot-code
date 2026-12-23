@@ -470,13 +470,150 @@ test("new conversation works without a project and lists under Conversations", a
   expect(app.texts()).toContain("Conversations");
   await app.press("New conversation");
   await app.waitFor("id:composer-input");
+  expect(app.texts()).toContain("No project");
   expect(app.texts()).not.toContain("Add or select a project first.");
   await app.type("id:composer-input", "No project task");
   await app.press("Send");
   await app.waitFor("text:ECHO No project task");
   expect(app.shows("id:session-row-session-new-1")).toBe(true);
   expect(app.texts()).toContain("No project task");
+  expect(app.texts()).toContain("No project");
   expect(app.texts()).not.toContain("missing");
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:files-panel");
+  expect(app.texts()).toContain("Local workspace");
+});
+
+test("global new conversation clears the current project and sends projectless", async () => {
+  const app = await openHarness(
+    activeFixture({ events: [event("assistant", { text: "Project reply" })] }),
+  );
+  await app.waitFor("id:project-row-/work/dot-code");
+  expect(app.texts()).toContain("dot-code");
+  await app.press("New conversation");
+  await app.waitFor("id:composer-input");
+  expect(app.texts()).not.toContain("Project reply");
+  expect(app.texts()).toContain("No project");
+
+  await app.type("id:composer-input", "Projectless task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO Projectless task");
+  expect(app.texts()).toContain("No project");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  const projectRow = app.layout("id:project-row-/work/dot-code");
+  const sessionRow = app.layout("id:session-row-session-new-1");
+  expect(projectRow).not.toBeNull();
+  expect(sessionRow).not.toBeNull();
+  if (projectRow && sessionRow) {
+    expect(sessionRow.y).toBeLessThan(projectRow.y);
+  }
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:files-panel");
+  expect(app.texts()).toContain("Local workspace");
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
+
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.texts().includes("No project") === false);
+  await app.press("label:Projectless task");
+  await app.waitUntil(() => app.texts().includes("No project"));
+});
+
+test("palette and shortcut new conversations start without a project", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-input");
+  expect(app.texts()).not.toContain("No project");
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "New conversation");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.texts().includes("No project"));
+
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.texts().includes("No project") === false);
+  await app.keyboard.press("mod+n");
+  await app.waitUntil(() => app.texts().includes("No project"));
+  expect(app.shows("id:composer-input")).toBe(true);
+});
+
+test("command palette adds a project by path", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    directories: {
+      "/work/other": {
+        exists: true,
+        trusted: true,
+        root: "/work/other",
+        branch: "main",
+      },
+    },
+  });
+  await app.waitFor("id:composer-input");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Add project by path");
+  await app.waitFor("label:Add project by path…");
+  await app.press("label:Add project by path…");
+  await app.waitFor("text:Absolute path to the project folder.");
+  await app.type("label:Add project", "/work/other");
+  await app.press("id:prompt-confirm");
+  await app.waitFor("id:project-row-/work/other");
+});
+
+test("deleting an active projectless conversation returns to a projectless draft", async () => {
+  const projectless = session("c1", "Private chat", false, "gpt-test", undefined, {
+    cwd: "/tmp/dot-code/workspaces/c1",
+    noProject: true,
+  });
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [projectless],
+      activeId: "c1",
+      title: "Private chat",
+      cwd: projectless.cwd,
+      currentProject: {
+        cwd: "",
+        name: "",
+        root: "",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+  });
+  await app.waitFor("id:sidebar");
+  expect(app.texts()).toContain("No project");
+  await app.press("label:Session menu");
+  await app.press("Delete");
+  await app.waitFor("text:Delete this session?");
+  await app.press("Delete");
+  await app.waitUntil(() => app.texts().includes("Private chat") === false);
+  expect(app.texts()).toContain("No project");
+  await app.type("id:composer-input", "Fresh projectless task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO Fresh projectless task");
+  expect(app.texts()).toContain("No project");
 });
 
 test("panel toggle opens the right drawer without changing the sidebar", async () => {
@@ -616,18 +753,6 @@ test("welcome setup opens models and saving a key makes the workspace ready", as
       activeId: null,
       model: "NO MODEL",
       profiles: [openai],
-      currentProject: {
-        cwd: "/work/dot-code",
-        name: "dot-code",
-        root: "/work/dot-code",
-        branch: "main",
-        trusted: false,
-        exists: true,
-        sessions: [],
-      },
-      cwd: "/work/dot-code",
-      projectRoot: "/work/dot-code",
-      trusted: false,
     }),
     modelCatalog: { openai: [{ id: "gpt-test" }] },
   });
@@ -648,12 +773,12 @@ test("welcome setup opens models and saving a key makes the workspace ready", as
   await app.waitFor("text:API key saved for OpenAI.");
   expect(app.texts().some((text) => text.includes("Ready"))).toBe(true);
   await app.press("label:Close settings");
-  await app.waitFor("text:Work in");
-  expect(app.texts()).toContain("Work in");
-  expect(app.texts()).toContain("Project not trusted");
-  await app.press("Trust project and continue");
-  await app.waitUntil(() => app.texts().includes("Project not trusted") === false);
+  await app.waitFor("id:welcome-ready");
+  expect(app.shows("label:Choose a project")).toBe(false);
+  expect(app.shows("label:Add project by path…")).toBe(false);
+  expect(app.texts()).not.toContain("Work in");
   expect(app.texts()).not.toContain("Project not trusted");
+  expect(app.texts()).toContain("No project");
 
   await app.type("id:composer-input", "Hello");
   await app.press("Send");
@@ -781,7 +906,10 @@ test("session quick archive appears on hover or focus and archives without openi
 
 test("project rows keep their actions in a context menu without inline buttons", async () => {
   const app = await openHarness(
-    activeFixture({ events: [event("assistant", { text: "First session" })] }),
+    activeFixture({
+      trusted: false,
+      events: [event("assistant", { text: "First session" })],
+    }),
   );
   await app.waitFor("id:project-row-/work/dot-code");
   await app.waitFor("text:First session");
@@ -796,6 +924,7 @@ test("project rows keep their actions in a context menu without inline buttons",
   await app.waitFor("label:New conversation here");
   for (const label of [
     "New conversation here",
+    "Trust project",
     "Copy its path",
     "Show archived conversations",
     "Remove from the sidebar",
@@ -805,6 +934,21 @@ test("project rows keep their actions in a context menu without inline buttons",
   await app.press("label:New conversation here");
   await app.waitUntil(() => app.texts().includes("First session") === false);
   expect(app.shows("id:composer-input")).toBe(true);
+  await app.waitFor("text:Project not trusted");
+  await app.press("Trust project and continue");
+  await app.waitUntil(() => app.texts().includes("Project not trusted") === false);
+
+  await app.type("id:composer-input", "Project scoped task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO Project scoped task");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  const projectRow = app.layout("id:project-row-/work/dot-code");
+  const sessionRow = app.layout("id:session-row-session-new-1");
+  expect(projectRow).not.toBeNull();
+  expect(sessionRow).not.toBeNull();
+  if (projectRow && sessionRow) {
+    expect(sessionRow.y).toBeGreaterThan(projectRow.y);
+  }
 });
 
 test("archived view exposes a hover or focus quick unarchive action", async () => {
@@ -2545,6 +2689,34 @@ test("external server pushes update sessions, settings, appearance and shortcuts
   expect(app.texts()).toContain("External session");
   expect(app.texts()).toContain("Fix login");
   expect(app.shows("id:transcript")).toBe(true);
+});
+
+test("projectless draft survives external pushes and trust refreshes", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { trusted: false },
+      {
+        externalPush: {
+          delayMs: 800,
+          sessions: [...sessions, session("s3", "External session")],
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.press("New conversation");
+  await app.waitFor("id:composer-input");
+  expect(app.texts()).toContain("No project");
+  await app.waitFor("text:External session", { timeout: 4000 });
+  expect(app.texts()).toContain("No project");
+
+  if (!app.shows("id:terminal-shell")) {
+    await app.rightClick("id:project-row-/work/dot-code");
+    await app.waitFor("label:Trust project");
+    await app.press("label:Trust project");
+    await app.waitUntil(() => app.texts().includes("Project not trusted") === false);
+    expect(app.texts()).toContain("No project");
+  }
 });
 
 function filesPreviewFixture(): Fixture {

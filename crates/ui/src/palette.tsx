@@ -314,6 +314,23 @@ export function QuickSwitcher(props: { model: AppModel }) {
         run: () => model.newChat(),
       },
       {
+        id: "action:add_project",
+        group: t("palette.groups.actions"),
+        label: t("palette.actions.add_project.label"),
+        detail: t("palette.actions.add_project.detail"),
+        icon: "folder",
+        run: () =>
+          model.prompt({
+            title: t("sidebar.add_project_title"),
+            body: t("sidebar.add_project_body"),
+            placeholder: t("sidebar.add_project_placeholder"),
+            confirmLabel: t("sidebar.add_project"),
+            onConfirm: (value) => {
+              void model.addProject(value);
+            },
+          }),
+      },
+      {
         id: "action:settings",
         group: t("palette.groups.actions"),
         label: t("palette.actions.settings.label"),

@@ -411,10 +411,16 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     }
   });
 
-  const rootLabel = () =>
-    root() === "session"
-      ? t("drawer.files.root_conversation_data")
-      : baseName(rootPath() || snapshot().currentProject.name || t("drawer.files.project_fallback"));
+  const rootLabel = () => {
+    if (root() === "session") {
+      return t("drawer.files.root_conversation_data");
+    }
+    const current = snapshot();
+    if (current.activeId && current.currentProject.cwd.length === 0) {
+      return t("drawer.files.local_workspace");
+    }
+    return baseName(rootPath() || current.currentProject.name || t("drawer.files.project_fallback"));
+  };
 
   const resetRootView = () => {
     expanded.set([]);

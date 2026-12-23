@@ -34,9 +34,8 @@
         "language": "Startup and language"
       },
       "new_chat": {
-        "description": "Create a new session using the current project.",
+        "description": "Start a new conversation without a project.",
         "label": "New chat",
-        "no_project_reason": "No project selected; cannot start a new chat.",
         "unavailable_reason": "Host did not provide a new-chat callback."
       },
       "open_project": {
@@ -5723,21 +5722,7 @@
     "effort_unsupported_saved": "Saved %{effort} is not supported by %{model}; it will not be sent."
   },
   "welcome": {
-    "add_project_body": "Absolute path to the project folder.",
-    "add_project_by_path": "Add project by path…",
-    "add_project_confirm": "Add project",
-    "add_project_path_placeholder": "/path/to/project",
-    "add_project_title": "Add project",
-    "choose_folder": "Choose a folder…",
-    "choose_project": "Choose a project",
-    "no_project": "No project",
-    "no_project_matches": "No project matches",
-    "project": "Project",
-    "project_not_trusted_body": "You can open this folder, but its AGENTS.md and skills stay off until you trust it. Bash still runs with your full permissions.",
-    "project_not_trusted_title": "Project not trusted",
     "ready_tagline": "One loop, one bash tool, and a transcript the model edits itself.",
-    "search_projects_accessibility": "Search projects",
-    "search_projects_placeholder": "Search projects",
     "setup_note": "Dot Code talks to the service directly, with your own account or key. Settings open on Models; you can come back here after connecting.",
     "setup_tile": {
       "anthropic_detail": "Claude models",
@@ -5752,18 +5737,20 @@
       "openai_name": "OpenAI"
     },
     "subtitle": "Pick the service you have an account with to start.",
-    "title": "Welcome to Dot Code",
-    "trust_and_continue": "Trust project and continue",
-    "work_in": "Work in"
+    "title": "Welcome to Dot Code"
   },
   "palette": {
     "actions": {
+      "add_project": {
+        "detail": "Register a local folder as a project",
+        "label": "Add project by path…"
+      },
       "filter_sessions": {
         "detail": "Search the sidebar",
         "label": "Filter sessions"
       },
       "new_conversation": {
-        "detail": "Start in the current project",
+        "detail": "Start without a project",
         "label": "New conversation"
       },
       "panel": {
@@ -5912,6 +5899,7 @@
       "preview_in_sidebar": "Preview in sidebar",
       "preview_unavailable_host": "File preview is not available in this host build.",
       "preview_unavailable_title": "Preview unavailable",
+      "local_workspace": "Local workspace",
       "project_fallback": "Project",
       "read_file_failed": "Could not read this file.",
       "read_folder_failed": "Could not read this folder.",
@@ -6321,7 +6309,7 @@
     "action": {
       "new": {
         "label": "New conversation",
-        "detail": "Start a new conversation in the current folder"
+        "detail": "Start a new conversation without a project"
       },
       "switcher": {
         "label": "Go anywhere",
@@ -6424,8 +6412,7 @@
       "unavailable": "Diff is unavailable."
     },
     "empty": {
-      "no_messages": "No messages yet. Write a task below to start the conversation.",
-      "trust_project": "Trust project and continue"
+      "no_messages": "No messages yet. Write a task below to start the conversation."
     },
     "error": {
       "open_link_failed": "Could not open this link."
@@ -6502,6 +6489,11 @@
         "files": "FILES",
         "output": "OUTPUT"
       }
+    },
+    "trust": {
+      "action": "Trust project and continue",
+      "body": "You can open this folder, but its AGENTS.md and skills stay off until you trust it. Bash still runs with your full permissions.",
+      "title": "Project not trusted"
     },
     "turn": {
       "fallback": "Turn",
@@ -6691,6 +6683,7 @@
     "show_archived": "Show archived conversations",
     "show_more": "Show %{count} more",
     "show_more_sessions": "Show %{count} more sessions",
+    "trust_project": "Trust project",
     "unarchive": "Unarchive",
     "unarchive_conversation": "Unarchive conversation",
     "unpin": "Unpin",

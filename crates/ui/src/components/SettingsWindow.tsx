@@ -613,13 +613,11 @@ export function SettingsWindow(props: SettingsWindowProps) {
               kind: "button",
               label: t("settings.general.new_chat.label"),
             },
-            disabled: props.onNewChat === undefined || !current.projectPath,
+            disabled: props.onNewChat === undefined,
             disabledReason:
-              !current.projectPath
-                ? t("settings.general.new_chat.no_project_reason")
-                : props.onNewChat === undefined
-                  ? t("settings.general.new_chat.unavailable_reason")
-                  : null,
+              props.onNewChat === undefined
+                ? t("settings.general.new_chat.unavailable_reason")
+                : null,
           }),
           row({
             id: "general.open_project",

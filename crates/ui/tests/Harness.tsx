@@ -3128,7 +3128,7 @@ class FakeWorkbench implements WorkbenchClient {
         null;
       const events = next ? this.copyEvents(next.id) : [];
       if (next) {
-        this.currentProjectCwd = next.cwd;
+        this.currentProjectCwd = next.noProject ? "" : next.cwd;
       }
       this.current = {
         ...this.current,
@@ -3261,7 +3261,7 @@ class FakeWorkbench implements WorkbenchClient {
         id: session.id,
         title: session.title,
         cwd: session.cwd,
-        project: projectName(session.cwd),
+        project: session.noProject ? "" : projectName(session.cwd),
         archived: session.archived,
         updatedAt: session.updatedAt,
         line: `matched ${query.trim()}`,
