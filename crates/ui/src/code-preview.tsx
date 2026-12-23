@@ -61,7 +61,7 @@ export function CodePreview(props: {
           <WithTooltip label={wrapLabel()} placement="bottom" align="end">
             <Button
               label={null}
-              icon="text-wrap"
+              icon="text-align-left"
               variant={wrap() ? "secondary" : "ghost"}
               size="icon-xs"
               testID="file-code-wrap"
@@ -94,6 +94,7 @@ export function CodePreview(props: {
           </Text>
           <Button
             label={t("components.code_preview.load_more")}
+            icon="chevron-down"
             variant="outline"
             size="xs"
             accessibilityLabel={t("components.code_preview.load_more_accessible")}
@@ -122,7 +123,7 @@ export function MarkdownCodeBlock(props: { block: TextViewCodeBlock }) {
             <WithTooltip label={wrapLabel()} placement="bottom" align="end">
               <Button
                 label={null}
-                icon="text-wrap"
+                icon="text-align-left"
                 variant={wrap() ? "secondary" : "ghost"}
                 size="icon-xs"
                 testID="markdown-code-wrap"

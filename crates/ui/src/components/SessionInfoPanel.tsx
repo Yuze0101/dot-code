@@ -352,6 +352,7 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
             </If>
             <Button
               label={t("components.session_info_panel.close")}
+              icon="close"
               variant="ghost"
               size="sm"
               accessibilityLabel={t(

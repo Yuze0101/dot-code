@@ -198,6 +198,7 @@ export function ContextMeter(props: ContextMeterProps) {
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Button
                   label={t("components.context_meter.action.compact")}
+                  icon="archive"
                   variant="outline"
                   size="xs"
                   disabled={!compactAvailable() || !props.onCompact}
@@ -214,6 +215,7 @@ export function ContextMeter(props: ContextMeterProps) {
               </View>
               <Button
                 label={t("components.context_meter.action.clear_output")}
+                icon="trash"
                 variant="ghost"
                 size="xs"
                 disabled

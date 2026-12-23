@@ -302,6 +302,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           >
             <Button
               label={t("components.oauth_device_flow.action.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               accessibilityLabel={t(
@@ -332,6 +333,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
           <If when={state() === "success" && props.onDone !== undefined}>
             <Button
               label={t("components.oauth_device_flow.action.done")}
+              icon="check"
               size="sm"
               accessibilityLabel={t(
                 "components.oauth_device_flow.action.done_accessibility",
@@ -375,6 +377,7 @@ export function OAuthDeviceFlow(props: OAuthDeviceFlowProps) {
             <DialogFooter>
               <Button
                 label={t("components.oauth_device_flow.action.close")}
+                icon="close"
                 variant="ghost"
                 size="sm"
                 accessibilityLabel={t(

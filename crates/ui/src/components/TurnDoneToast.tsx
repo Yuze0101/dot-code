@@ -106,6 +106,11 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
                         ? t("components.turn_done_toast.action_go_approve")
                         : t("components.turn_done_toast.action_open")
                     }
+                    icon={
+                      notice.kind === "needs_you" && props.onGoApprove !== undefined
+                        ? "check"
+                        : "external-link"
+                    }
                     variant={
                       notice.kind === "needs_you" ? "default" : "outline"
                     }
@@ -124,6 +129,7 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
                   />
                   <Button
                     label={t("components.turn_done_toast.mark_read")}
+                    icon="check"
                     variant="ghost"
                     size="xs"
                     accessibilityLabel={t(

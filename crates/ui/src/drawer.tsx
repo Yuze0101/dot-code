@@ -1,5 +1,5 @@
 import { platform, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh-glyph";
+import { Button, PixelIcon } from "nsh-glyph";
 import type { AppModel, DrawerKind, FilePreviewTarget } from "./app-model";
 import { ActivityPanel } from "./drawer-activity";
 import { ChangesPanel } from "./drawer-changes";
@@ -12,12 +12,12 @@ import { baseName, IconButton } from "./ui-kit";
 import { compactUi } from "./i18n";
 import { t, type TranslationKey } from "nsh/i18n";
 
-const TABS: { kind: DrawerKind; labelKey: TranslationKey }[] = [
-  { kind: "changes", labelKey: "drawer.common.tab_changes" },
-  { kind: "files", labelKey: "drawer.common.tab_files" },
-  { kind: "git", labelKey: "drawer.common.tab_git" },
-  { kind: "preview", labelKey: "drawer.common.tab_preview" },
-  { kind: "activity", labelKey: "drawer.common.title_activity" },
+const TABS: { kind: DrawerKind; labelKey: TranslationKey; icon: string }[] = [
+  { kind: "changes", labelKey: "drawer.common.tab_changes", icon: "git-commit" },
+  { kind: "files", labelKey: "drawer.common.tab_files", icon: "folder" },
+  { kind: "git", labelKey: "drawer.common.tab_git", icon: "git-branch" },
+  { kind: "preview", labelKey: "drawer.common.tab_preview", icon: "eye" },
+  { kind: "activity", labelKey: "drawer.common.title_activity", icon: "inbox" },
 ];
 
 export function SideDrawer(props: { model: AppModel }) {
@@ -191,7 +191,7 @@ export function SideDrawer(props: { model: AppModel }) {
                       selectPanelTab(index, event.key);
                     }
                   }}
-                  class={`flex h-8 shrink-0 cursor-pointer items-center border-b-2 font-mono text-meta focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex h-8 shrink-0 cursor-pointer items-center gap-1 border-b-2 font-mono text-meta focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     platform.idiom === "terminal" ? "px-0" : "px-3"
                   } ${
                     tabbedKind() === tab.kind
@@ -199,6 +199,11 @@ export function SideDrawer(props: { model: AppModel }) {
                       : "border-b-transparent text-muted-foreground hover:text-foreground"
                   }`}
                 >
+                  <PixelIcon
+                    name={tab.icon}
+                    size="xs"
+                    tone={tabbedKind() === tab.kind ? "primary" : "muted"}
+                  />
                   <Text class="font-mono text-meta">{t(tab.labelKey)}</Text>
                 </View>
               ))}

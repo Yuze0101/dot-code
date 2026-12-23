@@ -205,13 +205,13 @@ export interface SettingsWindowProps {
 }
 
 const PAGES: { id: SettingsPage; labelKey: TranslationKey; icon: string }[] = [
-  { id: "general", labelKey: "settings.pages.general", icon: "settings-cog" },
+  { id: "general", labelKey: "settings.pages.general", icon: "settings-2" },
   { id: "appearance", labelKey: "settings.pages.appearance", icon: "sun" },
   { id: "models", labelKey: "settings.pages.models", icon: "box" },
-  { id: "context", labelKey: "settings.pages.context", icon: "sliders-horizontal" },
-  { id: "shortcuts", labelKey: "settings.pages.shortcuts", icon: "keyboard" },
-  { id: "tools", labelKey: "settings.pages.tools", icon: "settings-2" },
-  { id: "data", labelKey: "settings.pages.data", icon: "database" },
+  { id: "context", labelKey: "settings.pages.context", icon: "sliders" },
+  { id: "shortcuts", labelKey: "settings.pages.shortcuts", icon: "grid-2x2-2" },
+  { id: "tools", labelKey: "settings.pages.tools", icon: "terminal" },
+  { id: "data", labelKey: "settings.pages.data", icon: "archive" },
   { id: "about", labelKey: "settings.pages.about", icon: "info-box" },
 ];
 
@@ -355,6 +355,9 @@ export function SettingsWindow(props: SettingsWindowProps) {
   const localPage = signal<SettingsPage>(props.initialPage ?? "general");
   const activePage = () =>
     props.page === null || props.page === undefined ? localPage() : read(props.page);
+
+  const pageIcon = () =>
+    PAGES.find((entry) => entry.id === activePage())?.icon ?? "settings-2";
   const search = signal("");
   const rowSaving = signal<Record<string, boolean>>({});
   const rowErrors = signal<Record<string, string>>({});
@@ -559,12 +562,15 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const copy = PAGE_COPY[activePage()];
     return (
       <View class="flex w-full min-w-0 flex-col gap-1">
-        <Text
-          testID="settings-page-title"
-          class="font-mono text-heading font-bold leading-tight text-foreground"
-        >
-          {t(copy.titleKey)}
-        </Text>
+        <View class="flex flex-row items-center gap-2">
+          <PixelIcon name={pageIcon()} size="md" tone="muted" />
+          <Text
+            testID="settings-page-title"
+            class="font-mono text-heading font-bold leading-tight text-foreground"
+          >
+            {t(copy.titleKey)}
+          </Text>
+        </View>
         <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t(copy.purposeKey)}
         </Text>
@@ -1156,6 +1162,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 />
                 <Button
                   label={t("settings.models.oauth.sign_out")}
+                  icon="arrow-left-box"
                   variant="ghost"
                   size="xs"
                   disabled={
@@ -1207,6 +1214,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
                 />
                 <Button
                   label={t("settings.models.api_key.save")}
+                  icon="save"
                   variant="outline"
                   size="sm"
                   disabled={
@@ -1448,6 +1456,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           />
           <Button
             label={t("settings.shortcuts.clear")}
+            icon="trash"
             variant="ghost"
             size="xs"
             disabled={search().length === 0}
@@ -2073,6 +2082,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
           <View class="flex-1" />
           <Button
             label={t("settings.window.close")}
+            icon="close"
             variant="outline"
             size="sm"
             accessibilityLabel={t(

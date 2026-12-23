@@ -279,7 +279,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
           group: t("palette.groups.sessions"),
           label: session.title || t("palette.item.untitled"),
           detail,
-          icon: session.running ? "clock" : "message-text",
+          icon: session.running ? "clock" : "inbox",
           run: () => model.selectSession(session.id),
         });
       }
@@ -465,7 +465,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
       group: t("palette.groups.actions"),
       label: t("palette.help.label"),
       detail: t("palette.help.detail"),
-      icon: "help",
+      icon: "circle-info",
       hint: prettyShortcut("mod+/"),
       run: () => model.openHelp(),
     };

@@ -253,6 +253,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                 />
                 <Button
                   label={t("components.side_question_sheet.close")}
+                  icon="close"
                   variant="ghost"
                   size="sm"
                   accessibilityLabel={t(

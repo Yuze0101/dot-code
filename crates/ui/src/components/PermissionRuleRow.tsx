@@ -284,6 +284,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             </View>
             <Button
               label={t("components.permission_rule_row.action.save")}
+              icon="save"
               size="xs"
               variant="outline"
               disabled={rule().saving === true}
@@ -294,6 +295,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
             <Button
               label={t("components.permission_rule_row.action.cancel")}
+              icon="close"
               size="xs"
               variant="ghost"
               accessibilityLabel={t(

@@ -206,6 +206,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
             </Text>
             <Button
               label={t("drawer.context.action.compact_now")}
+              icon="archive"
               variant="outline"
               size="xs"
               disabled
@@ -256,6 +257,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
           <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
           <Button
             label={t("drawer.context.action.try_again")}
+            icon="refresh"
             variant="outline"
             size="xs"
             onPress={() => {
@@ -280,6 +282,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
           <If when={!eof()}>
             <Button
               label={t("drawer.context.action.load_more")}
+              icon="chevron-down"
               variant="outline"
               size="xs"
               loading={loading()}

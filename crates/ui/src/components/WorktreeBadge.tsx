@@ -294,6 +294,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
           <AlertDialogFooter>
             <Button
               label={t("components.worktree_badge.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               accessibilityLabel={t(
@@ -303,6 +304,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
             />
             <Button
               label={t("components.worktree_badge.confirm_remove")}
+              icon="trash"
               variant="destructive"
               size="sm"
               accessibilityLabel={t(

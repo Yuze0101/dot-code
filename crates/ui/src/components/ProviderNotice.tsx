@@ -73,6 +73,7 @@ export function ProviderNotice(props: ProviderNoticeProps) {
           <If when={props.onContinueWithFallback !== undefined}>
             <Button
               label={t("components.provider_notice.continue_fallback")}
+              icon="refresh"
               variant="default"
               size="xs"
               accessibilityLabel={t(
@@ -83,6 +84,7 @@ export function ProviderNotice(props: ProviderNoticeProps) {
           </If>
           <Button
             label={t("components.provider_notice.switch_back")}
+            icon="arrow-left"
             variant="outline"
             size="xs"
             disabled={!canSwitchBack()}
@@ -151,6 +153,7 @@ export function ProviderNotice(props: ProviderNoticeProps) {
           </Text>
           <Button
             label={t("components.provider_notice.switch_primary")}
+            icon="check"
             variant="outline"
             size="xs"
             disabled={!canSwitchBack()}

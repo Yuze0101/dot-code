@@ -89,6 +89,7 @@ export function CommitBox(props: CommitBoxProps) {
           </Text>
           <Button
             label={t("components.commit_box.submit")}
+            icon="git-commit"
             variant="default"
             size="sm"
             disabled
@@ -123,6 +124,7 @@ export function CommitBox(props: CommitBoxProps) {
             <If when={props.onUnstage !== undefined && view().stagedCount > 0}>
               <Button
                 label={t("components.commit_box.unstage")}
+                icon="undo"
                 variant="ghost"
                 size="xs"
                 disabled={submitting()}

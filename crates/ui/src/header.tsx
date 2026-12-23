@@ -1108,11 +1108,12 @@ export function MainHeader(props: { model: AppModel }) {
           <DialogFooter>
             <Button
               label={t("header.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               onPress={() => scriptsOpen.set(false)}
             />
-            <Button label={t("header.save")} size="sm" onPress={saveScripts} />
+            <Button label={t("header.save")} size="sm" onPress={saveScripts} icon="save" />
           </DialogFooter>
         </DialogContent>
       </Dialog>

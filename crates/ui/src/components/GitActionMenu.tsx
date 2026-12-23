@@ -322,6 +322,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
           <AlertDialogFooter>
             <Button
               label={t("components.git_action_menu.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               accessibilityLabel={t(
@@ -335,6 +336,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
                   ? t("components.git_action_menu.confirm_push")
                   : t("components.git_action_menu.confirm_overwrite")
               }
+              icon="check"
               variant={pending() === "stash" ? "destructive" : "default"}
               size="sm"
               accessibilityLabel={

@@ -618,12 +618,12 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
   };
 
   const activeChosen = () => Object.values(chosen()).some(Boolean);
-  const tabs: { id: GitTab; labelKey: TranslationKey }[] = [
-    { id: "changes", labelKey: "drawer.common.tab_changes" },
-    { id: "history", labelKey: "drawer.git.tab_history" },
-    { id: "branches", labelKey: "drawer.git.tab_branches" },
-    { id: "remotes", labelKey: "drawer.git.tab_remotes" },
-    { id: "worktrees", labelKey: "drawer.git.tab_worktrees" },
+  const tabs: { id: GitTab; labelKey: TranslationKey; icon: string }[] = [
+    { id: "changes", labelKey: "drawer.common.tab_changes", icon: "git-commit" },
+    { id: "history", labelKey: "drawer.git.tab_history", icon: "clock" },
+    { id: "branches", labelKey: "drawer.git.tab_branches", icon: "git-branch" },
+    { id: "remotes", labelKey: "drawer.git.tab_remotes", icon: "globe" },
+    { id: "worktrees", labelKey: "drawer.git.tab_worktrees", icon: "git-merge" },
   ];
 
   return (
@@ -702,12 +702,17 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               tab.set(item.id);
               error.set(null);
             }}
-            class={`flex cursor-pointer items-center border-b-2 p-2 font-mono text-meta ${
+            class={`flex cursor-pointer items-center gap-1 border-b-2 p-2 font-mono text-meta ${
               tab() === item.id
                 ? "border-b-primary font-bold text-foreground"
                 : "border-b-transparent text-muted-foreground hover:text-foreground"
             }`}
           >
+            <PixelIcon
+              name={item.icon}
+              size="xs"
+              tone={tab() === item.id ? "primary" : "muted"}
+            />
             <Text class="font-mono text-meta">{t(item.labelKey)}</Text>
           </View>
         ))}
@@ -724,6 +729,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
           <Button
             label={t("drawer.common.try_again")}
+            icon="refresh"
             variant="outline"
             size="xs"
             onPress={() => {
@@ -800,9 +806,9 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
             </View>
             <If when={activeChosen()}>
               <View class="flex w-full flex-row flex-wrap items-center gap-2 border border-border bg-secondary p-2">
-                <Button label={t("drawer.git.stage_selected")} variant="outline" size="xs" onPress={stageSelected} />
-                <Button label={t("drawer.git.unstage")} variant="outline" size="xs" onPress={unstageSelected} />
-                <Button label={t("drawer.git.discard_unstaged")} variant="destructive" size="xs" onPress={discardSelected} />
+                <Button label={t("drawer.git.stage_selected")} icon="plus" variant="outline" size="xs" onPress={stageSelected} />
+                <Button label={t("drawer.git.unstage")} icon="minus" variant="outline" size="xs" onPress={unstageSelected} />
+                <Button label={t("drawer.git.discard_unstaged")} icon="trash" variant="destructive" size="xs" onPress={discardSelected} />
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
@@ -822,6 +828,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               <View class="flex flex-row items-center gap-2">
                 <Button
                   label={t("drawer.git.commit_staged")}
+                  icon="git-commit"
                   variant="default"
                   size="sm"
                   disabled={
@@ -851,6 +858,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   </Text>
                   <Button
                     label={t("drawer.common.tab_preview")}
+                    icon="eye"
                     variant="ghost"
                     size="xs"
                     onPress={() =>
@@ -863,6 +871,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                   <Button
                     label={t("drawer.changes.action.comment")}
+                    icon="pencil"
                     variant="ghost"
                     size="xs"
                     accessibilityLabel={t("drawer.changes.comment_accessibility", {
@@ -880,6 +889,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   />
                   <Button
                     label={t("drawer.changes.action.editor")}
+                    icon="code"
                     variant="ghost"
                     size="xs"
                     accessibilityLabel={t("drawer.changes.editor_accessibility", {
@@ -900,6 +910,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                       label={t("drawer.changes.action.comment_selection", {
                         count: selectedDiffQuote()?.count ?? 0,
                       })}
+                      icon="pencil"
                       variant="outline"
                       size="xs"
                       onPress={() => {
@@ -911,6 +922,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     />
                     <Button
                       label={t("drawer.changes.action.editor")}
+                      icon="code"
                       variant="outline"
                       size="xs"
                       onPress={() => void openDiffEditor(selectedDiffQuote()?.end ?? null)}
@@ -987,6 +999,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               <View class="flex w-full flex-row flex-wrap items-center gap-2">
                 <Button
                   label={t("drawer.git.back_to_history")}
+                  icon="arrow-left"
                   variant="outline"
                   size="xs"
                   onPress={closeCommit}
@@ -994,6 +1007,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 <View class="flex-1" />
                 <Button
                   label={t("drawer.git.copy_hash")}
+                  icon="copy"
                   variant="ghost"
                   size="xs"
                   onPress={() => {
@@ -1048,6 +1062,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   </Text>
                   <Button
                     label={t("drawer.common.try_again")}
+                    icon="refresh"
                     variant="outline"
                     size="xs"
                     onPress={() => {
@@ -1102,6 +1117,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   <If when={commitDetail() !== null && commitDetail()?.eof === false}>
                     <Button
                       label={t("drawer.git.load_more")}
+                      icon="chevron-down"
                       variant="outline"
                       size="xs"
                       onPress={() => {
@@ -1129,7 +1145,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
       <If when={tab() === "branches"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Button label={t("drawer.git.create_switch_branch")} variant="outline" size="xs" onPress={createBranch} />
+          <Button label={t("drawer.git.create_switch_branch")} icon="git-branch" variant="outline" size="xs" onPress={createBranch} />
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {branches().map((branch) => (
               <View class="flex min-h-9 w-full min-w-0 flex-row items-center gap-2 border-b border-border p-2 last:border-b-0">
@@ -1142,6 +1158,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 <If when={!branch.current}>
                   <Button
                     label={t("drawer.git.switch")}
+                    icon="git-branch"
                     variant="outline"
                     size="xs"
                     onPress={() => branchAction("switch", branch.name)}
@@ -1150,6 +1167,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 <If when={!branch.current}>
                   <Button
                     label={t("drawer.git.merge")}
+                    icon="git-merge"
                     variant="ghost"
                     size="xs"
                     onPress={() =>
@@ -1168,6 +1186,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 <If when={!branch.current && branch.merged}>
                   <Button
                     label={t("drawer.git.delete")}
+                    icon="trash"
                     variant="ghost"
                     size="xs"
                     onPress={() =>
@@ -1203,6 +1222,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 </Text>
                 <Button
                   label={t("drawer.git.remove")}
+                  icon="trash"
                   variant="destructive"
                   size="xs"
                   onPress={() =>
@@ -1225,7 +1245,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             ))}
           </View>
-          <Button label={t("drawer.git.add_remote")} variant="outline" size="xs" onPress={addRemote} />
+          <Button label={t("drawer.git.add_remote")} icon="plus" variant="outline" size="xs" onPress={addRemote} />
         </View>
       </If>
 
@@ -1258,6 +1278,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                 <View class="flex flex-row flex-wrap items-center gap-2">
                   <Button
                     label={t("drawer.git.open_project")}
+                    icon="folder"
                     variant="outline"
                     size="xs"
                     onPress={() => openWorktree(worktree)}
@@ -1265,6 +1286,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   <If when={!worktree.isMain}>
                     <Button
                       label={t("drawer.git.merge_worktree")}
+                      icon="git-merge"
                       variant="outline"
                       size="xs"
                       disabled={!worktree.canMerge}
@@ -1287,6 +1309,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   </If>
                   <Button
                     label={t("drawer.git.remove")}
+                    icon="trash"
                     variant="destructive"
                     size="xs"
                     disabled={!worktree.canRemove}
@@ -1318,7 +1341,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             ))}
           </View>
-          <Button label={t("drawer.git.new_isolated_worktree")} variant="outline" size="xs" onPress={newWorktree} />
+          <Button label={t("drawer.git.new_isolated_worktree")} icon="git-merge" variant="outline" size="xs" onPress={newWorktree} />
         </View>
       </If>
     </View>

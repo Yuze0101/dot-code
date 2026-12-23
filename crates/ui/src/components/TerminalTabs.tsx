@@ -166,6 +166,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
               />
               <Button
                 label={t("components.terminal_tabs.reopen")}
+                icon="refresh"
                 variant="ghost"
                 size="xs"
                 disabled={props.onReopen === undefined}
@@ -196,6 +197,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
           </Text>
           <Button
             label={t("components.terminal_tabs.confirm_close")}
+            icon="check"
             variant="destructive"
             size="xs"
             accessibilityLabel={t(
@@ -211,6 +213,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
           />
           <Button
             label={t("components.terminal_tabs.cancel")}
+            icon="close"
             variant="ghost"
             size="xs"
             accessibilityLabel={t(

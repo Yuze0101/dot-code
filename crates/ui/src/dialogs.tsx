@@ -163,6 +163,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           <DialogFooter>
             <Button
               label={t("dialogs.global.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               onPress={() => model.promptRequest.set(null)}
@@ -217,6 +218,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
                 <View class="flex flex-row flex-wrap gap-2">
                   <Button
                     label={t("dialogs.rewind.try_again")}
+                    icon="refresh"
                     variant="outline"
                     size="xs"
                     onPress={() => model.refreshRewindPreview()}
@@ -315,6 +317,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           <DialogFooter>
             <Button
               label={t("dialogs.rewind.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               disabled={rewind()?.confirming ?? false}
@@ -442,7 +445,7 @@ export function GlobalHelp(props: { model: AppModel }) {
           <Text class="min-w-0 flex-1 font-mono text-body font-bold text-foreground">
             {t("dialogs.help.title")}
           </Text>
-          <Button label={t("dialogs.help.close")} variant="ghost" size="xs" onPress={() => model.closeHelp()} />
+          <Button label={t("dialogs.help.close")} icon="close" variant="ghost" size="xs" onPress={() => model.closeHelp()} />
         </View>
         <Scroll class="min-h-0 flex-1">
           <View class="flex w-full min-w-0 flex-col gap-4 p-3">
@@ -671,6 +674,7 @@ export function ImageLightbox(props: { model: AppModel }) {
             </Text>
             <Button
               label={t("dialogs.lightbox.previous_image")}
+              icon="chevron-left"
               variant="ghost"
               size="xs"
               onPress={() => {
@@ -686,6 +690,7 @@ export function ImageLightbox(props: { model: AppModel }) {
             />
             <Button
               label={t("dialogs.lightbox.next_image")}
+              icon="chevron-right"
               variant="ghost"
               size="xs"
               onPress={() => {
@@ -703,6 +708,7 @@ export function ImageLightbox(props: { model: AppModel }) {
           <If when={platform.idiom !== "terminal"}>
             <Button
               label={t("dialogs.lightbox.zoom_out")}
+              icon="minus"
               variant="ghost"
               size="xs"
               disabled={!fit() && zoom() <= 0.25}
@@ -713,6 +719,7 @@ export function ImageLightbox(props: { model: AppModel }) {
             </Text>
             <Button
               label={t("dialogs.lightbox.zoom_in")}
+              icon="plus"
               variant="ghost"
               size="xs"
               disabled={!fit() && zoom() >= 8}
@@ -720,21 +727,24 @@ export function ImageLightbox(props: { model: AppModel }) {
             />
             <Button
               label={t("dialogs.lightbox.actual_size")}
+              icon="expand"
               variant="ghost"
               size="xs"
               onPress={() => model.updateLightbox({ fit: false, zoom: 1 })}
             />
             <Button
               label={t("dialogs.lightbox.fit_to_window")}
+              icon="layout"
               variant="ghost"
               size="xs"
               onPress={() => model.updateLightbox({ fit: true, zoom: 1 })}
             />
           </If>
           <If when={platform.idiom !== "terminal"}>
-            <Button label={t("dialogs.lightbox.copy_image")} variant="ghost" size="xs" onPress={copy} />
+            <Button label={t("dialogs.lightbox.copy_image")} icon="copy" variant="ghost" size="xs" onPress={copy} />
             <Button
               label={t("dialogs.lightbox.download_image")}
+              icon="download"
               variant="ghost"
               size="xs"
               loading={saving()}
@@ -743,6 +753,7 @@ export function ImageLightbox(props: { model: AppModel }) {
           </If>
           <Button
             label={t("dialogs.lightbox.close_image")}
+            icon="close"
             variant="ghost"
             size="xs"
             onPress={() => model.closeLightbox()}

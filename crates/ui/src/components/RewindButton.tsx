@@ -172,6 +172,7 @@ export function RewindButton(props: RewindButtonProps) {
               <If when={props.onCancelTurn !== undefined}>
                 <Button
                   label={t("components.rewind_button.cancel_turn")}
+                  icon="close"
                   variant="outline"
                   size="sm"
                   accessibilityLabel={t("components.rewind_button.cancel_turn")}
@@ -183,6 +184,7 @@ export function RewindButton(props: RewindButtonProps) {
               </If>
               <Button
                 label={t("components.rewind_button.cancel")}
+                icon="close"
                 variant="ghost"
                 size="sm"
                 accessibilityLabel={t(
@@ -192,6 +194,7 @@ export function RewindButton(props: RewindButtonProps) {
               />
               <Button
                 label={t("components.rewind_button.confirm_whole_step")}
+                icon="undo"
                 variant="destructive"
                 size="sm"
                 accessibilityLabel={t(

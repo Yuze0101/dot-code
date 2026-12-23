@@ -272,6 +272,7 @@ export function RecoveryCard(props: RecoveryCardProps) {
           <AlertDialogFooter>
             <Button
               label={t("components.recovery_card.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               accessibilityLabel={t(
@@ -281,6 +282,7 @@ export function RecoveryCard(props: RecoveryCardProps) {
             />
             <Button
               label={t("components.recovery_card.confirm_reset")}
+              icon="refresh"
               variant="destructive"
               size="sm"
               accessibilityLabel={t(

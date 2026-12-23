@@ -675,6 +675,7 @@ export function TerminalDock(props: { model: AppModel }) {
             </Text>
             <Button
               label={t("terminal.close_terminal")}
+              icon="close"
               variant="destructive"
               size="xs"
               accessibilityLabel={t("terminal.close_running_terminal")}
@@ -688,6 +689,7 @@ export function TerminalDock(props: { model: AppModel }) {
             />
             <Button
               label={t("terminal.cancel")}
+              icon="close"
               variant="ghost"
               size="xs"
               onPress={() => pendingClose.set(null)}

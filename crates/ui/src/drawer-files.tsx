@@ -902,6 +902,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
         >
           <Button
             label={t("drawer.files.start_conversation")}
+            icon="plus"
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -914,6 +915,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
             <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-1">
               <Button
                 label={rootLabel()}
+                icon="folder"
                 variant="ghost"
                 size="xs"
                 onPress={resetRootView}
@@ -959,6 +961,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                   <MenuHeading text={t("drawer.files.menu_sort_by")} />
                   <MenuRow
                     label={t("drawer.files.sort_name")}
+                    icon="file-text"
                     selected={order() === "name"}
                     onPress={() => {
                       order.set("name");
@@ -967,6 +970,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                   />
                   <MenuRow
                     label={t("drawer.files.sort_recently_modified")}
+                    icon="clock"
                     selected={order() === "modified"}
                     onPress={() => {
                       order.set("modified");
@@ -1032,6 +1036,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
               <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
               <Button
                 label={t("drawer.common.try_again")}
+                icon="refresh"
                 variant="outline"
                 size="xs"
                 onPress={() => {
@@ -1274,6 +1279,7 @@ export function FilePreviewPanel(props: {
       <If when={isHtmlPath(target().path) && model.client.fileAction !== undefined}>
         <Button
           label={t("drawer.common.open_in_browser")}
+          icon="external-link"
           variant="outline"
           size="sm"
           onPress={() => runAction("browser")}
@@ -1282,12 +1288,14 @@ export function FilePreviewPanel(props: {
       <If when={model.client.fileAction !== undefined}>
         <Button
           label={t("drawer.common.open_with_default_app")}
+          icon="external-link"
           variant="outline"
           size="sm"
           onPress={() => runAction("open")}
         />
         <Button
           label={t("drawer.common.open_in_editor")}
+          icon="code"
           variant="outline"
           size="sm"
           onPress={runEditor}
@@ -1296,14 +1304,16 @@ export function FilePreviewPanel(props: {
       <If when={model.client.saveFileAs !== undefined}>
         <Button
           label={t("drawer.files.save_copy")}
+          icon="download"
           variant="outline"
           size="sm"
           onPress={() => saveCopy()}
         />
       </If>
-      <Button label={t("drawer.common.copy_path")} variant="outline" size="sm" onPress={copyPath} />
+      <Button label={t("drawer.common.copy_path")} icon="copy" variant="outline" size="sm" onPress={copyPath} />
       <Button
         label={t("drawer.common.try_again")}
+        icon="refresh"
         variant="outline"
         size="sm"
         onPress={() => localTick.update((value) => value + 1)}
@@ -1315,12 +1325,14 @@ export function FilePreviewPanel(props: {
     <View class="flex flex-row flex-wrap items-center gap-2">
       <Button
         label={t("drawer.common.open_with_default_app")}
+        icon="external-link"
         variant="outline"
         size="sm"
         onPress={() => runAction("open")}
       />
       <Button
         label={t("drawer.common.show_in_file_manager")}
+        icon="folder"
         variant="outline"
         size="sm"
         onPress={() => runAction("reveal")}
@@ -1328,12 +1340,13 @@ export function FilePreviewPanel(props: {
       <If when={model.client.saveFileAs !== undefined}>
         <Button
           label={t("drawer.files.save_copy")}
+          icon="download"
           variant="outline"
           size="sm"
           onPress={() => saveCopy()}
         />
       </If>
-      <Button label={t("drawer.common.copy_path")} variant="outline" size="sm" onPress={copyPath} />
+      <Button label={t("drawer.common.copy_path")} icon="copy" variant="outline" size="sm" onPress={copyPath} />
     </View>
   );
 
@@ -1475,6 +1488,7 @@ export function FilePreviewPanel(props: {
           <View class="flex flex-row flex-wrap items-center gap-2">
             <Button
               label={t("drawer.common.open_with_default_app")}
+              icon="external-link"
               variant="outline"
               size="sm"
               onPress={() => runAction("open")}
@@ -1482,6 +1496,7 @@ export function FilePreviewPanel(props: {
             <If when={model.client.saveFileAs !== undefined}>
               <Button
                 label={t("drawer.files.save_copy")}
+                icon="download"
                 variant="outline"
                 size="sm"
                 onPress={() => saveCopy()}
@@ -1489,6 +1504,7 @@ export function FilePreviewPanel(props: {
             </If>
             <Button
               label={t("drawer.common.show_in_file_manager")}
+              icon="folder"
               variant="outline"
               size="sm"
               onPress={() => runAction("reveal")}
@@ -1617,6 +1633,7 @@ export function FilePreviewPanel(props: {
         <If when={canToggle()}>
           <Button
             label={source() ? t("drawer.common.rendered") : t("drawer.common.source")}
+            icon={source() ? "eye" : "code"}
             variant="outline"
             size="xs"
             accessibilityLabel={toggleLabel()}

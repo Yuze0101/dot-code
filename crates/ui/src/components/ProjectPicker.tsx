@@ -151,6 +151,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
                 ? t("components.project_picker.action.checking")
                 : t("components.project_picker.action.check")
             }
+            icon="check"
             variant="outline"
             size="sm"
             loading={inspecting()}
@@ -175,6 +176,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
           <View class="flex-1" />
           <Button
             label={t("components.project_picker.action.add")}
+            icon="plus"
             size="sm"
             disabled={!inspection()?.exists || inspecting()}
             accessibilityLabel={t(
@@ -224,6 +226,7 @@ export function ProjectPicker(props: ProjectPickerProps) {
               <If when={inspection()?.trusted === false}>
                 <Button
                   label={t("components.project_picker.action.trust")}
+                  icon="check"
                   variant="outline"
                   size="xs"
                   accessibilityLabel={t(

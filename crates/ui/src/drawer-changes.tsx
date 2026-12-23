@@ -324,6 +324,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           >
             <Button
               label={t("drawer.changes.empty.start_conversation")}
+              icon="plus"
               variant="outline"
               size="sm"
               onPress={() => model.newChat()}
@@ -358,6 +359,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                     ? t("drawer.changes.action.unified")
                     : t("drawer.changes.action.side_by_side")
                 }
+                icon="layout"
                 variant="outline"
                 size="xs"
                 onPress={changeLayout}
@@ -368,12 +370,14 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                     ? t("drawer.changes.action.unwrap")
                     : t("drawer.changes.action.wrap")
                 }
+                icon="text-align-left"
                 variant={wrap() ? "secondary" : "outline"}
                 size="xs"
                 onPress={changeWrap}
               />
               <Button
                 label={t("drawer.changes.action.undo_all")}
+                icon="undo"
                 variant="destructive"
                 size="xs"
                 disabled={snapshot().running}
@@ -453,6 +457,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                       <View class="flex shrink-0 flex-row items-center gap-1">
                         <Button
                           label={t("drawer.changes.action.editor")}
+                          icon="code"
                           variant="ghost"
                           size="xs"
                           accessibilityLabel={t("drawer.changes.editor_accessibility", {
@@ -462,6 +467,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                         />
                         <Button
                           label={t("drawer.changes.action.revert")}
+                          icon="undo"
                           variant="ghost"
                           size="xs"
                           accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
@@ -472,6 +478,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                         />
                         <Button
                           label={t("drawer.changes.action.comment")}
+                          icon="pencil"
                           variant="ghost"
                           size="xs"
                           accessibilityLabel={t("drawer.changes.comment_accessibility", {
@@ -502,6 +509,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                 label={t("drawer.changes.action.comment_selection", {
                   count: selectedQuote()?.count ?? 0,
                 })}
+                icon="pencil"
                 variant="outline"
                 size="xs"
                 onPress={() => {
@@ -513,6 +521,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
               />
               <Button
                 label={t("drawer.changes.action.editor")}
+                icon="code"
                 variant="outline"
                 size="xs"
                 onPress={() => {
@@ -542,6 +551,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
               <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
               <Button
                 label={t("drawer.changes.action.try_again")}
+                icon="refresh"
                 variant="outline"
                 size="xs"
                 onPress={() => {

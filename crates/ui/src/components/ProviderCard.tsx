@@ -217,6 +217,7 @@ export function ProviderCard(props: ProviderCardProps) {
               >
                 <Button
                   label={t("components.provider_card.action.set_default")}
+                  icon="star"
                   variant="ghost"
                   size="xs"
                   accessibilityLabel={t(

@@ -141,6 +141,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
         >
           <Button
             label={t("drawer.preview.empty.start_conversation")}
+            icon="plus"
             variant="outline"
             size="sm"
             onPress={() => model.newChat()}
@@ -173,6 +174,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
             />
             <Button
               label={t("drawer.preview.action.panel")}
+              icon="layout"
               variant={phone() ? "ghost" : "secondary"}
               size="xs"
               accessibilityLabel={t("drawer.preview.panel_accessibility")}
@@ -181,6 +183,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
             />
             <Button
               label={t("drawer.preview.action.phone")}
+              icon="phone"
               variant={phone() ? "secondary" : "ghost"}
               size="xs"
               accessibilityLabel={t("drawer.preview.phone_accessibility")}
@@ -227,11 +230,12 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               <View class="flex flex-row flex-wrap items-center gap-2">
                 <Button
                   label={t("drawer.preview.action.open_terminal")}
+                  icon="terminal"
                   variant="outline"
                   size="sm"
                   onPress={() => model.terminalOpen.set(true)}
                 />
-                <Button label={t("drawer.preview.action.open")} size="sm" onPress={load} />
+                <Button label={t("drawer.preview.action.open")} size="sm" onPress={load} icon="external-link" />
               </View>
             </EmptyState>
           </If>

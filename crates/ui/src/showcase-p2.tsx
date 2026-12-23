@@ -98,7 +98,7 @@ const highlightPages: HighlightRelease[] = [
     version: "0.5.0",
     title: "ChecksList 与语音输入",
     body: "检查清单自动展开失败日志最后 5 行；VoiceButton 支持按住或点按录音、转写与出错重试。",
-    icon: "list-box",
+    icon: "check",
   },
   {
     id: "h2",

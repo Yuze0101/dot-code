@@ -1,6 +1,6 @@
 import { effect, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
-import { Badge, Button, ShimmerLabel } from "nsh-glyph";
+import { Badge, Button, PixelIcon, ShimmerLabel } from "nsh-glyph";
 import type { AppModel } from "./app-model";
 import {
   isRunningSession,
@@ -207,11 +207,11 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
     );
   };
 
-  const tabs = (): { id: ActivityFilter; label: string; count: number }[] => [
-    { id: "running", label: t("drawer.activity.filter.running"), count: runningSessions().length },
-    { id: "failed", label: t("drawer.activity.filter.failed"), count: failedSessions().length },
-    { id: "unread", label: t("drawer.activity.filter.needs_review"), count: unreadSessions().length },
-    { id: "all", label: t("drawer.activity.filter.all"), count: allSessions().length },
+  const tabs = (): { id: ActivityFilter; label: string; count: number; icon: string }[] => [
+    { id: "running", label: t("drawer.activity.filter.running"), count: runningSessions().length, icon: "play" },
+    { id: "failed", label: t("drawer.activity.filter.failed"), count: failedSessions().length, icon: "square-alert" },
+    { id: "unread", label: t("drawer.activity.filter.needs_review"), count: unreadSessions().length, icon: "inbox" },
+    { id: "all", label: t("drawer.activity.filter.all"), count: allSessions().length, icon: "layout" },
   ];
 
   return (
@@ -244,6 +244,11 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                   : "border-b-transparent text-muted-foreground hover:text-foreground"
               }`}
             >
+              <PixelIcon
+                name={tab.icon}
+                size="xs"
+                tone={filter() === tab.id ? "primary" : "muted"}
+              />
               <Text>{tab.label}</Text>
               <If when={tab.id !== "all" && tab.count > 0}>
                 <Badge label={`${tab.count}`} variant="secondary" />
@@ -255,6 +260,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
           <View class="flex w-full justify-end">
             <Button
               label={t("drawer.activity.action.mark_all_reviewed")}
+              icon="check"
               variant="ghost"
               size="xs"
               onPress={() => review(visible())}
@@ -378,6 +384,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                     <Button
                       testID={`activity-stop-${session.id}`}
                       label={t("drawer.activity.action.stop")}
+                      icon="close"
                       variant="outline"
                       size="xs"
                       disabled={snapshot().cancelling}

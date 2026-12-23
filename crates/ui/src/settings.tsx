@@ -220,21 +220,22 @@ function localHttpBase(value: string): boolean {
 interface NavEntry {
   id: SettingsPageId;
   labelKey: TranslationKey;
+  icon: string;
   groupKey?: TranslationKey;
 }
 
 const PAGES: NavEntry[] = [
-  { id: "general", labelKey: "settings.pages.general" },
-  { id: "appearance", labelKey: "settings.pages.appearance" },
-  { id: "shortcuts", labelKey: "settings.pages.shortcuts" },
-  { id: "models", labelKey: "settings.pages.models" },
-  { id: "context", labelKey: "settings.pages.context" },
-  { id: "mcp", labelKey: "settings.pages.mcp", groupKey: "settings.pages.tools" },
-  { id: "skills", labelKey: "settings.pages.skills" },
-  { id: "usage", labelKey: "settings.pages.usage", groupKey: "settings.pages.data" },
-  { id: "workspaces", labelKey: "settings.pages.workspaces" },
-  { id: "trash", labelKey: "settings.pages.trash" },
-  { id: "about", labelKey: "settings.pages.about", groupKey: "settings.pages.dot_code" },
+  { id: "general", labelKey: "settings.pages.general", icon: "settings-2" },
+  { id: "appearance", labelKey: "settings.pages.appearance", icon: "sun" },
+  { id: "shortcuts", labelKey: "settings.pages.shortcuts", icon: "grid-2x2-2" },
+  { id: "models", labelKey: "settings.pages.models", icon: "box" },
+  { id: "context", labelKey: "settings.pages.context", icon: "sliders" },
+  { id: "mcp", labelKey: "settings.pages.mcp", icon: "link", groupKey: "settings.pages.tools" },
+  { id: "skills", labelKey: "settings.pages.skills", icon: "sparkles" },
+  { id: "usage", labelKey: "settings.pages.usage", icon: "chart", groupKey: "settings.pages.data" },
+  { id: "workspaces", labelKey: "settings.pages.workspaces", icon: "folder" },
+  { id: "trash", labelKey: "settings.pages.trash", icon: "trash" },
+  { id: "about", labelKey: "settings.pages.about", icon: "info-box", groupKey: "settings.pages.dot_code" },
 ];
 
 const HEADS: Record<SettingsPageId, [TranslationKey, TranslationKey]> = {
@@ -360,13 +361,25 @@ function FieldRow(props: {
   );
 }
 
-function Section(props: { title: string; detail?: string | null; children?: JSX.Element }) {
+function Section(props: {
+  title: string;
+  detail?: string | null;
+  icon?: string;
+  children?: JSX.Element;
+}) {
   return (
     <View class="flex w-full min-w-0 flex-col gap-2">
-      <View class="flex w-full min-w-0 flex-row items-baseline justify-between gap-2">
-        <MenuHeading text={props.title.toUpperCase()} />
+      <View class="flex w-full min-w-0 flex-row items-center justify-between gap-2">
+        <View class="flex min-w-0 flex-1 flex-row items-center gap-2 px-2 pb-1 pt-2">
+          <If when={(props.icon ?? "").length > 0}>
+            <PixelIcon name={props.icon ?? ""} size="sm" tone="muted" />
+          </If>
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-muted-foreground">
+            {props.title.toUpperCase()}
+          </Text>
+        </View>
         <If when={(props.detail ?? "").length > 0}>
-          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
+          <Text class="min-w-0 truncate pr-2 font-mono text-meta text-muted-foreground">
             {props.detail ?? ""}
           </Text>
         </If>
@@ -725,6 +738,7 @@ function DraftModelListPanel(props: {
                 </If>
                 <Button
                   label={t("settings.models.probe.use")}
+                  icon="check"
                   variant="outline"
                   size="xs"
                   accessibilityLabel={t("settings.models.probe.use_accessibility", {
@@ -751,6 +765,8 @@ export function SettingsDialog(props: { model: AppModel }) {
   const snapshot = () => model.state();
   const open = () => model.settingsOpen();
   const page = () => model.settingsPage();
+  const pageIcon = () =>
+    PAGES.find((entry) => entry.id === page())?.icon ?? "settings-2";
 
   const info = signal<SettingsInfoRow | null>(null);
   const apiKey = signal("");
@@ -3127,7 +3143,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     }));
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title={t("settings.general.section.conversation")}>
+        <Section title={t("settings.general.section.conversation")} icon="inbox">
           <SettingRow
             label={t("settings.general.progress_updates.label")}
             detail={t("settings.general.progress_updates.description")}
@@ -3223,13 +3239,14 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
             <Button
               label={t("settings.common.save")}
+              icon="save"
               variant="outline"
               size="xs"
               onPress={saveMaxCost}
             />
           </SettingRow>
         </Section>
-        <Section title={t("settings.general.section.notifications")}>
+        <Section title={t("settings.general.section.notifications")} icon="bell">
           <SettingRow
             label={t("settings.general.notifications.ready_label")}
             detail={t("settings.general.notifications.ready_description")}
@@ -3244,13 +3261,13 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={notifyError() !== null}>
           <Text class="font-mono text-meta text-destructive">{notifyError() ?? ""}</Text>
         </If>
-        <Section title={t("settings.general.section.vision")}>
+        <Section title={t("settings.general.section.vision")} icon="eye">
           <SettingRow
             label={t("settings.general.image_input.label")}
             detail={t("settings.general.image_input.description")}
           />
         </Section>
-        <Section title={t("settings.general.section.commands_network")}>
+        <Section title={t("settings.general.section.commands_network")} icon="terminal">
           <View class="flex w-full min-w-0 flex-col border-b border-border p-3">
             <View
               role="button"
@@ -3377,6 +3394,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               </Text>
               <Button
                 label={t("settings.common.save")}
+                icon="save"
                 variant="outline"
                 size="xs"
                 onPress={saveAdvancedSettings}
@@ -3524,7 +3542,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title={t("settings.appearance.section.theme")}>
+        <Section title={t("settings.appearance.section.theme")} icon="sun">
           <SettingRow
             label={t("settings.appearance.color_scheme.label")}
             detail={t("settings.appearance.color_scheme.description")}
@@ -3609,7 +3627,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
           </View>
         </Section>
-        <Section title={t("settings.appearance.section.layout")}>
+        <Section title={t("settings.appearance.section.layout")} icon="layout">
           <SettingRow
             label={t("settings.appearance.layout.density")}
             detail={t("settings.appearance.layout.density_description")}
@@ -3672,7 +3690,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               : t("settings.appearance.layout.render_scale_unavailable")}
           </Text>
         </If>
-        <Section title={t("settings.appearance.section.text")}>
+        <Section title={t("settings.appearance.section.text")} icon="text-align-left">
           <SettingRow
             label={t("settings.appearance.text.font_label")}
             detail={t("settings.appearance.text.font_description")}
@@ -3697,6 +3715,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             <Button
               testID="appearance-font-reset"
               label={t("settings.appearance.text.font_reset")}
+              icon="undo"
               variant="outline"
               size="xs"
               disabled={!fontCustomMode() && current.fontFamily === ""}
@@ -3733,6 +3752,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <Button
                   testID="appearance-font-apply"
                   label={t("settings.appearance.text.font_apply")}
+                  icon="check"
                   variant="outline"
                   size="xs"
                   onPress={applyCustomFont}
@@ -3771,7 +3791,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
         </Section>
-        <Section title={t("settings.appearance.section.language")}>
+        <Section title={t("settings.appearance.section.language")} icon="globe">
           <SettingRow
             label={t("settings.appearance.language.label")}
             detail={t("settings.appearance.language.description")}
@@ -3797,7 +3817,7 @@ export function SettingsDialog(props: { model: AppModel }) {
 
   const renderShortcuts = () => (
     <View class="flex w-full min-w-0 flex-col gap-4">
-      <Section title={t("settings.shortcuts.keyboard_section")}>
+      <Section title={t("settings.shortcuts.keyboard_section")} icon="grid-2x2-2">
         {SHORTCUT_ACTIONS.map((action) => {
           const combo = model.shortcut(action.id);
           const recording = recordingId() === action.id && model.shortcutRecording();
@@ -3809,6 +3829,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               <If when={!recording}>
                 <Button
                   label={t("settings.shortcuts.record")}
+                  icon="pencil"
                   variant="outline"
                   size="xs"
                   testID={`shortcut-record-${action.id}`}
@@ -3857,6 +3878,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         </Text>
         <Button
           label={t("settings.shortcuts.restore_defaults")}
+          icon="refresh"
           variant="outline"
           size="xs"
           onPress={resetShortcuts}
@@ -3880,7 +3902,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               label={t("settings.models.advanced.back")}
               variant="ghost"
               size="xs"
-              icon="back"
+              icon="arrow-left-box"
               onPress={() => modelsAdvanced.set(null)}
             />
             <Text class="font-mono text-meta text-muted-foreground">
@@ -3902,14 +3924,14 @@ export function SettingsDialog(props: { model: AppModel }) {
               label={t("settings.models.advanced.back")}
               variant="ghost"
               size="xs"
-              icon="back"
+              icon="arrow-left-box"
               onPress={() => modelsAdvanced.set(null)}
             />
             <Text class="font-mono text-meta font-bold text-foreground">
               {t("settings.models.advanced.edit_title", { name: profile.label })}
             </Text>
           </View>
-          <Section title={t("settings.models.advanced.section_connection")}>
+          <Section title={t("settings.models.advanced.section_connection")} icon="link">
             <SettingRow
               label={t("settings.models.connection.label_protocol")}
               detail={t("settings.models.field.protocol_description")}
@@ -3985,7 +4007,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
             </SettingRow>
           </Section>
-          <Section title={t("settings.models.advanced.section_limits")}>
+          <Section title={t("settings.models.advanced.section_limits")} icon="sliders">
             <SettingRow
               label={t("settings.models.field.context_window_label")}
               detail={t("settings.models.field.context_window_description")}
@@ -4087,7 +4109,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
             </SettingRow>
           </Section>
-          <Section title={t("settings.models.advanced.section_json")}>
+          <Section title={t("settings.models.advanced.section_json")} icon="code">
             <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3">
               <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.models.advanced.headers_title")}
@@ -4121,7 +4143,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
             </View>
           </Section>
-          <Section title={t("settings.models.advanced.section_credentials")}>
+          <Section title={t("settings.models.advanced.section_credentials")} icon="lock">
             <SettingRow
               label={t("settings.models.advanced.api_key_label")}
               detail={credentialSummary(profile)}
@@ -4170,6 +4192,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             <If when={profile.saved && !profile.default}>
               <Button
                 label={t("settings.models.connection.delete_label")}
+                icon="trash"
                 variant="destructive"
                 size="xs"
                 onPress={() => deleteConnection(profile)}
@@ -4178,12 +4201,14 @@ export function SettingsDialog(props: { model: AppModel }) {
             <View class="flex flex-row items-center gap-2">
               <Button
                 label={t("settings.common.cancel")}
+                icon="close"
                 variant="ghost"
                 size="xs"
                 onPress={() => modelsAdvanced.set(null)}
               />
               <Button
                 label={t("settings.common.save")}
+                icon="save"
                 variant="default"
                 size="sm"
                 onPress={() => saveAdvancedConnection(profile)}
@@ -4278,7 +4303,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     label={t("settings.models.connection.other_services")}
                     variant="ghost"
                     size="xs"
-                    icon="back"
+                    icon="arrow-left-box"
                     onPress={() => {
                       addingPreset.set(null);
                       addingPick.set(true);
@@ -4288,6 +4313,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <If when={addingPick() && profiles.length > 0}>
                   <Button
                     label={t("settings.common.cancel")}
+                    icon="close"
                     variant="ghost"
                     size="xs"
                     onPress={() => addingPick.set(false)}
@@ -4296,6 +4322,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <If when={!addingPick() && profiles.length > 0}>
                   <Button
                     label={t("settings.common.cancel")}
+                    icon="close"
                     variant="ghost"
                     size="xs"
                     onPress={() => {
@@ -4434,6 +4461,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <View class="flex flex-row items-center gap-2">
                   <Button
                     label={t("settings.models.connection.add_button")}
+                    icon="plus"
                     variant="default"
                     size="sm"
                     onPress={submitAddConnection}
@@ -4569,6 +4597,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     <If when={!profile.default}>
                       <Button
                         label={t("settings.models.profile.make_default_action")}
+                        icon="star"
                         variant="outline"
                         size="xs"
                         onPress={() => makeDefault(profile)}
@@ -4650,6 +4679,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             />
                             <Button
                               label={t("settings.models.api_key.save_key")}
+                              icon="save"
                               variant="outline"
                               size="xs"
                               onPress={() => saveKey(profile)}
@@ -4657,6 +4687,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             <If when={profile.credentialReady && profile.saved}>
                               <Button
                                 label={t("settings.models.api_key.remove_key")}
+                                icon="trash"
                                 variant="ghost"
                                 size="xs"
                                 onPress={() => removeKey(profile)}
@@ -4665,6 +4696,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             <If when={profile.credentialReady || profile.saved}>
                               <Button
                                 label={t("settings.models.oauth.sign_out")}
+                                icon="arrow-left-box"
                                 variant="ghost"
                                 size="xs"
                                 onPress={() => signOut(profile)}
@@ -4677,6 +4709,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         <View class="flex w-full flex-row items-center gap-2">
                           <Button
                             label={t("settings.models.oauth.sign_out")}
+                            icon="arrow-left-box"
                             variant="ghost"
                             size="xs"
                             disabled={!profile.credentialReady && !profile.oauthAccount}
@@ -4771,6 +4804,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                                   </If>
                                   <Button
                                     label={t("settings.models.model.set_default_button")}
+                                    icon="star"
                                     accessibilityLabel={t(
                                       "settings.models.model.set_default_accessibility",
                                       { model: entry.id },
@@ -4782,6 +4816,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                                   <If when={snapshot().activeId && snapshot().connection === profile.name}>
                                     <Button
                                       label={t("settings.models.model.use_now")}
+                                      icon="check"
                                       variant="outline"
                                       size="xs"
                                       onPress={() => useModelNow(profile, entry.id)}
@@ -4812,6 +4847,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             />
                             <Button
                               label={t("settings.models.model.set_default_model_button")}
+                              icon="star"
                               variant="outline"
                               size="xs"
                               onPress={() => setDefaultModel(profile, modelInput())}
@@ -4819,6 +4855,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             <If when={snapshot().activeId && snapshot().connection === profile.name}>
                               <Button
                                 label={t("settings.models.model.use_now")}
+                                icon="check"
                                 variant="outline"
                                 size="xs"
                                 disabled={!modelInput().trim()}
@@ -4863,6 +4900,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                           />
                           <Button
                             label={t("settings.models.model_list.add_button")}
+                            icon="plus"
                             variant="outline"
                             size="xs"
                             onPress={() => addModelToList(profile)}
@@ -4922,6 +4960,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         <View class="flex w-full flex-row flex-wrap items-center gap-2">
                           <Button
                             label={t("settings.models.model_list.save_button")}
+                            icon="save"
                             variant="outline"
                             size="xs"
                             disabled={listReason !== null}
@@ -4929,6 +4968,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                           />
                           <Button
                             label={t("settings.models.model_list.use_service_button")}
+                            icon="check"
                             variant="ghost"
                             size="xs"
                             disabled={!(profile.models?.length)}
@@ -5003,6 +5043,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                         <Button
                           label={t("settings.models.advanced.open_button")}
+                          icon="settings-2"
                           variant="outline"
                           size="xs"
                           onPress={() => openAdvanced(profile)}
@@ -5010,6 +5051,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         <If when={profile.saved && !profile.default}>
                           <Button
                             label={t("settings.models.connection.delete_label")}
+                            icon="trash"
                             variant="ghost"
                             size="xs"
                             onPress={() => deleteConnection(profile)}
@@ -5038,7 +5080,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     const details = snapshot().contextDetails;
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <Section title={t("settings.context.section.automatic_compaction")}>
+        <Section title={t("settings.context.section.automatic_compaction")} icon="archive">
           <SettingRow
             label={t("settings.context.fallback.label")}
             detail={t("settings.context.overflow_fallback.description")}
@@ -5053,7 +5095,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </SettingRow>
         </Section>
         <If when={details !== null}>
-          <Section title={t("settings.context.section.current_conversation")}>
+          <Section title={t("settings.context.section.current_conversation")} icon="inbox">
             <SettingRow label={t("settings.context.source.label")}>
               <Text class="font-mono text-meta text-foreground">
                 {details?.tokensSource === "provider_usage"
@@ -5077,6 +5119,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         </If>
         <Button
           label={t("settings.context.open_viewer")}
+          icon="eye"
           variant="outline"
           size="sm"
           disabled={!snapshot().activeId}
@@ -5096,12 +5139,13 @@ export function SettingsDialog(props: { model: AppModel }) {
         title={t("settings.mcp.unavailable_notice.title")}
         body={t("settings.mcp.unavailable_notice.body")}
       />
-      <Section title={t("settings.mcp.section.servers")}>
+      <Section title={t("settings.mcp.section.servers")} icon="link">
         <If when={mcpError() !== null}>
           <View class="flex w-full flex-col gap-2 p-3">
             <Text class="font-mono text-meta text-destructive">{mcpError() ?? ""}</Text>
             <Button
               label={t("settings.common.try_again")}
+              icon="refresh"
               variant="outline"
               size="xs"
               onPress={loadMcp}
@@ -5140,6 +5184,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
                 <Button
                   label={t("settings.mcp.check_button")}
+                  icon="check"
                   variant="outline"
                   size="xs"
                   testID={`mcp-check-${server.name}`}
@@ -5148,6 +5193,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 />
                 <Button
                   label={t("settings.common.remove_ellipsis")}
+                  icon="trash"
                   variant="destructive"
                   size="xs"
                   testID={`mcp-remove-${server.name}`}
@@ -5189,7 +5235,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           );
         })}
       </Section>
-      <Section title={t("settings.mcp.section.add")}>
+      <Section title={t("settings.mcp.section.add")} icon="plus">
         <View class="flex w-full min-w-0 flex-col gap-2 p-3">
           <FieldRow
             label={t("settings.mcp.field.name_label")}
@@ -5238,6 +5284,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full flex-row items-center gap-2">
             <Button
               label={t("settings.mcp.add_button")}
+              icon="plus"
               variant="default"
               size="sm"
               onPress={submitMcpServer}
@@ -5262,6 +5309,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex flex-row items-center gap-2">
             <Button
               label={t("settings.skills.import_button")}
+              icon="download"
               variant="outline"
               size="xs"
               loading={skillImporting()}
@@ -5295,6 +5343,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
               <Button
                 label={t("settings.common.edit")}
+                icon="pencil"
                 variant="outline"
                 size="xs"
                 testID={`skill-edit-${skill.name}`}
@@ -5302,12 +5351,14 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
               <Button
                 label={t("settings.common.copy_path")}
+                icon="copy"
                 variant="ghost"
                 size="xs"
                 onPress={() => copy(skill.path, t("settings.common.path_copied"))}
               />
               <Button
                 label={t("settings.common.remove_ellipsis")}
+                icon="trash"
                 variant="destructive"
                 size="xs"
                 testID={`skill-remove-${skill.name}`}
@@ -5361,6 +5412,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <If when={skillEditingPath() !== null}>
                   <Button
                     label={t("settings.common.delete")}
+                    icon="trash"
                     variant="destructive"
                     size="xs"
                     onPress={() => removeSkill(null, true)}
@@ -5368,12 +5420,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </If>
                 <Button
                   label={t("settings.common.cancel")}
+                  icon="close"
                   variant="ghost"
                   size="xs"
                   onPress={closeSkillEditor}
                 />
                 <Button
                   label={t("settings.skills.save_button")}
+                  icon="save"
                   variant="default"
                   size="sm"
                   onPress={submitSkillEditor}
@@ -5383,7 +5437,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </View>
         </If>
         <If when={projectSkills.length > 0}>
-          <Section title={t("settings.skills.project_section")}>
+          <Section title={t("settings.skills.project_section")} icon="folder">
             {projectSkills.map((skill) => (
               <SettingRow label={skill.name} detail={skill.description || skill.path}>
                 <Badge
@@ -5396,6 +5450,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 />
                 <Button
                   label={t("settings.common.copy_path")}
+                  icon="copy"
                   variant="outline"
                   size="xs"
                   onPress={() => copy(skill.path, t("settings.common.path_copied"))}
@@ -5404,13 +5459,14 @@ export function SettingsDialog(props: { model: AppModel }) {
             ))}
           </Section>
         </If>
-        <Section title={t("settings.skills.agents_section")}>
+        <Section title={t("settings.skills.agents_section")} icon="sparkles">
           <SettingRow
             label="AGENTS.md"
             detail={t("settings.skills.agents_description", { path: agentsPath })}
           >
             <Button
               label={t("settings.common.copy_path")}
+              icon="copy"
               variant="outline"
               size="xs"
               onPress={() => copy(agentsPath, t("settings.common.path_copied"))}
@@ -5529,6 +5585,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             <Text class="font-mono text-meta text-destructive">{error ?? ""}</Text>
             <Button
               label={t("settings.common.try_again")}
+              icon="refresh"
               variant="outline"
               size="xs"
               onPress={loadUsage}
@@ -5543,13 +5600,13 @@ export function SettingsDialog(props: { model: AppModel }) {
           />
         </If>
         <If when={!loading && error === null && (items.length > 0 || effectiveLimitUsd !== null || limit.available)}>
-          <Section title={t("settings.usage.section.plan")}>
+          <Section title={t("settings.usage.section.plan")} icon="chart">
             <View class="flex w-full min-w-0 flex-col gap-2 p-3">
               <View class="flex w-full flex-row items-center justify-between gap-2">
                 <Text class="font-mono text-meta font-bold text-foreground">
                   {t("settings.usage.cost_limit.label")}
                 </Text>
-                <Button label={t("settings.usage.cost_limit.check_again")} variant="outline" size="xs" onPress={() => {
+                <Button label={t("settings.usage.cost_limit.check_again")} icon="refresh" variant="outline" size="xs" onPress={() => {
                   model.refresh();
                   loadUsage();
                   reloadSettings();
@@ -5606,7 +5663,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </Section>
         </If>
         <If when={!loading && error === null && items.length > 0}>
-          <Section title={t("settings.usage.section.spending")}>
+          <Section title={t("settings.usage.section.spending")} icon="chart">
             <View class="flex w-full min-w-0 flex-col gap-3 p-3">
               <View
                 class={`flex w-full min-w-0 ${
@@ -5794,7 +5851,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
           </Section>
           <If when={modelRows.length > 0}>
-            <Section title={t("settings.usage.section.by_model")}>
+            <Section title={t("settings.usage.section.by_model")} icon="cpu">
               <View class="flex w-full min-w-0 flex-col">
                 {modelRows.map((row) => {
                   const share =
@@ -5844,7 +5901,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </If>
         </If>
         <If when={snapshot().usage.available}>
-          <Section title={t("settings.usage.section.this_conversation")}>
+          <Section title={t("settings.usage.section.this_conversation")} icon="inbox">
             <SettingRow label={t("settings.usage.this_conversation.model")}>
               <Text class="font-mono text-meta text-foreground">
                 {snapshot().usage.model ?? t("settings.usage.this_conversation.unknown_model")}
@@ -5935,6 +5992,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               </Text>
               <Button
                 label={t("settings.common.try_again")}
+                icon="refresh"
                 variant="outline"
                 size="xs"
                 onPress={loadWorkspaces}
@@ -6003,6 +6061,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       <If when={liveOwner !== null}>
                         <Button
                           label={t("settings.common.open")}
+                          icon="external-link"
                           variant="outline"
                           size="xs"
                           accessibilityLabel={t(
@@ -6018,6 +6077,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       </If>
                       <Button
                         label={t("settings.workspaces.transfer.copy_button")}
+                        icon="copy"
                         variant="outline"
                         size="xs"
                         disabled={current.busy}
@@ -6029,6 +6089,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       />
                       <Button
                         label={t("settings.workspaces.transfer.move_button")}
+                        icon="arrow-right"
                         variant="outline"
                         size="xs"
                         disabled={!item.canMove || current.busy}
@@ -6040,6 +6101,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       />
                       <Button
                         label={t("settings.workspaces.cleanup.button")}
+                        icon="trash"
                         variant="destructive"
                         size="xs"
                         disabled={!item.removable}
@@ -6203,6 +6265,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 <View class="flex w-full flex-row flex-wrap items-center gap-2">
                   <Button
                     label={t("settings.common.open")}
+                    icon="external-link"
                     variant="outline"
                     size="xs"
                     onPress={() => {
@@ -6212,6 +6275,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   />
                   <Button
                     label={t("settings.common.remove_ellipsis")}
+                    icon="trash"
                     variant="destructive"
                     size="xs"
                     disabled={!worktree.canRemove || current.busy}
@@ -6241,6 +6305,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <Text class="font-mono text-meta text-destructive">{trashError() ?? ""}</Text>
           <Button
             label={t("settings.common.try_again")}
+            icon="refresh"
             variant="outline"
             size="xs"
             onPress={loadTrash}
@@ -6282,12 +6347,14 @@ export function SettingsDialog(props: { model: AppModel }) {
             </View>
             <Button
               label={t("settings.trash.restore_button")}
+              icon="undo"
               variant="outline"
               size="xs"
               onPress={() => restoreTrash(item)}
             />
             <Button
               label={t("settings.trash.delete_button")}
+              icon="trash"
               variant="destructive"
               size="xs"
               onPress={() => purgeTrash(item)}
@@ -6380,7 +6447,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             onViewDiagnostics={copyDiagnostics}
           />
         </If>
-        <Section title={t("settings.about.section.locations")}>
+        <Section title={t("settings.about.section.locations")} icon="folder">
           <SettingRow
             label={t("settings.about.data_dir.label")}
             detail={paths?.dataDir ?? paths?.home ?? t("settings.common.unavailable")}
@@ -6395,6 +6462,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
             <Button
               label={t("settings.common.copy_path")}
+              icon="copy"
               variant="outline"
               size="xs"
               disabled={!(paths?.dataDir || paths?.home)}
@@ -6409,6 +6477,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           >
             <Button
               label={t("settings.common.open")}
+              icon="external-link"
               variant="outline"
               size="xs"
               disabled={!paths?.configPath}
@@ -6416,6 +6485,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
             <Button
               label={t("settings.common.copy_path")}
+              icon="copy"
               variant="outline"
               size="xs"
               disabled={!paths?.configPath}
@@ -6428,6 +6498,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           >
             <Button
               label={t("settings.common.open")}
+              icon="external-link"
               variant="outline"
               size="xs"
               disabled={!paths?.sessionsPath}
@@ -6435,6 +6506,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
             <Button
               label={t("settings.common.copy_path")}
+              icon="copy"
               variant="outline"
               size="xs"
               disabled={!paths?.sessionsPath}
@@ -6447,6 +6519,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           >
             <Button
               label={t("settings.common.open")}
+              icon="external-link"
               variant="outline"
               size="xs"
               disabled={!paths?.trashPath}
@@ -6454,6 +6527,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
             <Button
               label={t("settings.common.copy_path")}
+              icon="copy"
               variant="outline"
               size="xs"
               disabled={!paths?.trashPath}
@@ -6461,7 +6535,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
         </Section>
-        <Section title={t("settings.about.section.health")}>
+        <Section title={t("settings.about.section.health")} icon="check">
           <If when={!recovery.needsRecovery}>
             <SettingRow
               label={t("settings.about.recovery.label")}
@@ -6543,6 +6617,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               </Text>
               <Button
                 label={t("settings.common.try_again")}
+                icon="refresh"
                 variant="outline"
                 size="xs"
                 onPress={loadHealth}
@@ -6564,6 +6639,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
               <Button
                 label={t("settings.about.health.refresh_button")}
+                icon="refresh"
                 variant="outline"
                 size="xs"
                 onPress={loadHealth}
@@ -6594,12 +6670,14 @@ export function SettingsDialog(props: { model: AppModel }) {
           >
             <Button
               label={t("settings.about.diagnostics.copy_button")}
+              icon="copy"
               variant="outline"
               size="xs"
               onPress={copyDiagnostics}
             />
             <Button
               label={t("settings.about.diagnostics.export_button")}
+              icon="download"
               variant="outline"
               size="xs"
               onPress={exportDiagnostics}
@@ -6622,6 +6700,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             >
               <Button
                 label={t("settings.about.backup.button")}
+                icon="save"
                 variant="outline"
                 size="xs"
                 disabled={
@@ -6730,7 +6809,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                         : "border-l-transparent text-muted-foreground hover:bg-secondary hover:text-foreground"
                     }`}
                   >
-                    <Text class="font-mono text-meta">{t(entry.labelKey)}</Text>
+                    <PixelIcon
+                      name={entry.icon}
+                      size="sm"
+                      tone={page() === entry.id ? "primary" : "muted"}
+                    />
+                    <Text class="min-w-0 flex-1 truncate font-mono text-meta">
+                      {t(entry.labelKey)}
+                    </Text>
                   </View>
                 </View>
               ))}
@@ -6741,9 +6827,12 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex min-h-0 w-full min-w-0 max-w-settings flex-col">
           <View class="flex w-full shrink-0 flex-row items-start gap-2 border-b border-border px-4 py-3">
             <View class="flex min-w-0 flex-1 flex-col gap-1">
-              <Text testID="settings-page-title" class="font-mono text-body font-bold text-foreground">
-                {t(HEADS[page()][0])}
-              </Text>
+              <View class="flex flex-row items-center gap-2">
+                <PixelIcon name={pageIcon()} size="md" tone="muted" />
+                <Text testID="settings-page-title" class="font-mono text-body font-bold text-foreground">
+                  {t(HEADS[page()][0])}
+                </Text>
+              </View>
               <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t(HEADS[page()][1])}
               </Text>

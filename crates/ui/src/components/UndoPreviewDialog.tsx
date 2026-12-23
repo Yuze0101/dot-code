@@ -261,6 +261,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                 props.cancelTurnLabel ??
                 t("components.undo_preview_dialog.action.cancel_turn")
               }
+              icon="close"
               variant="outline"
               size="sm"
               disabled={confirming()}
@@ -275,6 +276,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
           </If>
           <Button
             label={t("components.undo_preview_dialog.action.cancel")}
+            icon="close"
             variant="ghost"
             size="sm"
             disabled={confirming()}
@@ -289,6 +291,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                 "components.undo_preview_dialog.action.review_overwrite",
                 { count: overwriteCount() },
               )}
+              icon="square-alert"
               variant="destructive"
               size="sm"
               disabled={!canProceed()}
@@ -309,6 +312,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                       )
                     : t("components.undo_preview_dialog.action.revert_step")
               }
+              icon="undo"
               variant={overwriteArmed() ? "destructive" : "default"}
               size="sm"
               loading={confirming()}

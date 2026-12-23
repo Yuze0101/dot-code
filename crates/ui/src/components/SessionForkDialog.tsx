@@ -111,6 +111,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                         ? t("components.session_fork_dialog.collapse")
                         : t("components.session_fork_dialog.view_full")
                     }
+                    icon={showFull() ? "chevron-up" : "chevron-down"}
                     variant="ghost"
                     size="xs"
                     accessibilityLabel={
@@ -240,6 +241,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
           <DialogFooter>
             <Button
               label={t("components.session_fork_dialog.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               disabled={submitting()}
@@ -254,6 +256,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                   ? t("components.session_fork_dialog.creating")
                   : t("components.session_fork_dialog.create")
               }
+              icon="git-branch"
               variant="default"
               size="sm"
               disabled={submitting() || nameEmpty()}

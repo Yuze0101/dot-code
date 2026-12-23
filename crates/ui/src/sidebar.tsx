@@ -507,6 +507,7 @@ export function SidebarView(props: { model: AppModel }) {
             size="xs"
             tone="muted"
           />
+          <PixelIcon name="folder" size="xs" tone={here ? "primary" : "muted"} />
           <Text
             class={`min-w-0 flex-1 truncate font-mono text-meta ${
               here ? "font-bold text-foreground" : "text-foreground"
@@ -724,7 +725,7 @@ export function SidebarView(props: { model: AppModel }) {
             onPress={() => model.newChat(project.cwd)}
             class="flex w-full min-w-0 flex-row items-center gap-2 px-3 py-2 hover:bg-secondary"
           >
-            <PixelIcon name="chevron-right" size="xs" tone="muted" />
+            <PixelIcon name="folder" size="xs" tone="muted" />
             <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
               {project.name}
             </Text>
@@ -747,6 +748,7 @@ export function SidebarView(props: { model: AppModel }) {
             onPress={() => selectSearchHit(hit)}
             class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-3 py-2 hover:bg-secondary"
           >
+            <PixelIcon name="search" size="xs" tone="muted" />
             <View class="flex min-w-0 flex-1 flex-col gap-1">
               <Text class="min-w-0 truncate font-mono text-meta text-foreground">
                 {hit.title || t("sidebar.no_title")}
@@ -966,6 +968,7 @@ export function SidebarView(props: { model: AppModel }) {
                     size="xs"
                     tone="muted"
                   />
+                  <PixelIcon name="bookmark" size="xs" tone="muted" />
                   <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {t("sidebar.pinned")}
                   </Text>
@@ -1004,6 +1007,7 @@ export function SidebarView(props: { model: AppModel }) {
                     size="xs"
                     tone="muted"
                   />
+                  <PixelIcon name="inbox" size="xs" tone="muted" />
                   <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {t("sidebar.conversations")}
                   </Text>
@@ -1067,6 +1071,7 @@ export function SidebarView(props: { model: AppModel }) {
                     size="xs"
                     tone="muted"
                   />
+                  <PixelIcon name="folder" size="xs" tone="muted" />
                   <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {t("sidebar.projects")}
                   </Text>

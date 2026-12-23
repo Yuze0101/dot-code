@@ -105,6 +105,7 @@ export function CompactionDivider(props: CompactionDividerProps) {
           <If when={manualAvailable() && props.onManualCompact !== undefined}>
             <Button
               label={t("components.compaction_divider.manual_compact")}
+              icon="archive"
               variant="ghost"
               size="xs"
               accessibilityLabel={t(

@@ -40,6 +40,7 @@ export function TrustPrompt(props: TrustPromptProps) {
           <If when={props.onRevoke !== undefined}>
             <Button
               label={t("components.trust_prompt.trusted.action")}
+              icon="close"
               variant="ghost"
               size="xs"
               accessibilityLabel={t(
@@ -59,6 +60,7 @@ export function TrustPrompt(props: TrustPromptProps) {
           </Text>
           <Button
             label={t("components.trust_prompt.revoked.action")}
+            icon="check"
             variant="outline"
             size="xs"
             accessibilityLabel={t(
@@ -81,6 +83,7 @@ export function TrustPrompt(props: TrustPromptProps) {
                   ? t("components.trust_prompt.compact.submitting")
                   : t("components.trust_prompt.compact.trust")
               }
+              icon="check"
               size="xs"
               loading={state() === "submitting"}
               disabled={state() === "submitting"}
@@ -91,6 +94,7 @@ export function TrustPrompt(props: TrustPromptProps) {
             />
             <Button
               label={t("components.trust_prompt.pending.decline")}
+              icon="close"
               variant="outline"
               size="xs"
               disabled={state() === "submitting"}
@@ -138,6 +142,7 @@ export function TrustPrompt(props: TrustPromptProps) {
                   ? t("components.trust_prompt.pending.submitting")
                   : t("components.trust_prompt.pending.trust")
               }
+              icon="check"
               size="sm"
               loading={state() === "submitting"}
               disabled={state() === "submitting"}
@@ -148,6 +153,7 @@ export function TrustPrompt(props: TrustPromptProps) {
             />
             <Button
               label={t("components.trust_prompt.pending.decline")}
+              icon="close"
               variant="outline"
               size="sm"
               disabled={state() === "submitting"}
@@ -158,6 +164,7 @@ export function TrustPrompt(props: TrustPromptProps) {
             />
             <Button
               label={t("components.trust_prompt.pending.cancel")}
+              icon="close"
               variant="ghost"
               size="sm"
               disabled={state() === "submitting"}

@@ -108,6 +108,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
             <If when={props.onThinkAgain !== undefined}>
               <Button
                 label={t("components.plan_handoff.action.think_again")}
+                icon="refresh"
                 variant="ghost"
                 size="sm"
                 accessibilityLabel={t(
@@ -138,6 +139,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-end gap-2">
             <Button
               label={t("components.plan_handoff.editing.back")}
+              icon="arrow-left"
               variant="ghost"
               size="xs"
               accessibilityLabel={t(
@@ -150,6 +152,7 @@ export function PlanHandoff(props: PlanHandoffProps) {
             />
             <Button
               label={t("components.plan_handoff.editing.add_note")}
+              icon="plus"
               size="xs"
               disabled={note().trim().length === 0}
               accessibilityLabel={t(

@@ -223,6 +223,7 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
             <View class="flex-1" />
             <Button
               label={t("components.usage_limit_banner.cancel")}
+              icon="close"
               variant="ghost"
               size="xs"
               disabled={props.onCancelWait === undefined}

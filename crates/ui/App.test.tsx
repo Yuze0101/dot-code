@@ -3183,6 +3183,30 @@ test("composer slash menu, file mentions and shell commands execute", async () =
   expect(app.value("id:composer-input")).toBe("/deploy ");
 });
 
+test("composer command popup floats without growing the input", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-input");
+  const frameBefore = app.layout("label:Message composer");
+  const dockBefore = app.layout("id:composer-dock");
+  expect(frameBefore).not.toBeNull();
+  expect(dockBefore).not.toBeNull();
+  await app.type("id:composer-input", "/");
+  await app.waitFor("id:composer-popup");
+  const frameAfter = app.layout("label:Message composer");
+  const dockAfter = app.layout("id:composer-dock");
+  expect(frameAfter).not.toBeNull();
+  expect(dockAfter).not.toBeNull();
+  if (frameBefore && frameAfter && dockBefore && dockAfter) {
+    expect(frameAfter.height).toBe(frameBefore.height);
+    expect(dockAfter.height).toBe(dockBefore.height);
+    const popup = app.layout("id:composer-popup");
+    expect(popup).not.toBeNull();
+    if (popup) {
+      expect(popup.y + popup.height).toBeLessThanOrEqual(frameAfter.y + 1);
+    }
+  }
+});
+
 test("transcript timeline, earlier history, branching and image lightbox work", async () => {
   const many: EventRow[] = [];
   for (let turn = 1; turn <= 12; turn += 1) {

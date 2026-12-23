@@ -209,6 +209,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               <If when={props.onOpen !== undefined && item.canOpen !== false}>
                 <Button
                   label={t("components.activity_inbox.action.open")}
+                  icon="eye"
                   variant="outline"
                   size="xs"
                   disabled={!canAct()}
@@ -221,6 +222,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               <If when={isRunning(item) && props.onStop !== undefined}>
                 <Button
                   label={t("components.activity_inbox.action.stop")}
+                  icon="close"
                   variant="outline"
                   size="xs"
                   disabled={!canAct() || item.canStop === false}
@@ -240,6 +242,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               >
                 <Button
                   label={t("components.activity_inbox.action.mark_read")}
+                  icon="check"
                   variant="ghost"
                   size="xs"
                   disabled={!canAct()}
@@ -259,6 +262,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               >
                 <Button
                   label={t("components.activity_inbox.action.error_output")}
+                  icon="file-text"
                   variant="ghost"
                   size="xs"
                   disabled={!canAct()}

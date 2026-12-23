@@ -636,6 +636,7 @@ function BranchChip(props: { model: AppModel }) {
                 branch: branch(),
                 count: changedCount(),
               })}
+              icon="git-branch"
               disabled
             />
             <If when={otherBranches().length > 0}>
@@ -2069,6 +2070,7 @@ export function ComposerDock(props: { model: AppModel }) {
                       ? t("composer.hide_full_message")
                       : t("composer.show_full_message")
                   }
+                  icon={expanded ? "chevron-up" : "chevron-down"}
                   variant="ghost"
                   size="xs"
                   onPress={() => toggle(entry.id)}
@@ -2076,6 +2078,7 @@ export function ComposerDock(props: { model: AppModel }) {
               </If>
               <Button
                 label={t("composer.take_back")}
+                icon="undo"
                 variant="ghost"
                 size="xs"
                 onPress={() => model.takeBackQueued(entry.id)}
@@ -2087,21 +2090,20 @@ export function ComposerDock(props: { model: AppModel }) {
     );
   };
 
-  const suggestionHeader = () => {
+  const popupLayer = () => {
     const kind = popupKind();
     if (!kind) {
-      return attachmentsHeader();
+      return null;
     }
     const commandMode = kind === "command";
     const items = commandMode ? commandItems() : fileMatches();
     const selected = Math.max(0, Math.min(popupIndex(), Math.max(0, items.length - 1)));
     return (
-      <View class="flex w-full min-w-0 flex-col gap-1 pb-1">
-        {attachmentsHeader()}
-        <View
-          testID="composer-popup"
-          class="flex w-full min-w-0 flex-col border border-border bg-popover"
-        >
+      <View
+        testID="composer-popup"
+        style={{ bottom: "100%" }}
+        class="absolute left-0 right-0 z-30 mb-1 flex w-full min-w-0 flex-col border border-border bg-popover"
+      >
           <Text class="px-2 py-1 font-mono text-meta font-bold text-muted-foreground">
             {commandMode ? t("composer.commands_heading") : t("composer.files_heading")}
           </Text>
@@ -2159,7 +2161,6 @@ export function ComposerDock(props: { model: AppModel }) {
                     ))}
             </View>
           </Scroll>
-        </View>
       </View>
     );
   };
@@ -2241,6 +2242,7 @@ export function ComposerDock(props: { model: AppModel }) {
       >
         <NoticeStack model={model} />
         <InteractionGate model={model} />
+        <View class="relative w-full min-w-0">
         <Composer
           ref={(node) => composerRef.set(node)}
           fieldTestID="composer-input"
@@ -2268,7 +2270,7 @@ export function ComposerDock(props: { model: AppModel }) {
           ghostSuggestion={ghostSuggestion()}
           history={historyList()}
           historySearch
-          header={suggestionHeader()}
+          header={attachmentsHeader()}
           queue={queueSlot()}
           trailing={trailing()}
           footer={
@@ -2340,6 +2342,8 @@ export function ComposerDock(props: { model: AppModel }) {
           }}
           onStop={() => model.cancelRun()}
         />
+        <If when={popupOpen()}>{popupLayer()}</If>
+        </View>
       </View>
     </View>
   );

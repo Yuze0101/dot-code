@@ -148,6 +148,7 @@ export function SessionRecapCard(props: SessionRecapCardProps) {
                 <If when={recap().state !== "read" && props.onMarkRead !== undefined}>
                   <Button
                     label={t("components.session_recap_card.mark_read")}
+                    icon="check"
                     variant="outline"
                     size="xs"
                     accessibilityLabel={t(

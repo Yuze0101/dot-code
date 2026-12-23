@@ -656,12 +656,14 @@ function ToolStep(props: {
                         ? t("transcript.tool.diff.hide")
                         : t("transcript.tool.diff.show")
                     }
+                    icon={diffOpen() ? "chevron-up" : "chevron-down"}
                     variant="outline"
                     size="xs"
                     onPress={toggleDiff}
                   />
                   <Button
                     label={t("transcript.tool.diff.open_patch")}
+                    icon="file-text"
                     variant="ghost"
                     size="xs"
                     onPress={() => {
@@ -735,6 +737,7 @@ function ToolStep(props: {
                 <If when={diff().loaded && !diff().eof}>
                   <Button
                     label={t("transcript.tool.diff.load_more")}
+                    icon="chevron-down"
                     variant="outline"
                     size="xs"
                     onPress={() => props.onLoadDiff(props.event, true)}
@@ -763,6 +766,7 @@ function ToolStep(props: {
                     ? t("transcript.tool.output.hide")
                     : t("transcript.tool.output.show")
                 }
+                icon={outputOpen() ? "chevron-up" : "chevron-down"}
                 variant="outline"
                 size="xs"
                 onPress={toggleOutput}
@@ -770,6 +774,7 @@ function ToolStep(props: {
               <If when={props.event.outputPath.length > 0}>
                 <Button
                   label={t("transcript.tool.output.open")}
+                  icon="file-text"
                   variant="ghost"
                   size="xs"
                   onPress={() => {
@@ -799,6 +804,7 @@ function ToolStep(props: {
                   </Text>
                   <Button
                     label={t("transcript.tool.output.retry")}
+                    icon="refresh"
                     variant="outline"
                     size="xs"
                     onPress={() => props.onLoadOutput(props.event, false)}
@@ -817,6 +823,7 @@ function ToolStep(props: {
                   <If when={!output().eof}>
                     <Button
                       label={t("transcript.tool.output.load_more")}
+                      icon="chevron-down"
                       variant="outline"
                       size="xs"
                       onPress={() => props.onLoadOutput(props.event, true)}
@@ -2105,6 +2112,7 @@ export function TranscriptView(props: { model: AppModel }) {
                   <View class="flex w-full justify-center">
                     <Button
                       label={t("transcript.load_earlier")}
+                      icon="chevron-up"
                       variant="outline"
                       size="xs"
                       onPress={() => visibleCount.update((value) => value + PAGE_SIZE)}

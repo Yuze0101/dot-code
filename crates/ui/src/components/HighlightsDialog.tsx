@@ -272,6 +272,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
               </View>
               <Button
                 label={t("components.highlights_dialog.dismiss")}
+                icon="check"
                 size="sm"
                 accessibilityLabel={t(
                   "components.highlights_dialog.dismiss_accessible",

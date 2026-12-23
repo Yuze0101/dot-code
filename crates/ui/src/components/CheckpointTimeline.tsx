@@ -315,6 +315,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                     <Button
                       label={t("components.checkpoint_timeline.confirm_revert")}
+                      icon="undo"
                       variant="destructive"
                       size="xs"
                       accessibilityLabel={t(
@@ -325,6 +326,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                     />
                     <Button
                       label={t("components.checkpoint_timeline.cancel")}
+                      icon="close"
                       variant="ghost"
                       size="xs"
                       accessibilityLabel={t(
