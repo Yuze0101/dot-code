@@ -5560,3 +5560,152 @@ test("switching sessions flushes and restores persisted drafts", async () => {
   await app.press("label:Fix login");
   await app.waitUntil(() => app.value("id:composer-input") === "draft from s1");
 });
+
+test("changes drawer short diff fills the side drawer to its bottom", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { events: toolEvents, checkpoints: [baseCheckpoint] },
+      { patches: { "s1:1": patchText } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitFor("id:changes-diff-view");
+  const drawer = app.layout("id:side-drawer")!;
+  const panel = app.layout("id:changes-panel")!;
+  const diff = app.layout("id:changes-diff-view")!;
+  const drawerBottom = drawer.y + drawer.height;
+  const panelBottom = panel.y + panel.height;
+  const diffBottom = diff.y + diff.height;
+  expect(drawerBottom - panelBottom).toBeGreaterThanOrEqual(0);
+  expect(drawerBottom - panelBottom).toBeLessThanOrEqual(24);
+  expect(drawerBottom - diffBottom).toBeGreaterThanOrEqual(0);
+  expect(drawerBottom - diffBottom).toBeLessThanOrEqual(64);
+  expect(diff.height).toBeGreaterThanOrEqual(drawer.height * 0.25);
+  expect(drawer.width - panel.width).toBeLessThanOrEqual(32);
+});
+
+test("changes drawer long diff scrolls inside the drawer without overflowing", async () => {
+  const longLines = [
+    "diff --git a/src/long.ts b/src/long.ts",
+    "--- a/src/long.ts",
+    "+++ b/src/long.ts",
+    "@@ -0,0 +1,160 @@",
+  ];
+  for (let index = 1; index <= 160; index += 1) {
+    longLines.push(`+line ${index}${index === 160 ? " LONG_DIFF_TAIL" : ""}`);
+  }
+  const longCheckpoint = {
+    ...baseCheckpoint,
+    fileCount: 1,
+    files: [
+      {
+        step: 1,
+        path: "src/long.ts",
+        status: "modified" as const,
+        added: 160,
+        removed: 0,
+        binary: false,
+      },
+    ],
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: toolEvents, checkpoints: [longCheckpoint] },
+      { patches: { "s1:1": longLines.join("\n") } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitFor("id:changes-diff-view");
+  const drawer = app.layout("id:side-drawer")!;
+  const before = app.layout("id:changes-diff-view")!;
+  expect(before.y + before.height).toBeLessThanOrEqual(drawer.y + drawer.height);
+  expect(app.shows("id:diff-line:new:160")).toBe(false);
+  await app.scroll("id:changes-diff-view", 5000);
+  await app.waitFor("id:diff-line:new:160");
+  expect(app.shows("id:diff-line:new:160")).toBe(true);
+  expect(app.shows("id:diff-line:new:1")).toBe(false);
+  const after = app.layout("id:changes-diff-view")!;
+  expect(after.y).toBe(before.y);
+  expect(after.height).toBe(before.height);
+  const drawerAfter = app.layout("id:side-drawer")!;
+  expect(after.y + after.height).toBeLessThanOrEqual(drawerAfter.y + drawerAfter.height);
+  const panelAfter = app.layout("id:changes-panel")!;
+  expect(panelAfter.y + panelAfter.height).toBeLessThanOrEqual(
+    drawerAfter.y + drawerAfter.height,
+  );
+  const tail = app.layout("id:diff-line:new:160")!;
+  expect(tail.y).toBeGreaterThanOrEqual(after.y);
+  expect(tail.y + tail.height).toBeLessThanOrEqual(after.y + after.height + 1);
+});
+
+test("changes drawer keeps a long file list bounded and scrollable", async () => {
+  const longFiles = Array.from({ length: 40 }, (_, index) => ({
+    step: 1,
+    path: `src/file-${String(index).padStart(2, "0")}.ts`,
+    status: "modified" as const,
+    added: 1,
+    removed: 0,
+    binary: false,
+  }));
+  const longCheckpoint = {
+    ...baseCheckpoint,
+    fileCount: longFiles.length,
+    files: longFiles,
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: toolEvents, checkpoints: [longCheckpoint] },
+      { patches: { "s1:1": patchText } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitFor("id:changes-file-list");
+  await app.waitFor("id:changes-diff-view");
+  const drawer = app.layout("id:side-drawer")!;
+  const panel = app.layout("id:changes-panel")!;
+  const files = app.layout("id:changes-file-list")!;
+  const diff = app.layout("id:changes-diff-view")!;
+  expect(files.height).toBeLessThanOrEqual(panel.height * 0.45);
+  expect(drawer.y + drawer.height - (diff.y + diff.height)).toBeLessThanOrEqual(64);
+  const tailBefore = app.layout("label:Open src/file-39.ts")!;
+  expect(tailBefore.y).toBeGreaterThanOrEqual(files.y + files.height);
+  await app.scroll("id:changes-file-list", 5000);
+  await app.waitUntil(() => {
+    const tail = app.layout("label:Open src/file-39.ts");
+    return (
+      tail !== null &&
+      tail.y >= files.y &&
+      tail.y + tail.height <= files.y + files.height
+    );
+  });
+  const tailAfter = app.layout("label:Open src/file-39.ts")!;
+  expect(tailAfter.y).toBeLessThan(tailBefore.y);
+  expect(app.layout("id:changes-file-list")!.height).toBe(files.height);
+  expect(app.layout("id:changes-diff-view")!.height).toBe(diff.height);
+});
+
+test("changes drawer empty states fill the side drawer", async () => {
+  const app = await openHarness(activeFixture({ events: toolEvents }));
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitFor("text:No changes yet");
+  const drawer = app.layout("id:side-drawer")!;
+  const panel = app.layout("id:changes-panel")!;
+  const title = app.layout("text:No changes yet")!;
+  expect(drawer.y + drawer.height - (panel.y + panel.height)).toBeGreaterThanOrEqual(0);
+  expect(drawer.y + drawer.height - (panel.y + panel.height)).toBeLessThanOrEqual(24);
+  expect(panel.height).toBeGreaterThanOrEqual(drawer.height * 0.5);
+  expect(title.y).toBeGreaterThan(panel.y);
+  expect(title.y + title.height).toBeLessThanOrEqual(panel.y + panel.height);
+});

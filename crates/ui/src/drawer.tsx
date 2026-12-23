@@ -202,12 +202,14 @@ export function SideDrawer(props: { model: AppModel }) {
           onPress={() => model.closeDrawer()}
         />
       </View>
-      <If when={kind() !== "files"}>
+      <If when={kind() === "changes"}>
+        <View class={`flex min-h-0 min-w-0 flex-1 flex-col ${compactUi() ? "p-2" : "p-3"}`}>
+          <ChangesPanel model={model} tick={() => refreshTick()} />
+        </View>
+      </If>
+      <If when={kind() !== "files" && kind() !== "changes"}>
         <Scroll class="min-h-0 flex-1">
           <View class={`flex w-full min-w-0 flex-col ${compactUi() ? "p-2" : "p-3"}`}>
-            <If when={kind() === "changes"}>
-              <ChangesPanel model={model} tick={() => refreshTick()} />
-            </If>
             <If when={kind() === "git"}>
               <GitPanel model={model} tick={() => refreshTick()} />
             </If>
