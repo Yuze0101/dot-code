@@ -455,6 +455,8 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
       markdown={props.text}
       selectable
       links="report"
+      tableScrollbar={true}
+      tableLayout="fit"
       options={{ streaming: props.streaming === true }}
       codeBlockActions={[{ id: "copy" }]}
       renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}

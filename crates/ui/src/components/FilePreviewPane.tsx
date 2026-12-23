@@ -254,6 +254,8 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
               markdown={current.markdown ?? current.text ?? ""}
               selectable
               links="report"
+              tableScrollbar={true}
+              tableLayout="fit"
               options={{ streaming: false }}
               codeBlockActions={[{ id: "copy" }]}
               renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}

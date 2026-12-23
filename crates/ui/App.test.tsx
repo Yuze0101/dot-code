@@ -6659,3 +6659,101 @@ test("resizable separators step with the keyboard", async () => {
   });
   expect(widened).toBeGreaterThan(start);
 });
+
+test("markdown tables fit long multilingual cells and code paths inside the chat column", async () => {
+  const assistantText = [
+    "| 中文说明 | English detail | Code path |",
+    "| --- | --- | --- |",
+    "| 这是一个非常长的中文单元格内容用于验证表格在聊天栏中自动换行而不会在右侧被截断 | A long English explanation that should wrap inside the chat column instead of clipping on the right | `src/features/transcript/components/very/long/path/to/component.tsx` |",
+    "| 第二行中文 | Another English row with enough words to wrap onto more than one line | `packages/server/src/model.rs` |",
+  ].join("\n");
+  const tableCells = [
+    "中文说明",
+    "English detail",
+    "Code path",
+    "非常长的中文单元格内容",
+    "very/long/path/to/component.tsx",
+    "第二行中文",
+    "packages/server/src/model.rs",
+  ];
+  const assertTable = async (app: App) => {
+    const visible = `${app.texts().join("\n")}\n${JSON.stringify(app.accessibility())}`;
+    for (const text of tableCells) {
+      expect(visible.includes(text)).toBe(true);
+    }
+    if (app.shows("id:terminal-shell")) {
+      expect(visible).toMatch(/[┌┬┐]/);
+      return;
+    }
+    const box = app.layout("id:assistant-message") ?? app.layout("id:turn");
+    expect(box).not.toBeNull();
+    const right = box!.x + box!.width;
+    let overflowing = false;
+    const walk = (nodes: LayoutTreeNode[]) => {
+      for (const node of nodes) {
+        const overlapsY =
+          node.frame.y < box!.y + box!.height &&
+          node.frame.y + node.frame.height > box!.y;
+        if (
+          overlapsY &&
+          node.frame.x >= box!.x &&
+          node.frame.x + node.frame.width > right + 1
+        ) {
+          overflowing = true;
+        }
+        walk(node.children);
+      }
+    };
+    walk(app.layoutTree());
+    expect(overflowing).toBe(false);
+  };
+  for (const width of [880, 760]) {
+    const app = await openHarness(
+      activeFixture({
+        events: [
+          event("user", { turn: 1, text: "Table" }),
+          event("assistant", { text: assistantText }),
+        ],
+      }),
+      { width, height: 800 },
+    );
+    await app.waitFor("id:assistant-message");
+    await assertTable(app);
+  }
+  const streamed = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "Stream table" }),
+          event("assistant", { text: "", streaming: true }),
+        ],
+        sessions: [session("s1", "Fix login", true), session("s2", "Session B")],
+        busy: true,
+        running: true,
+        status: "running",
+      },
+      {
+        pushTimeline: [
+          {
+            afterMs: 0,
+            kind: "assistant",
+            text: "| 中文说明 | English detail | Code path |\n| --- | --- | --- |\n",
+          },
+          {
+            afterMs: 600,
+            kind: "assistant",
+            text: [
+              "| 这是一个非常长的中文单元格内容用于验证表格在聊天栏中自动换行而不会在右侧被截断 | A long English explanation that should wrap inside the chat column instead of clipping on the right | `src/features/transcript/components/very/long/path/to/component.tsx` |",
+              "| 第二行中文 | Another English row with enough words to wrap onto more than one line | `packages/server/src/model.rs` |",
+              "",
+            ].join("\n"),
+          },
+        ],
+      },
+    ),
+    { width: 880, height: 800 },
+  );
+  await streamed.waitFor("text:中文说明");
+  await streamed.waitFor("text:src/features/transcript/components/very/long/path/to/component.tsx");
+  await assertTable(streamed);
+});
