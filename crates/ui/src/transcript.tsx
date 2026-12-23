@@ -1,4 +1,4 @@
-import { Clipboard, cleanup, effect, Image, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, effect, Image, keymap, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -1288,6 +1288,10 @@ export function TranscriptView(props: { model: AppModel }) {
     return project.cwd.length > 0 && project.exists && !project.trusted ? project : null;
   };
   const visibleCount = signal(PAGE_SIZE);
+  const transcriptHeight = signal(0);
+  const railBounds = signal({ x: 0, y: 0, width: 0, height: 0 });
+  const dotCenters = signal<Record<string, number>>({});
+  const previewHeight = signal(0);
   const workFoldOpen = signal<Record<string, boolean>>({});
   const setWorkFoldOpen = (key: string, next: boolean) => {
     workFoldOpen.update((current) =>
@@ -1737,6 +1741,78 @@ export function TranscriptView(props: { model: AppModel }) {
     const all = turns();
     return all.slice(visibleStart());
   };
+  const railTurns = () => {
+    const all = turns();
+    const height = railBounds().height;
+    const maxDots = height > 0 ? Math.max(1, Math.floor(height / 4)) : all.length;
+    if (all.length <= maxDots) {
+      return all.map((group, index) => ({ group, index }));
+    }
+    const focus = hoverTurn() ?? railFocus();
+    const anchor = focus >= 0 && focus < all.length ? focus : all.length - 1;
+    const start = Math.max(
+      0,
+      Math.min(all.length - maxDots, anchor - Math.floor(maxDots / 2)),
+    );
+    return all
+      .slice(start, start + maxDots)
+      .map((group, offset) => ({ group, index: start + offset }));
+  };
+  const railDotSize = () => {
+    const height = railBounds().height;
+    const count = railTurns().length;
+    if (height <= 0 || count <= 1) {
+      return 8;
+    }
+    return Math.max(2, Math.min(8, Math.floor(height / count)));
+  };
+  const railDotGap = () => {
+    const height = railBounds().height;
+    const count = railTurns().length;
+    if (height <= 0 || count <= 1) {
+      return 4;
+    }
+    const size = railDotSize();
+    return Math.max(
+      0,
+      Math.min(4, Math.floor((height - count * size) / Math.max(1, count - 1))),
+    );
+  };
+  const previewTargetKey = () => {
+    const index = hoverTurn();
+    if (index === null) {
+      return "";
+    }
+    const all = turns();
+    if (index < 0 || index >= all.length) {
+      return "";
+    }
+    return groupKey(all[index], index);
+  };
+  const previewTop = () => {
+    const index = hoverTurn();
+    const rail = railBounds();
+    let center: number | null = null;
+    if (index !== null) {
+      const dot = dotCenters()[previewTargetKey()];
+      center =
+        dot !== undefined
+          ? rail.y + dot
+          : rail.height > 0
+            ? rail.y + rail.height / 2
+            : null;
+    }
+    if (center === null) {
+      return 8;
+    }
+    const height = previewHeight();
+    const top = center - height / 2;
+    const room = transcriptHeight();
+    if (room > 0) {
+      return Math.max(8, Math.min(Math.max(8, room - height - 8), top));
+    }
+    return Math.max(8, top);
+  };
   const turnTitle = (group: { user: EventRow | null; events: EventRow[] }) => {
     const userText = (group.user?.text ?? "").trim().split("\n")[0] ?? "";
     if (userText.length > 0) {
@@ -1812,6 +1888,51 @@ export function TranscriptView(props: { model: AppModel }) {
       visibleCount.set(Math.max(PAGE_SIZE, total - next));
     }
   };
+  effect(() => {
+    if (!railFocused()) {
+      return;
+    }
+    cleanup(
+      keymap.bind("up", () => moveRailFocus(-1), {
+        overFocused: true,
+        repeat: true,
+      }),
+    );
+    cleanup(
+      keymap.bind("down", () => moveRailFocus(1), {
+        overFocused: true,
+        repeat: true,
+      }),
+    );
+    cleanup(
+      keymap.bind("home", () => moveRailFocus("first"), { overFocused: true }),
+    );
+    cleanup(
+      keymap.bind("end", () => moveRailFocus("last"), { overFocused: true }),
+    );
+    cleanup(
+      keymap.bind(
+        "enter",
+        () => {
+          if (railFocus() >= 0) {
+            jumpToTurn(railFocus());
+          }
+        },
+        { overFocused: true },
+      ),
+    );
+    cleanup(
+      keymap.bind(
+        "space",
+        () => {
+          if (railFocus() >= 0) {
+            jumpToTurn(railFocus());
+          }
+        },
+        { overFocused: true },
+      ),
+    );
+  });
 
   let lastFindReveal = "";
   effect(() => {
@@ -1841,8 +1962,13 @@ export function TranscriptView(props: { model: AppModel }) {
     if (groupIndex < visibleStart()) {
       visibleCount.set(Math.max(PAGE_SIZE, all.length - groupIndex));
     }
+    const targetGroup = all[groupIndex];
+    const targetKey =
+      targetGroup?.user?.turn !== null && targetGroup?.user?.turn !== undefined
+        ? `turn:${targetGroup.user.turn}`
+        : `index:${groupIndex}`;
     setTimeout(() => {
-      turnRefs[groupIndex]?.reveal({
+      turnRefs[targetKey]?.reveal({
         vertical: "center",
         animated: !reduceMotion(),
       });
@@ -1893,7 +2019,15 @@ export function TranscriptView(props: { model: AppModel }) {
           </View>
         </If>
         <If when={events().length > 0}>
-          <View class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <View
+            class="relative flex min-h-0 min-w-0 flex-1 flex-col"
+            onLayout={(event) => {
+              const height = event.bounds.size.height;
+              if (height !== transcriptHeight()) {
+                transcriptHeight.set(height);
+              }
+            }}
+          >
             <MessageScroller
               testID="transcript-list"
               accessibilityLabel={t("transcript.conversation.accessibility")}
@@ -1991,52 +2125,70 @@ export function TranscriptView(props: { model: AppModel }) {
               <View
                 testID="timeline-rail"
                 role="navigation"
-                focusable
                 accessibilityLabel={t("transcript.timeline.accessibility")}
-                onFocusIn={() => {
-                  railFocused.set(true);
-                  if (railFocus() < 0) {
-                    railFocus.set(turns().length - 1);
-                  }
-                  hoverTurn.set(railFocus());
-                }}
-                onFocusOut={() => {
-                  railFocused.set(false);
-                  hoverTurn.set(null);
-                }}
                 onMouseLeave={() => {
                   if (!railFocused()) {
                     hoverTurn.set(null);
                   }
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowUp") {
-                    moveRailFocus(-1);
-                  } else if (event.key === "ArrowDown") {
-                    moveRailFocus(1);
-                  } else if (event.key === "Home") {
-                    moveRailFocus("first");
-                  } else if (event.key === "End") {
-                    moveRailFocus("last");
-                  } else if (event.key === "Enter" || event.key === " ") {
-                    if (railFocus() >= 0) {
-                      jumpToTurn(railFocus());
-                    }
+                onLayout={(event) => {
+                  const bounds = event.bounds;
+                  if (
+                    bounds.origin.x !== railBounds().x ||
+                    bounds.origin.y !== railBounds().y ||
+                    bounds.size.width !== railBounds().width ||
+                    bounds.size.height !== railBounds().height
+                  ) {
+                    railBounds.set({
+                      x: bounds.origin.x,
+                      y: bounds.origin.y,
+                      width: bounds.size.width,
+                      height: bounds.size.height,
+                    });
                   }
                 }}
-                class="absolute bottom-3 right-1 top-3 z-20 flex w-4 flex-col items-center justify-center gap-1"
+                style={{ gap: railDotGap() }}
+                class="absolute bottom-3 right-1 top-3 z-20 flex w-4 flex-col items-center justify-center overflow-hidden"
               >
-                <Each of={turns()} key={(group, index) => groupKey(group, index)}>
-                  {(groupValue, indexValue) => {
-                    const group = () => groupValue();
-                    const index = () => indexValue();
+                <Each
+                  of={railTurns()}
+                  key={(item) => groupKey(item.group, item.index)}
+                >
+                  {(item) => {
+                    const index = () => item().index;
+                    const group = () => item().group;
                     return (
                       <View
+                        testID={`timeline-dot-${index()}`}
                         role="button"
+                        focusable
+                        captureKeys="all"
                         accessibilityLabel={t("transcript.turn.jump", {
                           index: index() + 1,
                           title: turnTitle(group()),
                         })}
+                        onFocus={() => {
+                          railFocused.set(true);
+                          const position = index();
+                          railFocus.set(position);
+                          hoverTurn.set(position);
+                        }}
+                        onBlur={() => {
+                          if (railFocus() === index()) {
+                            railFocused.set(false);
+                            hoverTurn.set(null);
+                          }
+                        }}
+                                onLayout={(event) => {
+                          const center =
+                            event.bounds.origin.y + event.bounds.size.height / 2;
+                          const key = groupKey(group(), index());
+                          dotCenters.update((current) =>
+                            current[key] === center
+                              ? current
+                              : { ...current, [key]: center },
+                          );
+                        }}
                         onMouseEnter={() => {
                           const position = index();
                           hoverTurn.set(position);
@@ -2053,9 +2205,11 @@ export function TranscriptView(props: { model: AppModel }) {
                         onPress={() => {
                           const position = index();
                           railFocus.set(position);
+                          hoverTurn.set(position);
                           jumpToTurn(position);
                         }}
-                        class={`h-2 w-2 cursor-pointer border ${
+                        style={{ width: railDotSize(), height: railDotSize() }}
+                        class={`shrink-0 cursor-pointer border ${
                           railFocus() === index() &&
                           (railFocused() || hoverTurn() === index())
                             ? "border-primary bg-primary"
@@ -2072,15 +2226,13 @@ export function TranscriptView(props: { model: AppModel }) {
                 <View
                   testID="timeline-preview"
                   class="pointer-events-none absolute right-7 z-30 flex w-[280px] flex-col gap-1 border border-border bg-popover p-2 shadow-none"
-                  style={{
-                    top: `${Math.max(
-                      4,
-                      Math.min(
-                        78,
-                        ((hoverTurn() ?? 0) + 0.5) / Math.max(1, turns().length) * 100,
-                      ),
-                    )}%`,
+                  onLayout={(event) => {
+                    const height = event.bounds.size.height;
+                    if (height !== previewHeight()) {
+                      previewHeight.set(height);
+                    }
                   }}
+                  style={{ top: previewTop() }}
                 >
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
                     {t("transcript.turn.preview_turn", {

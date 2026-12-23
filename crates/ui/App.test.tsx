@@ -6757,3 +6757,98 @@ test("markdown tables fit long multilingual cells and code paths inside the chat
   await streamed.waitFor("text:src/features/transcript/components/very/long/path/to/component.tsx");
   await assertTable(streamed);
 });
+
+test("timeline preview follows hovered and focused dots across sizes and turn counts", async () => {
+  const turnEvents = (count: number) => {
+    const events: EventRow[] = [];
+    for (let turn = 1; turn <= count; turn += 1) {
+      events.push(event("user", { turn, text: `Task ${turn}` }));
+      events.push(event("assistant", { text: `Answer ${turn}` }));
+    }
+    return events;
+  };
+  const assertPreview = async (app: App, index: number) => {
+    await app.waitFor("id:timeline-preview");
+    await app.waitUntil(() => {
+      const dot = app.layout(`id:timeline-dot-${index}`);
+      const preview = app.layout("id:timeline-preview");
+      const view = app.layout("id:transcript-list");
+      if (!dot || !preview || !view) {
+        return false;
+      }
+      const diff = Math.abs(
+        preview.y + preview.height / 2 - (dot.y + dot.height / 2),
+      );
+      const topBoundary = Math.abs(preview.y - (view.y + 8)) <= 4;
+      const bottomBoundary =
+        Math.abs(preview.y + preview.height - (view.y + view.height - 8)) <= 4;
+      return diff <= 8 || topBoundary || bottomBoundary;
+    });
+    const dot = app.layout(`id:timeline-dot-${index}`)!;
+    const preview = app.layout("id:timeline-preview")!;
+    const rail = app.layout("id:timeline-rail")!;
+    const view = app.layout("id:transcript-list")!;
+    const topBoundary = Math.abs(preview.y - (view.y + 8)) <= 4;
+    const bottomBoundary =
+      Math.abs(preview.y + preview.height - (view.y + view.height - 8)) <= 4;
+    const centerDiff = Math.abs(
+      preview.y + preview.height / 2 - (dot.y + dot.height / 2),
+    );
+    expect(centerDiff <= 8 || topBoundary || bottomBoundary).toBe(true);
+    expect(preview.y).toBeGreaterThanOrEqual(view.y + 4);
+    expect(preview.y + preview.height).toBeLessThanOrEqual(view.y + view.height - 4);
+    const gap = rail.x - (preview.x + preview.width);
+    expect(gap).toBeGreaterThanOrEqual(4);
+    expect(gap).toBeLessThanOrEqual(20);
+    expect(preview.x).toBeGreaterThanOrEqual(view.x - 1);
+    expect(preview.x + preview.width).toBeLessThanOrEqual(view.x + view.width + 1);
+  };
+  const first = await openHarness(
+    activeFixture({ events: turnEvents(2) }),
+    { width: 1280, height: 800 },
+  );
+  if (first.shows("id:terminal-shell")) {
+    expect(first.shows("id:timeline-rail")).toBe(false);
+    return;
+  }
+  for (const [width, height] of [
+    [1280, 800],
+    [900, 640],
+  ] as const) {
+    for (const count of [2, 12, 30]) {
+      const app =
+        width === 1280 && count === 2
+          ? first
+          : await openHarness(
+              activeFixture({ events: turnEvents(count) }),
+              { width, height },
+            );
+      await app.waitFor("id:timeline-rail");
+      let tabs = 0;
+      while (!app.shows("id:timeline-preview") && tabs < 120) {
+        await app.keyboard.press("tab");
+        tabs += 1;
+      }
+      expect(app.shows("id:timeline-preview")).toBe(true);
+      await app.keyboard.press("home");
+      await assertPreview(app, 0);
+      for (let index = 1; index < count; index += 1) {
+        await app.keyboard.press("down");
+        await assertPreview(app, index);
+      }
+      await app.keyboard.press("up");
+      await assertPreview(app, count - 2);
+      await app.keyboard.press("end");
+      await assertPreview(app, count - 1);
+      for (let index = 0; index < count; index += 1) {
+        await app.hover(`id:timeline-dot-${index}`);
+        await assertPreview(app, index);
+      }
+      if (width === 1280) {
+        await app.setViewport(900, 640);
+        await app.hover(`id:timeline-dot-${count - 1}`);
+        await assertPreview(app, count - 1);
+      }
+    }
+  }
+}, 120000);
