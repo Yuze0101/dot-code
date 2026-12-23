@@ -4151,6 +4151,42 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_deltas_merge_into_one_finished_thinking_event() {
+        let (api_base, server) = start_reasoning_server();
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-test-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(String::new()));
+        assert!(workbench.send("Think".to_string(), Vec::new()));
+        let snapshot = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["events"]
+                    .as_array()
+                    .is_some_and(|events| events.iter().any(|event| event["text"] == "Answer"))
+        });
+        let events = snapshot["events"].as_array().unwrap();
+        let thinking: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["kind"] == "thinking")
+            .collect();
+        assert_eq!(thinking.len(), 1);
+        assert_eq!(thinking[0]["text"], "First second");
+        assert_eq!(thinking[0]["streaming"], false);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn projectless_conversations_use_workspaces_and_stay_out_of_projects() {
         let (api_base, server) = start_text_server();
         let home = tempfile::tempdir().unwrap();
@@ -4647,6 +4683,32 @@ mod tests {
             release_tx,
             handle,
         )
+    }
+
+    fn start_reasoning_server() -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let body = concat!(
+                "event: response.reasoning_summary_text.delta\n",
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"First \"}\n\n",
+                "event: response.reasoning_summary_text.delta\n",
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"second\"}\n\n",
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Answer\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":4}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{address}/v1"), handle)
     }
 
     fn start_bash_then_text_server(

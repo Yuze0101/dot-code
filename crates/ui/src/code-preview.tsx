@@ -1,4 +1,4 @@
-import { signal, Text } from "nsh";
+import { signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Button,
@@ -9,6 +9,7 @@ import {
   CodeBlockHeader,
   CodeBlockTitle,
   CodeBlockView,
+  type TextViewCodeBlock,
 } from "nsh-glyph";
 import { languageLabel } from "./file-types";
 import { WithTooltip } from "./ui-kit";
@@ -101,5 +102,50 @@ export function CodePreview(props: {
         </CodeBlockFooter>
       </If>
     </CodeBlockView>
+  );
+}
+
+export function MarkdownCodeBlock(props: { block: TextViewCodeBlock }) {
+  const wrap = signal(true);
+  const language = () => props.block.language ?? null;
+  const label = () => language() || t("components.code_preview.plain_text");
+  const wrapLabel = () =>
+    wrap()
+      ? t("components.code_preview.unwrap_accessible", { file: label() })
+      : t("components.code_preview.wrap_accessible", { file: label() });
+  return (
+    <View testID="markdown-code-block" class="w-full min-w-0">
+      <CodeBlockView class="w-full min-w-0">
+        <CodeBlockHeader>
+          <CodeBlockTitle title={language() || t("components.code_preview.plain_text")} />
+          <CodeBlockActions>
+            <WithTooltip label={wrapLabel()} placement="bottom" align="end">
+              <Button
+                label={null}
+                icon="text-wrap"
+                variant={wrap() ? "secondary" : "ghost"}
+                size="icon-xs"
+                testID="markdown-code-wrap"
+                accessibilityLabel={wrapLabel()}
+                accessibilityState={{ pressed: wrap() }}
+                onPress={() => wrap.update((value) => !value)}
+              />
+            </WithTooltip>
+            <CodeBlockCopyButton
+              value={props.block.code}
+              accessibilityLabel={t("components.code_preview.copy_accessible", {
+                file: label(),
+              })}
+            />
+          </CodeBlockActions>
+        </CodeBlockHeader>
+        <CodeBlockContent
+          code={props.block.code}
+          language={language()}
+          lineNumbers
+          wrap={wrap()}
+        />
+      </CodeBlockView>
+    </View>
   );
 }

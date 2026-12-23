@@ -2845,6 +2845,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     return font === "serif" ? "font-serif" : font === "mono" ? "font-mono" : "font-sans";
   };
 
+  const dividerWidth = () => (platform.idiom === "terminal" ? 8 : 1);
   const showSidebar = () =>
     !model.sidebarHidden() &&
     !(platform.idiom === "terminal" && windowSize().width < 960);
@@ -2857,7 +2858,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       <ResizablePanelGroup
         orientation="horizontal"
         withHandle
-        step={16}
+        step={20}
+        resetOnDoubleClick
         handleAccessibilityLabel={t("workspace.resize.sidebar")}
         class="min-h-0 min-w-0 w-full flex-1"
       >
@@ -2870,7 +2872,13 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         >
           <SidebarView model={model} />
         </ResizablePanel>
-        <ResizablePanel minSize={280}>
+        <ResizablePanel
+          minSize={280}
+          size={Math.max(
+            280,
+            windowSize().width - (showSidebar() ? sidebarWidth() : 0) - dividerWidth(),
+          )}
+        >
           <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
             <MainHeader model={model} />
             <If when={model.findOpen()}>
@@ -2879,11 +2887,21 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             <ResizablePanelGroup
               orientation="horizontal"
               withHandle
-              step={16}
+              step={20}
+              resetOnDoubleClick
               handleAccessibilityLabel={t("workspace.resize.side_panel")}
               class="min-h-0 min-w-0 w-full flex-1"
             >
-              <ResizablePanel minSize={280}>
+              <ResizablePanel
+                minSize={280}
+                size={Math.max(
+                  280,
+                  windowSize().width -
+                    (showSidebar() ? sidebarWidth() : 0) -
+                    (drawer() !== null ? drawerWidth() + dividerWidth() : 0) -
+                    dividerWidth(),
+                )}
+              >
                 <View class="flex h-full min-h-0 min-w-0 w-full flex-col">
                   <TranscriptView model={model} />
                   <ComposerDock model={model} />

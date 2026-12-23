@@ -90,6 +90,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
         }}
       >
         <CollapsibleTrigger
+          testID="thinking-toggle"
           label={summary()}
           accessibilityLabel={t("components.thinking_block.accessibility", {
             summary: summary(),

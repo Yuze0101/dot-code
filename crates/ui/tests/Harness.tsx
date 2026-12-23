@@ -95,6 +95,14 @@ interface Fixture {
   holdRun?: boolean;
   autoFinish?: { delayMs: number; status: string };
   stream?: StreamChunk[];
+  thinkingStream?: { afterMs: number; text: string }[];
+  pushTimeline?: {
+    afterMs: number;
+    kind: "thinking" | "assistant" | "event" | "finish";
+    text?: string;
+    status?: string;
+    event?: EventRow;
+  }[];
   directories?: Record<string, DirectoryState>;
   modelCatalog?: Record<string, ModelCatalogEntry>;
   modelCatalogAfterSave?: Record<string, ModelCatalogEntry>;
@@ -397,6 +405,15 @@ class FakeWorkbench implements WorkbenchClient {
   holdRun: boolean;
   autoFinish: { delayMs: number; status: string } | null;
   stream: StreamChunk[];
+  thinkingStream: { afterMs: number; text: string }[];
+  pushTimeline: {
+    afterMs: number;
+    kind: "thinking" | "assistant" | "event" | "finish";
+    text?: string;
+    status?: string;
+    event?: EventRow;
+  }[];
+  pushTimelineScheduled = false;
   streamIndex = 0;
   runningSession: string | null;
   revision: number;
@@ -691,6 +708,8 @@ class FakeWorkbench implements WorkbenchClient {
     this.holdRun = fixture.holdRun ?? false;
     this.autoFinish = fixture.autoFinish ?? null;
     this.stream = fixture.stream ?? [];
+    this.thinkingStream = fixture.thinkingStream ?? [];
+    this.pushTimeline = fixture.pushTimeline ?? [];
     this.revision = fixture.snapshot.revision;
     this.runningSession =
       this.allSessions.find((session) => session.running)?.id ??
@@ -780,6 +799,12 @@ class FakeWorkbench implements WorkbenchClient {
     this.lifecycle.push("subscribe");
     this.listener = listener;
     this.notifyPush();
+    if (this.pushTimeline.length > 0 && !this.pushTimelineScheduled) {
+      this.pushTimelineScheduled = true;
+      for (const step of this.pushTimeline) {
+        setTimeout(() => this.applyPushTimeline(step), step.afterMs);
+      }
+    }
     if (this.externalPush && !this.externalScheduled) {
       this.externalScheduled = true;
       const push = this.externalPush;
@@ -3414,6 +3439,13 @@ class FakeWorkbench implements WorkbenchClient {
       error: null,
     };
     this.publish();
+    if (this.holdRun) {
+      for (const chunk of this.thinkingStream) {
+        setTimeout(() => {
+          this.appendThinkingChunk(activeId, chunk.text);
+        }, chunk.afterMs);
+      }
+    }
     if (this.holdRun && this.autoFinish) {
       const finish = this.autoFinish;
       setTimeout(() => {
@@ -3425,13 +3457,34 @@ class FakeWorkbench implements WorkbenchClient {
     return true;
   }
 
+  appendThinkingChunk(sessionId: string, text: string) {
+    if (this.runningSession !== sessionId) {
+      return;
+    }
+    const events = this.copyEvents(sessionId);
+    const last = events[events.length - 1];
+    if (last?.kind === "thinking" && last.streaming) {
+      events[events.length - 1] = { ...last, text: last.text + text };
+    } else {
+      const thinking = blankEvent("thinking");
+      thinking.text = text;
+      thinking.streaming = true;
+      events.push(thinking);
+    }
+    this.eventsBySession[sessionId] = events;
+    if (this.current.activeId === sessionId) {
+      this.current = { ...this.current, events };
+    }
+    this.publish();
+  }
+
   finishRun(status: string) {
     const targetId = this.runningSession ?? this.current.activeId;
     if (!targetId) {
       return;
     }
     const events = this.copyEvents(targetId).map((event) =>
-      event.kind === "assistant" && event.streaming
+      (event.kind === "assistant" || event.kind === "thinking") && event.streaming
         ? { ...event, streaming: false }
         : event,
     );
@@ -3478,7 +3531,7 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const id = this.runningSession;
     const events = this.copyEvents(id).map((event) => {
-      if (event.kind === "assistant" && event.streaming) {
+      if ((event.kind === "assistant" || event.kind === "thinking") && event.streaming) {
         return { ...event, streaming: false };
       }
       if (event.kind === "tool" && event.running) {
@@ -4335,6 +4388,38 @@ class FakeWorkbench implements WorkbenchClient {
     );
   }
 
+  appendEventToSession(sessionId: string, event: EventRow) {
+    const events = [...this.copyEvents(sessionId), copyEvent(event)];
+    this.eventsBySession[sessionId] = events;
+    if (this.current.activeId === sessionId) {
+      this.current = { ...this.current, events };
+    }
+    this.publish();
+  }
+
+  applyPushTimeline(step: {
+    kind: "thinking" | "assistant" | "event" | "finish";
+    text?: string;
+    status?: string;
+    event?: EventRow;
+  }) {
+    const targetId = this.runningSession ?? this.current.activeId;
+    if (!targetId) {
+      return;
+    }
+    if (step.kind === "thinking") {
+      this.appendThinkingChunk(targetId, step.text ?? "");
+    } else if (step.kind === "assistant") {
+      this.appendStreamChunk(step.text ?? "");
+    } else if (step.kind === "event") {
+      if (step.event) {
+        this.appendEventToSession(targetId, step.event);
+      }
+    } else {
+      this.finishRun(step.status ?? "completed");
+    }
+  }
+
   appendStreamChunk(chunk: string) {
     const targetId = this.runningSession ?? this.current.activeId;
     if (!targetId) {
@@ -4354,7 +4439,11 @@ class FakeWorkbench implements WorkbenchClient {
       events = [...events, assistant];
     }
     this.eventsBySession[targetId] = events;
-    this.current = { ...this.current, error: null };
+    if (this.current.activeId === targetId) {
+      this.current = { ...this.current, events, error: null };
+    } else {
+      this.current = { ...this.current, error: null };
+    }
     this.publish();
   }
 

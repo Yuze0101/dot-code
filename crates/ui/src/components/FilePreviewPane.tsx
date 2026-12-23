@@ -13,7 +13,7 @@ import {
   TabsTrigger,
   TextView,
 } from "nsh-glyph";
-import { CodePreview } from "../code-preview";
+import { CodePreview, MarkdownCodeBlock } from "../code-preview";
 import { fileLanguage } from "../file-types";
 import { FileTypeIcon } from "../file-type-icon";
 import { formatBytes, read, type Readable } from "./shared";
@@ -253,6 +253,10 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
             <TextView
               markdown={current.markdown ?? current.text ?? ""}
               selectable
+              links="report"
+              options={{ streaming: false }}
+              codeBlockActions={[{ id: "copy" }]}
+              renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}
               class="w-full text-[13px]"
             />
           </View>

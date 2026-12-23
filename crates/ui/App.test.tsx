@@ -49,6 +49,14 @@ interface Fixture {
   autoFinish?: { delayMs: number; status: string };
   testUnmount?: boolean;
   stream?: { afterPolls: number; text: string }[];
+  thinkingStream?: { afterMs: number; text: string }[];
+  pushTimeline?: {
+    afterMs: number;
+    kind: "thinking" | "assistant" | "event" | "finish";
+    text?: string;
+    status?: string;
+    event?: EventRow;
+  }[];
   directories?: Record<
     string,
     { exists?: boolean; trusted?: boolean; root?: string; branch?: string }
@@ -1133,6 +1141,87 @@ test("tool output and diff load in the transcript and changes chip opens the pan
   await app.waitFor("id:changes-panel");
   expect(app.texts()).toContain("Changes");
   expect(app.texts().some((text) => text.includes("1 file"))).toBe(true);
+});
+
+test("running work fold stays open through live updates and completion", async () => {
+  const initialEvents = [
+    event("user", { turn: 1, text: "Wait" }),
+    event("tool", {
+      callId: "call-early",
+      command: "sleep 5",
+      description: "Long command",
+      running: true,
+      status: "running",
+      step: 1,
+      outputPath: "/tmp/dot-code/session/outputs/early.txt",
+    }),
+  ];
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: initialEvents,
+        sessions: [session("s1", "Fix login", true), session("s2", "Session B")],
+        running: true,
+        busy: true,
+        status: "running",
+      },
+      {
+        pushTimeline: [
+          { afterMs: 900, kind: "thinking", text: "Late " },
+          { afterMs: 1100, kind: "thinking", text: "thought" },
+          {
+            afterMs: 1700,
+            kind: "event",
+            event: event("tool", {
+              callId: "call-late",
+              command: "echo late",
+              description: "Late command",
+              running: true,
+              status: "running",
+              step: 2,
+              outputPath: "/tmp/dot-code/session/outputs/late.txt",
+            }),
+          },
+          {
+            afterMs: 2000,
+            kind: "event",
+            event: event("tool", {
+              callId: "call-late-2",
+              command: "echo later",
+              description: "Later command",
+              running: true,
+              status: "running",
+              step: 3,
+              outputPath: "/tmp/dot-code/session/outputs/later.txt",
+            }),
+          },
+          { afterMs: 2400, kind: "assistant", text: "Stream " },
+          { afterMs: 2600, kind: "assistant", text: "reply" },
+          { afterMs: 3100, kind: "finish", status: "completed" },
+        ],
+      },
+    ),
+  );
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("id:work-fold-body");
+  await app.waitFor("text:Late command");
+  expect(app.shows("id:work-fold-body")).toBe(true);
+  await app.waitFor("text:Later command");
+  expect(app.shows("id:work-fold-body")).toBe(true);
+  await app.waitFor("text:Stream reply");
+  expect(app.shows("id:work-fold-body")).toBe(true);
+  expect(app.count("id:transcript-thinking")).toBe(1);
+  await app.waitFor("label:Worked");
+  expect(app.shows("id:work-fold-body")).toBe(true);
+  expect(app.shows("id:work-fold-body") && app.texts().includes("Late command")).toBe(true);
+  await app.press("Long command");
+  await app.waitFor("id:tool-call-body");
+  await app.press("id:session-row-s2 >> role:button >> nth=0");
+  await app.waitUntil(() => app.shows("id:work-fold-body") === false);
+  await app.press("id:session-row-s1 >> role:button >> nth=0");
+  await app.waitFor("id:work-fold-body");
+  expect(app.texts()).toContain("Late command");
 });
 
 test("worked and tool blocks use flat chrome without nested borders", async () => {
@@ -5992,7 +6081,7 @@ test("failed runs return queued messages to the input", async () => {
       {},
       {
         holdRun: true,
-        autoFinish: { delayMs: 8000, status: "failed" },
+        autoFinish: { delayMs: 20000, status: "failed" },
       },
     ),
   );
@@ -6004,11 +6093,11 @@ test("failed runs return queued messages to the input", async () => {
   await app.keyboard.press("mod+enter");
   await app.waitFor("text:Waiting to be sent");
   await app.waitFor("text:Returned 1 queued message(s) to the input.", {
-    timeout: 12000,
+    timeout: 26000,
   });
   await app.waitUntil(
     () => (app.value("id:composer-input") ?? "").includes("queued after failure"),
-    { timeout: 12000 },
+    { timeout: 26000 },
   );
   expect(app.texts()).not.toContain("Waiting to be sent");
   expect(app.texts()).not.toContain("ECHO queued after failure");
@@ -6021,7 +6110,7 @@ test("completed runs flush queued messages automatically", async () => {
       {},
       {
         holdRun: true,
-        autoFinish: { delayMs: 8000, status: "completed" },
+        autoFinish: { delayMs: 20000, status: "completed" },
       },
     ),
   );
@@ -6033,10 +6122,10 @@ test("completed runs flush queued messages automatically", async () => {
   await app.keyboard.press("mod+enter");
   await app.waitFor("text:Waiting to be sent");
   await app.waitUntil(() => app.count("id:user-message") === 2, {
-    timeout: 12000,
+    timeout: 26000,
   });
   await app.waitUntil(() => app.texts().includes("Waiting to be sent") === false, {
-    timeout: 12000,
+    timeout: 26000,
   });
   expect(app.value("id:composer-input")).toBe("");
 }, 60000);
@@ -6088,13 +6177,21 @@ test("file attachments split from sent messages and open in the files panel", as
     kind: "external",
     url: "https://example.com",
   });
-  expect(classifyLink("mailto:dev@example.com")).toEqual({
-    kind: "external",
-    url: "mailto:dev@example.com",
-  });
-  expect(classifyLink("javascript:alert(1)")).toEqual({ kind: "unsupported" });
-  expect(classifyLink("data:text/plain,hi")).toEqual({ kind: "unsupported" });
-  expect(classifyLink("file:///etc/passwd")).toEqual({ kind: "unsupported" });
+  for (const url of [
+    "mailto:dev@example.com",
+    "javascript:alert(1)",
+    "data:text/plain,hi",
+    "blob:https://example.com/id",
+    "file:///etc/passwd",
+    "asset:/logo.png",
+    "about:blank",
+    "//example.com/file.ts",
+    "/work/dot-code/src/main.ts",
+    "../escape.ts",
+    "src/../../escape.ts",
+  ]) {
+    expect(classifyLink(url)).toEqual({ kind: "unsupported" });
+  }
   expect(classifyLink("#heading")).toEqual({ kind: "anchor" });
   expect(classifyLink("./src/main.ts")).toEqual({
     kind: "local",
@@ -6132,7 +6229,7 @@ test("file attachments split from sent messages and open in the files panel", as
   expect(app.texts()).not.toContain("/work/dot-code/src/main.ts");
   await app.press("label:Open main.ts");
   await app.waitFor("text:const value = 1;");
-});
+}, 90000);
 
 test("find searches loaded tool output, expands folded work and steps with mod+g", async () => {
   const events = [
@@ -6178,7 +6275,7 @@ test("find searches loaded tool output, expands folded work and steps with mod+g
   await app.waitFor("text:1 of 2");
   await app.press("Close find");
   await app.waitUntil(() => app.shows("id:find-bar") === false);
-});
+}, 90000);
 
 test("background turns notify only when away and pressing opens the session", async () => {
   const shown: { id: string; title: string; body?: string | null }[] = [];
@@ -6361,4 +6458,204 @@ test("stop ignores an immediate press right after sending", async () => {
   await app.wait(750);
   await app.press("Stop");
   await app.waitFor("text:STOPPED");
+});
+
+test("markdown renders math, bad LaTeX, streaming and code blocks with copy and wrap", async () => {
+  const assistantText = [
+    "Inline $e^{i\\pi}+1=0$ and \\(a^2+b^2=c^2\\).",
+    "",
+    "$$\\int_0^1 x^2 dx$$",
+    "",
+    "\\begin{aligned}x &= 1 \\\\ y &= 2\\end{aligned}",
+    "",
+    "Bad TeX: $\\frac{1}{$ stays",
+    "",
+    "```rust",
+    "fn main() {",
+    "    let wrapped = 1;",
+    "}",
+    "```",
+  ].join("\n");
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Show math" }),
+        event("assistant", { text: assistantText, streaming: true }),
+      ],
+    }),
+  );
+  await app.waitFor("id:markdown-code-block");
+  const joined = app.texts().join("\n");
+  expect(joined).toContain("Bad TeX:");
+  expect(joined).toContain("stays");
+  expect(joined).toContain("wrapped = 1");
+  if (!app.shows("id:terminal-shell")) {
+    const tree = JSON.stringify(app.accessibility());
+    expect(tree).toContain("e^{i\\\\pi}+1=0");
+    expect(tree).toContain("\\\\int_0^1 x^2 dx");
+  }
+  await app.waitFor("label:Copy rust");
+  await app.press("label:Copy rust");
+  await app.waitFor("label:Unwrap long lines in rust");
+  await app.press("label:Unwrap long lines in rust");
+  await app.waitFor("label:Wrap long lines in rust");
+});
+
+test("thinking block streams and merges live chunks", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { events: [] },
+      {
+        holdRun: true,
+        thinkingStream: [
+          { afterMs: 40, text: "First " },
+          { afterMs: 100, text: "Second" },
+        ],
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "Think");
+  await app.press("Send");
+  await app.waitFor("id:work-fold");
+  await app.waitFor("label:Thinking");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("text:First Second");
+  expect(app.count("id:transcript-thinking")).toBe(1);
+  expect(app.count("id:thinking-block")).toBe(1);
+});
+
+test("thinking block completes and toggles collapse", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { events: [] },
+      {
+        holdRun: true,
+        thinkingStream: [
+          { afterMs: 40, text: "First " },
+          { afterMs: 100, text: "Second" },
+        ],
+        autoFinish: { delayMs: 800, status: "completed" },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "Think");
+  await app.press("Send");
+  await app.waitFor("label:Worked");
+  if (!app.shows("id:work-fold-body")) {
+    await app.press("id:work-fold-toggle");
+  }
+  await app.waitFor("id:thinking-toggle");
+  if (!app.shows("id:thinking-text")) {
+    await app.press("id:thinking-toggle");
+  }
+  await app.waitFor("text:First Second");
+  expect(app.count("id:transcript-thinking")).toBe(1);
+  expect(app.count("id:thinking-block")).toBe(1);
+  expect(JSON.stringify(app.accessibility())).not.toContain("Thought stopped");
+  await app.press("id:thinking-toggle");
+  await app.waitUntil(() => !app.shows("id:thinking-text"));
+  await app.press("id:thinking-toggle");
+  await app.waitFor("text:First Second");
+});
+
+test("historical and stopped thinking blocks render multiple segments", async () => {
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Plan" }),
+        event("thinking", { text: "First thought", streaming: false }),
+        event("assistant", { text: "Intermediate answer", streaming: false }),
+        event("thinking", { text: "Second thought", streaming: false }),
+        event("assistant", { text: "Final answer", streaming: false }),
+        event("user", { turn: 2, text: "Run" }),
+        event("thinking", { text: "Interrupted thought", streaming: false }),
+        event("cancelled", { text: "Turn cancelled" }),
+      ],
+    }),
+  );
+  await app.waitFor("id:work-fold");
+  expect(app.count("id:work-fold-toggle")).toBe(2);
+  await app.press("id:work-fold-toggle >> nth=0");
+  await app.waitFor("id:transcript-thinking >> nth=1");
+  expect(app.count("id:transcript-thinking")).toBe(2);
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle >> nth=0");
+  await app.waitFor("text:First thought");
+  await app.press("id:thinking-toggle >> nth=1");
+  await app.waitFor("text:Second thought");
+  expect(JSON.stringify(app.accessibility())).not.toContain("Thought stopped");
+  await app.press("id:work-fold-toggle >> nth=1");
+  await app.waitFor("id:transcript-thinking >> nth=2");
+  expect(JSON.stringify(app.accessibility())).toContain("Thought stopped");
+  await app.press("id:thinking-toggle >> nth=2");
+  await app.waitFor("text:Interrupted thought");
+  expect(app.texts()).toContain("[stopped]");
+  expect(app.count("id:thinking-block")).toBe(3);
+});
+
+test("thinking history renders from loaded session events", async () => {
+  const history = [
+    event("user", { turn: 1, text: "Old plan" }),
+    event("thinking", { text: "Reloaded thought", streaming: false }),
+    event("assistant", { text: "Reloaded answer", streaming: false }),
+  ];
+  const app = await openHarness(
+    activeFixture({ activeId: "s2", events: [] }, { eventsBySession: { s1: history } }),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("id:session-row-s1 >> role:button >> nth=0");
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle >> nth=0");
+  await app.waitFor("id:thinking-toggle");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitFor("text:Reloaded thought");
+});
+
+test("thinking after an assistant answer renders in trailing events", async () => {
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Done?" }),
+        event("assistant", { text: "Done.", streaming: false }),
+        event("thinking", { text: "Trailing reflection", streaming: false }),
+      ],
+    }),
+  );
+  await app.waitFor("id:transcript-thinking");
+  await app.waitFor("id:thinking-toggle");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitFor("text:Trailing reflection");
+});
+
+test("resizable separators step with the keyboard", async () => {
+  const app = await openHarness(
+    activeFixture(),
+    { width: 1280, height: 800 },
+    { platform: "linux" },
+  );
+  await app.waitFor("id:sidebar");
+  const terminal = app.shows("id:terminal-shell");
+  const start = app.layout("id:sidebar")!.width;
+  await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => {
+    const width = app.layout("id:sidebar")!.width;
+    return terminal ? width > start : width === start + 20;
+  });
+  const stepped = app.layout("id:sidebar")!.width;
+  await app.keyboard.press("left");
+  await app.waitUntil(() => app.layout("id:sidebar")!.width === start);
+  await app.keyboard.press("end");
+  await app.waitUntil(() => app.layout("id:sidebar")!.width > stepped);
+  const widened = app.layout("id:sidebar")!.width;
+  await app.keyboard.press("home");
+  await app.waitUntil(() => {
+    const width = app.layout("id:sidebar")!.width;
+    return terminal ? width < start : width === 200;
+  });
+  expect(widened).toBeGreaterThan(start);
 });

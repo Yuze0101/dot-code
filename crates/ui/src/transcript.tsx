@@ -31,6 +31,8 @@ import { localizeHostMessage } from "./host-messages";
 import { NoticeBanner, WithTooltip } from "./ui-kit";
 import { FileTypeIcon } from "./file-type-icon";
 import { fileTypeDescriptor } from "./file-types";
+import { MarkdownCodeBlock } from "./code-preview";
+import { ThinkingBlock } from "./components/ThinkingBlock";
 
 const OUTPUT_CHUNK = 65_536;
 const DIFF_CHUNK = 65_536;
@@ -50,8 +52,8 @@ export function classifyLink(url: string): LinkAction {
   if (/^https?:\/\//i.test(raw)) {
     return { kind: "external", url: raw };
   }
-  if (/^mailto:/i.test(raw)) {
-    return { kind: "external", url: raw };
+  if (raw.startsWith("//") || raw.startsWith("/") || raw.startsWith("\\")) {
+    return { kind: "unsupported" };
   }
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
     return { kind: "unsupported" };
@@ -60,7 +62,16 @@ export function classifyLink(url: string): LinkAction {
   if (!path) {
     return { kind: "anchor" };
   }
-  return { kind: "local", path };
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return { kind: "unsupported" };
+  }
+  if (decoded.split(/[\\/]/).some((part) => part === "..")) {
+    return { kind: "unsupported" };
+  }
+  return { kind: "local", path: decoded };
 }
 
 export interface MessageFileRef {
@@ -190,7 +201,7 @@ export function eventMatchesFind(
   query: string,
 ): boolean {
   const needle = query.trim().toLowerCase();
-  if (!needle || event.kind === "thinking") {
+  if (!needle) {
     return false;
   }
   if (
@@ -444,7 +455,9 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
       markdown={props.text}
       selectable
       links="report"
+      options={{ streaming: props.streaming === true }}
       codeBlockActions={[{ id: "copy" }]}
+      renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}
       streamingCaret={
         props.streaming ? (
           <Text class="font-mono text-xs text-primary">▌</Text>
@@ -659,18 +672,20 @@ function ToolStep(props: {
                 </If>
               </View>
               <View class="flex w-full min-w-0 flex-col">
-                {props.event.files.map((file) => (
-                  <View class="flex w-full min-w-0 flex-row items-center gap-2 py-0.5">
-                    <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                      {file.path}
-                    </Text>
-                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {file.binary
-                        ? t("transcript.tool.file_binary")
-                        : `+${file.added} -${file.removed}`}
-                    </Text>
-                  </View>
-                ))}
+                <Each of={props.event.files} key={(file, index) => `${file.path}:${index}`}>
+                  {(file) => (
+                    <View class="flex w-full min-w-0 flex-row items-center gap-2 py-0.5">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                        {file().path}
+                      </Text>
+                      <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        {file().binary
+                          ? t("transcript.tool.file_binary")
+                          : `+${file().added} -${file().removed}`}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
               </View>
             </View>
           </If>
@@ -847,20 +862,62 @@ function ToolStep(props: {
   );
 }
 
+function TranscriptThinking(props: {
+  event: EventRow;
+  model: AppModel;
+  interrupted?: () => boolean;
+}) {
+  const collapsed = signal(!props.event.streaming);
+  effect(() => {
+    const query = props.model.findQuery().trim().toLowerCase();
+    if (query && props.event.text.toLowerCase().includes(query)) {
+      collapsed.set(false);
+    }
+  });
+  return (
+    <View testID="transcript-thinking" class="w-full min-w-0">
+      <ThinkingBlock
+        text={() => props.event.text}
+        running={() => props.event.streaming}
+        interrupted={props.interrupted}
+        collapsed={collapsed}
+        defaultCollapsed={!props.event.streaming}
+        maxLines={200}
+        onCollapsedChange={(next) => collapsed.set(next)}
+      />
+    </View>
+  );
+}
+
+function transcriptEventKey(event: EventRow, index: number): string {
+  if (event.kind === "tool") {
+    return event.callId ? `tool:${event.callId}` : `tool:${event.step || index}:${index}`;
+  }
+  return `${event.kind}:${index}`;
+}
+
 function WorkFold(props: {
   events: EventRow[];
   live: boolean;
   runningLabel: string;
   model: AppModel;
+  open: () => boolean;
+  onOpenChange: (next: boolean) => void;
   outputFor: (event: EventRow) => ToolOutputView | undefined;
   diffFor: (event: EventRow) => ToolDiffView | undefined;
+  interrupted?: (event: EventRow) => boolean;
   onLoadOutput: (event: EventRow, append: boolean) => void;
   onLoadDiff: (event: EventRow, append: boolean) => void;
 }) {
-  const open = signal(false);
+  const open = () => props.open();
+  let openedForFind = "";
   effect(() => {
     const query = props.model.findQuery().trim();
     if (!query) {
+      openedForFind = "";
+      return;
+    }
+    if (openedForFind === query) {
       return;
     }
     if (
@@ -868,7 +925,10 @@ function WorkFold(props: {
         eventMatchesFind(event, props.model.state(), props.model.outputs(), query),
       )
     ) {
-      open.set(true);
+      openedForFind = query;
+      if (!open()) {
+        props.onOpenChange(true);
+      }
     }
   });
   const tools = () => props.events.filter((event) => event.kind === "tool");
@@ -899,11 +959,12 @@ function WorkFold(props: {
     return parts.join(" · ");
   };
   const renderable = () =>
-    props.events.some(
-      (event) =>
-        event.kind !== "thinking" &&
-        (event.kind !== "assistant" || event.text.trim().length > 0) &&
-        (event.kind !== "note" || event.text.trim().length > 0),
+    props.events.some((event) =>
+      event.kind === "thinking" ||
+      event.kind === "assistant" ||
+      event.kind === "note"
+        ? event.text.trim().length > 0
+        : true,
     );
   return (
     <View testID="work-fold" class="flex w-full min-w-0 flex-col">
@@ -912,10 +973,10 @@ function WorkFold(props: {
         role="button"
         focusable
         accessibilityLabel={summary()}
-        onPress={() => open.update((value) => !value)}
+        onPress={() => props.onOpenChange(!open())}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
-            open.update((value) => !value);
+            props.onOpenChange(!open());
           }
         }}
         class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary"
@@ -929,7 +990,7 @@ function WorkFold(props: {
           <Spinner
             variant="matrix"
             size="sm"
-            accessibilityLabel={t("transcript.work.working")}
+            accessibilityLabel={props.runningLabel.trim() || t("transcript.work.working")}
           />
         </If>
         <Text
@@ -942,41 +1003,44 @@ function WorkFold(props: {
       </View>
       <If when={open()}>
         <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-1.5 py-0.5">
-          {props.events
-            .filter((event) => event.kind !== "thinking")
-            .map((event) => {
-              if (event.kind === "tool") {
-                return (
-                  <ToolStep
-                    event={event}
+          <Each
+            of={props.events}
+            key={(event, index) => transcriptEventKey(event, index)}
+          >
+            {(event) => (
+              <>
+                <If when={event().kind === "thinking" && event().text.trim().length > 0}>
+                  <TranscriptThinking
+                    event={event()}
                     model={props.model}
-                    output={() => props.outputFor(event)}
-                    diff={() => props.diffFor(event)}
+                    interrupted={() => props.interrupted?.(event()) ?? false}
+                  />
+                </If>
+                <If when={event().kind === "tool"}>
+                  <ToolStep
+                    event={event()}
+                    model={props.model}
+                    output={() => props.outputFor(event())}
+                    diff={() => props.diffFor(event())}
                     onLoadOutput={props.onLoadOutput}
                     onLoadDiff={props.onLoadDiff}
                   />
-                );
-              }
-              if (event.kind === "assistant") {
-                return event.text.trim().length > 0 ? (
+                </If>
+                <If when={event().kind === "assistant" && event().text.trim().length > 0}>
                   <View testID="work-fold-assistant" class="py-1">
-                    <MarkdownBlock text={event.text} model={props.model} />
+                    <MarkdownBlock text={event().text} model={props.model} />
                   </View>
-                ) : null;
-              }
-              if (event.kind === "note") {
-                return (
+                </If>
+                <If when={event().kind === "note"}>
                   <Text
                     class={`px-1 py-0.5 font-mono text-[11px] ${
-                      event.error ? "text-destructive" : "text-muted-foreground"
+                      event().error ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
-                    {localizeHostMessage(event.text)}
+                    {localizeHostMessage(event().text)}
                   </Text>
-                );
-              }
-              if (event.kind === "cancelled") {
-                return (
+                </If>
+                <If when={event().kind === "cancelled"}>
                   <View class="flex w-full flex-row items-center gap-2 px-1 py-1">
                     <View class="h-px flex-1 bg-border" />
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
@@ -984,10 +1048,10 @@ function WorkFold(props: {
                     </Text>
                     <View class="h-px flex-1 bg-border" />
                   </View>
-                );
-              }
-              return null;
-            })}
+                </If>
+              </>
+            )}
+          </Each>
         </View>
       </If>
     </View>
@@ -998,6 +1062,12 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
   const model = props.model;
   const event = props.event;
   const message = () => splitMessageFiles(event.text);
+  const imageKey = (image: EventRow["images"][number], index: number) =>
+    `${image.name}:${image.mime}:${image.bytes}:${index}`;
+  const previewImages = () =>
+    event.images.filter((image) => (image.dataUrl ?? "").length > 0);
+  const plainImages = () =>
+    event.images.filter((image) => (image.dataUrl ?? "").length === 0);
   const openImagePreview = (image: EventRow["images"][number]) => {
     const items = event.images
       .filter((item) => (item.dataUrl ?? "").length > 0)
@@ -1021,75 +1091,80 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
         <View class="flex max-w-[72%] min-w-0 flex-col items-end gap-1.5">
           <If when={platform.idiom === "terminal"}>
             <View class="flex flex-wrap flex-row justify-end gap-1.5">
-              {event.images.map((image) =>
-                (image.dataUrl ?? "").length > 0 ? (
-                  <View
-                    role="button"
-                    focusable
-                    accessibilityLabel={t("transcript.image.attached_accessibility", {
-                      name: image.name,
-                    })}
-                    onPress={() => openImagePreview(image)}
-                    class="min-w-0 max-w-[420px] cursor-pointer border border-border bg-background px-2 py-1"
-                  >
-                    <Text class="truncate font-mono text-[11px] text-foreground">
-                      {`IMG ${image.name} · ${imageAttachmentMeta(image)}`}
-                    </Text>
-                  </View>
-                ) : (
-                  <View
-                    role="group"
-                    accessibilityLabel={t("transcript.image.attached_accessibility", {
-                      name: image.name,
-                    })}
-                    class="min-w-0 max-w-[420px] border border-border bg-background px-2 py-1"
-                  >
-                    <Text class="truncate font-mono text-[11px] text-foreground">
-                      {`IMG ${image.name} · ${imageAttachmentMeta(image)}`}
-                    </Text>
-                  </View>
-                ),
-              )}
+              <Each of={event.images} key={(image, index) => imageKey(image, index)}>
+                {(image) => (
+                  <>
+                    <If when={(image().dataUrl ?? "").length > 0}>
+                      <View
+                        role="button"
+                        focusable
+                        accessibilityLabel={t("transcript.image.attached_accessibility", {
+                          name: image().name,
+                        })}
+                        onPress={() => openImagePreview(image())}
+                        class="min-w-0 max-w-[420px] cursor-pointer border border-border bg-background px-2 py-1"
+                      >
+                        <Text class="truncate font-mono text-[11px] text-foreground">
+                          {`IMG ${image().name} · ${imageAttachmentMeta(image())}`}
+                        </Text>
+                      </View>
+                    </If>
+                    <If when={(image().dataUrl ?? "").length === 0}>
+                      <View
+                        role="group"
+                        accessibilityLabel={t("transcript.image.attached_accessibility", {
+                          name: image().name,
+                        })}
+                        class="min-w-0 max-w-[420px] border border-border bg-background px-2 py-1"
+                      >
+                        <Text class="truncate font-mono text-[11px] text-foreground">
+                          {`IMG ${image().name} · ${imageAttachmentMeta(image())}`}
+                        </Text>
+                      </View>
+                    </If>
+                  </>
+                )}
+              </Each>
             </View>
           </If>
           <If when={platform.idiom !== "terminal"}>
             <If when={event.images.some((image) => (image.dataUrl ?? "").length > 0)}>
               <View class="flex flex-wrap flex-row justify-end gap-1.5">
-                {event.images
-                  .filter((image) => (image.dataUrl ?? "").length > 0)
-                  .map((image) => (
+                <Each of={previewImages()} key={(image, index) => imageKey(image, index)}>
+                  {(image) => (
                     <View
                       role="button"
                       focusable
                       accessibilityLabel={t("transcript.image.attached_accessibility", {
-                      name: image.name,
-                    })}
-                      onPress={() => openImagePreview(image)}
+                        name: image().name,
+                      })}
+                      onPress={() => openImagePreview(image())}
                       class="cursor-pointer border border-border bg-card"
                     >
                       <Image
-                        src={image.dataUrl ?? ""}
+                        src={image().dataUrl ?? ""}
                         class="max-h-[240px] max-w-[320px] object-contain"
                       />
                     </View>
-                  ))}
+                  )}
+                </Each>
               </View>
             </If>
             <View class="flex flex-wrap flex-row justify-end gap-1.5">
-              {event.images
-                .filter((image) => (image.dataUrl ?? "").length === 0)
-                .map((image) => (
+              <Each of={plainImages()} key={(image, index) => imageKey(image, index)}>
+                {(image) => (
                   <Attachment
-                    name={image.name}
-                    meta={imageAttachmentMeta(image)}
+                    name={image().name}
+                    meta={imageAttachmentMeta(image())}
                     glyph="IMG"
                     status="ready"
                     size="xs"
                     accessibilityLabel={t("transcript.image.attached_accessibility", {
-                      name: image.name,
+                      name: image().name,
                     })}
                   />
-                ))}
+                )}
+              </Each>
             </View>
           </If>
         </View>
@@ -1101,30 +1176,32 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
           accessibilityLabel={t("transcript.file.attached_files")}
           class="flex max-w-[72%] min-w-0 flex-wrap flex-row justify-end gap-1.5"
         >
-          {message().files.map((file) => (
-            <View
-              role="button"
-              focusable
-              accessibilityLabel={t("transcript.file.open_accessibility", {
-                name: file.name,
-              })}
-              onPress={() => openLocalFile(model, file.path)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  openLocalFile(model, file.path);
-                }
-              }}
-              class="flex min-w-0 max-w-[260px] cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-primary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <FileTypeIcon path={file.path} size="xs" />
-              <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
-                {file.name}
-              </Text>
-              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
-                {fileTypeDescriptor(file.path).label}
-              </Text>
-            </View>
-          ))}
+          <Each of={message().files} key={(file, index) => `${file.path}:${index}`}>
+            {(file) => (
+              <View
+                role="button"
+                focusable
+                accessibilityLabel={t("transcript.file.open_accessibility", {
+                  name: file().name,
+                })}
+                onPress={() => openLocalFile(model, file().path)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    openLocalFile(model, file().path);
+                  }
+                }}
+                class="flex min-w-0 max-w-[260px] cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-primary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              >
+                <FileTypeIcon path={file().path} size="xs" />
+                <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
+                  {file().name}
+                </Text>
+                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                  {fileTypeDescriptor(file().path).label}
+                </Text>
+              </View>
+            )}
+          </Each>
         </View>
       </If>
       <If when={message().text.trim().length > 0}>
@@ -1209,13 +1286,33 @@ export function TranscriptView(props: { model: AppModel }) {
     return project.cwd.length > 0 && project.exists && !project.trusted ? project : null;
   };
   const visibleCount = signal(PAGE_SIZE);
+  const workFoldOpen = signal<Record<string, boolean>>({});
+  const setWorkFoldOpen = (key: string, next: boolean) => {
+    workFoldOpen.update((current) =>
+      current[key] === next ? current : { ...current, [key]: next },
+    );
+  };
+  const groupKey = (
+    group: { user: EventRow | null; events: EventRow[] },
+    index = 0,
+  ) => {
+    const session = snapshot().activeId ?? "";
+    const turn = group.user?.turn;
+    if (turn !== null && turn !== undefined) {
+      return `${session}:turn:${turn}`;
+    }
+    const anchor = group.user ?? group.events[0];
+    return `${session}:${anchor?.kind ?? "empty"}:${
+      anchor?.callId || anchor?.step || index
+    }`;
+  };
   const following = signal(true);
   const newContentCount = signal(0);
   const hoverTurn = signal<number | null>(null);
   const railFocus = signal(-1);
   const railFocused = signal(false);
   const turnRefs: Record<
-    number,
+    string,
     {
       reveal: (options?: {
         vertical?: "start" | "center" | "end" | "nearest";
@@ -1382,10 +1479,56 @@ export function TranscriptView(props: { model: AppModel }) {
     if (last) {
       return last.description.trim() || last.command.trim() || t("transcript.work.working");
     }
-    if (group.events.some((event) => event.kind === "assistant" && event.streaming)) {
+    if (
+      group.events.some(
+        (event) =>
+          event.kind === "assistant" && event.streaming && event.text.trim().length > 0,
+      )
+    ) {
       return t("transcript.work.responding");
     }
+    if (group.events.some((event) => event.kind === "thinking" && event.streaming)) {
+      return t("components.thinking_block.summary.running");
+    }
     return t("transcript.work.working");
+  };
+
+  const isContentEvent = (event: EventRow) =>
+    event.kind === "tool" ||
+    ((event.kind === "assistant" ||
+      event.kind === "thinking" ||
+      event.kind === "note") &&
+      event.text.trim().length > 0);
+  const thinkingInterrupted = (
+    group: { user: EventRow | null; events: EventRow[] },
+    event: EventRow,
+  ) => {
+    const position = group.events.indexOf(event);
+    if (position >= 0) {
+      const after = group.events.slice(position + 1);
+      if (after.some((item) => item.kind === "cancelled")) {
+        return !after.some(
+          (item) => item.kind !== "cancelled" && !isShellEvent(item) && isContentEvent(item),
+        );
+      }
+    }
+    const current = snapshot();
+    if (
+      !current.activeId ||
+      !["cancelled", "interrupted", "stopped"].includes(current.status)
+    ) {
+      return false;
+    }
+    const lastUser = [...current.events]
+      .reverse()
+      .find((item) => item.kind === "user");
+    if (group.user !== lastUser) {
+      return false;
+    }
+    const lastContent = [...group.events]
+      .reverse()
+      .find((item) => item.kind !== "cancelled" && !isShellEvent(item) && isContentEvent(item));
+    return lastContent === event;
   };
 
   const currentFindEvent = () => {
@@ -1404,20 +1547,25 @@ export function TranscriptView(props: { model: AppModel }) {
     if (shells.length === 0) {
       return null;
     }
-    return shells.map((event) => (
-      <ToolStep
-        event={event}
-        model={model}
-        output={() => model.outputs()[outputKey(event)]}
-        diff={() => model.diffs()[diffKey(event)]}
-        onLoadOutput={loadOutput}
-        onLoadDiff={loadDiff}
-      />
-    ));
+    return (
+      <Each of={shells} key={(event, index) => transcriptEventKey(event, index)}>
+        {(event) => (
+          <ToolStep
+            event={event()}
+            model={model}
+            output={() => model.outputs()[outputKey(event())]}
+            diff={() => model.diffs()[diffKey(event())]}
+            onLoadOutput={loadOutput}
+            onLoadDiff={loadDiff}
+          />
+        )}
+      </Each>
+    );
   };
 
   const renderWork = (group: { user: EventRow | null; events: EventRow[] }, live: boolean) => {
     const turn = group.user?.turn ?? 0;
+    const foldKey = groupKey(group);
     const answerIndex = (() => {
       for (let index = group.events.length - 1; index >= 0; index -= 1) {
         const event = group.events[index];
@@ -1436,16 +1584,28 @@ export function TranscriptView(props: { model: AppModel }) {
       );
       return (
         <View class="flex w-full min-w-0 flex-col gap-2">
-          {assistantEvents.map((event) => (
-            <MarkdownBlock text={event.text} streaming={event.streaming} model={model} />
-          ))}
+          <Each
+            of={assistantEvents}
+            key={(event, index) => transcriptEventKey(event, index)}
+          >
+            {(event) => (
+              <MarkdownBlock
+                text={event().text}
+                streaming={event().streaming}
+                model={model}
+              />
+            )}
+          </Each>
           <WorkFold
             events={workEvents}
             live
             runningLabel={runningLabel(group)}
             model={model}
+            open={() => workFoldOpen()[foldKey] ?? false}
+            onOpenChange={(next) => setWorkFoldOpen(foldKey, next)}
             outputFor={(event) => model.outputs()[outputKey(event)]}
             diffFor={(event) => model.diffs()[diffKey(event)]}
+            interrupted={(event) => thinkingInterrupted(group, event)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
           />
@@ -1465,7 +1625,8 @@ export function TranscriptView(props: { model: AppModel }) {
       (event) =>
         event.kind === "tool" ||
         event.kind === "note" ||
-        (event.kind === "assistant" && event.text.trim().length > 0),
+        ((event.kind === "assistant" || event.kind === "thinking") &&
+          event.text.trim().length > 0),
     );
     return (
       <View class="flex w-full min-w-0 flex-col gap-2">
@@ -1475,8 +1636,11 @@ export function TranscriptView(props: { model: AppModel }) {
             live={false}
             runningLabel=""
             model={model}
+            open={() => workFoldOpen()[foldKey] ?? false}
+            onOpenChange={(next) => setWorkFoldOpen(foldKey, next)}
             outputFor={(event) => model.outputs()[outputKey(event)]}
             diffFor={(event) => model.diffs()[diffKey(event)]}
+            interrupted={(event) => thinkingInterrupted(group, event)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
           />
@@ -1512,37 +1676,42 @@ export function TranscriptView(props: { model: AppModel }) {
         <If when={group.user?.turn !== null && group.user?.turn !== undefined}>
           <ChangesChip model={model} turn={group.user?.turn ?? 0} />
         </If>
-        {trailingEvents
-          .filter((event) => event.kind !== "thinking")
-          .map((event) => {
-            if (event.kind === "tool") {
-              return (
-                <ToolStep
-                  event={event}
+        <Each
+          of={trailingEvents}
+          key={(event, index) => transcriptEventKey(event, index)}
+        >
+          {(event) => (
+            <>
+              <If when={event().kind === "thinking" && event().text.trim().length > 0}>
+                <TranscriptThinking
+                  event={event()}
                   model={model}
-                  output={() => model.outputs()[outputKey(event)]}
-                  diff={() => model.diffs()[diffKey(event)]}
+                  interrupted={() => thinkingInterrupted(group, event())}
+                />
+              </If>
+              <If when={event().kind === "tool"}>
+                <ToolStep
+                  event={event()}
+                  model={model}
+                  output={() => model.outputs()[outputKey(event())]}
+                  diff={() => model.diffs()[diffKey(event())]}
                   onLoadOutput={loadOutput}
                   onLoadDiff={loadDiff}
                 />
-              );
-            }
-            if (event.kind === "assistant" && event.text.trim().length > 0) {
-              return <MarkdownBlock text={event.text} model={model} />;
-            }
-            if (event.kind === "note") {
-              return (
+              </If>
+              <If when={event().kind === "assistant" && event().text.trim().length > 0}>
+                <MarkdownBlock text={event().text} model={model} />
+              </If>
+              <If when={event().kind === "note"}>
                 <Text
                   class={`px-1 font-mono text-[11px] ${
-                    event.error ? "text-destructive" : "text-muted-foreground"
+                    event().error ? "text-destructive" : "text-muted-foreground"
                   }`}
                 >
-                  {localizeHostMessage(event.text)}
+                  {localizeHostMessage(event().text)}
                 </Text>
-              );
-            }
-            if (event.kind === "cancelled") {
-              return (
+              </If>
+              <If when={event().kind === "cancelled"}>
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
@@ -1550,10 +1719,10 @@ export function TranscriptView(props: { model: AppModel }) {
                   </Text>
                   <View class="h-px flex-1 bg-border" />
                 </View>
-              );
-            }
-            return null;
-          })}
+              </If>
+            </>
+          )}
+        </Each>
         {renderShells(group.events)}
       </View>
     );
@@ -1607,8 +1776,13 @@ export function TranscriptView(props: { model: AppModel }) {
       visibleCount.set(Math.max(PAGE_SIZE, all.length - index));
     }
     railFocus.set(index);
+    const target = all[index];
+    const key =
+      target?.user?.turn !== null && target?.user?.turn !== undefined
+        ? `turn:${target.user.turn}`
+        : `index:${index}`;
     setTimeout(() => {
-      turnRefs[index]?.reveal({
+      turnRefs[key]?.reveal({
         vertical: "start",
         animated: !reduceMotion(),
       });
@@ -1749,45 +1923,66 @@ export function TranscriptView(props: { model: AppModel }) {
                     />
                   </View>
                 </If>
-                {visibleTurns().map((group, offset) => {
-                  const allTurns = turns();
-                  const index = visibleStart() + offset;
-                  const match = currentMatch();
-                  const live =
-                    index === allTurns.length - 1 &&
-                    group.user !== null &&
-                    snapshot().running;
-                  const containsMatch =
-                    (match !== null && group.events.some((event) => event === match)) ||
-                    (match !== null && group.user === match);
-                  return (
-                    <View
-                      ref={(node) => {
-                        if (node) {
-                          turnRefs[index] = node;
-                        }
-                      }}
-                      testID="turn"
-                      class={`flex w-full min-w-0 flex-col gap-2 ${
-                        containsMatch ? "border-l-2 border-l-primary pl-2" : ""
-                      }`}
-                    >
-                      <If when={group.user !== null}>
-                        <UserMessage
-                          event={group.user!}
-                          model={model}
-                          active={index === allTurns.length - 1}
-                        />
-                      </If>
-                      <If when={group.user !== null && live}>
-                        {renderWork(group, true)}
-                      </If>
-                      <If when={!(group.user !== null && live)}>
-                        {renderWork(group, false)}
-                      </If>
-                    </View>
-                  );
-                })}
+                <Each
+                  of={visibleTurns()}
+                  key={(group, offset) => groupKey(group, visibleStart() + offset)}
+                >
+                  {(groupValue, offsetValue) => {
+                    const group = () => groupValue();
+                    const index = () => visibleStart() + offsetValue();
+                    const live = () => {
+                      const current = group();
+                      const all = turns();
+                      return (
+                        index() === all.length - 1 &&
+                        current.user !== null &&
+                        snapshot().running
+                      );
+                    };
+                    const containsMatch = () => {
+                      const current = group();
+                      const match = currentMatch();
+                      return (
+                        (match !== null &&
+                          current.events.some((event) => event === match)) ||
+                        (match !== null && current.user === match)
+                      );
+                    };
+                    const anchor = () => {
+                      const turn = group().user?.turn;
+                      return turn !== null && turn !== undefined
+                        ? `turn:${turn}`
+                        : `index:${index()}`;
+                    };
+                    return (
+                      <View
+                        ref={(node) => {
+                          if (node) {
+                            turnRefs[anchor()] = node;
+                          }
+                        }}
+                        testID="turn"
+                        class={`flex w-full min-w-0 flex-col gap-2 ${
+                          containsMatch() ? "border-l-2 border-l-primary pl-2" : ""
+                        }`}
+                      >
+                        <If when={group().user !== null}>
+                          <UserMessage
+                            event={group().user!}
+                            model={model}
+                            active={index() === turns().length - 1}
+                          />
+                        </If>
+                        <If when={group().user !== null && live()}>
+                          {renderWork(group(), true)}
+                        </If>
+                        <If when={!(group().user !== null && live())}>
+                          {renderWork(group(), false)}
+                        </If>
+                      </View>
+                    );
+                  }}
+                </Each>
               </View>
             </MessageScroller>
             <If when={platform.idiom !== "terminal" && turns().length > 1}>
@@ -1829,37 +2024,47 @@ export function TranscriptView(props: { model: AppModel }) {
                 }}
                 class="absolute bottom-3 right-1 top-3 z-20 flex w-4 flex-col items-center justify-center gap-1"
               >
-                {turns().map((group, index) => (
-                  <View
-                    role="button"
-                    accessibilityLabel={t("transcript.turn.jump", {
-                      index: index + 1,
-                      title: turnTitle(group),
-                    })}
-                    onMouseEnter={() => {
-                      hoverTurn.set(index);
-                      if (railFocused()) {
-                        railFocus.set(index);
-                      }
-                    }}
-                    onMouseLeave={() => {
-                      if (!railFocused() && hoverTurn() === index) {
-                        hoverTurn.set(null);
-                      }
-                    }}
-                    onPress={() => {
-                      railFocus.set(index);
-                      jumpToTurn(index);
-                    }}
-                    class={`h-2 w-2 cursor-pointer border ${
-                      railFocus() === index && (railFocused() || hoverTurn() === index)
-                        ? "border-primary bg-primary"
-                        : hoverTurn() === index
-                          ? "border-primary bg-background"
-                          : "border-border bg-muted-foreground/40"
-                    }`}
-                  />
-                ))}
+                <Each of={turns()} key={(group, index) => groupKey(group, index)}>
+                  {(groupValue, indexValue) => {
+                    const group = () => groupValue();
+                    const index = () => indexValue();
+                    return (
+                      <View
+                        role="button"
+                        accessibilityLabel={t("transcript.turn.jump", {
+                          index: index() + 1,
+                          title: turnTitle(group()),
+                        })}
+                        onMouseEnter={() => {
+                          const position = index();
+                          hoverTurn.set(position);
+                          if (railFocused()) {
+                            railFocus.set(position);
+                          }
+                        }}
+                        onMouseLeave={() => {
+                          const position = index();
+                          if (!railFocused() && hoverTurn() === position) {
+                            hoverTurn.set(null);
+                          }
+                        }}
+                        onPress={() => {
+                          const position = index();
+                          railFocus.set(position);
+                          jumpToTurn(position);
+                        }}
+                        class={`h-2 w-2 cursor-pointer border ${
+                          railFocus() === index() &&
+                          (railFocused() || hoverTurn() === index())
+                            ? "border-primary bg-primary"
+                            : hoverTurn() === index()
+                              ? "border-primary bg-background"
+                              : "border-border bg-muted-foreground/40"
+                        }`}
+                      />
+                    );
+                  }}
+                </Each>
               </View>
               <If when={hoverTurn() !== null && turns()[hoverTurn()!] !== undefined}>
                 <View

@@ -13,7 +13,7 @@ import {
 } from "nsh-glyph";
 import type { TreeEntry, TreeFile, TreeItem } from "nsh-glyph";
 import type { AppModel, FilePreviewTarget } from "./app-model";
-import { CodePreview } from "./code-preview";
+import { CodePreview, MarkdownCodeBlock } from "./code-preview";
 import { fileLanguage, fileTypeDescriptor } from "./file-types";
 import { FileTypeIcon } from "./file-type-icon";
 import {
@@ -1542,7 +1542,15 @@ export function FilePreviewPanel(props: {
       );
     }
     if (loadedIsMarkdown() && !source()) {
-      return <TextView markdown={loaded.content ?? ""} selectable links="report" />;
+      return (
+        <TextView
+          markdown={loaded.content ?? ""}
+          selectable
+          links="report"
+          codeBlockActions={[{ id: "copy" }]}
+          renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}
+        />
+      );
     }
     const language = loadedIsMarkdown()
       ? "markdown"

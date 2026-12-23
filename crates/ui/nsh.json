@@ -4,12 +4,15 @@
   "version": "1.0.0",
   "build": 1,
   "entry": "App.tsx",
-  "locales": ["en", "zh-CN"],
+  "locales": [
+    "en",
+    "zh-CN"
+  ],
   "dependencies": {
     "dot-code-native": {
       "path": "ext/dot-code-native"
     },
-    "nsh-glyph": "0.10.1"
+    "nsh-glyph": "0.11.1"
   },
   "window": {
     "title": "Dot Code",
