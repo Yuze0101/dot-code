@@ -596,7 +596,7 @@ impl State {
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         let active_meta = self
             .active
             .as_deref()
@@ -995,7 +995,7 @@ pub(crate) struct ShellState {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Snapshot {
+pub(crate) struct Snapshot {
     revision: u64,
     loading: bool,
     error: Option<String>,
@@ -1255,7 +1255,11 @@ impl From<&FileChange> for UiFileChange {
 }
 
 pub(crate) fn snapshot_json(state: &State) -> String {
-    serde_json::to_string(&state.snapshot()).unwrap_or_else(|_| "{}".to_string())
+    snapshot_json_from(&state.snapshot())
+}
+
+pub(crate) fn snapshot_json_from(snapshot: &Snapshot) -> String {
+    serde_json::to_string(snapshot).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]

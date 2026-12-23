@@ -1772,6 +1772,7 @@
       "collapsed": "collapsed",
       "expanded": "expanded",
       "earlier_lines": "… earlier %{count} lines",
+      "earlier_chars": "… earlier %{count} characters omitted",
       "stopped_marker": "[stopped]"
     },
     "project_picker": {

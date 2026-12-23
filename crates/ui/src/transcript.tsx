@@ -1,4 +1,4 @@
-import { Clipboard, cleanup, effect, Image, keymap, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, cleanup, computed, effect, Image, keymap, linkedSignal, openUrl, platform, reduceMotion, Scroll, signal, Text, View } from "nsh";
 import {
   Attachment,
   Button,
@@ -866,26 +866,19 @@ function ToolStep(props: {
 
 function TranscriptThinking(props: {
   event: EventRow;
-  model: AppModel;
   interrupted?: () => boolean;
+  open: () => boolean;
+  onOpenChange: (next: boolean) => void;
 }) {
-  const collapsed = signal(!props.event.streaming);
-  effect(() => {
-    const query = props.model.findQuery().trim().toLowerCase();
-    if (query && props.event.text.toLowerCase().includes(query)) {
-      collapsed.set(false);
-    }
-  });
   return (
     <View testID="transcript-thinking" class="w-full min-w-0">
       <ThinkingBlock
         text={() => props.event.text}
         running={() => props.event.streaming}
         interrupted={props.interrupted}
-        collapsed={collapsed}
-        defaultCollapsed={!props.event.streaming}
-        maxLines={200}
-        onCollapsedChange={(next) => collapsed.set(next)}
+        collapsed={() => !props.open()}
+        defaultCollapsed={true}
+        onCollapsedChange={(collapsed) => props.onOpenChange(!collapsed)}
       />
     </View>
   );
@@ -910,6 +903,8 @@ function WorkFold(props: {
   interrupted?: (event: EventRow) => boolean;
   onLoadOutput: (event: EventRow, append: boolean) => void;
   onLoadDiff: (event: EventRow, append: boolean) => void;
+  thinkingOpenFor: (event: EventRow) => boolean;
+  onThinkingOpenChange: (event: EventRow, next: boolean) => void;
 }) {
   const open = () => props.open();
   let openedForFind = "";
@@ -1014,8 +1009,9 @@ function WorkFold(props: {
                 <If when={event().kind === "thinking" && event().text.trim().length > 0}>
                   <TranscriptThinking
                     event={event()}
-                    model={props.model}
                     interrupted={() => props.interrupted?.(event()) ?? false}
+                    open={() => props.thinkingOpenFor(event())}
+                    onOpenChange={(next) => props.onThinkingOpenChange(event(), next)}
                   />
                 </If>
                 <If when={event().kind === "tool"}>
@@ -1287,7 +1283,11 @@ export function TranscriptView(props: { model: AppModel }) {
     const project = snapshot().currentProject;
     return project.cwd.length > 0 && project.exists && !project.trusted ? project : null;
   };
-  const visibleCount = signal(PAGE_SIZE);
+  const currentSessionId = computed(() => snapshot().activeId);
+  const visibleCount = linkedSignal(() => {
+    currentSessionId();
+    return PAGE_SIZE;
+  });
   const transcriptHeight = signal(0);
   const railBounds = signal({ x: 0, y: 0, width: 0, height: 0 });
   const dotCenters = signal<Record<string, number>>({});
@@ -1297,6 +1297,34 @@ export function TranscriptView(props: { model: AppModel }) {
     workFoldOpen.update((current) =>
       current[key] === next ? current : { ...current, [key]: next },
     );
+  };
+  const thinkingOpen = linkedSignal<Record<string, boolean>>(() => {
+    model.findQuery();
+    return {};
+  });
+  const setThinkingOpen = (key: string, next: boolean) => {
+    thinkingOpen.update((current) =>
+      current[key] === next ? current : { ...current, [key]: next },
+    );
+  };
+  const thinkingIsOpen = (key: string, event: EventRow) => {
+    const stored = thinkingOpen()[key];
+    if (stored !== undefined) {
+      return stored;
+    }
+    const query = model.findQuery().trim().toLowerCase();
+    return query.length > 0 && event.text.toLowerCase().includes(query);
+  };
+  const thinkingKeyFor = (
+    group: { user: EventRow | null; events: EventRow[] },
+    event: EventRow,
+  ) => {
+    const session = snapshot().activeId ?? "";
+    const turn = group.user?.turn ?? 0;
+    const all = events();
+    const absolute = all.indexOf(event);
+    const fallback = group.events.indexOf(event);
+    return `${session}:turn:${turn}:thinking:${absolute >= 0 ? absolute : fallback}`;
   };
   const groupKey = (
     group: { user: EventRow | null; events: EventRow[] },
@@ -1313,10 +1341,39 @@ export function TranscriptView(props: { model: AppModel }) {
     }`;
   };
   const following = signal(true);
-  const newContentCount = signal(0);
-  const hoverTurn = signal<number | null>(null);
-  const railFocus = signal(-1);
-  const railFocused = signal(false);
+  const newContentBaseline = signal("");
+  const newContentCount = computed(() => {
+    const current = snapshot();
+    if (following()) {
+      return 0;
+    }
+    const baseline = newContentBaseline();
+    if (!baseline) {
+      return 0;
+    }
+    const currentEvents = current.events;
+    const last = currentEvents[currentEvents.length - 1];
+    const streamed = last ? last.text.length : 0;
+    const [baselineSession, baselineCount, baselineStreamed] = baseline.split(":");
+    if (baselineSession !== (current.activeId ?? "")) {
+      return 0;
+    }
+    const newEvents = Math.max(0, currentEvents.length - Number(baselineCount));
+    const grew = newEvents === 0 && streamed !== Number(baselineStreamed);
+    return newEvents + (grew ? 1 : 0);
+  });
+  const hoverTurn = linkedSignal<number | null>(() => {
+    currentSessionId();
+    return null;
+  });
+  const railFocus = linkedSignal(() => {
+    currentSessionId();
+    return -1;
+  });
+  const railFocused = linkedSignal(() => {
+    currentSessionId();
+    return false;
+  });
   const turnRefs: Record<
     string,
     {
@@ -1326,44 +1383,6 @@ export function TranscriptView(props: { model: AppModel }) {
       }) => void;
     }
   > = {};
-  let lastTimelineSession: string | null | undefined = undefined;
-  let newContentBaseline = "";
-
-  effect(() => {
-    const id = snapshot().activeId;
-    if (id !== lastTimelineSession) {
-      lastTimelineSession = id;
-      visibleCount.set(PAGE_SIZE);
-      hoverTurn.set(null);
-      railFocus.set(-1);
-      railFocused.set(false);
-    }
-  });
-
-  effect(() => {
-    const current = snapshot();
-    const currentEvents = current.events;
-    const last = currentEvents[currentEvents.length - 1];
-    const streamed = last ? last.text.length : 0;
-    if (following()) {
-      newContentCount.set(0);
-      newContentBaseline = `${current.activeId ?? ""}:${currentEvents.length}:${streamed}`;
-      return;
-    }
-    const baseline = newContentBaseline;
-    if (!baseline) {
-      return;
-    }
-    const [baselineSession, baselineCount, baselineStreamed] = baseline.split(":");
-    if (baselineSession !== (current.activeId ?? "")) {
-      newContentCount.set(0);
-      return;
-    }
-    const newEvents = Math.max(0, currentEvents.length - Number(baselineCount));
-    const grew = newEvents === 0 && streamed !== Number(baselineStreamed);
-    const next = newEvents + (grew ? 1 : 0);
-    newContentCount.set(next);
-  });
 
   const outputKey = (event: EventRow) =>
     `${snapshot().activeId ?? ""}:${event.callId || event.outputPath || event.command}`;
@@ -1572,6 +1591,11 @@ export function TranscriptView(props: { model: AppModel }) {
   const renderWork = (group: { user: EventRow | null; events: EventRow[] }, live: boolean) => {
     const turn = group.user?.turn ?? 0;
     const foldKey = groupKey(group);
+    const thinkingOpenFor = (event: EventRow) =>
+      thinkingIsOpen(thinkingKeyFor(group, event), event);
+    const onThinkingOpenChange = (event: EventRow, next: boolean) => {
+      setThinkingOpen(thinkingKeyFor(group, event), next);
+    };
     const answerIndex = (() => {
       for (let index = group.events.length - 1; index >= 0; index -= 1) {
         const event = group.events[index];
@@ -1614,6 +1638,8 @@ export function TranscriptView(props: { model: AppModel }) {
             interrupted={(event) => thinkingInterrupted(group, event)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
+            thinkingOpenFor={thinkingOpenFor}
+            onThinkingOpenChange={onThinkingOpenChange}
           />
           {renderShells(group.events)}
         </View>
@@ -1649,6 +1675,8 @@ export function TranscriptView(props: { model: AppModel }) {
             interrupted={(event) => thinkingInterrupted(group, event)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
+            thinkingOpenFor={thinkingOpenFor}
+            onThinkingOpenChange={onThinkingOpenChange}
           />
         </If>
         <If when={answer !== null}>
@@ -1691,8 +1719,9 @@ export function TranscriptView(props: { model: AppModel }) {
               <If when={event().kind === "thinking" && event().text.trim().length > 0}>
                 <TranscriptThinking
                   event={event()}
-                  model={model}
                   interrupted={() => thinkingInterrupted(group, event())}
+                  open={() => thinkingOpenFor(event())}
+                  onOpenChange={(next) => onThinkingOpenChange(event(), next)}
                 />
               </If>
               <If when={event().kind === "tool"}>
@@ -2038,9 +2067,19 @@ export function TranscriptView(props: { model: AppModel }) {
               threshold={32}
               initialScrollAtEnd
               onFollowChange={(event) => {
+                if (!event.follow && following()) {
+                  const current = snapshot();
+                  const currentEvents = current.events;
+                  const last = currentEvents[currentEvents.length - 1];
+                  newContentBaseline.set(
+                    `${current.activeId ?? ""}:${currentEvents.length}:${
+                      last ? last.text.length : 0
+                    }`,
+                  );
+                }
                 following.set(event.follow);
                 if (event.follow) {
-                  newContentCount.set(0);
+                  newContentBaseline.set("");
                 }
               }}
             >

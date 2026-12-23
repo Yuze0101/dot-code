@@ -1,6 +1,6 @@
 use crate::core::Core;
 use crate::dispatch::dispatch_core;
-use crate::model::{OAuthState, ReviewState, State, snapshot_json};
+use crate::model::{OAuthState, ReviewState, Snapshot, State, snapshot_json_from};
 use crate::run::spawn_auto_title;
 use crate::sync::{lock_state, refresh_capabilities, refresh_metadata};
 use dot_code_host::{
@@ -30,6 +30,7 @@ pub const RELOAD_LOCK_NAME: &str = "server.reload.lock";
 pub const SERVER_BUILD_ID: &str = env!("DOT_CODE_SERVER_BUILD_ID");
 const PREFS_NAME: &str = "ui.json";
 const DEFAULT_IDLE_MS: u64 = 600_000;
+const BROADCAST_MIN_INTERVAL: Duration = Duration::from_millis(33);
 const DRAFTS_NAME: &str = "drafts.json";
 const MAX_PREFERENCE_BYTES: usize = 1_000_000;
 const MAX_DRAFT_VALUE_BYTES: usize = 48_000_000;
@@ -819,18 +820,25 @@ impl Server {
     }
 
     fn snapshot_for(&self, client: &str) -> String {
-        let core = lock_core(&self.core);
+        let (state, host) = {
+            let core = lock_core(&self.core);
+            (Arc::clone(&core.state), core.host.clone())
+        };
         let view = lock_views(&self.views)
             .get(client)
             .cloned()
             .unwrap_or_default();
-        let mut state = lock_state(&core.state);
-        let saved = ClientView::from_state(&state);
-        view.apply(&mut state);
-        let snapshot = snapshot_json(&state);
-        let revision = state.revision;
-        let settings = settings_value(&core.host);
-        saved.apply(&mut state);
+        let (snapshot, revision): (Snapshot, u64) = {
+            let mut state = lock_state(&state);
+            let saved = ClientView::from_state(&state);
+            view.apply(&mut state);
+            let snapshot = state.snapshot();
+            let revision = state.revision;
+            saved.apply(&mut state);
+            (snapshot, revision)
+        };
+        let snapshot = snapshot_json_from(&snapshot);
+        let settings = settings_value(&host);
         let prefs = self
             .ui_prefs
             .lock()
@@ -892,20 +900,28 @@ impl Server {
         let server = Arc::clone(self);
         thread::spawn(move || {
             let mut seen = 0u64;
+            let mut last_broadcast: Option<Instant> = None;
             loop {
                 if server.stopping.load(Ordering::Relaxed) {
                     break;
                 }
-                seen = signal.wait(seen);
-                thread::sleep(Duration::from_millis(10));
-                while signal.current() != seen {
-                    seen = signal.current();
-                    thread::sleep(Duration::from_millis(10));
+                let _ = signal.wait(seen);
+                if server.stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(last) = last_broadcast {
+                    let elapsed = last.elapsed();
+                    if elapsed < BROADCAST_MIN_INTERVAL {
+                        thread::sleep(BROADCAST_MIN_INTERVAL - elapsed);
+                    }
                 }
                 if server.stopping.load(Ordering::Relaxed) {
                     break;
                 }
+                let revision = signal.current();
                 server.broadcast();
+                last_broadcast = Some(Instant::now());
+                seen = revision;
             }
         })
     }

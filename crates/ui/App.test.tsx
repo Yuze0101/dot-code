@@ -6902,6 +6902,9 @@ test("thinking block streams and merges live chunks", async () => {
   await app.waitFor("id:work-fold");
   await app.waitFor("label:Thinking");
   await app.press("id:work-fold-toggle");
+  await app.waitFor("id:work-fold-body");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
   await app.waitFor("text:First Second");
   expect(app.count("id:transcript-thinking")).toBe(1);
   expect(app.count("id:thinking-block")).toBe(1);
@@ -6917,22 +6920,29 @@ test("thinking block completes and toggles collapse", async () => {
           { afterMs: 40, text: "First " },
           { afterMs: 100, text: "Second" },
         ],
-        autoFinish: { delayMs: 800, status: "completed" },
+        autoFinish: { delayMs: 5000, status: "completed" },
       },
     ),
   );
   await app.waitFor("id:composer-input");
   await app.type("id:composer-input", "Think");
   await app.press("Send");
-  await app.waitFor("label:Worked");
+  await app.waitFor("id:work-fold");
   if (!app.shows("id:work-fold-body")) {
     await app.press("id:work-fold-toggle");
   }
   await app.waitFor("id:thinking-toggle");
-  if (!app.shows("id:thinking-text")) {
-    await app.press("id:thinking-toggle");
-  }
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
   await app.waitFor("text:First Second");
+  expect(app.shows("id:thinking-text")).toBe(true);
+  if (!app.shows("id:terminal-shell")) {
+    expect(app.texts()).toContain("Stop");
+  }
+  await app.waitFor("label:Worked");
+  expect(app.shows("id:work-fold-body")).toBe(true);
+  expect(app.shows("id:thinking-text")).toBe(true);
+  expect(app.texts()).toContain("First Second");
   expect(app.count("id:transcript-thinking")).toBe(1);
   expect(app.count("id:thinking-block")).toBe(1);
   expect(JSON.stringify(app.accessibility())).not.toContain("Thought stopped");
@@ -6940,7 +6950,7 @@ test("thinking block completes and toggles collapse", async () => {
   await app.waitUntil(() => !app.shows("id:thinking-text"));
   await app.press("id:thinking-toggle");
   await app.waitFor("text:First Second");
-});
+}, 90000);
 
 test("historical and stopped thinking blocks render multiple segments", async () => {
   const app = await openHarness(
@@ -7011,6 +7021,173 @@ test("thinking after an assistant answer renders in trailing events", async () =
   expect(app.shows("id:thinking-text")).toBe(false);
   await app.press("id:thinking-toggle");
   await app.waitFor("text:Trailing reflection");
+});
+
+test("streaming thinking keeps its toggle state and allows session switches", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        eventsBySession: {
+          s2: [event("assistant", { text: "Session B history", streaming: false })],
+        },
+        thinkingStream: [
+          { afterMs: 40, text: "First " },
+          { afterMs: 120, text: "Second" },
+          { afterMs: 2600, text: " Third" },
+          { afterMs: 3000, text: " Fourth" },
+        ],
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "Think");
+  await app.press("Send");
+  const sentAt = Date.now();
+  await app.waitFor("id:work-fold");
+  await app.waitFor("label:Thinking");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("id:work-fold-body");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("First Second")),
+  );
+  expect(app.shows("id:thinking-text")).toBe(true);
+  await app.press("id:thinking-toggle");
+  await app.waitUntil(() => !app.shows("id:thinking-text"));
+  const remaining = sentAt + 3400 - Date.now();
+  if (remaining > 0) {
+    await app.wait(remaining);
+  }
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("First Second Third Fourth")),
+  );
+
+  await app.press("id:session-row-s2 >> role:button >> nth=0");
+  await app.waitFor("text:Session B history");
+  expect(
+    app.texts().some((text) => text.includes("First Second Third Fourth")),
+  ).toBe(false);
+
+  await app.press("New conversation");
+  await app.waitUntil(() => app.texts().includes("No project"));
+  expect(app.texts()).not.toContain("Session B history");
+  expect(
+    app.texts().some((text) => text.includes("First Second Third Fourth")),
+  ).toBe(false);
+
+  await app.press("label:Fix login");
+  await app.waitFor("text:Stop");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("First Second Third Fourth")),
+  );
+  expect(app.shows("id:thinking-text")).toBe(true);
+  expect(app.shows("id:thinking-block")).toBe(true);
+}, 90000);
+
+test("expanded thinking bounds huge unbroken text inside a scroll", async () => {
+  const huge = `HEAD_MARKER ${"x".repeat(80000)} TAIL_MARKER`;
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Huge thought" }),
+        event("thinking", { text: huge, streaming: false }),
+        event("assistant", { text: "Done.", streaming: false }),
+      ],
+    }),
+  );
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("id:thinking-toggle");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitFor("id:thinking-scroll");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("TAIL_MARKER")),
+  );
+  const rendered = app.texts().find((text) => text.includes("TAIL_MARKER")) ?? "";
+  expect(rendered).not.toContain("HEAD_MARKER");
+  expect(rendered.length).toBeLessThanOrEqual(4200);
+  expect(app.shows("id:thinking-truncated")).toBe(true);
+  expect(
+    app.texts().some((text) => text.includes("characters omitted")),
+  ).toBe(true);
+  const scroll = app.layout("id:thinking-scroll")!;
+  expect(scroll.height).toBeGreaterThan(0);
+  expect(scroll.height).toBeLessThanOrEqual(240);
+  const textBox = app.layout("id:thinking-text")!;
+  expect(textBox.height).toBeGreaterThan(scroll.height);
+  const composer = app.layout("id:composer-dock")!;
+  expect(composer.y + composer.height).toBeLessThanOrEqual(800);
+  await app.scroll("id:thinking-scroll", 5000);
+  await app.waitUntil(() => {
+    const after = app.layout("id:thinking-text");
+    return after !== null && after.y < textBox.y;
+  });
+}, 90000);
+
+test("expanded thinking windows many lines and shows truncation", async () => {
+  const lines = Array.from(
+    { length: 200 },
+    (_, index) =>
+      `L${index + 1}${index === 0 ? "_HEAD" : ""}${index === 199 ? "_TAIL" : ""}`,
+  );
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Many lines" }),
+        event("thinking", { text: lines.join("\n"), streaming: false }),
+        event("assistant", { text: "Done.", streaming: false }),
+      ],
+    }),
+  );
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("id:thinking-toggle");
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.press("id:thinking-toggle");
+  await app.waitFor("id:thinking-scroll");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("L200_TAIL")),
+  );
+  const rendered = app.texts().find((text) => text.includes("L200_TAIL")) ?? "";
+  expect(rendered).not.toContain("L1_HEAD");
+  expect(rendered.split("\n").length).toBeLessThanOrEqual(40);
+  expect(app.shows("id:thinking-truncated")).toBe(true);
+  expect(app.texts().some((text) => text.includes("earlier 160 lines"))).toBe(true);
+  const scroll = app.layout("id:thinking-scroll")!;
+  expect(scroll.height).toBeLessThanOrEqual(240);
+  const textBox = app.layout("id:thinking-text")!;
+  expect(textBox.height).toBeGreaterThan(scroll.height);
+}, 90000);
+
+test("find expands a folded thinking block automatically", async () => {
+  const app = await openHarness(
+    activeFixture({
+      events: [
+        event("user", { turn: 1, text: "Search me" }),
+        event("thinking", {
+          text: "The needle is hidden in thinking",
+          streaming: false,
+        }),
+        event("assistant", { text: "Final.", streaming: false }),
+      ],
+    }),
+  );
+  await app.waitFor("id:work-fold");
+  expect(app.shows("id:work-fold-body")).toBe(false);
+  expect(app.shows("id:thinking-text")).toBe(false);
+  await app.keyboard.press("mod+f");
+  await app.waitFor("id:find-bar");
+  await app.type("label:Find in this conversation", "needle");
+  await app.waitFor("id:work-fold-body");
+  await app.waitFor("id:thinking-text");
+  expect(app.texts()).toContain("The needle is hidden in thinking");
 });
 
 test("resizable separators step with the keyboard", async () => {

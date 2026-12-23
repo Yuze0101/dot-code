@@ -1772,6 +1772,7 @@
       "collapsed": "已折叠",
       "expanded": "已展开",
       "earlier_lines": "… 前面还有 %{count} 行",
+      "earlier_chars": "… 前面省略了 %{count} 个字符",
       "stopped_marker": "[已停止]"
     },
     "project_picker": {
