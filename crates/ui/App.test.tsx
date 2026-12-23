@@ -125,6 +125,7 @@ interface Fixture {
   draftSaveError?: string;
   externalPush?: {
     delayMs?: number;
+    revision?: number;
     sessions?: SessionRow[];
     settings?: Record<string, unknown>;
     preferences?: Record<string, string | null>;
@@ -7929,3 +7930,100 @@ test("timeline preview follows hovered and focused dots across sizes and turn co
     }
   }
 }, 120000);
+
+test("rapid snapshot pushes coalesce without freezing workspace actions", async () => {
+  const pushTimeline: NonNullable<Fixture["pushTimeline"]> = [];
+  for (let index = 0; index < 220; index += 1) {
+    const assistant = index % 20 === 19;
+    pushTimeline.push({
+      afterMs: index * 5,
+      kind: assistant ? "assistant" : "thinking",
+      text: `${assistant ? "answer" : "thinking"} ${index} ${"x".repeat(120)}${assistant ? " FINAL_MARKER" : ""}\n`,
+    });
+  }
+  pushTimeline.push({ afterMs: 1160, kind: "finish", status: "completed" });
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "Start" }),
+          event("assistant", { text: "", streaming: true }),
+        ],
+        sessions: [session("s1", "Fix login", true, "gpt-test", "running"), session("s2", "Session B")],
+        busy: true,
+        running: true,
+        status: "running",
+      },
+      {
+        eventsBySession: {
+          s2: [event("assistant", { text: "Session B history", streaming: false })],
+        },
+        pushTimeline,
+        uiPreferences: { notify: "true", editor: "vim", sidebarWidth: "300" },
+        drafts: { s1: { seq: 1, text: "server draft", attachments: [] } },
+        debugProbe: true,
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.waitUntil(() => app.value("id:composer-input") === "server draft");
+  await app.waitUntil(() => app.storage()["dotcode.editor"] === "vim");
+  await app.type("id:composer-input", " local");
+  await app.wait(120);
+  const switchStart = Date.now();
+  await app.press("id:session-row-s2 >> role:button >> nth=0");
+  const switchElapsed = Date.now() - switchStart;
+  expect(switchElapsed).toBeLessThan(1000);
+  await app.waitFor("text:Session B history");
+  const newChatStart = Date.now();
+  await app.press("New conversation");
+  const newChatElapsed = Date.now() - newChatStart;
+  expect(newChatElapsed).toBeLessThan(1000);
+  await app.waitUntil(() => app.texts().includes("No project"));
+  const typeStart = Date.now();
+  await app.type("id:composer-input", "fresh draft");
+  const typeElapsed = Date.now() - typeStart;
+  expect(typeElapsed).toBeLessThan(1000);
+  expect(app.value("id:composer-input")).toBe("fresh draft");
+  await app.wait(1500);
+  expect(app.storage()["dotcode.editor"]).toBe("vim");
+  expect(app.storage()["dotcode.notify"]).toBe("true");
+  expect(Number(app.storage()["dotcode.sidebar.width"])).toBe(300);
+  const backStart = Date.now();
+  await app.press("id:session-row-s1 >> role:button >> nth=0");
+  const backElapsed = Date.now() - backStart;
+  expect(backElapsed).toBeLessThan(1000);
+  await app.waitUntil(() => app.texts().some((text) => text.includes("FINAL_MARKER")));
+  await app.waitUntil(() => app.value("id:composer-input") === "server draft local");
+}, 60000);
+
+test("stale subscription pushes do not override a refreshed selection", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        eventsBySession: {
+          s2: [event("assistant", { text: "Session B history", streaming: false })],
+        },
+        externalPush: {
+          delayMs: 320,
+          revision: 1,
+          sessions: [...sessions, session("stale", "Stale external")],
+          settings: { configPath: "/tmp/stale-config.json" },
+          preferences: { notify: "true", editor: "stale-editor" },
+        },
+        debugProbe: true,
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.press("id:session-row-s2 >> role:button >> nth=0");
+  await app.waitFor("text:Session B history");
+  await app.wait(500);
+  expect(app.texts()).toContain("Session B history");
+  expect(app.texts()).not.toContain("Stale external");
+  expect(app.storage()["dotcode.notify"]).toBeUndefined();
+  expect(app.storage()["dotcode.editor"]).toBeUndefined();
+}, 60000);
+
+

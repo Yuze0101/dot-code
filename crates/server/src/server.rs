@@ -858,9 +858,10 @@ impl Server {
         let mut stream = writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(100)));
         if writeln!(stream, "{line}").is_err() || stream.flush().is_err() {
             lock_subscribers(&self.subscribers).remove(&id);
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 
@@ -1801,6 +1802,7 @@ pub struct Subscription {
     client_id: String,
     reader: BufReader<UnixStream>,
     stopped: Arc<AtomicBool>,
+    generation: u64,
 }
 
 impl Subscription {
@@ -1819,11 +1821,16 @@ impl Subscription {
             client_id,
             reader,
             stopped: Arc::new(AtomicBool::new(false)),
+            generation: 0,
         })
     }
 
     pub fn stop_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stopped)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn reconnect(&mut self) -> Option<BufReader<UnixStream>> {
@@ -1840,6 +1847,7 @@ impl Subscription {
                     let mut reader = BufReader::new(stream);
                     let mut ack = String::new();
                     if reader.read_line(&mut ack).is_ok() && !ack.trim().is_empty() {
+                        self.generation = self.generation.wrapping_add(1);
                         return Some(reader);
                     }
                 }
@@ -1870,6 +1878,10 @@ impl Subscription {
                     self.reader = self.reconnect()?;
                 }
                 Ok(_) => {
+                    if !line.ends_with('\n') {
+                        self.reader = self.reconnect()?;
+                        continue;
+                    }
                     let trimmed = line.trim();
                     if !trimmed.is_empty() {
                         return Some(trimmed.to_string());
@@ -2114,6 +2126,146 @@ mod tests {
         running.stop();
         assert!(!build_file(home.path()).exists());
         assert!(!socket_path(home.path()).exists());
+    }
+
+    #[test]
+    fn busy_large_pushes_keep_control_responsive_and_deliver_final_state() {
+        use dot_code_host::{Event, StoredEvent};
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let running = RunningServer::start(root.clone()).unwrap();
+        let control = Client::new(root.clone(), "busy-control");
+        control.call("refresh", json!([])).unwrap();
+        let created_raw = control
+            .call("create_session", json!([work.path().display().to_string()]))
+            .unwrap();
+        let created: Value = match &created_raw {
+            Value::String(text) => serde_json::from_str(text).unwrap(),
+            value => value.clone(),
+        };
+        assert_eq!(created["ok"], true);
+        let id = created["id"].as_str().unwrap().to_string();
+        assert!(
+            control
+                .call("select", json!([id.clone()]))
+                .unwrap()
+                .as_bool()
+                .unwrap()
+        );
+        let observer = Client::new(root.clone(), "busy-observer");
+        observer.call("refresh", json!([])).unwrap();
+        assert!(
+            observer
+                .call("select", json!([id.clone()]))
+                .unwrap()
+                .as_bool()
+                .unwrap()
+        );
+        {
+            let core = lock_core(&running.server().core);
+            let mut state = lock_state(&core.state);
+            state.running = Some(id.clone());
+            state.loading = true;
+        }
+        let mut subscription =
+            Subscription::connect(root.clone(), "busy-observer".to_string()).unwrap();
+        let initial = subscription.next_line().unwrap();
+        assert!(initial.contains("\"type\":\"snapshot\""));
+        let server = Arc::clone(running.server());
+        let flood_id = id.clone();
+        let (finalize_tx, finalize_rx) = std::sync::mpsc::channel();
+        let flood = thread::spawn(move || {
+            for index in 0..60u64 {
+                let stored = StoredEvent {
+                    seq: index + 1,
+                    timestamp: String::new(),
+                    event: Event::ReasoningDelta {
+                        session_id: flood_id.clone(),
+                        delta: format!("thinking-{index} {}", "z".repeat(1800)),
+                    },
+                };
+                {
+                    let core = lock_core(&server.core);
+                    let mut state = lock_state(&core.state);
+                    state.apply_stored(&flood_id, &stored, true);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            finalize_rx.recv().unwrap();
+            let final_event = StoredEvent {
+                seq: 61,
+                timestamp: String::new(),
+                event: Event::AssistantMessage {
+                    session_id: flood_id.clone(),
+                    text: "FINAL_BUSY_STATE".to_string(),
+                },
+            };
+            {
+                let core = lock_core(&server.core);
+                let mut state = lock_state(&core.state);
+                state.apply_stored(&flood_id, &final_event, false);
+                state.running = None;
+                state.loading = false;
+                if let Some(meta) = state.sessions.iter_mut().find(|meta| meta.id == flood_id) {
+                    meta.status = "completed".to_string();
+                }
+                state.bump();
+            }
+        });
+        let mut worst = Duration::ZERO;
+        for index in 0..24 {
+            let started = Instant::now();
+            control.call("refresh", json!([])).unwrap();
+            worst = worst.max(started.elapsed());
+            if index % 3 == 0 {
+                let started = Instant::now();
+                control.call("new_chat", json!([""])).unwrap();
+                worst = worst.max(started.elapsed());
+            }
+            let started = Instant::now();
+            assert!(
+                control
+                    .call("select", json!([id.clone()]))
+                    .unwrap()
+                    .as_bool()
+                    .unwrap()
+            );
+            worst = worst.max(started.elapsed());
+            thread::sleep(Duration::from_millis(12));
+        }
+        finalize_tx.send(()).unwrap();
+        flood.join().unwrap();
+        assert!(
+            worst < Duration::from_millis(100),
+            "control RPC stalled for {worst:?} during busy pushes"
+        );
+        let stop = subscription.stop_handle();
+        let (sender, lines) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            while let Some(line) = subscription.next_line() {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let final_line = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "final busy state was not delivered");
+            let line = lines
+                .recv_timeout(remaining)
+                .expect("final busy state push");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["snapshot"]["busy"] == false && line.contains("FINAL_BUSY_STATE") {
+                break line;
+            }
+        };
+        let final_snapshot: Value = serde_json::from_str(&final_line).unwrap();
+        assert_eq!(final_snapshot["snapshot"]["status"], "completed");
+        stop.store(true, Ordering::Relaxed);
+        let _ = reader.join();
+        running.stop();
     }
 
     #[test]

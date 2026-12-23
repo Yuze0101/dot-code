@@ -11,8 +11,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use terminal::TerminalRegistry;
 
@@ -41,16 +40,123 @@ pub struct Workbench {
     subscription: Option<Arc<LiveSubscription>>,
 }
 
+struct SubscriptionFeed {
+    state: Mutex<SubscriptionFeedState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct SubscriptionFeedState {
+    latest: Option<String>,
+    closed: bool,
+}
+
+impl SubscriptionFeed {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SubscriptionFeedState::default()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn publish(&self, line: String) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return;
+        }
+        state.latest = Some(line);
+        self.ready.notify_one();
+    }
+
+    fn clear(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.latest = None;
+    }
+
+    fn close(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> Option<String> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(line) = state.latest.take() {
+                return Some(line);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    #[cfg(test)]
+    fn pending_len(&self) -> usize {
+        usize::from(
+            self.state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .latest
+                .is_some(),
+        )
+    }
+
+    #[cfg(test)]
+    fn wait_timeout(&self, timeout: Duration) -> Result<String, std::sync::mpsc::RecvTimeoutError> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(line) = state.latest.take() {
+                return Ok(line);
+            }
+            if state.closed {
+                return Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+            }
+            let (next, _) = self
+                .ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+        }
+    }
+}
+
 struct LiveSubscription {
     stopped: AtomicBool,
     connection_stop: Mutex<Option<Arc<AtomicBool>>>,
+    feed: Arc<SubscriptionFeed>,
 }
 
 impl LiveSubscription {
-    fn new() -> Self {
+    fn new(feed: Arc<SubscriptionFeed>) -> Self {
         Self {
             stopped: AtomicBool::new(false),
             connection_stop: Mutex::new(None),
+            feed,
         }
     }
 
@@ -76,6 +182,7 @@ impl LiveSubscription {
         {
             connection_stop.store(true, Ordering::Relaxed);
         }
+        self.feed.close();
     }
 
     fn is_stopped(&self) -> bool {
@@ -86,31 +193,36 @@ impl LiveSubscription {
 fn start_subscription_reader(
     root: PathBuf,
     client_id: String,
-) -> (Arc<LiveSubscription>, mpsc::Receiver<String>) {
-    let live = Arc::new(LiveSubscription::new());
-    let (sender, receiver) = mpsc::channel::<String>();
+) -> (Arc<LiveSubscription>, Arc<SubscriptionFeed>) {
+    let feed = Arc::new(SubscriptionFeed::new());
+    let live = Arc::new(LiveSubscription::new(Arc::clone(&feed)));
     let thread_live = Arc::clone(&live);
+    let thread_feed = Arc::clone(&feed);
     std::thread::spawn(move || {
         while !thread_live.is_stopped() {
             match Subscription::connect(root.clone(), client_id.clone()) {
                 Ok(mut connection) => {
                     thread_live.attach(connection.stop_handle());
+                    let mut generation = connection.generation();
                     while !thread_live.is_stopped() {
                         match connection.next_line() {
                             Some(line) => {
                                 if thread_live.is_stopped() {
                                     break;
                                 }
-                                if sender.send(line).is_err() {
-                                    thread_live.stop();
-                                    break;
+                                let next_generation = connection.generation();
+                                if next_generation != generation {
+                                    thread_feed.clear();
+                                    generation = next_generation;
                                 }
+                                thread_feed.publish(line);
                             }
                             None => break,
                         }
                     }
                 }
                 Err(_) => {
+                    thread_feed.clear();
                     let until = std::time::Instant::now() + Duration::from_millis(200);
                     while !thread_live.is_stopped() && std::time::Instant::now() < until {
                         std::thread::sleep(Duration::from_millis(20));
@@ -119,31 +231,25 @@ fn start_subscription_reader(
             }
         }
     });
-    (live, receiver)
+    (live, feed)
 }
 
 async fn pump_subscription(
-    receiver: Arc<Mutex<mpsc::Receiver<String>>>,
+    feed: Arc<SubscriptionFeed>,
     listener: Callback<String>,
     live: Arc<LiveSubscription>,
 ) {
     while !live.is_stopped() {
-        let receiver = Arc::clone(&receiver);
-        let result = blocking(move || {
-            receiver
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .recv()
-        })
-        .await;
-        match result {
-            Ok(Ok(line)) => {
-                if live.is_stopped() {
-                    break;
-                }
-                listener.post(line);
-            }
-            _ => break,
+        let feed = Arc::clone(&feed);
+        let line = blocking(move || feed.wait()).await;
+        let Ok(Some(line)) = line else {
+            break;
+        };
+        if live.is_stopped() {
+            break;
+        }
+        if let Err(error) = listener.call_async(line).await {
+            eprintln!("subscription listener failed: {error}");
         }
     }
 }
@@ -188,10 +294,9 @@ impl Workbench {
 
     pub fn subscribe(&mut self, listener: Callback<String>, cx: CallCx<'_>) -> bool {
         self.stop_subscription();
-        let (live, receiver) = start_subscription_reader(self.root.clone(), self.client_id.clone());
-        let receiver = Arc::new(Mutex::new(receiver));
+        let (live, feed) = start_subscription_reader(self.root.clone(), self.client_id.clone());
         let pump_live = Arc::clone(&live);
-        cx.start(pump_subscription(receiver, listener, pump_live));
+        cx.start(pump_subscription(feed, listener, pump_live));
         let cleanup_live = Arc::clone(&live);
         let _cleanup = cx.on_cleanup(move || cleanup_live.stop());
         self.subscription = Some(live);
@@ -1198,6 +1303,7 @@ mod tests {
 
     use super::*;
     use dot_code_server::RunningServer;
+    use nsh_core::element::JsHost;
     use serde_json::Value;
     use std::fs;
 
@@ -1298,9 +1404,47 @@ mod tests {
         drop(server);
     }
 
-    #[derive(Default)]
     struct TestCallback {
         posts: std::rc::Rc<std::cell::Cell<usize>>,
+        lines: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        strings: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+        held:
+            std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<nsh_core::element::JsCall>>>,
+        hold: std::rc::Rc<std::cell::Cell<bool>>,
+        fail: std::rc::Rc<std::cell::Cell<bool>>,
+        host: std::rc::Rc<std::cell::RefCell<Option<std::rc::Weak<FakeHost>>>>,
+    }
+
+    impl Default for TestCallback {
+        fn default() -> Self {
+            Self {
+                posts: std::rc::Rc::new(std::cell::Cell::new(0)),
+                lines: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                strings: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+                held: std::rc::Rc::new(std::cell::RefCell::new(std::collections::VecDeque::new())),
+                hold: std::rc::Rc::new(std::cell::Cell::new(false)),
+                fail: std::rc::Rc::new(std::cell::Cell::new(false)),
+                host: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            }
+        }
+    }
+
+    impl TestCallback {
+        fn release_one(&self) -> bool {
+            let call = self.held.borrow_mut().pop_front();
+            let Some(call) = call else {
+                return false;
+            };
+            let host = self
+                .host
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .expect("fake host");
+            let raw = host.undefined();
+            call.reply(Ok(nsh_core::element::JsIn::new(&*host, raw)));
+            true
+        }
     }
 
     impl nsh_core::element::CallbackHandle for TestCallback {
@@ -1308,24 +1452,46 @@ mod tests {
             panic!("listener called synchronously");
         }
 
-        fn post(&self, _call: nsh_core::element::JsCall) {
+        fn post(&self, mut call: nsh_core::element::JsCall) {
             self.posts.set(self.posts.get() + 1);
+            let host = self
+                .host
+                .borrow()
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .expect("fake host");
+            let _ = call.args(&*host);
+            let line = self.strings.borrow_mut().pop().unwrap_or_default();
+            self.lines.borrow_mut().push(line);
+            if self.fail.get() {
+                call.reply(Err("listener failed".to_string().into()));
+            } else if self.hold.get() {
+                self.held.borrow_mut().push_back(call);
+            } else {
+                let raw = host.undefined();
+                call.reply(Ok(nsh_core::element::JsIn::new(&*host, raw)));
+            }
         }
     }
 
     struct FakeHost {
         callback: std::rc::Rc<TestCallback>,
+        strings: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
         tasks: std::cell::RefCell<Vec<nsh_core::element::TaskStart>>,
         cleanups: std::cell::RefCell<Vec<Box<dyn FnOnce()>>>,
     }
 
     impl FakeHost {
-        fn new(callback: std::rc::Rc<TestCallback>) -> Self {
-            Self {
+        fn new(callback: std::rc::Rc<TestCallback>) -> std::rc::Rc<Self> {
+            let strings = std::rc::Rc::clone(&callback.strings);
+            let host = std::rc::Rc::new(Self {
                 callback,
+                strings,
                 tasks: std::cell::RefCell::new(Vec::new()),
                 cleanups: std::cell::RefCell::new(Vec::new()),
-            }
+            });
+            *host.callback.host.borrow_mut() = Some(std::rc::Rc::downgrade(&host));
+            host
         }
     }
 
@@ -1444,8 +1610,9 @@ mod tests {
 
         fn new_string(
             &self,
-            _s: &str,
+            s: &str,
         ) -> Result<nsh_core::element::JsRaw, nsh_core::element::PropError> {
+            self.strings.borrow_mut().push(s.to_string());
             Ok(nsh_core::element::JsRaw([0, 0]))
         }
 
@@ -1532,10 +1699,10 @@ mod tests {
         let posts = std::rc::Rc::clone(&callback.posts);
         let host = FakeHost::new(std::rc::Rc::clone(&callback));
         let listener = <Callback<String> as nsh_core::element::Arg>::from_js(
-            nsh_core::element::JsIn::new(&host, nsh_core::element::JsRaw([1, 0])),
+            nsh_core::element::JsIn::new(&*host, nsh_core::element::JsRaw([1, 0])),
         )
         .unwrap();
-        assert!(workbench.subscribe(listener, CallCx::new(&host)));
+        assert!(workbench.subscribe(listener, CallCx::new(&*host)));
         let future = host
             .tasks
             .borrow_mut()
@@ -1583,11 +1750,11 @@ mod tests {
         let server = RunningServer::start(home.path().to_path_buf()).unwrap();
         let mut writer = client_for(home.path(), "ui-writer");
         snapshot(&mut writer);
-        let (live, receiver) =
+        let (live, feed) =
             start_subscription_reader(home.path().to_path_buf(), "ui-reader".to_string());
         let initial: Value = serde_json::from_str(
-            &receiver
-                .recv_timeout(Duration::from_secs(3))
+            &feed
+                .wait_timeout(Duration::from_secs(3))
                 .expect("initial snapshot"),
         )
         .unwrap();
@@ -1598,9 +1765,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            let line = receiver
-                .recv_timeout(remaining)
-                .expect("progress update push");
+            let line = feed.wait_timeout(remaining).expect("progress update push");
             let pushed: Value = serde_json::from_str(&line).unwrap();
             if pushed["settings"]["progressUpdates"] == false {
                 break;
@@ -1614,10 +1779,10 @@ mod tests {
         live.stop();
         let stopped = std::time::Instant::now() + Duration::from_secs(2);
         loop {
-            match receiver.recv_timeout(Duration::from_millis(50)) {
+            match feed.wait_timeout(Duration::from_millis(50)) {
                 Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     assert!(std::time::Instant::now() < stopped, "reader did not stop");
                 }
             }
@@ -1625,10 +1790,150 @@ mod tests {
         let changed: Value = serde_json::from_str(&writer.set_progress_updates(true)).unwrap();
         assert_eq!(changed["ok"], true);
         assert!(
-            receiver.recv_timeout(Duration::from_millis(300)).is_err(),
+            feed.wait_timeout(Duration::from_millis(300)).is_err(),
             "pushed after stop"
         );
         drop(server);
+    }
+
+    #[test]
+    fn subscription_feed_overwrites_unread_lines_and_closes_waiters() {
+        let feed = SubscriptionFeed::new();
+        for index in 0..128 {
+            feed.publish(format!("line-{index}"));
+        }
+        assert_eq!(feed.pending_len(), 1);
+        feed.publish("stale".to_string());
+        feed.clear();
+        feed.publish("fresh".to_string());
+        assert_eq!(
+            feed.wait_timeout(Duration::from_millis(50)).unwrap(),
+            "fresh"
+        );
+        assert_eq!(feed.pending_len(), 0);
+        feed.close();
+        assert_eq!(feed.wait(), None);
+    }
+
+    #[test]
+    fn subscription_pump_waits_for_listener_and_only_delivers_latest_pending_line() {
+        let feed = Arc::new(SubscriptionFeed::new());
+        let live = Arc::new(LiveSubscription::new(Arc::clone(&feed)));
+        let callback = std::rc::Rc::new(TestCallback::default());
+        callback.hold.set(true);
+        let lines = std::rc::Rc::clone(&callback.lines);
+        let host = FakeHost::new(std::rc::Rc::clone(&callback));
+        let listener = <Callback<String> as nsh_core::element::Arg>::from_js(
+            nsh_core::element::JsIn::new(&*host, nsh_core::element::JsRaw([1, 0])),
+        )
+        .unwrap();
+        let pump = pump_subscription(Arc::clone(&feed), listener, Arc::clone(&live));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let control = async move {
+                feed.publish("first".to_string());
+                while callback.posts.get() < 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                for index in 0..64 {
+                    feed.publish(format!("burst-{index}"));
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(callback.posts.get(), 1);
+                assert_eq!(feed.pending_len(), 1);
+                assert!(callback.release_one());
+                while callback.posts.get() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(callback.posts.get(), 2);
+                feed.publish("final".to_string());
+                assert!(callback.release_one());
+                while callback.posts.get() < 3 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(callback.posts.get(), 3);
+                assert!(callback.release_one());
+                live.stop();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                feed.publish("after-stop".to_string());
+                assert_eq!(callback.posts.get(), 3);
+            };
+            let (_, ()) = tokio::join!(pump, control);
+        });
+        assert_eq!(
+            *lines.borrow(),
+            vec![
+                "first".to_string(),
+                "burst-63".to_string(),
+                "final".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn subscription_pump_continues_after_listener_error_and_stops_cleanly() {
+        let feed = Arc::new(SubscriptionFeed::new());
+        let live = Arc::new(LiveSubscription::new(Arc::clone(&feed)));
+        let callback = std::rc::Rc::new(TestCallback::default());
+        callback.fail.set(true);
+        let host = FakeHost::new(std::rc::Rc::clone(&callback));
+        let listener = <Callback<String> as nsh_core::element::Arg>::from_js(
+            nsh_core::element::JsIn::new(&*host, nsh_core::element::JsRaw([1, 0])),
+        )
+        .unwrap();
+        let pump = pump_subscription(Arc::clone(&feed), listener, Arc::clone(&live));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let control = async move {
+                feed.publish("one".to_string());
+                while callback.posts.get() < 1 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                feed.publish("two".to_string());
+                while callback.posts.get() < 2 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                live.stop();
+                feed.publish("three".to_string());
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                assert_eq!(callback.posts.get(), 2);
+            };
+            let (_, ()) = tokio::join!(pump, control);
+        });
+    }
+
+    #[test]
+    fn subscription_reader_reconnects_and_delivers_new_server_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let first = RunningServer::start(root.clone()).unwrap();
+        let (live, feed) = start_subscription_reader(root.clone(), "ui-reconnect".to_string());
+        let initial: Value =
+            serde_json::from_str(&feed.wait_timeout(Duration::from_secs(3)).unwrap()).unwrap();
+        assert_eq!(initial["type"], "snapshot");
+        first.stop();
+        let second = RunningServer::start(root.clone()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            let line = feed.wait_timeout(remaining).expect("reconnect snapshot");
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["type"] == "snapshot" && value["settings"]["ok"] == true {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no reconnect snapshot"
+            );
+        }
+        live.stop();
+        drop(second);
     }
 
     #[test]

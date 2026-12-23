@@ -510,7 +510,7 @@ function ToolStep(props: {
   const diffOpen = signal(false);
 
   effect(() => {
-    if (toolFailed(props.event) || shell()) {
+    if ((toolFailed(props.event) || shell()) && !expanded()) {
       expanded.set(true);
     }
   });
@@ -523,9 +523,11 @@ function ToolStep(props: {
     if (!eventMatchesFind(props.event, model.state(), model.outputs(), query)) {
       return;
     }
-    expanded.set(true);
+    if (!expanded()) {
+      expanded.set(true);
+    }
     const output = model.outputs()[outputViewKey(model.state(), props.event)];
-    if (output?.loaded && output.text.toLowerCase().includes(query.toLowerCase())) {
+    if (output?.loaded && output.text.toLowerCase().includes(query.toLowerCase()) && !outputOpen()) {
       outputOpen.set(true);
     }
   });

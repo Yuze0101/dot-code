@@ -1210,9 +1210,10 @@ export function ComposerDock(props: { model: AppModel }) {
       return;
     }
     if (model.attachments().length > 0) {
-      if (dismissedKey() !== key) {
-        dismissedKey.set(key);
+      if (dismissedKey() === key) {
+        return;
       }
+      dismissedKey.set(key);
       if (suggestion.status === "pending" || suggestion.status === "ready") {
         model.cancelSuggestion(turn, sid);
       }

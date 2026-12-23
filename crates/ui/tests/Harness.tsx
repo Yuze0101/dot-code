@@ -173,6 +173,7 @@ interface Fixture {
   draftSaveError?: string;
   externalPush?: {
     delayMs?: number;
+    revision?: number;
     sessions?: SessionRow[];
     settings?: Partial<SettingsInfoRow>;
     preferences?: Record<string, string | null>;
@@ -840,7 +841,7 @@ class FakeWorkbench implements WorkbenchClient {
             }
           }
         }
-        this.notifyPush(push.preferences, push.drafts);
+        this.notifyPush(push.preferences, push.drafts, push.revision);
       }, push.delayMs ?? 150);
     }
     return true;
@@ -896,6 +897,7 @@ class FakeWorkbench implements WorkbenchClient {
   notifyPush(
     preferences?: Record<string, string | null>,
     drafts?: Record<string, { seq?: number; text?: string; attachments?: unknown[] }>,
+    revision?: number,
   ) {
     if (!this.listener) {
       return;
@@ -909,7 +911,9 @@ class FakeWorkbench implements WorkbenchClient {
     this.listener(
       JSON.stringify({
         type: "snapshot",
-        snapshot: this.current,
+        revision,
+        snapshot:
+          revision !== undefined ? { ...this.current, revision } : this.current,
         settings,
         preferences:
           preferences ?? { appearance: null, shortcuts: null, ...this.uiPreferences },

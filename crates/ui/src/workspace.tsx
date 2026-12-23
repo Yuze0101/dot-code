@@ -180,6 +180,7 @@ interface StoredDraft {
 
 interface ServerPush {
   type?: string;
+  revision?: number;
   snapshot?: unknown;
   settings?: SettingsInfoRow;
   preferences?: Record<string, string | null>;
@@ -674,6 +675,15 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   let appearanceFromServer = false;
   let shortcutsFromServer = false;
   let lastEditorPushed: string | null = null;
+  let lastEditorStored: string | null = null;
+  const seenPreferenceValues = new Map<string, string>();
+  const markPreferenceChanged = (key: string, value: string): boolean => {
+    if (seenPreferenceValues.get(key) === value) {
+      return false;
+    }
+    seenPreferenceValues.set(key, value);
+    return true;
+  };
 
   Promise.resolve(Storage.getItem(APPEARANCE_KEY))
     .then((raw) => {
@@ -773,6 +783,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         .then((raw) => {
           if (typeof raw === "string" && raw.length > 0 && raw !== lastEditorPushed) {
             lastEditorPushed = raw;
+            lastEditorStored = raw;
             pushPreference("editor", raw);
           }
         })
@@ -1114,7 +1125,28 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     );
   };
 
+  let appliedSnapshotRevision = typeof initial.revision === "number" ? initial.revision : 0;
+  let pendingPushRaw: string | null = null;
+  let pushFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastPushAppliedAt = 0;
+  let lastSettingsEncoded = "";
+  const PUSH_COALESCE_MS = 33;
+  const clearPendingPush = () => {
+    pendingPushRaw = null;
+    if (pushFlushTimer !== null) {
+      clearTimeout(pushFlushTimer);
+      pushFlushTimer = null;
+    }
+  };
+
   const applySnapshot = (next: Snapshot) => {
+    const nextRevision = typeof next.revision === "number" ? next.revision : appliedSnapshotRevision;
+    if (nextRevision < appliedSnapshotRevision) {
+      return;
+    }
+    if (nextRevision > appliedSnapshotRevision) {
+      appliedSnapshotRevision = nextRevision;
+    }
     const previous = state();
     const previousKey = draftKeyFor(previous.activeId, previous.cwd);
     const nextKey = draftKeyFor(next.activeId, next.cwd);
@@ -1176,7 +1208,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const refresh = () => {
+    clearPendingPush();
     applySnapshot(parseSnapshot(props.client.refresh()));
+    lastPushAppliedAt = Date.now();
   };
 
   const applyRemotePreferences = (prefs: ServerPush["preferences"]) => {
@@ -1188,61 +1222,85 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const appearanceValue = value("appearance");
     if (appearanceValue !== null) {
       appearanceFromServer = true;
-      const parsed = parseAppearance(appearanceValue);
-      if (parsed) {
-        if (JSON.stringify(parsed) !== JSON.stringify(appearance())) {
+      if (markPreferenceChanged("appearance", appearanceValue)) {
+        const parsed = parseAppearance(appearanceValue);
+        if (parsed && JSON.stringify(parsed) !== JSON.stringify(appearance())) {
           applyAppearance(parsed);
+          Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(parsed))).catch(() => {});
         }
-        Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(parsed))).catch(() => {});
       }
     }
     const shortcutsValue = value("shortcuts");
     if (shortcutsValue !== null) {
       shortcutsFromServer = true;
-      const parsed = parseJson<Record<string, string> | null>(shortcutsValue, null);
-      if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(shortcuts())) {
-        shortcuts.set(parsed);
+      if (markPreferenceChanged("shortcuts", shortcutsValue)) {
+        const parsed = parseJson<Record<string, string> | null>(shortcutsValue, null);
+        if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(shortcuts())) {
+          shortcuts.set(parsed);
+        }
       }
     }
     const notify = value("notify");
     if (notify === "true" || notify === "false") {
-      notifyEnabled.set(notify === "true");
-      Promise.resolve(Storage.setItem(NOTIFY_KEY, notify)).catch(() => {});
+      if (markPreferenceChanged("notify", notify)) {
+        const enabled = notify === "true";
+        if (notifyEnabled() !== enabled) {
+          notifyEnabled.set(enabled);
+          Promise.resolve(Storage.setItem(NOTIFY_KEY, notify)).catch(() => {});
+        }
+      }
     }
     const editor = value("editor");
     if (editor !== null) {
       lastEditorPushed = editor;
-      Promise.resolve(Storage.setItem("dotcode.editor", editor)).catch(() => {});
+      if (markPreferenceChanged("editor", editor) && editor !== lastEditorStored) {
+        lastEditorStored = editor;
+        Promise.resolve(Storage.setItem("dotcode.editor", editor)).catch(() => {});
+      }
     }
     const sidebarWidthValue = value("sidebarWidth");
-    if (sidebarWidthValue !== null) {
+    if (sidebarWidthValue !== null && markPreferenceChanged("sidebarWidth", sidebarWidthValue)) {
       const width = Number(sidebarWidthValue);
       if (Number.isFinite(width) && width > 0) {
         const clamped = clampPanelWidth(width, SIDEBAR_MIN, SIDEBAR_MAX);
-        sidebarWidth.set(clamped);
-        Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(clamped))).catch(() => {});
+        if (clamped !== sidebarWidth()) {
+          sidebarWidth.set(clamped);
+          Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(clamped))).catch(() => {});
+        }
       }
     }
     const drawerWidthValue = value("drawerWidth");
-    if (drawerWidthValue !== null) {
+    if (drawerWidthValue !== null && markPreferenceChanged("drawerWidth", drawerWidthValue)) {
       const width = Number(drawerWidthValue);
       if (Number.isFinite(width) && width > 0) {
         const clamped = clampPanelWidth(width, drawerMinWidth(), drawerMaxWidth());
-        drawerWidth.set(clamped);
-        Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(clamped))).catch(() => {});
+        if (clamped !== drawerWidth()) {
+          drawerWidth.set(clamped);
+          Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(clamped))).catch(() => {});
+        }
       }
     }
     const hidden = value("sidebarHidden");
     if (hidden === "true" || hidden === "false") {
-      sidebarHidden.set(hidden === "true");
+      if (markPreferenceChanged("sidebarHidden", hidden)) {
+        const collapsed = hidden === "true";
+        if (sidebarHidden() !== collapsed) {
+          sidebarHidden.set(collapsed);
+        }
+      }
     }
     const nextQuestion = value("nextQuestion");
     if (nextQuestion === "true" || nextQuestion === "false") {
-      nextQuestionDefaults.set(nextQuestion === "true");
-      Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, nextQuestion)).catch(() => {});
+      if (markPreferenceChanged("nextQuestion", nextQuestion)) {
+        const enabled = nextQuestion === "true";
+        if (nextQuestionDefaults() !== enabled) {
+          nextQuestionDefaults.set(enabled);
+          Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, nextQuestion)).catch(() => {});
+        }
+      }
     }
     const prefsValue = value("sessionPrefs");
-    if (prefsValue !== null) {
+    if (prefsValue !== null && markPreferenceChanged("sessionPrefs", prefsValue)) {
       const parsed = parseJson<Record<string, SessionPrefs> | null>(prefsValue, null);
       if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(sessionPrefs())) {
         sessionPrefs.set(parsed);
@@ -1250,11 +1308,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
     }
     const favorites = value("favorites") ?? value("modelFavorites");
-    if (favorites !== null) {
+    if (favorites !== null && markPreferenceChanged("favorites", favorites)) {
       applyServerModelFavorites(favorites);
     }
     const language = value("language");
-    if (language !== null) {
+    if (language !== null && markPreferenceChanged("language", language)) {
       applyServerLanguagePreference(language);
     }
   };
@@ -1264,14 +1322,58 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!payload) {
       return;
     }
+    const snapshotRevision =
+      typeof payload.revision === "number"
+        ? payload.revision
+        : payload.snapshot &&
+            typeof (payload.snapshot as { revision?: unknown }).revision === "number"
+          ? ((payload.snapshot as { revision: number }).revision)
+          : null;
+    if (snapshotRevision !== null && snapshotRevision < appliedSnapshotRevision) {
+      return;
+    }
     if (payload.settings?.ok) {
-      settingsInfo.set(payload.settings);
+      const encoded = JSON.stringify(payload.settings);
+      if (encoded !== lastSettingsEncoded) {
+        lastSettingsEncoded = encoded;
+        settingsInfo.set(payload.settings);
+      }
     }
     applyRemotePreferences(payload.preferences);
     applyRemoteDrafts(payload.drafts);
     if (payload.snapshot) {
       applySnapshot(parseSnapshot(payload.snapshot));
     }
+  };
+
+  const flushPendingPush = () => {
+    pushFlushTimer = null;
+    const raw = pendingPushRaw;
+    pendingPushRaw = null;
+    if (raw === null) {
+      return;
+    }
+    applyPush(raw);
+    lastPushAppliedAt = Date.now();
+  };
+
+  const queuePush = (raw: string, immediate: boolean) => {
+    pendingPushRaw = raw;
+    if (pushFlushTimer !== null) {
+      return;
+    }
+    const elapsed = Date.now() - lastPushAppliedAt;
+    if (!immediate && elapsed >= PUSH_COALESCE_MS) {
+      const pending = pendingPushRaw;
+      pendingPushRaw = null;
+      if (pending !== null) {
+        applyPush(pending);
+        lastPushAppliedAt = Date.now();
+      }
+      return;
+    }
+    const delay = immediate ? 0 : Math.max(0, PUSH_COALESCE_MS - elapsed);
+    pushFlushTimer = setTimeout(flushPendingPush, delay);
   };
 
   effect(() => {
@@ -1281,15 +1383,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (!active) {
         return;
       }
-      if (subscribing) {
-        setTimeout(() => {
-          if (active) {
-            applyPush(raw);
-          }
-        }, 0);
-        return;
-      }
-      applyPush(raw);
+      queuePush(raw, subscribing);
     };
     const subscribed = untracked(() =>
       props.client.subscribe ? props.client.subscribe(listener) : false,
@@ -1308,6 +1402,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     subscribing = false;
     return () => {
       active = false;
+      clearPendingPush();
       if (subscribed) {
         props.client.unsubscribe?.();
       }
@@ -1355,6 +1450,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   cleanup(offLanguage);
 
   cleanup(() => {
+    clearPendingPush();
     clearTimeout(queueFlushTimer);
     for (const timer of draftSaveTimers.values()) {
       clearTimeout(timer);
