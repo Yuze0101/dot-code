@@ -1278,6 +1278,41 @@ mod tests {
     };
 
     #[test]
+    fn reasoning_deltas_stay_live_until_text_starts() {
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::ReasoningDelta {
+                session_id: "session".to_string(),
+                delta: "first ".to_string(),
+            },
+            true,
+        );
+        data.apply(
+            &Event::ReasoningDelta {
+                session_id: "session".to_string(),
+                delta: "second".to_string(),
+            },
+            true,
+        );
+        assert_eq!(data.events.len(), 1);
+        assert_eq!(data.events[0].kind, "thinking");
+        assert_eq!(data.events[0].text, "first second");
+        assert!(data.events[0].streaming);
+        data.apply(
+            &Event::TextDelta {
+                session_id: "session".to_string(),
+                delta: "answer".to_string(),
+            },
+            true,
+        );
+        assert_eq!(data.events.len(), 2);
+        assert!(!data.events[0].streaming);
+        assert_eq!(data.events[0].text, "first second");
+        assert_eq!(data.events[1].kind, "assistant");
+        assert!(data.events[1].streaming);
+    }
+
+    #[test]
     fn streaming_reply_finalizes_into_one_assistant_event() {
         let mut data = SessionData::default();
         data.apply(

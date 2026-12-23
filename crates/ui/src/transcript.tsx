@@ -570,7 +570,9 @@ function ToolStep(props: {
       <View
         role="button"
         focusable
+        captureKeys={["enter", "space"]}
         accessibilityLabel={`${label()} ${status()}`}
+        accessibilityState={{ expanded: expanded() }}
         onPress={() => expanded.update((value) => !value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
@@ -893,8 +895,14 @@ function transcriptEventKey(event: EventRow, index: number): string {
   return `${event.kind}:${index}`;
 }
 
+interface TranscriptRow {
+  key: string;
+  index: number;
+  event: EventRow;
+}
+
 function WorkFold(props: {
-  events: EventRow[];
+  rows: TranscriptRow[];
   live: boolean;
   runningLabel: string;
   model: AppModel;
@@ -902,11 +910,11 @@ function WorkFold(props: {
   onOpenChange: (next: boolean) => void;
   outputFor: (event: EventRow) => ToolOutputView | undefined;
   diffFor: (event: EventRow) => ToolDiffView | undefined;
-  interrupted?: (event: EventRow) => boolean;
+  interrupted?: (row: TranscriptRow) => boolean;
   onLoadOutput: (event: EventRow, append: boolean) => void;
   onLoadDiff: (event: EventRow, append: boolean) => void;
-  thinkingOpenFor: (event: EventRow) => boolean;
-  onThinkingOpenChange: (event: EventRow, next: boolean) => void;
+  thinkingOpenFor: (key: string, event: EventRow) => boolean;
+  onThinkingOpenChange: (key: string, next: boolean) => void;
 }) {
   const open = () => props.open();
   let openedForFind = "";
@@ -920,8 +928,8 @@ function WorkFold(props: {
       return;
     }
     if (
-      props.events.some((event) =>
-        eventMatchesFind(event, props.model.state(), props.model.outputs(), query),
+      props.rows.some((row) =>
+        eventMatchesFind(row.event, props.model.state(), props.model.outputs(), query),
       )
     ) {
       openedForFind = query;
@@ -930,7 +938,10 @@ function WorkFold(props: {
       }
     }
   });
-  const tools = () => props.events.filter((event) => event.kind === "tool");
+  const tools = () =>
+    props.rows
+      .map((row) => row.event)
+      .filter((event) => event.kind === "tool");
   const failedCount = () => tools().filter(toolFailed).length;
   const stoppedCount = () => tools().filter(toolStopped).length;
   const totalDuration = () =>
@@ -958,11 +969,11 @@ function WorkFold(props: {
     return parts.join(" · ");
   };
   const renderable = () =>
-    props.events.some((event) =>
-      event.kind === "thinking" ||
-      event.kind === "assistant" ||
-      event.kind === "note"
-        ? event.text.trim().length > 0
+    props.rows.some((row) =>
+      row.event.kind === "thinking" ||
+      row.event.kind === "assistant" ||
+      row.event.kind === "note"
+        ? row.event.text.trim().length > 0
         : true,
     );
   return (
@@ -971,14 +982,16 @@ function WorkFold(props: {
         testID="work-fold-toggle"
         role="button"
         focusable
+        captureKeys={["enter", "space"]}
         accessibilityLabel={summary()}
+        accessibilityState={{ expanded: open() }}
         onPress={() => props.onOpenChange(!open())}
         onKeyDown={(event) => {
           if (event.key === "Enter" || event.key === " ") {
             props.onOpenChange(!open());
           }
         }}
-        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary"
+        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <PixelIcon
           name={open() ? "chevron-down" : "chevron-right"}
@@ -1002,45 +1015,42 @@ function WorkFold(props: {
       </View>
       <If when={open()}>
         <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-1.5 py-0.5">
-          <Each
-            of={props.events}
-            key={(event, index) => transcriptEventKey(event, index)}
-          >
-            {(event) => (
+          <Each of={props.rows} key={(row) => row.key}>
+            {(row) => (
               <>
-                <If when={event().kind === "thinking" && event().text.trim().length > 0}>
+                <If when={row().event.kind === "thinking" && row().event.text.trim().length > 0}>
                   <TranscriptThinking
-                    event={event()}
-                    interrupted={() => props.interrupted?.(event()) ?? false}
-                    open={() => props.thinkingOpenFor(event())}
-                    onOpenChange={(next) => props.onThinkingOpenChange(event(), next)}
+                    event={row().event}
+                    interrupted={() => props.interrupted?.(row()) ?? false}
+                    open={() => props.thinkingOpenFor(row().key, row().event)}
+                    onOpenChange={(next) => props.onThinkingOpenChange(row().key, next)}
                   />
                 </If>
-                <If when={event().kind === "tool"}>
+                <If when={row().event.kind === "tool"}>
                   <ToolStep
-                    event={event()}
+                    event={row().event}
                     model={props.model}
-                    output={() => props.outputFor(event())}
-                    diff={() => props.diffFor(event())}
+                    output={() => props.outputFor(row().event)}
+                    diff={() => props.diffFor(row().event)}
                     onLoadOutput={props.onLoadOutput}
                     onLoadDiff={props.onLoadDiff}
                   />
                 </If>
-                <If when={event().kind === "assistant" && event().text.trim().length > 0}>
+                <If when={row().event.kind === "assistant" && row().event.text.trim().length > 0}>
                   <View testID="work-fold-assistant" class="py-1">
-                    <MarkdownBlock text={event().text} model={props.model} />
+                    <MarkdownBlock text={row().event.text} model={props.model} />
                   </View>
                 </If>
-                <If when={event().kind === "note"}>
+                <If when={row().event.kind === "note"}>
                   <Text
                     class={`px-1 py-0.5 font-mono text-[11px] ${
-                      event().error ? "text-destructive" : "text-muted-foreground"
+                      row().event.error ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
-                    {localizeHostMessage(event().text)}
+                    {localizeHostMessage(row().event.text)}
                   </Text>
                 </If>
-                <If when={event().kind === "cancelled"}>
+                <If when={row().event.kind === "cancelled"}>
                   <View class="flex w-full flex-row items-center gap-2 px-1 py-1">
                     <View class="h-px flex-1 bg-border" />
                     <Text class="font-mono text-[11px] font-bold text-muted-foreground">
@@ -1314,19 +1324,11 @@ export function TranscriptView(props: { model: AppModel }) {
     if (stored !== undefined) {
       return stored;
     }
+    if (event.streaming && event.text.trim().length > 0) {
+      return true;
+    }
     const query = model.findQuery().trim().toLowerCase();
     return query.length > 0 && event.text.toLowerCase().includes(query);
-  };
-  const thinkingKeyFor = (
-    group: { user: EventRow | null; events: EventRow[] },
-    event: EventRow,
-  ) => {
-    const session = snapshot().activeId ?? "";
-    const turn = group.user?.turn ?? 0;
-    const all = events();
-    const absolute = all.indexOf(event);
-    const fallback = group.events.indexOf(event);
-    return `${session}:turn:${turn}:thinking:${absolute >= 0 ? absolute : fallback}`;
   };
   const groupKey = (
     group: { user: EventRow | null; events: EventRow[] },
@@ -1528,9 +1530,8 @@ export function TranscriptView(props: { model: AppModel }) {
       event.text.trim().length > 0);
   const thinkingInterrupted = (
     group: { user: EventRow | null; events: EventRow[] },
-    event: EventRow,
+    position: number,
   ) => {
-    const position = group.events.indexOf(event);
     if (position >= 0) {
       const after = group.events.slice(position + 1);
       if (after.some((item) => item.kind === "cancelled")) {
@@ -1549,13 +1550,18 @@ export function TranscriptView(props: { model: AppModel }) {
     const lastUser = [...current.events]
       .reverse()
       .find((item) => item.kind === "user");
-    if (group.user !== lastUser) {
+    if ((lastUser?.turn ?? null) !== (group.user?.turn ?? null)) {
       return false;
     }
-    const lastContent = [...group.events]
-      .reverse()
-      .find((item) => item.kind !== "cancelled" && !isShellEvent(item) && isContentEvent(item));
-    return lastContent === event;
+    let lastContentPosition = -1;
+    for (let index = group.events.length - 1; index >= 0; index -= 1) {
+      const item = group.events[index];
+      if (item.kind !== "cancelled" && !isShellEvent(item) && isContentEvent(item)) {
+        lastContentPosition = index;
+        break;
+      }
+    }
+    return lastContentPosition === position;
   };
 
   const currentFindEvent = () => {
@@ -1593,10 +1599,19 @@ export function TranscriptView(props: { model: AppModel }) {
   const renderWork = (group: { user: EventRow | null; events: EventRow[] }, live: boolean) => {
     const turn = group.user?.turn ?? 0;
     const foldKey = groupKey(group);
-    const thinkingOpenFor = (event: EventRow) =>
-      thinkingIsOpen(thinkingKeyFor(group, event), event);
-    const onThinkingOpenChange = (event: EventRow, next: boolean) => {
-      setThinkingOpen(thinkingKeyFor(group, event), next);
+    const rowsFor = (predicate: (event: EventRow, index: number) => boolean) => {
+      const rows: TranscriptRow[] = [];
+      for (let index = 0; index < group.events.length; index += 1) {
+        const event = group.events[index];
+        if (predicate(event, index)) {
+          rows.push({
+            key: `${foldKey}:${transcriptEventKey(event, index)}`,
+            index,
+            event,
+          });
+        }
+      }
+      return rows;
     };
     const answerIndex = (() => {
       for (let index = group.events.length - 1; index >= 0; index -= 1) {
@@ -1608,28 +1623,25 @@ export function TranscriptView(props: { model: AppModel }) {
       return -1;
     })();
     if (live) {
-      const assistantEvents = group.events.filter(
+      const assistantRows = rowsFor(
         (event) => event.kind === "assistant" && event.text.trim().length > 0,
       );
-      const workEvents = group.events.filter(
+      const workRows = rowsFor(
         (event) => event.kind !== "assistant" && !isShellEvent(event),
       );
       return (
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <Each
-            of={assistantEvents}
-            key={(event, index) => transcriptEventKey(event, index)}
-          >
-            {(event) => (
+          <Each of={assistantRows} key={(row) => row.key}>
+            {(row) => (
               <MarkdownBlock
-                text={event().text}
-                streaming={event().streaming}
+                text={row().event.text}
+                streaming={row().event.streaming}
                 model={model}
               />
             )}
           </Each>
           <WorkFold
-            events={workEvents}
+            rows={workRows}
             live
             runningLabel={runningLabel(group)}
             model={model}
@@ -1637,36 +1649,38 @@ export function TranscriptView(props: { model: AppModel }) {
             onOpenChange={(next) => setWorkFoldOpen(foldKey, next)}
             outputFor={(event) => model.outputs()[outputKey(event)]}
             diffFor={(event) => model.diffs()[diffKey(event)]}
-            interrupted={(event) => thinkingInterrupted(group, event)}
+            interrupted={(row) => thinkingInterrupted(group, row.index)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
-            thinkingOpenFor={thinkingOpenFor}
-            onThinkingOpenChange={onThinkingOpenChange}
+            thinkingOpenFor={thinkingIsOpen}
+            onThinkingOpenChange={setThinkingOpen}
           />
           {renderShells(group.events)}
         </View>
       );
     }
     const answer = answerIndex >= 0 ? group.events[answerIndex] : null;
-    const workEvents = (answer ? group.events.slice(0, answerIndex) : group.events).filter(
-      (event) => event.kind !== "cancelled" && !isShellEvent(event),
+    const workRows = rowsFor(
+      (event, index) =>
+        (answer === null || index < answerIndex) &&
+        event.kind !== "cancelled" &&
+        !isShellEvent(event),
     );
-    const trailingEvents = (answer
-      ? group.events.slice(answerIndex + 1)
-      : group.events.filter((event) => event.kind === "cancelled")
-    ).filter((event) => !isShellEvent(event));
-    const renderableWork = workEvents.some(
-      (event) =>
-        event.kind === "tool" ||
-        event.kind === "note" ||
-        ((event.kind === "assistant" || event.kind === "thinking") &&
-          event.text.trim().length > 0),
+    const trailingRows = answer
+      ? rowsFor((event, index) => index > answerIndex && !isShellEvent(event))
+      : rowsFor((event) => event.kind === "cancelled" && !isShellEvent(event));
+    const renderableWork = workRows.some(
+      (row) =>
+        row.event.kind === "tool" ||
+        row.event.kind === "note" ||
+        ((row.event.kind === "assistant" || row.event.kind === "thinking") &&
+          row.event.text.trim().length > 0),
     );
     return (
       <View class="flex w-full min-w-0 flex-col gap-2">
         <If when={renderableWork}>
           <WorkFold
-            events={workEvents}
+            rows={workRows}
             live={false}
             runningLabel=""
             model={model}
@@ -1674,11 +1688,11 @@ export function TranscriptView(props: { model: AppModel }) {
             onOpenChange={(next) => setWorkFoldOpen(foldKey, next)}
             outputFor={(event) => model.outputs()[outputKey(event)]}
             diffFor={(event) => model.diffs()[diffKey(event)]}
-            interrupted={(event) => thinkingInterrupted(group, event)}
+            interrupted={(row) => thinkingInterrupted(group, row.index)}
             onLoadOutput={loadOutput}
             onLoadDiff={loadDiff}
-            thinkingOpenFor={thinkingOpenFor}
-            onThinkingOpenChange={onThinkingOpenChange}
+            thinkingOpenFor={thinkingIsOpen}
+            onThinkingOpenChange={setThinkingOpen}
           />
         </If>
         <If when={answer !== null}>
@@ -1712,43 +1726,40 @@ export function TranscriptView(props: { model: AppModel }) {
         <If when={group.user?.turn !== null && group.user?.turn !== undefined}>
           <ChangesChip model={model} turn={group.user?.turn ?? 0} />
         </If>
-        <Each
-          of={trailingEvents}
-          key={(event, index) => transcriptEventKey(event, index)}
-        >
-          {(event) => (
+        <Each of={trailingRows} key={(row) => row.key}>
+          {(row) => (
             <>
-              <If when={event().kind === "thinking" && event().text.trim().length > 0}>
+              <If when={row().event.kind === "thinking" && row().event.text.trim().length > 0}>
                 <TranscriptThinking
-                  event={event()}
-                  interrupted={() => thinkingInterrupted(group, event())}
-                  open={() => thinkingOpenFor(event())}
-                  onOpenChange={(next) => onThinkingOpenChange(event(), next)}
+                  event={row().event}
+                  interrupted={() => thinkingInterrupted(group, row().index)}
+                  open={() => thinkingIsOpen(row().key, row().event)}
+                  onOpenChange={(next) => setThinkingOpen(row().key, next)}
                 />
               </If>
-              <If when={event().kind === "tool"}>
+              <If when={row().event.kind === "tool"}>
                 <ToolStep
-                  event={event()}
+                  event={row().event}
                   model={model}
-                  output={() => model.outputs()[outputKey(event())]}
-                  diff={() => model.diffs()[diffKey(event())]}
+                  output={() => model.outputs()[outputKey(row().event)]}
+                  diff={() => model.diffs()[diffKey(row().event)]}
                   onLoadOutput={loadOutput}
                   onLoadDiff={loadDiff}
                 />
               </If>
-              <If when={event().kind === "assistant" && event().text.trim().length > 0}>
-                <MarkdownBlock text={event().text} model={model} />
+              <If when={row().event.kind === "assistant" && row().event.text.trim().length > 0}>
+                <MarkdownBlock text={row().event.text} model={model} />
               </If>
-              <If when={event().kind === "note"}>
+              <If when={row().event.kind === "note"}>
                 <Text
                   class={`px-1 font-mono text-[11px] ${
-                    event().error ? "text-destructive" : "text-muted-foreground"
+                    row().event.error ? "text-destructive" : "text-muted-foreground"
                   }`}
                 >
-                  {localizeHostMessage(event().text)}
+                  {localizeHostMessage(row().event.text)}
                 </Text>
               </If>
-              <If when={event().kind === "cancelled"}>
+              <If when={row().event.kind === "cancelled"}>
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
                   <Text class="font-mono text-[11px] font-bold text-muted-foreground">
