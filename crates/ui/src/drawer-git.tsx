@@ -10,8 +10,13 @@ import {
   PopoverContent,
   PopoverTrigger,
   Spinner,
+  type DiffLine,
+  type DiffLineRange,
 } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import { openInEditor } from "./editor";
+import { createPullRequest } from "./git-pr";
+import { patchQuote, patchQuoteSelection, type PatchSelectionQuote } from "./patch-review";
 import {
   Divider,
   EmptyState,
@@ -21,12 +26,15 @@ import {
 } from "./ui-kit";
 import type {
   GitBranchRow,
+  GitCommitDetailRow,
   GitFileRow,
   GitLogEntryRow,
   GitStatusRow,
 } from "./workspace-types";
-import { parseActionResult, parseJson } from "./workspace-state";
+import { formatBytes, parseActionResult, parseJson } from "./workspace-state";
+import { runWorktreeSetup } from "./worktree-setup";
 
+const COMMIT_CHUNK = 65_536;
 type GitTab = "changes" | "history" | "branches" | "remotes" | "worktrees";
 
 interface GitFilesResult {
@@ -85,9 +93,14 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
   const diffCut = signal(false);
   const diffLoading = signal(false);
   const diffError = signal<string | null>(null);
+  const diffSelection = signal<DiffLineRange | null>(null);
+  const diffSelectedLine = signal<number | null>(null);
   const commitMessage = signal("");
   const entries = signal<GitLogEntryRow[]>([]);
   const selectedCommit = signal<GitLogEntryRow | null>(null);
+  const commitDetail = signal<GitCommitDetailRow | null>(null);
+  const commitLoading = signal(false);
+  const commitError = signal<string | null>(null);
   const branches = signal<GitBranchRow[]>([]);
   const remotes = signal<{ name: string; url: string }[]>([]);
   const localTick = signal(0);
@@ -109,6 +122,8 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     }
     selectedFile.set(path);
     selectedStaged.set(staged);
+    diffSelection.set(null);
+    diffSelectedLine.set(null);
     diffLoading.set(true);
     diffError.set(null);
     const raw = model.client.gitDiff(cwd(), path, staged);
@@ -121,6 +136,53 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
     }
     diffText.set(parsed.patch ?? "");
     diffCut.set(parsed.cut ?? false);
+  };
+
+  const loadCommit = (revision: string, offset: number, append: boolean) => {
+    if (!model.client.gitCommit) {
+      commitError.set(t("drawer.git.commit_unavailable"));
+      return;
+    }
+    commitLoading.set(true);
+    commitError.set(null);
+    const parsed = parseJson<GitCommitDetailRow | null>(
+      model.client.gitCommit(cwd(), revision, offset, COMMIT_CHUNK),
+      null,
+    );
+    commitLoading.set(false);
+    if (!parsed || !parsed.ok) {
+      commitError.set(parsed?.error ?? t("drawer.git.commit_read_failed"));
+      if (!append) {
+        commitDetail.set(null);
+      }
+      return;
+    }
+    if (append) {
+      commitDetail.update((current) =>
+        current
+          ? {
+              ...current,
+              ...parsed,
+              patch: current.patch + parsed.patch,
+            }
+          : parsed,
+      );
+    } else {
+      commitDetail.set(parsed);
+    }
+  };
+
+  const openCommit = (entry: GitLogEntryRow) => {
+    selectedCommit.set(entry);
+    commitDetail.set(null);
+    loadCommit(entry.hash, 0, false);
+  };
+
+  const closeCommit = () => {
+    selectedCommit.set(null);
+    commitDetail.set(null);
+    commitError.set(null);
+    commitLoading.set(false);
   };
 
   const loadTab = (activeTab: GitTab, targetCwd: string) => {
@@ -167,7 +229,10 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
         return;
       }
       entries.set(parsed.entries ?? []);
-      selectedCommit.set(parsed.entries?.[0] ?? null);
+      selectedCommit.set(null);
+      commitDetail.set(null);
+      commitError.set(null);
+      commitLoading.set(false);
       return;
     }
     if (activeTab === "branches") {
@@ -360,13 +425,29 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           placeholder: "https://github.com/owner/repo.git",
           confirmLabel: t("drawer.git.add_remote_confirm"),
           onConfirm: (url) => {
-            if (!url.trim() || !model.client.gitRemoteAction) {
+            const remoteUrl = url.trim();
+            if (!remoteUrl || !model.client.gitRemoteAction) {
               return;
             }
-            showToastResult(
-              model.client.gitRemoteAction(cwd(), "add", remoteName, url.trim()),
-              t("drawer.git.add_remote_failed"),
-            );
+            model.confirm({
+              title: t("drawer.git.add_remote_confirm_title"),
+              body: t("drawer.git.add_remote_confirm_body", {
+                name: remoteName,
+                url: remoteUrl,
+              }),
+              confirmLabel: t("drawer.git.add_remote_confirm"),
+              onConfirm: () => {
+                showToastResult(
+                  model.client.gitRemoteAction!(
+                    cwd(),
+                    "add",
+                    remoteName,
+                    remoteUrl,
+                  ),
+                  t("drawer.git.add_remote_failed"),
+                );
+              },
+            });
           },
         });
       },
@@ -374,6 +455,7 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
   };
 
   const newWorktree = () => {
+    const source = snapshot().currentProject.cwd || cwd();
     model.prompt({
       title: t("drawer.git.new_worktree_title"),
       body: t("drawer.git.new_worktree_body"),
@@ -384,12 +466,146 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
         if (!name) {
           return;
         }
-        showToastResult(
-          model.client.createWorktree(cwd(), name, null),
-          t("drawer.git.create_worktree_failed"),
-        );
+        const raw = model.client.createWorktree(cwd(), name, null);
+        const result = parseJson<{
+          ok?: boolean;
+          message?: string;
+          error?: string;
+          worktree?: { path?: string };
+        }>(raw, { ok: false });
+        if (!result.ok) {
+          model.toast(result.error ?? t("drawer.git.create_worktree_failed"), undefined, "danger");
+          return;
+        }
+        model.refresh();
+        localTick.update((current) => current + 1);
+        if (result.message) {
+          model.toast(result.message);
+        }
+        const path = result.worktree?.path;
+        if (path) {
+          runWorktreeSetup(model, source, path);
+        }
       },
     });
+  };
+
+  const selectedDiffQuote = (): PatchSelectionQuote | null => {
+    const range = diffSelection();
+    if (!range) {
+      return null;
+    }
+    return patchQuoteSelection(diffText(), range.side, range.start, range.end);
+  };
+
+  const appendDiffFeedback = (target: string, quote: string, note: string) => {
+    const header = t("drawer.changes.feedback.header", { target });
+    const parts = [header];
+    if (quote.trim().length > 0) {
+      parts.push(`\`\`\`\n${quote}\n\`\`\``);
+    }
+    parts.push(note.trim());
+    model.appendDraft(parts.join("\n"));
+    model.toast(t("drawer.changes.feedback.toast_added"));
+  };
+
+  const promptDiffFeedback = (target: string, title: string, quote: string) => {
+    model.prompt({
+      title,
+      body: t("drawer.changes.feedback.body"),
+      placeholder: t("drawer.changes.feedback.placeholder"),
+      confirmLabel: t("drawer.changes.feedback.confirm"),
+      multiline: true,
+      onConfirm: (note) => {
+        if (note.trim().length > 0) {
+          appendDiffFeedback(target, quote, note);
+        }
+      },
+    });
+  };
+
+  const promptDiffQuote = (quote: PatchSelectionQuote) => {
+    const path = selectedFile() ?? quote.path;
+    if (quote.count > 1) {
+      promptDiffFeedback(
+        `${path}:${quote.start}-${quote.end}`,
+        t("drawer.changes.feedback.title_lines", {
+          path,
+          start: quote.start,
+          end: quote.end,
+        }),
+        quote.quote,
+      );
+      return;
+    }
+    promptDiffFeedback(
+      `${path}:${quote.start}`,
+      t("drawer.changes.feedback.title_line", { path, line: quote.start }),
+      quote.quote,
+    );
+  };
+
+  const onDiffSelectionChange = (range: DiffLineRange | null) => {
+    diffSelection.set(range);
+    if (!range) {
+      return;
+    }
+    const quote = patchQuoteSelection(diffText(), range.side, range.start, range.end);
+    if (quote) {
+      diffSelectedLine.set(quote.end);
+    }
+  };
+
+  const lineDiffFeedback = (line: DiffLine) => {
+    const path = selectedFile() ?? "";
+    if (!path) {
+      return;
+    }
+    diffSelectedLine.set(line.number);
+    const range = diffSelection();
+    if (
+      range &&
+      range.side === line.side &&
+      range.end > range.start &&
+      line.line >= range.start &&
+      line.line <= range.end
+    ) {
+      const quote = patchQuoteSelection(diffText(), range.side, range.start, range.end);
+      if (quote) {
+        promptDiffQuote(quote);
+        return;
+      }
+    }
+    const quote = patchQuote(diffText(), path, line.side, line.number);
+    promptDiffFeedback(
+      `${path}:${line.number}`,
+      t("drawer.changes.feedback.title_line", { path, line: line.number }),
+      quote,
+    );
+  };
+
+  const openDiffEditor = async (line: number | null) => {
+    const path = selectedFile();
+    if (!path) {
+      return;
+    }
+    const result = await openInEditor(model, path, line);
+    if (!result.ok) {
+      model.toast(result.error ?? t("drawer.changes.editor_failed"), undefined, "danger");
+    }
+  };
+
+  const openWorktree = (worktree: { path: string }) => {
+    const source = snapshot().currentProject.cwd || cwd();
+    const result = parseActionResult(model.client.addProject(worktree.path));
+    if (!result.ok) {
+      model.toast(result.error ?? t("drawer.git.open_project_failed"), undefined, "danger");
+      return;
+    }
+    model.refresh();
+    model.client.newChat(result.cwd ?? worktree.path);
+    model.refresh();
+    runWorktreeSetup(model, source, worktree.path);
   };
 
   const repo = (): GitStatusRow => snapshot().git;
@@ -443,26 +659,29 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
           </WithTooltip>
           <PopoverContent contentClass="min-w-[210px] p-0">
             <MenuPanel>
-              <MenuRow label={t("drawer.git.fetch")} icon="refresh" disabled={snapshot().busy} onPress={() => runAction("fetch")} />
-              <MenuRow label={t("drawer.git.pull_fast_forward")} icon="arrow-down" disabled={snapshot().busy} onPress={() => runAction("pull")} />
-              <MenuRow label={t("drawer.git.push")} icon="arrow-up" disabled={snapshot().busy} onPress={() => runAction("push")} />
+              <MenuRow label={t("drawer.git.fetch")} icon="refresh" onPress={() => runAction("fetch")} />
+              <MenuRow label={t("drawer.git.pull_fast_forward")} icon="arrow-down" onPress={() => runAction("pull")} />
+              <MenuRow label={t("drawer.git.push")} icon="arrow-up" onPress={() => runAction("push")} />
               <MenuRow
                 label={t("drawer.git.stash_untracked")}
                 icon="archive"
-                disabled={snapshot().busy}
                 onPress={() => runAction("stash")}
               />
               <MenuRow
                 label={t("drawer.git.pop_stash")}
                 icon="undo"
-                disabled={snapshot().busy}
                 onPress={() => runAction("stash-pop")}
               />
               <Divider />
               <MenuRow
+                label={t("drawer.git.create_pr")}
+                icon="git-branch"
+                onPress={() => createPullRequest(model, cwd())}
+              />
+              <MenuRow
                 label={t("drawer.git.undo_last_commit")}
                 icon="undo"
-                disabled={snapshot().busy || !snapshot().commit.canUndo}
+                disabled={!snapshot().commit.canUndo}
                 hint={snapshot().commit.undoReason ?? ""}
                 onPress={() =>
                   showToastResult(model.client.undoCommit(cwd()), t("drawer.git.undo_failed"))
@@ -605,11 +824,9 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                   label={t("drawer.git.commit_staged")}
                   variant="default"
                   size="sm"
-                  loading={snapshot().busy}
                   disabled={
                     commitMessage().trim().length === 0 ||
-                    !snapshot().commit.canCommit ||
-                    snapshot().busy
+                    !snapshot().commit.canCommit
                   }
                   onPress={commitStaged}
                 />
@@ -644,7 +861,62 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                       })
                     }
                   />
+                  <Button
+                    label={t("drawer.changes.action.comment")}
+                    variant="ghost"
+                    size="xs"
+                    accessibilityLabel={t("drawer.changes.comment_accessibility", {
+                      path: selectedFile() ?? "",
+                    })}
+                    onPress={() =>
+                      promptDiffFeedback(
+                        selectedFile() ?? "",
+                        t("drawer.changes.feedback.title_file", {
+                          path: selectedFile() ?? "",
+                        }),
+                        "",
+                      )
+                    }
+                  />
+                  <Button
+                    label={t("drawer.changes.action.editor")}
+                    variant="ghost"
+                    size="xs"
+                    accessibilityLabel={t("drawer.changes.editor_accessibility", {
+                      path: selectedFile() ?? "",
+                    })}
+                    onPress={() => void openDiffEditor(diffSelectedLine())}
+                  />
                 </View>
+                <If when={diffSelection() !== null && selectedDiffQuote() !== null}>
+                  <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
+                    <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                      {selectedFile() ?? selectedDiffQuote()?.path ?? ""}
+                      {selectedDiffQuote()?.start === selectedDiffQuote()?.end
+                        ? `:${selectedDiffQuote()?.start ?? 0}`
+                        : `:${selectedDiffQuote()?.start ?? 0}-${selectedDiffQuote()?.end ?? 0}`}
+                    </Text>
+                    <Button
+                      label={t("drawer.changes.action.comment_selection", {
+                        count: selectedDiffQuote()?.count ?? 0,
+                      })}
+                      variant="outline"
+                      size="xs"
+                      onPress={() => {
+                        const quote = selectedDiffQuote();
+                        if (quote) {
+                          promptDiffQuote(quote);
+                        }
+                      }}
+                    />
+                    <Button
+                      label={t("drawer.changes.action.editor")}
+                      variant="outline"
+                      size="xs"
+                      onPress={() => void openDiffEditor(selectedDiffQuote()?.end ?? null)}
+                    />
+                  </View>
+                </If>
                 <If when={diffError() !== null}>
                   <Text class="font-mono text-[11px] text-destructive">{diffError() ?? ""}</Text>
                 </If>
@@ -656,6 +928,9 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     indicators="classic"
                     contextLines={3}
                     maxHeight={300}
+                    selectLineOnPress
+                    onLineNumberPress={(event) => lineDiffFeedback(event.line)}
+                    onLineSelectionChange={(event) => onDiffSelectionChange(event.range)}
                     class="w-full"
                   />
                 </If>
@@ -675,55 +950,178 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
 
       <If when={tab() === "history"}>
         <View class="flex w-full min-w-0 flex-col gap-2">
-          <If when={entries().length === 0 && !loading() && error() === null}>
-            <EmptyState
-              icon="clock"
-              title={t("drawer.git.no_commits_title")}
-              description={t("drawer.git.no_commits_description")}
-            />
-          </If>
-          <View class="flex w-full min-w-0 flex-col border border-border bg-background">
-            {entries().map((entry) => (
-              <View
-                role="button"
-                focusable
-                accessibilityLabel={t("drawer.git.commit_a11y", { hash: entry.shortHash, subject: entry.subject })}
-                onPress={() => {
-                  selectedCommit.set(entry);
-                  Promise.resolve(Clipboard.writeText(entry.hash))
-                    .then((result) => {
-                      if (result === "failed") {
-                        model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger");
-                      } else {
-                        model.toast(t("drawer.git.copied_commit_hash", { hash: entry.shortHash }));
-                      }
-                    })
-                    .catch(() => model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger"));
-                }}
-                class="flex min-h-8 w-full min-w-0 cursor-pointer flex-col gap-0.5 border-b border-border px-2 py-1.5 last:border-b-0 hover:bg-secondary"
-              >
-                <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                  <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
-                    {entry.shortHash}
-                  </Text>
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                    {entry.subject}
+          <If when={selectedCommit() === null}>
+            <If when={entries().length === 0 && !loading() && error() === null}>
+              <EmptyState
+                icon="clock"
+                title={t("drawer.git.no_commits_title")}
+                description={t("drawer.git.no_commits_description")}
+              />
+            </If>
+            <View class="flex w-full min-w-0 flex-col border border-border bg-background">
+              {entries().map((entry) => (
+                <View
+                  role="button"
+                  focusable
+                  accessibilityLabel={t("drawer.git.commit_a11y", { hash: entry.shortHash, subject: entry.subject })}
+                  onPress={() => openCommit(entry)}
+                  class="flex min-h-8 w-full min-w-0 cursor-pointer flex-col gap-0.5 border-b border-border px-2 py-1.5 last:border-b-0 hover:bg-secondary"
+                >
+                  <View class="flex w-full min-w-0 flex-row items-center gap-2">
+                    <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+                      {entry.shortHash}
+                    </Text>
+                    <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      {entry.subject}
+                    </Text>
+                  </View>
+                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    {`${entry.author} · ${entry.date}`}
                   </Text>
                 </View>
-                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                  {`${entry.author} · ${entry.date}`}
+              ))}
+            </View>
+          </If>
+          <If when={selectedCommit() !== null}>
+            <View testID="commit-detail" class="flex w-full min-w-0 flex-col gap-2">
+              <View class="flex w-full flex-row flex-wrap items-center gap-2">
+                <Button
+                  label={t("drawer.git.back_to_history")}
+                  variant="outline"
+                  size="xs"
+                  onPress={closeCommit}
+                />
+                <View class="flex-1" />
+                <Button
+                  label={t("drawer.git.copy_hash")}
+                  variant="ghost"
+                  size="xs"
+                  onPress={() => {
+                    const hash = selectedCommit()?.hash ?? commitDetail()?.hash ?? "";
+                    if (!hash) {
+                      return;
+                    }
+                    Promise.resolve(Clipboard.writeText(hash))
+                      .then((result) => {
+                        if (result === "failed") {
+                          model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger");
+                        } else {
+                          model.toast(
+                            t("drawer.git.copied_commit_hash", {
+                              hash: selectedCommit()?.shortHash ?? hash.slice(0, 7),
+                            }),
+                          );
+                        }
+                      })
+                      .catch(() =>
+                        model.toast(t("drawer.git.copy_hash_failed"), undefined, "danger"),
+                      );
+                  }}
+                />
+              </View>
+              <View class="flex w-full flex-col gap-1 border border-border bg-card p-2">
+                <Text class="font-mono text-xs font-bold text-foreground">
+                  {commitDetail()?.subject ?? selectedCommit()?.subject ?? ""}
+                </Text>
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {`${commitDetail()?.hash ?? selectedCommit()?.hash ?? ""} · ${
+                    commitDetail()?.author ?? selectedCommit()?.author ?? ""
+                  } · ${commitDetail()?.date ?? selectedCommit()?.date ?? ""}`}
                 </Text>
               </View>
-            ))}
-          </View>
-          <If when={selectedCommit() !== null}>
-            <View class="flex w-full flex-col gap-1 border border-border bg-card p-2">
-              <Text class="font-mono text-xs font-bold text-foreground">
-                {selectedCommit()?.subject ?? ""}
-              </Text>
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                {`${selectedCommit()?.hash ?? ""} · ${selectedCommit()?.author ?? ""} · ${selectedCommit()?.date ?? ""}`}
-              </Text>
+              <If when={commitLoading() && commitDetail() === null}>
+                <View class="flex flex-row items-center gap-2">
+                  <Spinner
+                    variant="matrix"
+                    size="sm"
+                    accessibilityLabel={t("drawer.git.loading_panel")}
+                  />
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t("drawer.git.loading")}
+                  </Text>
+                </View>
+              </If>
+              <If when={commitError() !== null}>
+                <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
+                  <Text class="font-mono text-[11px] text-destructive">
+                    {commitError() ?? ""}
+                  </Text>
+                  <Button
+                    label={t("drawer.common.try_again")}
+                    variant="outline"
+                    size="xs"
+                    onPress={() => {
+                      const entry = selectedCommit();
+                      if (entry) {
+                        loadCommit(entry.hash, 0, false);
+                      }
+                    }}
+                  />
+                </View>
+              </If>
+              <If when={commitDetail() !== null}>
+                <If when={(commitDetail()?.files.length ?? 0) > 0}>
+                  <View class="flex w-full min-w-0 flex-col border border-border bg-background">
+                    {commitDetail()?.files.map((file) => (
+                      <View class="flex min-h-8 w-full min-w-0 flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                          {file.path}
+                        </Text>
+                        <If when={file.binary}>
+                          <Badge label={t("drawer.git.binary")} variant="secondary" />
+                        </If>
+                        <If when={!file.binary}>
+                          <Text class="shrink-0 font-mono text-[11px] text-primary">
+                            {`+${file.added}`}
+                          </Text>
+                          <Text class="shrink-0 font-mono text-[11px] text-destructive">
+                            {`−${file.removed}`}
+                          </Text>
+                        </If>
+                      </View>
+                    ))}
+                  </View>
+                </If>
+                <If when={(commitDetail()?.patch.length ?? 0) > 0}>
+                  <DiffView
+                    patch={commitDetail()?.patch ?? ""}
+                    layout="unified"
+                    inline="word"
+                    indicators="classic"
+                    contextLines={3}
+                    maxHeight={320}
+                    class="w-full"
+                  />
+                </If>
+                <If when={!commitLoading() && (commitDetail()?.patch.length ?? 0) === 0}>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {t("drawer.git.no_text_diff")}
+                  </Text>
+                </If>
+                <View class="flex w-full flex-row flex-wrap items-center gap-2">
+                  <If when={commitDetail() !== null && commitDetail()?.eof === false}>
+                    <Button
+                      label={t("drawer.git.load_more")}
+                      variant="outline"
+                      size="xs"
+                      onPress={() => {
+                        const entry = selectedCommit();
+                        const detail = commitDetail();
+                        if (entry && detail) {
+                          loadCommit(entry.hash, detail.nextOffset, true);
+                        }
+                      }}
+                    />
+                  </If>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {t("drawer.git.commit_patch_size", {
+                      size: formatBytes(
+                        commitDetail()?.size ?? commitDetail()?.patch.length ?? 0,
+                      ),
+                    })}
+                  </Text>
+                </View>
+              </If>
             </View>
           </If>
         </View>
@@ -862,13 +1260,36 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     label={t("drawer.git.open_project")}
                     variant="outline"
                     size="xs"
-                    onPress={() => void model.addProject(worktree.path)}
+                    onPress={() => openWorktree(worktree)}
                   />
+                  <If when={!worktree.isMain}>
+                    <Button
+                      label={t("drawer.git.merge_worktree")}
+                      variant="outline"
+                      size="xs"
+                      disabled={!worktree.canMerge}
+                      onPress={() =>
+                        model.confirm({
+                          title: t("drawer.git.merge_worktree_title"),
+                          body: t("drawer.git.merge_worktree_body", {
+                            branch: worktree.branch ?? worktree.path,
+                            path: worktree.path,
+                          }),
+                          confirmLabel: t("drawer.git.merge_confirm_label"),
+                          onConfirm: () =>
+                            showToastResult(
+                              model.client.mergeWorktree(cwd(), worktree.path),
+                              t("drawer.git.merge_worktree_failed"),
+                            ),
+                        })
+                      }
+                    />
+                  </If>
                   <Button
                     label={t("drawer.git.remove")}
                     variant="destructive"
                     size="xs"
-                    disabled={!worktree.canRemove || snapshot().busy}
+                    disabled={!worktree.canRemove}
                     onPress={() =>
                       model.confirm({
                         title: t("drawer.git.remove_worktree_title"),
@@ -884,6 +1305,11 @@ export function GitPanel(props: { model: AppModel; tick: () => number }) {
                     }
                   />
                 </View>
+                <If when={worktree.mergeReason && !worktree.canMerge}>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {worktree.mergeReason}
+                  </Text>
+                </If>
                 <If when={worktree.removeReason && !worktree.canRemove}>
                   <Text class="font-mono text-[11px] text-muted-foreground">
                     {worktree.removeReason}

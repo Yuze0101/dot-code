@@ -55,8 +55,8 @@ pub use dot_code_core::provider::{ModelInfo, ProviderKind};
 pub use error::HostError;
 pub use files::{ContextChunk, OutputChunk};
 pub use git::{
-    CommitInfo, CommitSummary, GitAction, GitBranch, GitDiff, GitFile, GitLogEntry, GitRemote,
-    GitStatus,
+    CommitInfo, CommitSummary, GitAction, GitBranch, GitCommitDetail, GitCommitFile, GitDiff,
+    GitFile, GitLogEntry, GitRemote, GitStatus, PullRequestResult,
 };
 pub use highlights::{HighlightRelease, HighlightsStatus};
 pub use host::{

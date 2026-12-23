@@ -343,6 +343,10 @@ impl Workbench {
         self.call_string("git_log", json!([cwd, limit]))
     }
 
+    pub fn git_commit(&mut self, cwd: String, revision: String, offset: u64, limit: u32) -> String {
+        self.call_string("git_commit", json!([cwd, revision, offset, limit]))
+    }
+
     pub fn git_branches(&mut self, cwd: String) -> String {
         self.call_string("git_branches", json!([cwd]))
     }
@@ -387,6 +391,10 @@ impl Workbench {
 
     pub fn remove_worktree(&mut self, cwd: String, worktree_path: String) -> String {
         self.call_string("remove_worktree", json!([cwd, worktree_path]))
+    }
+
+    pub fn create_pr(&mut self, cwd: String, title: String, body: String) -> String {
+        self.call_string("create_pr", json!([cwd, title, body]))
     }
 
     pub fn load_review(&mut self, cwd: String) -> bool {
@@ -505,8 +513,9 @@ impl Workbench {
         path: String,
         action: String,
         editor: Option<String>,
+        line: Option<u32>,
     ) -> String {
-        self.call_string("file_action", json!([root, path, action, editor]))
+        self.call_string("file_action", json!([root, path, action, editor, line]))
     }
 
     pub fn export_session(

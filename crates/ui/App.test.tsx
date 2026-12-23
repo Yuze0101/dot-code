@@ -82,7 +82,21 @@ interface Fixture {
     log?: GitLogEntryRow[];
     branches?: GitBranchRow[];
     remotes?: { name: string; url: string }[];
+    commit?: Record<
+      string,
+      {
+        files?: { path: string; added: number; removed: number; binary: boolean }[];
+        patch?: string;
+        subject?: string;
+        author?: string;
+        date?: string;
+      }
+    >;
   };
+  createPr?: { ok?: boolean; url?: string | null; created?: boolean; error?: string };
+  requireEditorLine?: boolean;
+  stagePathsError?: string;
+  commitChunkSize?: number;
   attachments?: Record<string, Record<string, unknown>>;
   terminals?: TerminalReadRow[];
   searchFiles?: string[];
@@ -3759,4 +3773,766 @@ test("attach menu keeps the clipboard paste entry as a discoverable fallback", a
   expect(app.shows("label:Attach file by path…")).toBe(true);
   await app.keyboard.press("escape");
   await app.waitUntil(() => app.shows("label:Paste image from clipboard") === false);
+});
+
+test("changes panel loads a large multi-step diff across chunks without truncation", async () => {
+  const longLine = `${"A".repeat(35_000)}TAIL_MARKER_END`;
+  const stepOne = [
+    "diff --git a/src/app.ts b/src/app.ts",
+    "--- a/src/app.ts",
+    "+++ b/src/app.ts",
+    "@@ -0,0 +1,2 @@",
+    `+${longLine}`,
+    `+${"B".repeat(35_000)}`,
+  ].join("\n");
+  const stepTwo = [
+    "diff --git a/src/other.ts b/src/other.ts",
+    "--- /dev/null",
+    "+++ b/src/other.ts",
+    "@@ -0,0 +1 @@",
+    "+second-step-marker",
+  ].join("\n");
+  const checkpointFiles = {
+    ...baseCheckpoint,
+    steps: [
+      { step: 1, callId: "call-1", patchPath: "/tmp/dot-code/session/changes/0001.patch" },
+      { step: 2, callId: "call-2", patchPath: "/tmp/dot-code/session/changes/0002.patch" },
+    ],
+    files: [
+      ...baseCheckpoint.files,
+      {
+        step: 2,
+        path: "src/other.ts",
+        status: "added" as const,
+        added: 1,
+        removed: 0,
+        binary: false,
+      },
+    ],
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: toolEvents,
+        checkpoints: [checkpointFiles],
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+      },
+      {
+        patches: { "s1:1": stepOne, "s1:2": stepTwo },
+        patchChunkSize: 4096,
+      },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("TAIL_MARKER_END")),
+  );
+  expect(app.texts().some((text) => text.includes("second-step-marker"))).toBe(true);
+  expect(
+    app.texts().some((text) => text.includes("truncated at the safety limit")),
+  ).toBe(false);
+});
+
+test("changes review supports shift-selected line ranges", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { events: toolEvents, checkpoints: [baseCheckpoint] },
+      { patches: { "s1:1": patchText } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitUntil(() => app.texts().includes("Current"));
+  await app.waitFor("id:diff-line:new:1");
+  await app.press("id:diff-line:new:1");
+  await app.waitFor("text:Comment on src/app.ts:1");
+  if (app.shows("id:terminal-shell")) {
+    await app.type("label:Comment on src/app.ts:1", "Fix this line");
+    await app.press("Add to draft");
+    await app.waitFor("id:composer-input");
+    expect(app.value("id:composer-input")).toContain("Review: src/app.ts:1");
+    expect(app.value("id:composer-input")).toContain("const next = 2;");
+    return;
+  }
+  await app.press("Cancel");
+  await app.keyboard.down("shift");
+  await app.press("id:diff-line:new:2");
+  await app.keyboard.up("shift");
+  await app.waitFor("text:Comment 2 lines");
+  await app.press("text:Comment 2 lines");
+  await app.waitFor("text:Comment on src/app.ts:1-2");
+  await app.type("label:Comment on src/app.ts:1-2", "Fix both lines");
+  await app.press("Add to draft");
+  await app.waitFor("id:composer-input");
+  const draft = app.value("id:composer-input");
+  expect(draft).toContain("Review: src/app.ts:1-2");
+  expect(draft).toContain("const next = 2;");
+  expect(draft).toContain("export { next };");
+});
+
+test("changes panel queries staged files and shows overlap while a turn runs", async () => {
+  const runningSession = session("s1", "Fix login", true, "gpt-test", "running");
+  const stagedFile: GitFileRow = {
+    path: "src/app.ts",
+    index: "M",
+    worktree: " ",
+    staged: true,
+    unstaged: false,
+    untracked: false,
+    added: 2,
+    removed: 1,
+    binary: false,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        sessions: [runningSession],
+        activeId: "s1",
+        running: true,
+        busy: true,
+        events: toolEvents,
+        checkpoints: [baseCheckpoint],
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+          dirty: true,
+          stagedCount: 1,
+        },
+      },
+      { patches: { "s1:1": patchText }, git: { files: [stagedFile] } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("1 file is already staged in Git")),
+  );
+});
+
+test("quick commit commits only staged files and never silently stages the rest", async () => {
+  const staged: GitFileRow = {
+    path: "staged.ts",
+    index: "M",
+    worktree: " ",
+    staged: true,
+    unstaged: false,
+    untracked: false,
+    added: 1,
+    removed: 0,
+    binary: false,
+  };
+  const unstaged: GitFileRow = {
+    path: "unstaged.ts",
+    index: " ",
+    worktree: "M",
+    staged: false,
+    unstaged: true,
+    untracked: false,
+    added: 1,
+    removed: 0,
+    binary: false,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+          dirty: true,
+          stagedCount: 1,
+          unstagedCount: 1,
+        },
+        commit: {
+          ...EMPTY_SNAPSHOT.commit,
+          available: true,
+          isRepo: true,
+          stagedCount: 1,
+          unstagedCount: 1,
+          canCommit: true,
+          conflict: false,
+        },
+      },
+      { git: { files: [staged, unstaged] }, stagePathsError: "stage should not run" },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Commit 2 changed files on main");
+  await app.waitFor("text:Commit message");
+  await app.type("label:Commit message", "Only staged");
+  await app.press("Continue");
+  await app.waitUntil(() => app.texts().includes("Committed"));
+  expect(app.texts()).not.toContain("stage should not run");
+  expect(app.texts().some((text) => text.includes("Stage all"))).toBe(false);
+});
+
+test("quick commit asks before staging all files when nothing is staged", async () => {
+  const unstaged: GitFileRow = {
+    path: "a.txt",
+    index: " ",
+    worktree: "M",
+    staged: false,
+    unstaged: true,
+    untracked: false,
+    added: 1,
+    removed: 0,
+    binary: false,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+          dirty: true,
+          unstagedCount: 1,
+        },
+        commit: {
+          ...EMPTY_SNAPSHOT.commit,
+          available: true,
+          isRepo: true,
+          stagedCount: 0,
+          unstagedCount: 1,
+          canCommit: false,
+          commitReason: "No staged changes to commit.",
+          conflict: false,
+        },
+      },
+      { git: { files: [unstaged] } },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Commit 1 changed file on main");
+  await app.waitFor("text:Commit message");
+  await app.type("label:Commit message", "Stage all then commit");
+  await app.press("Continue");
+  await app.waitFor("text:Stage all files?");
+  expect(app.texts().some((text) => text.includes("Stage all 1 changed files"))).toBe(true);
+  await app.press("Stage all & commit");
+  await app.waitUntil(() => app.texts().includes("Committed"));
+});
+
+test("worktree merge action confirms, runs, refreshes and shows blocked reasons", async () => {
+  const main = {
+    path: "/work/dot-code",
+    shortPath: "dot-code",
+    head: "abc1234",
+    branch: "main",
+    bare: false,
+    detached: false,
+    locked: false,
+    lockReason: null,
+    prunable: false,
+    prunableReason: null,
+    isMain: true,
+    isCurrent: true,
+    dirty: false,
+    dirtyReason: null,
+    runningSessions: 0,
+    canMerge: false,
+    mergeReason: "The main worktree cannot be merged into itself.",
+    canRemove: false,
+    removeReason: "The main worktree cannot be removed.",
+  };
+  const feature = {
+    ...main,
+    path: "/tmp/dot-code-worktrees/feature",
+    shortPath: "feature",
+    branch: "feature/x",
+    isMain: false,
+    isCurrent: false,
+    canMerge: true,
+    mergeReason: null,
+    canRemove: true,
+    removeReason: null,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+        worktrees: {
+          available: true,
+          reason: null,
+          repositoryRoot: "/work/dot-code",
+          mainPath: "/work/dot-code",
+          currentPath: "/work/dot-code",
+          worktrees: [main, feature],
+        },
+      },
+      {},
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("label:Worktrees tab");
+  await app.waitFor("text:feature/x");
+  await app.press("Merge worktree…");
+  await app.waitFor("text:Merge worktree?");
+  await app.press("Merge");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Merged feature/x into main.")),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((text) =>
+      text.includes("The worktree branch is already checked out in the main worktree."),
+    ),
+  );
+});
+
+test("creating a worktree runs its project setup scripts in that worktree", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+        worktrees: {
+          available: true,
+          reason: null,
+          repositoryRoot: "/work/dot-code",
+          mainPath: "/work/dot-code",
+          currentPath: "/work/dot-code",
+          worktrees: [],
+        },
+      },
+      {
+        projectScripts: {
+          "/work/dot-code": [
+            { name: "Setup", command: "echo setup-ready", setup: true },
+            { name: "Manual", command: "echo manual-skip", setup: false },
+          ],
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("label:Worktrees tab");
+  await app.press("New isolated worktree…");
+  await app.type("label:New isolated worktree", "feat/setup");
+  await app.press("Create worktree");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Created worktree at /tmp/dot-code-worktrees/feat/setup")),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("$ echo setup-ready")),
+  );
+  expect(app.texts().some((text) => text.includes("$ echo manual-skip"))).toBe(false);
+});
+
+test("opening a worktree project runs its setup scripts there", async () => {
+  const main = {
+    path: "/work/dot-code",
+    shortPath: "dot-code",
+    head: "abc1234",
+    branch: "main",
+    bare: false,
+    detached: false,
+    locked: false,
+    lockReason: null,
+    prunable: false,
+    prunableReason: null,
+    isMain: true,
+    isCurrent: true,
+    dirty: false,
+    dirtyReason: null,
+    runningSessions: 0,
+    canMerge: false,
+    mergeReason: "The main worktree cannot be merged into itself.",
+    canRemove: false,
+    removeReason: "The main worktree cannot be removed.",
+  };
+  const feature = {
+    ...main,
+    path: "/tmp/dot-code-worktrees/opened",
+    shortPath: "opened",
+    branch: "feature/opened",
+    isMain: false,
+    isCurrent: false,
+    canMerge: true,
+    mergeReason: null,
+    canRemove: true,
+    removeReason: null,
+  };
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+        worktrees: {
+          available: true,
+          reason: null,
+          repositoryRoot: "/work/dot-code",
+          mainPath: "/work/dot-code",
+          currentPath: "/work/dot-code",
+          worktrees: [main, feature],
+        },
+      },
+      {
+        projectScripts: {
+          "/work/dot-code": [
+            { name: "Setup", command: "echo setup-opened", setup: true },
+          ],
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("label:Worktrees tab");
+  await app.waitFor("text:feature/opened");
+  await app.press("label:Open project >> nth=1");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("$ echo setup-opened")),
+  );
+});
+
+test("project scripts run in their own project instead of the active session folder", async () => {
+  const other = session("s2", "Other project", false, "gpt-test", "idle", {
+    cwd: "/work/other",
+    branch: "main",
+  });
+  const app = await openHarness(
+    activeFixture(
+      {
+        sessions: [other],
+        activeId: "s2",
+        cwd: "/work/other",
+        currentProject: {
+          cwd: "/work/dot-code",
+          name: "dot-code",
+          root: "/work/dot-code",
+          branch: "main",
+          trusted: true,
+          exists: true,
+          sessions: [],
+        },
+      },
+      {
+        projectScripts: {
+          "/work/dot-code": [{ name: "Run A", command: "echo project-a", setup: false }],
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Project scripts…");
+  await app.waitFor("text:Run A");
+  await app.press("Run A");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("$ echo project-a")),
+  );
+  expect(app.texts()).toContain("/work/dot-code");
+  expect(app.texts().some((text) => text.includes("/work/other"))).toBe(false);
+});
+
+test("project scripts reject names beyond 60 characters in the editor", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        projectScripts: {
+          "/work/dot-code": [
+            { name: "x".repeat(61), command: "echo ok", setup: false },
+          ],
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Project scripts…");
+  await app.press("Edit scripts…");
+  await app.waitFor("label:Name (Dev server)");
+  await app.press("Save");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("script name is invalid")),
+  );
+  expect(app.shows("label:Name (Dev server)")).toBe(true);
+});
+
+test("history opens commit inspection with files, paged patch and back", async () => {
+  const detailPatch = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1 +1,2 @@",
+    "-old",
+    "+new",
+    "+END_MARKER",
+  ].join("\n");
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+      },
+      {
+        git: {
+          log: [
+            {
+              hash: "abcdef123456",
+              shortHash: "abcdef1",
+              subject: "Initial commit",
+              author: "Tester",
+              date: "2026-12-20",
+            },
+          ],
+          commit: {
+            abcdef123456: {
+              files: [{ path: "a.ts", added: 2, removed: 1, binary: false }],
+              patch: detailPatch,
+            },
+          },
+        },
+        commitChunkSize: 45,
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("label:History tab");
+  await app.waitFor("text:Initial commit");
+  await app.press("label:Commit abcdef1 Initial commit");
+  await app.waitFor("id:commit-detail");
+  await app.waitFor("text:a.ts");
+  expect(app.texts().some((text) => text.includes("patch"))).toBe(true);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    if (app.texts().some((text) => text.includes("END_MARKER"))) {
+      break;
+    }
+    if (app.shows("label:Load more")) {
+      await app.press("Load more");
+    } else {
+      await app.wait(50);
+    }
+  }
+  await app.waitUntil(() => app.texts().some((text) => text.includes("END_MARKER")));
+  await app.press("Back to history");
+  await app.waitUntil(() => app.shows("id:commit-detail") === false);
+  expect(app.texts()).toContain("Initial commit");
+});
+
+test("composer branch chip lists and switches branches", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+      },
+      {
+        git: {
+          branches: [
+            { name: "main", current: true, merged: true },
+            { name: "feature/x", current: false, merged: false },
+          ],
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:On branch main. Open branch menu.");
+  await app.waitFor("text:feature/x");
+  await app.press("feature/x");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Switched to feature/x")),
+  );
+  await app.waitUntil(() => app.shows("label:On branch feature/x. Open branch menu."));
+});
+
+test("git panel creates a pull request and falls back to the compare page", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "feature/x",
+          hasRemote: true,
+          remote: "origin",
+        },
+      },
+      {
+        createPr: {
+          ok: true,
+          url: "https://github.com/owner/repo/compare/main...feature%2Fx?expand=1",
+          created: false,
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("Git actions");
+  await app.waitFor("text:Create pull request…");
+  await app.press("Create pull request…");
+  await app.waitFor("text:Pull request title");
+  await app.type("label:Pull request title", "Fix branch");
+  await app.press("Continue");
+  await app.waitFor("text:Open a pull request?");
+  await app.press("Create pull request");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Opened the pull request page")),
+  );
+});
+
+test("remote add asks for confirmation before running", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+        },
+      },
+      { git: { remotes: [] } },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.press("label:Remotes tab");
+  await app.press("Add remote…");
+  await app.type("label:Remote name", "origin");
+  await app.press("Next");
+  await app.type("label:Remote URL", "https://example.com/org/repo.git");
+  await app.press("Add remote");
+  await app.waitFor("text:Add remote?");
+  expect(app.texts().some((text) => text.includes("https://example.com/org/repo.git"))).toBe(true);
+  await app.press("Add remote");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("add origin")));
+});
+
+test("git diffs quote lines into the draft", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        git: {
+          ...EMPTY_SNAPSHOT.git,
+          available: true,
+          isRepo: true,
+          root: "/work/dot-code",
+          branch: "main",
+          dirty: true,
+          unstagedCount: 1,
+        },
+      },
+      {
+        git: {
+          files: [
+            {
+              path: "src/app.ts",
+              index: " ",
+              worktree: "M",
+              staged: false,
+              unstaged: true,
+              untracked: false,
+              added: 2,
+              removed: 1,
+              binary: false,
+            },
+          ],
+          diff: { "src/app.ts": patchText },
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:Workspace menu");
+  await app.press("label:Workspace menu");
+  await app.press("Git actions…");
+  await app.waitFor("id:git-panel");
+  await app.waitFor("id:diff-line:new:2");
+  await app.press("id:diff-line:new:2");
+  await app.waitFor("text:Comment on src/app.ts:2");
+  await app.type("label:Comment on src/app.ts:2", "Quote this line");
+  await app.press("Add to draft");
+  await app.waitFor("id:composer-input");
+  const draft = app.value("id:composer-input");
+  expect(draft).toContain("Review: src/app.ts:2");
+  expect(draft).toContain("export { next };");
+});
+
+test("changes editor passes the selected line to the editor action", async () => {
+  const app = await openHarness(
+    activeFixture(
+      { events: toolEvents, checkpoints: [baseCheckpoint] },
+      { patches: { "s1:1": patchText }, requireEditorLine: true },
+    ),
+  );
+  await app.waitFor("id:main-header");
+  await app.press("label:Workspace menu");
+  await app.press("Changes");
+  await app.waitFor("id:changes-panel");
+  await app.waitFor("id:diff-line:new:2");
+  await app.press("id:diff-line:new:2");
+  await app.waitFor("text:Comment on src/app.ts:2");
+  await app.press("Cancel");
+  await app.press("label:Open src/app.ts in editor");
+  await app.wait(100);
+  expect(app.texts().some((text) => text.includes("editor line missing"))).toBe(false);
 });

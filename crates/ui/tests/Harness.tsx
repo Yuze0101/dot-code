@@ -7,6 +7,8 @@ import {
   type FileBrowseRow,
   type FileContentRow,
   type GitBranchRow,
+  type GitCommitDetailRow,
+  type GitCommitFileRow,
   type GitFileRow,
   type GitLogEntryRow,
   type McpServerRow,
@@ -129,7 +131,21 @@ interface Fixture {
     log?: GitLogEntryRow[];
     branches?: GitBranchRow[];
     remotes?: { name: string; url: string }[];
+    commit?: Record<
+      string,
+      {
+        files?: GitCommitFileRow[];
+        patch?: string;
+        subject?: string;
+        author?: string;
+        date?: string;
+      }
+    >;
   };
+  createPr?: { ok?: boolean; url?: string | null; created?: boolean; error?: string };
+  requireEditorLine?: boolean;
+  stagePathsError?: string;
+  commitChunkSize?: number;
   attachments?: Record<string, AttachmentInspectRow>;
   terminals?: TerminalReadRow[];
   searchFiles?: string[];
@@ -416,6 +432,10 @@ class FakeWorkbench implements WorkbenchClient {
     confirmMove: boolean;
   } | null = null;
   gitFixture: NonNullable<Fixture["git"]>;
+  createPrFixture?: Fixture["createPr"];
+  requireEditorLine: boolean;
+  stagePathsError?: string;
+  commitChunkSize?: number;
   attachments: Record<string, AttachmentInspectRow>;
   terminals: TerminalReadRow[];
   searchableFiles: string[];
@@ -685,6 +705,10 @@ class FakeWorkbench implements WorkbenchClient {
     }));
     this.serviceHealthInfo = fixture.serviceHealth;
     this.gitFixture = fixture.git ?? {};
+    this.createPrFixture = fixture.createPr;
+    this.requireEditorLine = fixture.requireEditorLine ?? false;
+    this.stagePathsError = fixture.stagePathsError;
+    this.commitChunkSize = fixture.commitChunkSize;
     this.attachments = fixture.attachments ?? {};
     this.terminals = (fixture.terminals ?? []).map((item) => ({ ...item }));
     this.searchableFiles = fixture.searchFiles ?? [];
@@ -2490,6 +2514,37 @@ class FakeWorkbench implements WorkbenchClient {
     } catch {
       return JSON.stringify({ ok: false, error: "invalid scripts JSON" });
     }
+    if (!Array.isArray(items)) {
+      return JSON.stringify({ ok: false, error: "project scripts must be an array" });
+    }
+    if (items.length > 30) {
+      return JSON.stringify({
+        ok: false,
+        error: "too many project scripts; limit 30",
+      });
+    }
+    for (const item of items) {
+      const name = item.name.trim();
+      const command = item.command.trim();
+      if (!name) {
+        return JSON.stringify({ ok: false, error: "script name is required" });
+      }
+      if (name.length > 60 || /[\x00-\x1f\x7f]/.test(name)) {
+        return JSON.stringify({ ok: false, error: "script name is invalid" });
+      }
+      if (!command) {
+        return JSON.stringify({
+          ok: false,
+          error: `script command is required for ${name}`,
+        });
+      }
+      if (command.length > 4000 || /[\n\r\0]/.test(command)) {
+        return JSON.stringify({
+          ok: false,
+          error: `script command is invalid for ${name}`,
+        });
+      }
+    }
     this.projectScripts[cwd] = items.map((item) => ({ ...item }));
     this.lastSavedScripts[cwd] = items.map((item) => ({ ...item }));
     return JSON.stringify({ ok: true, items: this.projectScripts[cwd] });
@@ -2750,6 +2805,20 @@ class FakeWorkbench implements WorkbenchClient {
       canRemove: true,
       removeReason: null,
     };
+    this.directories[target] = {
+      ...(this.directories[target] ?? {}),
+      exists: true,
+      root: this.current.projectRoot || this.current.cwd || target,
+      branch: trimmed,
+      trusted: this.current.trusted,
+    };
+    this.updateProject(target, {
+      branch: trimmed,
+      exists: true,
+      trusted: this.current.trusted,
+      root: this.current.projectRoot || this.current.cwd || target,
+    });
+    this.rememberDir(target);
     this.current = {
       ...this.current,
       worktrees: {
@@ -3507,9 +3576,13 @@ class FakeWorkbench implements WorkbenchClient {
   fileAction(
     _root: "work" | "session",
     _path: string,
-    _action: string,
+    action: string,
     _editor: string | null,
+    line?: number | null,
   ): string {
+    if (this.requireEditorLine && action === "editor" && (line === null || line === undefined)) {
+      return JSON.stringify({ ok: false, error: "editor line missing" });
+    }
     return JSON.stringify({ ok: true });
   }
 
@@ -3712,6 +3785,32 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   stagePaths(_cwd: string, paths: string[]): string {
+    if (this.stagePathsError) {
+      return JSON.stringify({ ok: false, error: this.stagePathsError });
+    }
+    if (this.gitFixture.files) {
+      const wanted = new Set(paths);
+      this.gitFixture.files = this.gitFixture.files.map((file) =>
+        wanted.has(file.path)
+          ? {
+              ...file,
+              staged: true,
+              index: file.untracked ? "A" : file.index === " " ? "M" : file.index,
+            }
+          : file,
+      );
+      const stagedCount = this.gitFixture.files.filter((file) => file.staged).length;
+      this.current = {
+        ...this.current,
+        commit: {
+          ...this.current.commit,
+          stagedCount,
+          canCommit: stagedCount > 0 && !this.current.commit.conflict,
+          commitReason: stagedCount > 0 ? null : "No staged changes to commit.",
+        },
+      };
+      this.publish();
+    }
     return JSON.stringify({ ok: true, message: `staged ${paths.length}` });
   }
 
@@ -3726,11 +3825,65 @@ class FakeWorkbench implements WorkbenchClient {
     return JSON.stringify({ ok: true, entries: this.gitFixture.log ?? [] });
   }
 
+  gitCommit(_cwd: string, revision: string, offset: number, limit: number): string {
+    const entry = (this.gitFixture.log ?? []).find((item) => item.hash === revision);
+    const detail = this.gitFixture.commit?.[revision];
+    if (!entry && !detail) {
+      return JSON.stringify({ ok: false, error: "commit unavailable" });
+    }
+    const patch = detail?.patch ?? "";
+    const chunk = Math.min(limit, this.commitChunkSize ?? limit);
+    const end = Math.min(patch.length, offset + Math.max(1, chunk));
+    const result: GitCommitDetailRow = {
+      ok: true,
+      hash: entry?.hash ?? revision,
+      shortHash: entry?.shortHash ?? revision.slice(0, 7),
+      subject: detail?.subject ?? entry?.subject ?? "",
+      author: detail?.author ?? entry?.author ?? "",
+      date: detail?.date ?? entry?.date ?? "",
+      files: detail?.files ?? [],
+      patch: patch.slice(offset, end),
+      nextOffset: end,
+      eof: end >= patch.length,
+      size: patch.length,
+    };
+    return JSON.stringify(result);
+  }
+
+  createPr(_cwd: string, _title: string, _body: string): string {
+    const fixture = this.createPrFixture ?? {};
+    return JSON.stringify({
+      ok: fixture.ok ?? true,
+      error: fixture.error,
+      url: fixture.url ?? "https://example.test/pull/1",
+      created: fixture.created ?? true,
+      output: "",
+    });
+  }
+
   gitBranches(_cwd: string): string {
     return JSON.stringify({ ok: true, branches: this.gitFixture.branches ?? [] });
   }
 
   gitBranchAction(_cwd: string, action: string, branch: string): string {
+    if (action === "switch" || action === "create") {
+      const branches = this.gitFixture.branches ?? [];
+      const known = branches.some((item) => item.name === branch);
+      const nextBranches: GitBranchRow[] =
+        action === "create" && !known
+          ? [...branches.map((item) => ({ ...item, current: false })), { name: branch, current: true, merged: false }]
+          : branches.map((item) => ({ ...item, current: item.name === branch }));
+      this.gitFixture.branches = nextBranches;
+      this.current = {
+        ...this.current,
+        git: {
+          ...this.current.git,
+          branch,
+          hasRemote: this.current.git.hasRemote || Boolean(this.gitFixture.remotes?.length),
+        },
+      };
+      this.publish();
+    }
     return JSON.stringify({ ok: true, message: `${action} ${branch}` });
   }
 

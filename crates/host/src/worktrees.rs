@@ -191,7 +191,7 @@ impl Host {
                         .join(path)
                 }
             }
-            _ => default_worktree_path(&root, branch)?,
+            _ => default_worktree_path(self.home.root(), &root, branch)?,
         };
         let target = lexical_normalize(&target);
         if target.starts_with(&root) {
@@ -275,16 +275,18 @@ impl Host {
             .args(["-c", "core.fileMode=false"])
             .arg("-C")
             .arg(&main.path)
-            .args(["merge", "--no-edit", branch])
+            .args(["merge", "--no-ff", "--no-edit", branch])
             .env("GIT_TERMINAL_PROMPT", "0")
             .stdin(Stdio::null())
             .output()
             .map_err(|error| HostError::message(format!("failed to run git merge: {error}")))?;
         if !output.status.success() {
+            let _ = git_stdout(Path::new(&main.path), &["merge", "--abort"]);
             return Err(HostError::message(format!(
-                "{}; resolve any conflicts in {}",
-                git_error(&output),
-                main.path
+                "The merge into {} conflicts, so it was undone; nothing changed in {}: {}",
+                main.branch.as_deref().unwrap_or("the main worktree"),
+                main.path,
+                git_error(&output)
             )));
         }
         Ok(format!(
@@ -392,25 +394,51 @@ fn parse_worktrees(text: &str) -> Vec<WorktreeInfo> {
     entries
 }
 
-fn default_worktree_path(root: &Path, branch: &str) -> Result<PathBuf, HostError> {
-    let parent = root
-        .parent()
-        .ok_or_else(|| HostError::message("Repository root has no parent directory."))?;
-    let name = root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "repo".to_string());
-    let suffix: String = branch
+fn safe_worktree_segment(value: &str, fallback: &str) -> String {
+    let cleaned: String = value
         .chars()
         .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+            if character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-') {
                 character
             } else {
                 '-'
             }
         })
+        .take(60)
         .collect();
-    Ok(parent.join(format!("{name}-{}", suffix.trim_matches('-'))))
+    let cleaned = cleaned.trim_matches('-');
+    if cleaned.is_empty() {
+        fallback.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn default_worktree_path(home: &Path, root: &Path, branch: &str) -> Result<PathBuf, HostError> {
+    let repository = root
+        .file_name()
+        .map(|name| safe_worktree_segment(&name.to_string_lossy(), "repository"))
+        .unwrap_or_else(|| "repository".to_string());
+    let parent = home.join("worktrees").join(repository);
+    let branch = safe_worktree_segment(branch, "worktree");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mut attempt = 0u32;
+    loop {
+        let suffix = nanos.wrapping_add(u128::from(attempt)) & 0xff_ffff;
+        let candidate = parent.join(format!("{branch}-{suffix:06x}"));
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+        attempt = attempt.wrapping_add(1);
+        if attempt > 1024 {
+            return Err(HostError::message(
+                "Could not choose a unique worktree path.",
+            ));
+        }
+    }
 }
 
 fn same_path(left: &str, right: &str) -> bool {
@@ -467,5 +495,56 @@ mod tests {
         host.remove_worktree(repo.path(), &target).unwrap();
         assert!(!target.exists());
         assert_eq!(host.worktrees(repo.path()).worktrees.len(), 1);
+    }
+
+    #[test]
+    fn default_worktree_paths_live_under_home_worktrees() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-b", "main"]);
+        git(repo.path(), &["config", "user.email", "test@example.com"]);
+        git(repo.path(), &["config", "user.name", "Test User"]);
+        fs::write(repo.path().join("a.txt"), "hello\n").unwrap();
+        git(repo.path(), &["add", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "initial"]);
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let created = host
+            .create_worktree(repo.path(), "feature/managed", None)
+            .unwrap();
+        let expected = home.path().join("worktrees");
+        assert!(Path::new(&created.path).starts_with(expected));
+        assert!(created.branch.as_deref() == Some("feature/managed"));
+        host.remove_worktree(repo.path(), Path::new(&created.path))
+            .unwrap();
+    }
+
+    #[test]
+    fn merge_conflicts_are_aborted_without_touching_the_main_worktree() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-b", "main"]);
+        git(repo.path(), &["config", "user.email", "test@example.com"]);
+        git(repo.path(), &["config", "user.name", "Test User"]);
+        fs::write(repo.path().join("a.txt"), "hello\n").unwrap();
+        git(repo.path(), &["add", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "initial"]);
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let target = repo.path().join("..").join("worktree-conflict");
+        host.create_worktree(repo.path(), "feature/conflict", Some(&target))
+            .unwrap();
+        fs::write(target.join("a.txt"), "worktree\n").unwrap();
+        git(&target, &["add", "a.txt"]);
+        git(&target, &["commit", "-m", "worktree change"]);
+        fs::write(repo.path().join("a.txt"), "main change\n").unwrap();
+        git(repo.path(), &["add", "a.txt"]);
+        git(repo.path(), &["commit", "-m", "main change"]);
+        let error = host.merge_worktree(repo.path(), &target).unwrap_err();
+        assert!(error.to_string().contains("conflicts"));
+        assert_eq!(
+            fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+            "main change\n"
+        );
+        assert!(!repo.path().join(".git").join("MERGE_HEAD").exists());
+        host.remove_worktree(repo.path(), &target).unwrap();
     }
 }

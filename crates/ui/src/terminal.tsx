@@ -80,7 +80,10 @@ export function TerminalDock(props: { model: AppModel }) {
   let lastOutputAt = 0;
   let hasAttached = false;
   let lastCommandSeq = 0;
-  let pendingCommand: { sid: string; command: string; name: string | null } | null = null;
+  let pendingCommand: {
+    sid: string;
+    commands: { command: string | null; name: string | null }[];
+  } | null = null;
   let dragFrom = DEFAULT_TERM_HEIGHT;
 
   const clampHeight = (value: number) =>
@@ -219,7 +222,14 @@ export function TerminalDock(props: { model: AppModel }) {
       return;
     }
     lastCommandSeq = request.seq;
-    let sid = model.activeId();
+    const commands = [
+      { command: request.command, name: request.name ?? null },
+      ...(request.followUps ?? []).map((item) => ({
+        command: item.command,
+        name: item.name ?? null,
+      })),
+    ];
+    let sid = request.sessionId ?? model.activeId();
     if (!sid) {
       if (!model.client.createSession) {
         status.set(t("terminal.status.conversation_failed"));
@@ -241,12 +251,12 @@ export function TerminalDock(props: { model: AppModel }) {
         return;
       }
       sid = created.id;
-      pendingCommand = { sid, command: request.command, name: request.name ?? null };
+      pendingCommand = { sid, commands };
       model.refresh();
       model.client.select(sid);
       model.refresh();
     } else {
-      pendingCommand = { sid, command: request.command, name: request.name ?? null };
+      pendingCommand = { sid, commands };
     }
     model.terminalOpen.set(true);
     commandTick.update((value) => value + 1);
@@ -288,7 +298,9 @@ export function TerminalDock(props: { model: AppModel }) {
     if (pendingCommand && pendingCommand.sid === sid) {
       const request = pendingCommand;
       pendingCommand = null;
-      startTerminal(sid, request.command, request.name);
+      for (const item of request.commands) {
+        startTerminal(sid, item.command, item.name);
+      }
       return;
     }
     if (items.length === 0) {

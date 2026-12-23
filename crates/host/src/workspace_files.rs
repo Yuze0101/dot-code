@@ -462,6 +462,7 @@ pub fn file_action(
     path: &str,
     action: &str,
     editor: Option<&str>,
+    line: Option<u32>,
 ) -> Result<String, HostError> {
     let root = resolve_root(root)?;
     let raw = path.trim();
@@ -500,7 +501,7 @@ pub fn file_action(
                     return Err(HostError::message(format!("unsupported editor: {other}")));
                 }
             };
-            let mut command = editor_command(binary, &target);
+            let mut command = editor_command(binary, &target, line);
             command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -594,16 +595,41 @@ fn browser_target(target: &Path) -> Command {
 }
 
 #[cfg(target_os = "windows")]
-fn editor_command(binary: &str, target: &Path) -> Command {
+fn editor_command(binary: &str, target: &Path, line: Option<u32>) -> Command {
     let mut command = Command::new("cmd");
-    command.args(["/C", "start", ""]).arg(binary).arg(target);
+    command.args(["/C", "start", ""]).arg(binary);
+    if target.is_file() {
+        if let Some(line) = line {
+            let target_line = format!("{}:{}", target.display(), line.max(1));
+            if binary != "zed" {
+                command.arg("--goto");
+            }
+            command.arg(target_line);
+            return command;
+        }
+    }
+    command.arg(target);
     command
 }
 
 #[cfg(not(target_os = "windows"))]
-fn editor_command(binary: &str, target: &Path) -> Command {
+fn editor_arguments(binary: &str, target: &Path, line: Option<u32>) -> Vec<std::ffi::OsString> {
+    if target.is_file() {
+        if let Some(line) = line {
+            let target_line = format!("{}:{}", target.display(), line.max(1));
+            if binary == "zed" {
+                return vec![target_line.into()];
+            }
+            return vec!["--goto".into(), target_line.into()];
+        }
+    }
+    vec![target.as_os_str().to_os_string()]
+}
+
+#[cfg(not(target_os = "windows"))]
+fn editor_command(binary: &str, target: &Path, line: Option<u32>) -> Command {
     let mut command = Command::new(binary);
-    command.arg(target);
+    command.args(editor_arguments(binary, target, line));
     command
 }
 
@@ -786,13 +812,47 @@ mod tests {
     fn file_actions_reject_escapes_missing_targets_and_bad_editors() {
         let temp = fixture();
         let root = temp.path();
-        assert!(file_action(root, "../outside.txt", "open", None).is_err());
-        assert!(file_action(root, "missing.txt", "open", None).is_err());
-        assert!(file_action(root, "notes.txt", "bogus", None).is_err());
-        assert!(file_action(root, "notes.txt", "editor", None).is_err());
-        assert!(file_action(root, "notes.txt", "editor", Some("unknown")).is_err());
+        assert!(file_action(root, "../outside.txt", "open", None, None).is_err());
+        assert!(file_action(root, "missing.txt", "open", None, None).is_err());
+        assert!(file_action(root, "notes.txt", "bogus", None, None).is_err());
+        assert!(file_action(root, "notes.txt", "editor", None, None).is_err());
+        assert!(file_action(root, "notes.txt", "editor", Some("unknown"), None).is_err());
         let outside = tempfile::tempdir().unwrap();
         let absolute_missing = outside.path().join("nope.txt");
-        assert!(file_action(root, &absolute_missing.display().to_string(), "open", None).is_err());
+        assert!(file_action(
+            root,
+            &absolute_missing.display().to_string(),
+            "open",
+            None,
+            None
+        )
+        .is_err());
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn editor_arguments_open_files_at_a_given_line() {
+        let temp = fixture();
+        let root = temp.path();
+        let file = root.join("notes.txt");
+        for editor in ["code", "cursor", "windsurf"] {
+            let args = editor_arguments(editor, &file, Some(12));
+            assert_eq!(
+                args,
+                vec![
+                    std::ffi::OsString::from("--goto"),
+                    std::ffi::OsString::from(format!("{}:12", file.display()))
+                ]
+            );
+        }
+        let zed = editor_arguments("zed", &file, Some(12));
+        assert_eq!(
+            zed,
+            vec![std::ffi::OsString::from(format!("{}:12", file.display()))]
+        );
+        let folder = editor_arguments("code", root, Some(12));
+        assert_eq!(folder, vec![root.as_os_str().to_os_string()]);
+        let plain = editor_arguments("code", &file, None);
+        assert_eq!(plain, vec![file.as_os_str().to_os_string()]);
     }
 }

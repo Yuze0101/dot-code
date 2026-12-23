@@ -559,9 +559,6 @@ impl Core {
     }
 
     pub fn git_action(&mut self, cwd: String, action: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot run git actions while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -584,9 +581,6 @@ impl Core {
     }
 
     pub fn git_files(&mut self, cwd: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot read git files while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -602,9 +596,6 @@ impl Core {
     }
 
     pub fn git_diff(&mut self, cwd: String, path: String, staged: bool) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot read a git diff while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -620,9 +611,6 @@ impl Core {
     }
 
     pub fn stage_paths(&mut self, cwd: String, paths: Vec<String>) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot stage paths while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -641,9 +629,6 @@ impl Core {
     }
 
     pub fn discard_paths(&mut self, cwd: String, paths: Vec<String>, confirmed: bool) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot discard changes while a session is running.");
-        }
         if !confirmed {
             return json!({
                 "ok": false,
@@ -670,9 +655,6 @@ impl Core {
     }
 
     pub fn git_log(&mut self, cwd: String, limit: u32) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot read git log while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -687,10 +669,40 @@ impl Core {
         }
     }
 
-    pub fn git_branches(&mut self, cwd: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot read git branches while a session is running.");
+    pub fn git_commit(&mut self, cwd: String, revision: String, offset: u64, limit: u32) -> String {
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.git_show(&cwd, &revision, offset, limit as usize) {
+            Ok(detail) => ok_json(detail),
+            Err(error) => error_json(error.to_string()),
         }
+    }
+
+    pub fn create_pr(&mut self, cwd: String, title: String, body: String) -> String {
+        let cwd = match self.resolved_cwd(&cwd) {
+            Ok(cwd) => cwd,
+            Err(error) => return error_json(error),
+        };
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.create_pr(&cwd, &title, &body) {
+            Ok(result) => {
+                self.reload_capabilities();
+                ok_json(result)
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn git_branches(&mut self, cwd: String) -> String {
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -706,9 +718,6 @@ impl Core {
     }
 
     pub fn git_branch_action(&mut self, cwd: String, action: String, branch: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot run branch actions while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -727,9 +736,6 @@ impl Core {
     }
 
     pub fn git_remotes(&mut self, cwd: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot read git remotes while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -751,9 +757,6 @@ impl Core {
         name: String,
         url: Option<String>,
     ) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot run remote actions while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -772,9 +775,6 @@ impl Core {
     }
 
     pub fn commit(&mut self, cwd: String, message: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot commit while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -798,9 +798,6 @@ impl Core {
     }
 
     pub fn unstage(&mut self, cwd: String, paths: Vec<String>) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot unstage while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -819,9 +816,6 @@ impl Core {
     }
 
     pub fn undo_commit(&mut self, cwd: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot undo a commit while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -840,9 +834,6 @@ impl Core {
     }
 
     pub fn create_worktree(&mut self, cwd: String, branch: String, path: Option<String>) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot create a worktree while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -857,7 +848,13 @@ impl Core {
         });
         match host.create_worktree(&cwd, &branch, target.as_deref()) {
             Ok(worktree) => {
-                self.reload_capabilities();
+                let _ = host.remember_dir(Path::new(&worktree.path));
+                if let Ok(host) = &self.host {
+                    let mut state = lock_state(&self.state);
+                    refresh_projects(host, &mut state);
+                    refresh_capabilities(host, &mut state);
+                    state.bump();
+                }
                 json!({
                     "ok": true,
                     "message": format!("Created worktree at {}", worktree.path),
@@ -870,9 +867,6 @@ impl Core {
     }
 
     pub fn merge_worktree(&mut self, cwd: String, worktree_path: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot merge a worktree while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -891,9 +885,6 @@ impl Core {
     }
 
     pub fn remove_worktree(&mut self, cwd: String, worktree_path: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("Cannot remove a worktree while a session is running.");
-        }
         let cwd = match self.resolved_cwd(&cwd) {
             Ok(cwd) => cwd,
             Err(error) => return error_json(error),
@@ -1669,6 +1660,7 @@ impl Core {
         path: String,
         action: String,
         editor: Option<String>,
+        line: Option<u32>,
     ) -> String {
         let host = match self.host_or_error() {
             Ok(host) => host,
@@ -1683,7 +1675,13 @@ impl Core {
             Ok(root_path) => root_path,
             Err(error) => return error_json(error),
         };
-        match workspace_files::file_action(&root_path, &path, &action_label, editor.as_deref()) {
+        match workspace_files::file_action(
+            &root_path,
+            &path,
+            &action_label,
+            editor.as_deref(),
+            line,
+        ) {
             Ok(message) => json!({"ok": true, "message": message}).to_string(),
             Err(error) => error_json(error.to_string()),
         }
@@ -5531,6 +5529,7 @@ mod tests {
             "notes.txt".to_string(),
             "editor".to_string(),
             Some("bogus".to_string()),
+            Some(12),
         ))
         .unwrap();
         assert_eq!(bad_action["ok"], false);
@@ -5539,6 +5538,7 @@ mod tests {
             "notes.txt".to_string(),
             "editor".to_string(),
             Some("code".to_string()),
+            None,
         ))
         .unwrap();
         assert_eq!(bad_editor_root["ok"], false);
@@ -5546,6 +5546,7 @@ mod tests {
             "work".to_string(),
             "missing.txt".to_string(),
             "open".to_string(),
+            None,
             None,
         ))
         .unwrap();
@@ -6095,6 +6096,27 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["subject"], "initial");
         assert!(entries[0]["shortHash"].as_str().unwrap().len() > 3);
+        let commit: Value = serde_json::from_str(&workbench.git_commit(
+            cwd.clone(),
+            entries[0]["hash"].as_str().unwrap().to_string(),
+            0,
+            65_536,
+        ))
+        .unwrap();
+        assert_eq!(commit["ok"], true);
+        assert_eq!(commit["subject"], "initial");
+        assert!(
+            commit["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| file["path"] == "a.txt")
+        );
+        assert!(commit["patch"].as_str().unwrap().contains("+hello"));
+        let pr_error: Value =
+            serde_json::from_str(&workbench.create_pr(cwd.clone(), String::new(), String::new()))
+                .unwrap();
+        assert_eq!(pr_error["ok"], false);
         let branches: Value = serde_json::from_str(&workbench.git_branches(cwd.clone())).unwrap();
         assert_eq!(branches["ok"], true);
         let rows = branches["branches"].as_array().unwrap();
@@ -6182,5 +6204,155 @@ mod tests {
                 .unwrap()
                 .contains("not a Git repository")
         );
+    }
+
+    #[test]
+    fn git_queries_and_staging_work_while_a_session_is_running() {
+        let (api_base, server) = start_sleep_server(1);
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-m", "initial"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-test-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        let cwd = work.path().display().to_string();
+        let added: Value = serde_json::from_str(&workbench.add_project(cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        fs::write(work.path().join("a.txt"), "changed\n").unwrap();
+        let log: Value = serde_json::from_str(&workbench.git_log(cwd.clone(), 5)).unwrap();
+        let hash = log["entries"][0]["hash"].as_str().unwrap().to_string();
+
+        assert!(workbench.send("wait for the long command".to_string(), Vec::new()));
+        let running = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        assert_eq!(running["status"].as_str(), Some("running"));
+
+        let files: Value = serde_json::from_str(&workbench.git_files(cwd.clone())).unwrap();
+        assert_eq!(files["ok"], true);
+        assert_eq!(files["files"][0]["path"], "a.txt");
+        let diff: Value =
+            serde_json::from_str(&workbench.git_diff(cwd.clone(), "a.txt".to_string(), false))
+                .unwrap();
+        assert_eq!(diff["ok"], true);
+        assert!(diff["patch"].as_str().unwrap().contains("+changed"));
+        let log: Value = serde_json::from_str(&workbench.git_log(cwd.clone(), 5)).unwrap();
+        assert_eq!(log["ok"], true);
+        let branches: Value = serde_json::from_str(&workbench.git_branches(cwd.clone())).unwrap();
+        assert_eq!(branches["ok"], true);
+        let remotes: Value = serde_json::from_str(&workbench.git_remotes(cwd.clone())).unwrap();
+        assert_eq!(remotes["ok"], true);
+        let commit: Value =
+            serde_json::from_str(&workbench.git_commit(cwd.clone(), hash, 0, 4096)).unwrap();
+        assert_eq!(commit["ok"], true);
+        let staged: Value =
+            serde_json::from_str(&workbench.stage_paths(cwd.clone(), vec!["a.txt".to_string()]))
+                .unwrap();
+        assert_eq!(staged["ok"], true);
+        let files: Value = serde_json::from_str(&workbench.git_files(cwd.clone())).unwrap();
+        assert_eq!(files["files"][0]["staged"], true);
+
+        assert!(workbench.cancel());
+        let stopped = wait_for(&workbench, |snapshot| snapshot["running"] == false);
+        assert_eq!(stopped["status"].as_str(), Some("cancelled"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn create_worktree_uses_managed_home_directory_and_remembers_project() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        for args in [
+            &["init", "-b", "main"][..],
+            &["config", "user.email", "test@example.com"][..],
+            &["config", "user.name", "Test User"][..],
+        ] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        for args in [&["add", "a.txt"][..], &["commit", "-m", "initial"][..]] {
+            assert!(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(work.path())
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        let cwd = work.path().display().to_string();
+        let added: Value = serde_json::from_str(&workbench.add_project(cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        let created: Value = serde_json::from_str(&workbench.create_worktree(
+            cwd.clone(),
+            "feature/managed".to_string(),
+            None,
+        ))
+        .unwrap();
+        assert_eq!(created["ok"], true);
+        let path = created["worktree"]["path"].as_str().unwrap().to_string();
+        assert!(Path::new(&path).starts_with(home.path().join("worktrees")));
+        let snapshot = read_snapshot(&workbench);
+        assert!(
+            snapshot["projectCatalog"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|project| project["cwd"] == path)
+        );
+        let removed: Value = serde_json::from_str(&workbench.remove_worktree(cwd, path)).unwrap();
+        assert_eq!(removed["ok"], true);
     }
 }

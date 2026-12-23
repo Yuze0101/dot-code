@@ -1,11 +1,14 @@
 import { effect, signal, Storage, Text, View } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
-import { Badge, Button, DiffView, Spinner } from "nsh-glyph";
+import { Badge, Button, DiffView, Spinner, type DiffLine, type DiffLineRange } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import { openInEditor } from "./editor";
+import { patchQuote, patchQuoteSelection, type PatchSelectionQuote } from "./patch-review";
 import { EmptyState, baseName } from "./ui-kit";
 import { formatBytes, parseJson, parseOutputChunk } from "./workspace-state";
 
 const PATCH_CHUNK = 65_536;
+const MAX_PATCH_BYTES = 8 * 1024 * 1024;
 const LAYOUT_KEY = "dotcode.changesLayout";
 const WRAP_KEY = "dotcode.changesWrap";
 
@@ -14,83 +17,6 @@ const STATUS_LABEL: Record<string, TranslationKey> = {
   modified: "drawer.changes.status.modified",
   deleted: "drawer.changes.status.deleted",
 };
-
-interface LineTarget {
-  side: "old" | "new";
-  line: number;
-  number: number;
-  file?: number | null;
-}
-
-function parseFileBlocks(patch: string): { path: string; lines: string[] }[] {
-  const blocks: { path: string; lines: string[] }[] = [];
-  let current: { path: string; lines: string[] } | null = null;
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("diff --git ")) {
-      const parts = line.split(" ");
-      const raw = parts[parts.length - 1] ?? "";
-      const path = raw.replace(/^b\//, "");
-      current = { path, lines: [] };
-      blocks.push(current);
-      continue;
-    }
-    if (line.startsWith("+++ b/")) {
-      if (current) {
-        current.path = line.slice(6);
-      }
-      continue;
-    }
-    if (current) {
-      current.lines.push(line);
-    }
-  }
-  return blocks;
-}
-
-function patchQuote(patch: string, path: string, side: "old" | "new", number: number): string {
-  const blocks = parseFileBlocks(patch);
-  const block =
-    blocks.find((item) => item.path === path) ??
-    blocks.find((item) => item.path.endsWith(path)) ??
-    blocks[0];
-  if (!block) {
-    return "";
-  }
-  let oldNumber = 0;
-  let newNumber = 0;
-  for (const line of block.lines) {
-    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (header) {
-      oldNumber = Number(header[1]);
-      newNumber = Number(header[2]);
-      continue;
-    }
-    if (line.startsWith("---") || line.startsWith("+++") || line.startsWith("index ") || line.startsWith("new file") || line.startsWith("deleted file")) {
-      continue;
-    }
-    if (line.startsWith("+")) {
-      if (side === "new" && newNumber === number) {
-        return line.slice(1);
-      }
-      newNumber += 1;
-    } else if (line.startsWith("-")) {
-      if (side === "old" && oldNumber === number) {
-        return line.slice(1);
-      }
-      oldNumber += 1;
-    } else if (line.startsWith(" ")) {
-      if (side === "old" && oldNumber === number) {
-        return line.slice(1);
-      }
-      if (side === "new" && newNumber === number) {
-        return line.slice(1);
-      }
-      oldNumber += 1;
-      newNumber += 1;
-    }
-  }
-  return "";
-}
 
 export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   const model = props.model;
@@ -102,6 +28,9 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   const wrap = signal(false);
   const patchSize = signal(0);
   const stagedPaths = signal<Record<string, true>>({});
+  const selection = signal<DiffLineRange | null>(null);
+  const currentFile = signal<string | null>(null);
+  const currentLine = signal<number | null>(null);
   let lastKey = "";
   let prefsLoaded = false;
 
@@ -115,6 +44,17 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   const removed = () => files().reduce((sum, file) => sum + file.removed, 0);
   const stagedOverlap = () =>
     files().filter((file) => stagedPaths()[file.path] === true);
+  const selectedQuote = (): PatchSelectionQuote | null => {
+    const range = selection();
+    if (!range) {
+      return null;
+    }
+    return patchQuoteSelection(patchText(), range.side, range.start, range.end);
+  };
+  const quoteTarget = (quote: PatchSelectionQuote) =>
+    quote.start === quote.end
+      ? `${quote.path}:${quote.start}`
+      : `${quote.path}:${quote.start}-${quote.end}`;
 
   effect(() => {
     if (prefsLoaded) {
@@ -152,24 +92,68 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
     error.set(null);
     const pieces: string[] = [];
     let cut = false;
-    let size = 0;
+    let totalSize = 0;
+    let loadedBytes = 0;
+    let previous = "";
     for (const step of steps) {
-      const chunk = parseOutputChunk(model.client.loadPatch(sessionId, step, 0, PATCH_CHUNK));
-      if (!chunk.ok) {
-        loading.set(false);
-        error.set(chunk.error ?? t("drawer.changes.error.load_failed"));
-        patchText.set("");
-        return;
+      const stepPieces: string[] = [];
+      let offset = 0;
+      let stepSize = 0;
+      let chunkIndex = 0;
+      while (true) {
+        if (chunkIndex > 512) {
+          cut = true;
+          break;
+        }
+        chunkIndex += 1;
+        const chunk = parseOutputChunk(
+          model.client.loadPatch(sessionId, step, offset, PATCH_CHUNK),
+        );
+        if (!chunk.ok) {
+          loading.set(false);
+          error.set(chunk.error ?? t("drawer.changes.error.load_failed"));
+          return;
+        }
+        const text = chunk.text ?? "";
+        stepPieces.push(text);
+        loadedBytes += text.length;
+        const nextOffset = chunk.nextOffset ?? offset + text.length;
+        if (chunk.size !== undefined) {
+          stepSize = chunk.size;
+        }
+        const eof = chunk.eof ?? true;
+        if (eof) {
+          offset = nextOffset;
+          break;
+        }
+        if (nextOffset <= offset) {
+          cut = true;
+          break;
+        }
+        offset = nextOffset;
+        if (loadedBytes >= MAX_PATCH_BYTES) {
+          cut = true;
+          break;
+        }
       }
-      pieces.push(chunk.text ?? "");
-      size += chunk.size ?? 0;
-      if (!(chunk.eof ?? true)) {
-        cut = true;
+      const stepText = stepPieces.join("");
+      if (!stepText) {
+        continue;
+      }
+      if (previous.length > 0 && !previous.endsWith("\n")) {
+        pieces.push("\n");
+      }
+      pieces.push(stepText);
+      previous = stepText;
+      totalSize += stepSize || stepText.length;
+      if (cut) {
+        totalSize = loadedBytes;
+        break;
       }
     }
-    patchText.set(pieces.join(pieces.length > 0 && !pieces[pieces.length - 1].endsWith("\n") ? "\n" : ""));
+    patchText.set(pieces.join(""));
     truncated.set(cut);
-    patchSize.set(size);
+    patchSize.set(totalSize || loadedBytes);
     loading.set(false);
   };
 
@@ -185,6 +169,9 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
         error.set(null);
         truncated.set(false);
         stagedPaths.set({});
+        selection.set(null);
+        currentFile.set(null);
+        currentLine.set(null);
       }
       return;
     }
@@ -196,9 +183,19 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   });
 
   effect(() => {
+    const paths = files().map((file) => file.path);
+    const current = currentFile();
+    if (current && paths.includes(current)) {
+      return;
+    }
+    currentFile.set(paths[0] ?? null);
+    currentLine.set(null);
+  });
+
+  effect(() => {
     const current = snapshot();
     props.tick();
-    if (!current.git.isRepo || current.running || !current.cwd || !model.client.gitFiles) {
+    if (!current.git.isRepo || !current.cwd || !model.client.gitFiles) {
       stagedPaths.set({});
       return;
     }
@@ -217,8 +214,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
     stagedPaths.set(next);
   });
 
-  const appendFeedback = (path: string, line: number | null, quote: string, note: string) => {
-    const target = line !== null ? `${path}:${line}` : path;
+  const appendFeedback = (target: string, quote: string, note: string) => {
     const header = t("drawer.changes.feedback.header", { target });
     const parts = [header];
     if (quote.trim().length > 0) {
@@ -229,24 +225,56 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
     model.toast(t("drawer.changes.feedback.toast_added"));
   };
 
-  const promptFeedback = (path: string, line: number | null, quote: string) => {
+  const promptFeedback = (target: string, title: string, quote: string) => {
     model.prompt({
-      title: line !== null
-        ? t("drawer.changes.feedback.title_line", { path, line })
-        : t("drawer.changes.feedback.title_file", { path }),
+      title,
       body: t("drawer.changes.feedback.body"),
       placeholder: t("drawer.changes.feedback.placeholder"),
       confirmLabel: t("drawer.changes.feedback.confirm"),
       multiline: true,
       onConfirm: (note) => {
         if (note.trim().length > 0) {
-          appendFeedback(path, line, quote, note);
+          appendFeedback(target, quote, note);
         }
       },
     });
   };
 
-  const lineFeedback = (line: LineTarget) => {
+  const promptQuote = (quote: PatchSelectionQuote) => {
+    if (quote.count > 1) {
+      const target = `${quote.path}:${quote.start}-${quote.end}`;
+      promptFeedback(
+        target,
+        t("drawer.changes.feedback.title_lines", {
+          path: quote.path,
+          start: quote.start,
+          end: quote.end,
+        }),
+        quote.quote,
+      );
+      return;
+    }
+    const target = `${quote.path}:${quote.start}`;
+    promptFeedback(
+      target,
+      t("drawer.changes.feedback.title_line", { path: quote.path, line: quote.start }),
+      quote.quote,
+    );
+  };
+
+  const onSelectionChange = (range: DiffLineRange | null) => {
+    selection.set(range);
+    if (!range) {
+      return;
+    }
+    const quote = patchQuoteSelection(patchText(), range.side, range.start, range.end);
+    if (quote) {
+      currentFile.set(quote.path);
+      currentLine.set(quote.end);
+    }
+  };
+
+  const lineFeedback = (line: DiffLine) => {
     const path =
       files()[line.file ?? 0]?.path ??
       files()[0]?.path ??
@@ -254,8 +282,35 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
     if (!path) {
       return;
     }
+    currentFile.set(path);
+    currentLine.set(line.number);
+    const range = selection();
+    if (
+      range &&
+      range.side === line.side &&
+      range.end > range.start &&
+      line.line >= range.start &&
+      line.line <= range.end
+    ) {
+      const quote = patchQuoteSelection(patchText(), range.side, range.start, range.end);
+      if (quote) {
+        promptQuote(quote);
+        return;
+      }
+    }
     const quote = patchQuote(patchText(), path, line.side, line.number);
-    promptFeedback(path, line.number, quote);
+    promptFeedback(
+      `${path}:${line.number}`,
+      t("drawer.changes.feedback.title_line", { path, line: line.number }),
+      quote,
+    );
+  };
+
+  const openEditor = async (path: string, line: number | null) => {
+    const result = await openInEditor(model, path, line);
+    if (!result.ok) {
+      model.toast(result.error ?? t("drawer.changes.editor_failed"), undefined, "danger");
+    }
   };
 
   return (
@@ -341,64 +396,123 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
 
           <If when={files().length > 0}>
             <View class="flex w-full min-w-0 flex-col border border-border bg-background">
-              {files().map((file) => (
-                <View class="flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0">
+              {files().map((file) => {
+                const active = currentFile() === file.path;
+                const line = active ? currentLine() : null;
+                return (
                   <View
-                    role="button"
-                    focusable
-                    accessibilityLabel={t("drawer.changes.open_file_accessibility", {
-                      path: file.path,
-                    })}
-                    onPress={() =>
-                      model.openDrawer("files", {
-                        root: "work",
-                        path: file.path,
-                        name: baseName(file.path),
-                      })
-                    }
-                    class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                    class={`flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0 ${
+                      active ? "border-l-2 border-l-primary bg-secondary" : ""
+                    }`}
                   >
-                    <Badge
-                      label={
-                        STATUS_LABEL[file.status] ? t(STATUS_LABEL[file.status]) : file.status
-                      }
-                      variant={
-                        file.status === "added"
-                          ? "accent"
-                          : file.status === "deleted"
-                            ? "destructive"
-                            : "secondary"
-                      }
-                    />
-                    <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                      {file.path}
-                    </Text>
-                    <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
-                    <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
-                  </View>
-                  <View class="flex shrink-0 flex-row items-center gap-1">
-                    <Button
-                      label={t("drawer.changes.action.revert")}
-                      variant="ghost"
-                      size="xs"
-                      accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={t("drawer.changes.open_file_accessibility", {
                         path: file.path,
                       })}
-                      disabled={snapshot().running}
-                      onPress={() => model.revertFiles([file.path])}
-                    />
-                    <Button
-                      label={t("drawer.changes.action.comment")}
-                      variant="ghost"
-                      size="xs"
-                      accessibilityLabel={t("drawer.changes.comment_accessibility", {
-                        path: file.path,
-                      })}
-                      onPress={() => promptFeedback(file.path, null, "")}
-                    />
+                      onPress={() => {
+                        currentFile.set(file.path);
+                        model.openDrawer("files", {
+                          root: "work",
+                          path: file.path,
+                          name: baseName(file.path),
+                        });
+                      }}
+                      class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                    >
+                      <Badge
+                        label={
+                          STATUS_LABEL[file.status] ? t(STATUS_LABEL[file.status]) : file.status
+                        }
+                        variant={
+                          file.status === "added"
+                            ? "accent"
+                            : file.status === "deleted"
+                              ? "destructive"
+                              : "secondary"
+                        }
+                      />
+                      <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                        {file.path}
+                      </Text>
+                      <If when={active}>
+                        <Badge label={t("drawer.changes.current_file")} variant="accent" />
+                      </If>
+                      <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
+                      <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
+                    </View>
+                    <View class="flex shrink-0 flex-row items-center gap-1">
+                      <Button
+                        label={t("drawer.changes.action.editor")}
+                        variant="ghost"
+                        size="xs"
+                        accessibilityLabel={t("drawer.changes.editor_accessibility", {
+                          path: file.path,
+                        })}
+                        onPress={() => void openEditor(file.path, active ? line : null)}
+                      />
+                      <Button
+                        label={t("drawer.changes.action.revert")}
+                        variant="ghost"
+                        size="xs"
+                        accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
+                          path: file.path,
+                        })}
+                        disabled={snapshot().running}
+                        onPress={() => model.revertFiles([file.path])}
+                      />
+                      <Button
+                        label={t("drawer.changes.action.comment")}
+                        variant="ghost"
+                        size="xs"
+                        accessibilityLabel={t("drawer.changes.comment_accessibility", {
+                          path: file.path,
+                        })}
+                        onPress={() =>
+                          promptFeedback(
+                            file.path,
+                            t("drawer.changes.feedback.title_file", { path: file.path }),
+                            "",
+                          )
+                        }
+                      />
+                    </View>
                   </View>
-                </View>
-              ))}
+                );
+              })}
+            </View>
+          </If>
+
+          <If when={selection() !== null && selectedQuote() !== null}>
+            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
+              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                {quoteTarget(selectedQuote()!)}
+              </Text>
+              <Button
+                label={t("drawer.changes.action.comment_selection", {
+                  count: selectedQuote()?.count ?? 0,
+                })}
+                variant="outline"
+                size="xs"
+                onPress={() => {
+                  const quote = selectedQuote();
+                  if (quote) {
+                    promptQuote(quote);
+                  }
+                }}
+              />
+              <Button
+                label={t("drawer.changes.action.editor")}
+                variant="outline"
+                size="xs"
+                onPress={() => {
+                  const quote = selectedQuote();
+                  if (quote) {
+                    void openEditor(quote.path, quote.end);
+                  }
+                }}
+              />
             </View>
           </If>
 
@@ -442,6 +556,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
               softWrap={wrap()}
               selectLineOnPress
               onLineNumberPress={(event) => lineFeedback(event.line)}
+              onLineSelectionChange={(event) => onSelectionChange(event.range)}
               class="w-full"
             />
             <View class="flex w-full flex-row items-center gap-2">
