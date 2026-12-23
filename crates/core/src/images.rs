@@ -9,6 +9,7 @@ use std::io::Cursor;
 
 pub const MAX_INPUT_BYTES: usize = 20_000_000;
 pub const MAX_IMAGES: usize = 8;
+pub const MAX_CONTEXT_IMAGES: usize = 64;
 pub const MAX_OUTPUT_BYTES: usize = 4_000_000;
 pub const MIN_OUTPUT_BYTES: usize = 1_024;
 pub const MAX_PIXELS: u64 = 40_000_000;

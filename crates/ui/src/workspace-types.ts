@@ -126,6 +126,12 @@ export interface ModelCatalog {
   error: string | null;
 }
 
+export interface PendingModelRow {
+  connection: string;
+  model: string;
+  reasoningEffort: string | null;
+}
+
 export interface ModelProbe {
   key: string;
   request: number;
@@ -653,6 +659,8 @@ export interface Snapshot {
   profiles: ProfileInfo[];
   skills: SkillRow[];
   models: ModelCatalog;
+  modelCatalogs: Record<string, ModelCatalog>;
+  pending: PendingModelRow | null;
   modelProbes: Record<string, ModelProbe>;
   oauth: OAuthState;
   retryText: string | null;
@@ -1100,6 +1108,9 @@ export interface WorkbenchClient {
   subscribe?(listener: (message: string) => void): boolean;
   unsubscribe?(): boolean;
   setUiPreference?(key: string, value: string | null): string;
+  getUiPreferences?(): string;
+  getDrafts?(): string;
+  setDraft?(key: string, text: string, attachmentsJson: string, seq: number): string;
   select(id: string): boolean;
   newChat(cwd: string): boolean;
   createSession?(cwd: string): string;
@@ -1134,6 +1145,7 @@ export interface WorkbenchClient {
   openPatch(sessionId: string, step: number): boolean;
   loadContext(sessionId: string, offset: number, limit: number): string;
   loadModels(connection: string): boolean;
+  loadConnectionModels?(connection: string): boolean;
   probeModels(key: string, draftJson: string): string;
   saveApiKey(service: string, key: string): string;
   setDefaultConnection(connection: string): string;

@@ -1,4 +1,4 @@
-import { host, mount, signal, Text, View } from "nsh";
+import { effect, host, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "nsh-glyph";
 import {
@@ -156,11 +156,17 @@ interface Fixture {
   mcpTools?: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts?: Record<string, ProjectScriptRow[]>;
   commands?: UserCommandRow[];
+  debugProbe?: boolean;
+  holdSuggestions?: boolean;
+  drafts?: Record<string, { seq?: number; text?: string; attachments?: unknown[] }>;
+  uiPreferences?: Record<string, string | null>;
+  draftSaveError?: string;
   externalPush?: {
     delayMs?: number;
     sessions?: SessionRow[];
     settings?: Partial<SettingsInfoRow>;
-    preferences?: { appearance?: string | null; shortcuts?: string | null };
+    preferences?: Record<string, string | null>;
+    drafts?: Record<string, { seq?: number; text?: string; attachments?: unknown[] }>;
   };
 }
 
@@ -204,6 +210,8 @@ const fallback: Fixture = {
       models: [],
       error: null,
     },
+    modelCatalogs: {},
+    pending: null,
     modelProbes: {},
     oauth: {
       pending: false,
@@ -447,6 +455,14 @@ class FakeWorkbench implements WorkbenchClient {
   mcpTools: Record<string, { ok?: boolean; tools?: McpToolRow[]; error?: string }>;
   projectScripts: Record<string, ProjectScriptRow[]>;
   commands: UserCommandRow[];
+  holdSuggestions: boolean;
+  drafts: Record<string, { seq?: number; text?: string; attachments?: unknown[] }>;
+  draftSaveError?: string;
+  uiPreferences: Record<string, string | null>;
+  preferenceWrites: Array<{ key: string; value: string | null }> = [];
+  suggestionRequests: Array<{ sessionId: string; turn: number }> = [];
+  suggestionCancels: Array<{ sessionId: string; turn: number }> = [];
+  probeTick = signal(0);
   suggestion: Snapshot["suggestion"] = null;
   shellRunning: Snapshot["shellRunning"] = null;
   lastRevertedFiles: string[] = [];
@@ -726,6 +742,12 @@ class FakeWorkbench implements WorkbenchClient {
       ]),
     );
     this.commands = (fixture.commands ?? []).map((item) => ({ ...item }));
+    this.holdSuggestions = fixture.holdSuggestions ?? false;
+    this.drafts = Object.fromEntries(
+      Object.entries(fixture.drafts ?? {}).map(([key, value]) => [key, { ...value }]),
+    );
+    this.draftSaveError = fixture.draftSaveError;
+    this.uiPreferences = { ...(fixture.uiPreferences ?? {}) };
     this.suggestion = fixture.snapshot.suggestion ?? null;
     this.shellRunning = fixture.snapshot.shellRunning ?? null;
     this.publish();
@@ -769,7 +791,16 @@ class FakeWorkbench implements WorkbenchClient {
         if (push.settings) {
           this.settingsInfo = { ...this.settingsInfo, ...push.settings } as SettingsInfoRow;
         }
-        this.notifyPush(push.preferences);
+        if (push.drafts) {
+          for (const [key, value] of Object.entries(push.drafts)) {
+            const previous = this.drafts[key]?.seq ?? 0;
+            const incoming = value.seq ?? 0;
+            if (incoming >= previous) {
+              this.drafts[key] = { ...value };
+            }
+          }
+        }
+        this.notifyPush(push.preferences, push.drafts);
       }, push.delayMs ?? 150);
     }
     return true;
@@ -783,11 +814,49 @@ class FakeWorkbench implements WorkbenchClient {
     return true;
   }
 
-  setUiPreference(_key: string, _value: string | null): string {
+  private bumpProbe() {
+    this.probeTick.update((value) => value + 1);
+  }
+
+  getUiPreferences(): string {
+    return JSON.stringify(this.uiPreferences);
+  }
+
+  setUiPreference(key: string, value: string | null): string {
+    this.preferenceWrites.push({ key, value });
+    this.uiPreferences = { ...this.uiPreferences, [key]: value };
+    this.bumpProbe();
     return JSON.stringify({ ok: true });
   }
 
-  notifyPush(preferences?: { appearance?: string | null; shortcuts?: string | null }) {
+  getDrafts(): string {
+    return JSON.stringify(this.drafts);
+  }
+
+  setDraft(key: string, text: string, attachmentsJson: string, seq: number): string {
+    if (this.draftSaveError) {
+      return JSON.stringify({ ok: false, error: this.draftSaveError });
+    }
+    const previous = this.drafts[key]?.seq ?? 0;
+    if (seq <= previous) {
+      return JSON.stringify({ ok: true, stale: true, seq: previous });
+    }
+    let attachments: unknown[] = [];
+    try {
+      const parsed = JSON.parse(attachmentsJson);
+      attachments = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return JSON.stringify({ ok: false, error: "invalid draft attachments" });
+    }
+    this.drafts = { ...this.drafts, [key]: { seq, text, attachments } };
+    this.bumpProbe();
+    return JSON.stringify({ ok: true, seq });
+  }
+
+  notifyPush(
+    preferences?: Record<string, string | null>,
+    drafts?: Record<string, { seq?: number; text?: string; attachments?: unknown[] }>,
+  ) {
     if (!this.listener) {
       return;
     }
@@ -802,7 +871,9 @@ class FakeWorkbench implements WorkbenchClient {
         type: "snapshot",
         snapshot: this.current,
         settings,
-        preferences: preferences ?? { appearance: null, shortcuts: null },
+        preferences:
+          preferences ?? { appearance: null, shortcuts: null, ...this.uiPreferences },
+        drafts: drafts ?? this.drafts,
       }),
     );
   }
@@ -1512,6 +1583,51 @@ class FakeWorkbench implements WorkbenchClient {
     return true;
   }
 
+  loadConnectionModels(connection: string): boolean {
+    const name = connection.trim();
+    if (!name) {
+      return false;
+    }
+    const entry = this.modelCatalog[name];
+    const profile = this.current.profiles.find((item) => item.name === name);
+    const finish = (models: ModelInfo[], error: string | null) => {
+      this.current = {
+        ...this.current,
+        modelCatalogs: {
+          ...this.current.modelCatalogs,
+          [name]: {
+            connection: name,
+            loading: false,
+            models: models.map((model) => ({ ...model })),
+            error,
+          },
+        },
+      };
+      this.publish();
+    };
+    if (entry && !Array.isArray(entry)) {
+      if (typeof entry.delayMs === "number" && entry.delayMs > 0) {
+        this.current = {
+          ...this.current,
+          modelCatalogs: {
+            ...this.current.modelCatalogs,
+            [name]: { connection: name, loading: true, models: [], error: null },
+          },
+        };
+        this.publish();
+        setTimeout(() => {
+          finish(Array.isArray(entry.models) ? entry.models : [], entry.error ?? null);
+        }, entry.delayMs);
+        return true;
+      }
+      finish(Array.isArray(entry.models) ? entry.models : [], entry.error ?? null);
+      return true;
+    }
+    const models = entry ?? (profile ? [{ id: profile.model }] : []);
+    finish(models, profile || entry ? null : `unknown connection: ${name}`);
+    return true;
+  }
+
   probeModels(key: string, draftJson: string): string {
     const trimmedKey = key.trim();
     if (!trimmedKey) {
@@ -1620,12 +1736,7 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   selectModel(connection: string, model: string): string {
-    if (this.runningSession !== null) {
-      return JSON.stringify({
-        ok: false,
-        error: "cannot switch models while a run is active",
-      });
-    }
+    const running = this.runningSession !== null || this.current.running;
     const activeId = this.current.activeId;
     if (!activeId) {
       return JSON.stringify({
@@ -1651,8 +1762,35 @@ class FakeWorkbench implements WorkbenchClient {
       this.modelCatalog,
       loaded,
     );
-    const previous = this.sessionReasoningEfforts[activeId] ?? this.current.reasoningEffort;
+    const previous =
+      this.current.pending?.reasoningEffort ??
+      this.sessionReasoningEfforts[activeId] ??
+      this.current.reasoningEffort;
     const nextEffort = previous === null ? null : clampEffort(previous, supported);
+    if (running) {
+      this.current = {
+        ...this.current,
+        connection,
+        model: trimmed,
+        reasoningEffort: nextEffort,
+        reasoningEfforts: supported,
+        pending: {
+          connection,
+          model: trimmed,
+          reasoningEffort: nextEffort,
+        },
+      };
+      this.publish();
+      return JSON.stringify({
+        ok: true,
+        pending: true,
+        model: trimmed,
+        connection,
+        reasoningEffort: nextEffort,
+        previousEffort: previous,
+        message: `Model set to ${trimmed} for the next message on ${connection}.`,
+      });
+    }
     this.sessionReasoningEfforts[activeId] = nextEffort;
     this.sessionConnections[activeId] = connection;
     this.setSession(activeId, { model: trimmed });
@@ -1662,11 +1800,16 @@ class FakeWorkbench implements WorkbenchClient {
       model: trimmed,
       reasoningEffort: nextEffort,
       reasoningEfforts: supported,
+      pending: null,
     };
     this.publish();
     return JSON.stringify({
       ok: true,
       message: `Model set to ${trimmed} for this session on ${connection}.`,
+      model: trimmed,
+      connection,
+      reasoningEffort: nextEffort,
+      previousEffort: previous,
     });
   }
 
@@ -2307,17 +2450,24 @@ class FakeWorkbench implements WorkbenchClient {
 
   requestSuggestion(sessionId: string, turn: number): boolean {
     this.lastSuggestRequest = { sessionId, turn };
+    this.suggestionRequests.push({ sessionId, turn });
     this.suggestion = {
       sessionId,
       turn,
-      status: "ready",
-      text: this.suggestions[String(turn)] ?? "Continue with the next step",
+      status:
+        this.current.running || this.holdSuggestions ? "pending" : "ready",
+      text:
+        this.current.running || this.holdSuggestions
+          ? ""
+          : this.suggestions[String(turn)] ?? "Continue with the next step",
     };
     this.publish();
+    this.bumpProbe();
     return true;
   }
 
   cancelSuggestion(sessionId: string, turn: number): boolean {
+    this.suggestionCancels.push({ sessionId, turn });
     if (
       this.suggestion &&
       this.suggestion.sessionId === sessionId &&
@@ -2326,6 +2476,7 @@ class FakeWorkbench implements WorkbenchClient {
       this.suggestion = { ...this.suggestion, status: "cancelled", text: "" };
     }
     this.publish();
+    this.bumpProbe();
     return true;
   }
 
@@ -3168,6 +3319,13 @@ class FakeWorkbench implements WorkbenchClient {
     if (!session) {
       return false;
     }
+    if (this.current.pending) {
+      const pending = this.current.pending;
+      this.sessionConnections[activeId] = pending.connection;
+      this.sessionReasoningEfforts[activeId] = pending.reasoningEffort;
+      this.setSession(activeId, { model: pending.model });
+      this.current = { ...this.current, pending: null };
+    }
     const user = blankEvent("user");
     user.text = prompt;
     user.images = images.map((path) => {
@@ -3826,12 +3984,26 @@ class FakeWorkbench implements WorkbenchClient {
         error: `reasoning effort ${effort} is not supported by model ${this.current.model}`,
       });
     }
+    const running = this.runningSession !== null || this.current.running;
+    if (running) {
+      this.current = {
+        ...this.current,
+        reasoningEffort: effort,
+        pending: {
+          connection: this.current.connection,
+          model: this.current.model,
+          reasoningEffort: effort,
+        },
+      };
+      this.publish();
+      return JSON.stringify({ ok: true, pending: true, reasoningEffort: effort });
+    }
     if (this.current.activeId) {
       this.sessionReasoningEfforts[this.current.activeId] = effort;
     }
-    this.current = { ...this.current, reasoningEffort: effort };
+    this.current = { ...this.current, reasoningEffort: effort, pending: null };
     this.publish();
-    return JSON.stringify({ ok: true });
+    return JSON.stringify({ ok: true, reasoningEffort: effort });
   }
 
   gitFiles(_cwd: string): string {
@@ -4092,6 +4264,7 @@ class FakeWorkbench implements WorkbenchClient {
 
   publish() {
     this.revision += 1;
+    this.bumpProbe();
     const active =
       this.allSessions.find((session) => session.id === this.current.activeId) ?? null;
     const activeRunning =
@@ -4191,18 +4364,23 @@ class FakeWorkbench implements WorkbenchClient {
           ? "waiting"
           : "running"
       : active?.status ?? "idle";
+    const pending = this.current.pending;
     const model = active
-      ? active.model
+      ? pending?.model || active.model
       : profile?.credentialReady && profile.model
         ? profile.model
         : this.current.model && this.current.model !== "NO MODEL"
           ? this.current.model
           : "NO MODEL";
     const connection = active
-      ? this.sessionConnections[active.id] || this.current.connection || profile?.name || ""
+      ? pending?.connection ||
+        this.sessionConnections[active.id] ||
+        this.current.connection ||
+        profile?.name ||
+        ""
       : this.current.connection || profile?.name || "";
     const reasoningEffort = active
-      ? (this.sessionReasoningEfforts[active.id] ?? null)
+      ? (pending?.reasoningEffort ?? this.sessionReasoningEfforts[active.id] ?? null)
       : this.current.reasoningEffort;
     const reasoningEfforts =
       model === "NO MODEL"
@@ -4281,9 +4459,35 @@ function UnmountProbe() {
   );
 }
 
+function DebugProbe() {
+  const text = signal("");
+  effect(() => {
+    client.probeTick();
+    const draftText = (key: string) => client.drafts[key]?.text ?? "";
+    text.set(
+      `PROBE suggests=${JSON.stringify(client.suggestionRequests)} cancels=${JSON.stringify(client.suggestionCancels)} draft_s1=${draftText("s1")} draft_s2=${draftText("s2")} attach_s1=${client.drafts["s1"]?.attachments?.length ?? 0} prefs=${client.preferenceWrites.map((item) => item.key).join(",")} shell=${client.lastShellCommand ?? ""}`,
+    );
+  });
+  return (
+    <Text testID="client-probe" class="font-mono text-[10px]">
+      {text()}
+    </Text>
+  );
+}
+
 function Harness() {
   if (fixture.testUnmount) {
     return <UnmountProbe />;
+  }
+  if (fixture.debugProbe) {
+    return (
+      <View class="flex h-full min-h-0 w-full flex-1 flex-col">
+        <View class="flex min-h-0 flex-1 flex-col">
+          <WorkspaceView client={client} />
+        </View>
+        <DebugProbe />
+      </View>
+    );
   }
   return <WorkspaceView client={client} />;
 }

@@ -6,13 +6,14 @@ use crate::run::{ActiveRun, RunJob, run_blocking, spawn_run};
 use crate::sync::{
     apply_project, host_metadata, lock_run, lock_state, open_session, open_workspace_session,
     project_for, read_session, refresh_capabilities, refresh_metadata, refresh_projects,
-    resolve_image_path, spawn_models, spawn_models_probe, spawn_oauth, spawn_shell,
-    spawn_suggestion,
+    resolve_image_path, spawn_connection_models, spawn_models, spawn_models_probe, spawn_oauth,
+    spawn_shell, spawn_suggestion,
 };
 use dot_code_host::{
     ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, ConnectionDraft,
     GitAction, Host, HostError, PermissionEffect, ProjectScript, ProviderKind, QuestionAnswer,
-    QuestionOutcome, QuestionResponse, ReviewStatus, workspace_files,
+    QuestionOutcome, QuestionResponse, ReviewStatus, clamp_reasoning_effort,
+    normalize_reasoning_effort, workspace_files,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -88,6 +89,8 @@ struct ConnectionConfigInput {
     request_extra: Option<Value>,
     #[serde(default)]
     models: Vec<String>,
+    #[serde(default)]
+    image_max_bytes: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1925,9 +1928,6 @@ impl Core {
     }
 
     pub fn set_reasoning_effort(&mut self, effort: Option<String>) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("cannot change reasoning effort while a run is active");
-        }
         let host = match self.host_or_error() {
             Ok(host) => host,
             Err(error) => return error_json(error),
@@ -1936,16 +1936,72 @@ impl Core {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let active = lock_state(&self.state).active.clone();
+            .map(|value| normalize_reasoning_effort(value).unwrap_or_else(|| value.to_lowercase()));
+        let (running, active, meta, pending) = {
+            let state = lock_state(&self.state);
+            let active = state.active.clone();
+            let meta = active
+                .as_deref()
+                .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                .cloned();
+            let pending = active
+                .as_deref()
+                .and_then(|id| state.pending_models.get(id))
+                .cloned();
+            (state.running.clone(), active, meta, pending)
+        };
+        if let Some(active_id) = active.clone()
+            && running.as_deref() == Some(active_id.as_str())
+        {
+            let Some(meta) = meta else {
+                return error_json("select a session before choosing reasoning effort");
+            };
+            let model = pending
+                .as_ref()
+                .and_then(|value| value.model.clone())
+                .unwrap_or(meta.model);
+            let connection = pending
+                .as_ref()
+                .and_then(|value| value.connection.clone())
+                .or(meta.connection);
+            let supported = host.model_reasoning_efforts(connection.as_deref(), &model);
+            if let Some(level) = normalized.as_deref()
+                && (supported.is_empty() || !supported.contains(&level.to_string()))
+            {
+                let available = if supported.is_empty() {
+                    "none".to_string()
+                } else {
+                    supported.join(", ")
+                };
+                return error_json(format!(
+                    "reasoning effort {level} is not supported by model {model}; supported: {available}"
+                ));
+            }
+            let mut state = lock_state(&self.state);
+            state.pending_models.entry(active_id).or_default().effort = Some(normalized.clone());
+            state.error = None;
+            state.bump();
+            let message = match &normalized {
+                Some(value) => format!("Reasoning effort set to {value} for the next message."),
+                None => "Reasoning effort cleared for the next message.".to_string(),
+            };
+            return json!({
+                "ok": true,
+                "message": message,
+                "pending": true,
+                "reasoningEffort": normalized,
+            })
+            .to_string();
+        }
         match active {
-            Some(active_id) => match host.set_session_effort(&active_id, normalized) {
+            Some(active_id) => match host.set_session_effort(&active_id, normalized.clone()) {
                 Ok(meta) => {
                     let message = match &meta.reasoning_effort {
                         Some(value) => format!("Reasoning effort set to {value} for this session."),
                         None => "Reasoning effort cleared for this session.".to_string(),
                     };
                     let mut state = lock_state(&self.state);
+                    state.pending_models.remove(&active_id);
                     if let Some(existing) = state
                         .sessions
                         .iter_mut()
@@ -1957,7 +2013,12 @@ impl Core {
                     }
                     state.error = None;
                     state.bump();
-                    json!({"ok": true, "message": message}).to_string()
+                    json!({
+                        "ok": true,
+                        "message": message,
+                        "reasoningEffort": meta.reasoning_effort,
+                    })
+                    .to_string()
                 }
                 Err(error) => error_json(error.to_string()),
             },
@@ -2092,6 +2153,50 @@ impl Core {
             state.bump();
         }
         spawn_models(host, Arc::clone(&self.state), connection, request);
+        true
+    }
+
+    pub fn load_connection_models(&mut self, connection: String) -> bool {
+        let connection = connection.trim().to_string();
+        if connection.is_empty() {
+            return false;
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => {
+                let mut state = lock_state(&self.state);
+                state.model_catalogs.insert(
+                    connection.clone(),
+                    ModelCatalog {
+                        connection,
+                        loading: false,
+                        models: Vec::new(),
+                        error: Some(error.clone()),
+                        request: 0,
+                    },
+                );
+                state.bump();
+                return false;
+            }
+        };
+        let request = {
+            let mut state = lock_state(&self.state);
+            let request = state.next_model_request.wrapping_add(1);
+            state.next_model_request = request;
+            state.model_catalogs.insert(
+                connection.clone(),
+                ModelCatalog {
+                    connection: connection.clone(),
+                    loading: true,
+                    models: Vec::new(),
+                    error: None,
+                    request,
+                },
+            );
+            state.bump();
+            request
+        };
+        spawn_connection_models(host, Arc::clone(&self.state), connection, request);
         true
     }
 
@@ -2246,24 +2351,87 @@ impl Core {
     }
 
     pub fn select_model(&mut self, connection: String, model: String) -> String {
-        if lock_state(&self.state).running.is_some() {
-            return error_json("cannot switch models while a run is active");
+        let connection = connection.trim().to_string();
+        let model = model.trim().to_string();
+        if model.is_empty() {
+            return error_json("model is empty");
         }
-        let active_id = lock_state(&self.state).active.clone();
-        let Some(active_id) = active_id else {
-            return error_json("select a session before choosing a model");
-        };
         let host = match &self.host {
             Ok(host) => host.clone(),
             Err(error) => return error_json(error.clone()),
         };
+        let (running, active, meta, pending) = {
+            let state = lock_state(&self.state);
+            let active = state.active.clone();
+            let meta = active
+                .as_deref()
+                .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                .cloned();
+            let pending = active
+                .as_deref()
+                .and_then(|id| state.pending_models.get(id))
+                .cloned();
+            (state.running.clone(), active, meta, pending)
+        };
+        let Some(active_id) = active else {
+            return error_json("select a session before choosing a model");
+        };
+        if running.as_deref() == Some(active_id.as_str()) {
+            let Some(meta) = meta else {
+                return error_json("select a session before choosing a model");
+            };
+            let known = lock_state(&self.state)
+                .profiles
+                .iter()
+                .any(|profile| profile.name == connection);
+            if !known {
+                return error_json(format!("unknown connection: {connection}"));
+            }
+            let previous_effort = pending
+                .as_ref()
+                .and_then(|value| value.effort.clone())
+                .unwrap_or(meta.reasoning_effort);
+            let supported = host.model_reasoning_efforts(Some(&connection), &model);
+            let next_effort = previous_effort
+                .as_deref()
+                .and_then(|effort| clamp_reasoning_effort(effort, &supported));
+            let mut state = lock_state(&self.state);
+            let entry = state.pending_models.entry(active_id).or_default();
+            entry.connection = Some(connection.clone());
+            entry.model = Some(model.clone());
+            entry.effort = Some(next_effort.clone());
+            if let Some(existing) = state
+                .sessions
+                .iter_mut()
+                .find(|existing| existing.id == meta.id)
+            {
+                existing.connection = Some(connection.clone());
+                existing.model = model.clone();
+                existing.reasoning_effort = next_effort.clone();
+            }
+            state.error = None;
+            state.bump();
+            return json!({
+                "ok": true,
+                "message": format!("Model set to {model} for the next message on {connection}."),
+                "pending": true,
+                "model": model,
+                "connection": connection,
+                "reasoningEffort": next_effort,
+                "previousEffort": previous_effort,
+            })
+            .to_string();
+        }
+        let previous_effort = meta.and_then(|meta| meta.reasoning_effort);
         match host.set_session_model(&active_id, &connection, &model) {
             Ok(updated_meta) => {
                 let message = format!(
                     "Model set to {} for this session on {connection}.",
                     updated_meta.model
                 );
+                let next_effort = updated_meta.reasoning_effort.clone();
                 let mut state = lock_state(&self.state);
+                state.pending_models.remove(&active_id);
                 if let Some(existing) = state
                     .sessions
                     .iter_mut()
@@ -2273,7 +2441,15 @@ impl Core {
                 }
                 state.error = None;
                 state.bump();
-                json!({"ok": true, "message": message}).to_string()
+                json!({
+                    "ok": true,
+                    "message": message,
+                    "model": model,
+                    "connection": connection,
+                    "reasoningEffort": next_effort,
+                    "previousEffort": previous_effort,
+                })
+                .to_string()
             }
             Err(error) => error_json(error.to_string()),
         }
@@ -2405,7 +2581,7 @@ impl Core {
                 return false;
             }
         }
-        let (session_id, meta) = {
+        let (session_id, mut meta) = {
             let state = lock_state(&self.state);
             let Some(session_id) = state.active.clone() else {
                 return false;
@@ -2420,6 +2596,60 @@ impl Core {
             };
             (session_id, meta)
         };
+        let pending = lock_state(&self.state).pending_models.remove(&session_id);
+        if let Some(pending) = pending {
+            let mut applied = Some(meta.clone());
+            if let Some(model) = pending.model.as_deref() {
+                let connection = pending
+                    .connection
+                    .as_deref()
+                    .or(meta.connection.as_deref())
+                    .unwrap_or_default();
+                match host.set_session_model(&session_id, connection, model) {
+                    Ok(updated) => applied = Some(updated),
+                    Err(error) => {
+                        let mut state = lock_state(&self.state);
+                        let entry = state.pending_models.entry(session_id.clone()).or_default();
+                        if entry.model.is_none() {
+                            entry.model = pending.model;
+                            entry.connection = pending.connection;
+                        }
+                        if entry.effort.is_none() {
+                            entry.effort = pending.effort;
+                        }
+                        state.error = Some(error.to_string());
+                        state.bump();
+                        return false;
+                    }
+                }
+            }
+            if let Some(effort) = pending.effort.as_ref() {
+                match host.set_session_effort(&session_id, effort.clone()) {
+                    Ok(updated) => applied = Some(updated),
+                    Err(error) => {
+                        let mut state = lock_state(&self.state);
+                        let entry = state.pending_models.entry(session_id.clone()).or_default();
+                        if entry.effort.is_none() {
+                            entry.effort = pending.effort;
+                        }
+                        state.error = Some(error.to_string());
+                        state.bump();
+                        return false;
+                    }
+                }
+            }
+            if let Some(updated) = applied {
+                meta = updated;
+                let mut state = lock_state(&self.state);
+                if let Some(existing) = state
+                    .sessions
+                    .iter_mut()
+                    .find(|existing| existing.id == session_id)
+                {
+                    *existing = meta.clone();
+                }
+            }
+        }
         let cwd = PathBuf::from(&meta.cwd);
         let image_paths: Vec<PathBuf> = images
             .into_iter()
@@ -2726,6 +2956,7 @@ impl Core {
             Err(_) => return false,
         };
         let key = (session_id.clone(), turn);
+        let cancel = CancelToken::new();
         {
             let mut state = lock_state(&self.state);
             if state.suggestion_cache.contains_key(&key) {
@@ -2741,11 +2972,12 @@ impl Core {
                 text: String::new(),
                 error: None,
             };
-            state.suggestion_cache.insert(key, entry.clone());
+            state.suggestion_cache.insert(key.clone(), entry.clone());
+            state.suggestion_cancels.insert(key, cancel.clone());
             state.suggestion_last = Some(entry);
             state.bump();
         }
-        spawn_suggestion(host, Arc::clone(&self.state), session_id, turn);
+        spawn_suggestion(host, Arc::clone(&self.state), session_id, turn, cancel);
         true
     }
 
@@ -2753,12 +2985,19 @@ impl Core {
         let session_id = session_id.trim().to_string();
         let key = (session_id.clone(), turn);
         let mut state = lock_state(&self.state);
+        let cancellable = state
+            .suggestion_cache
+            .get(&key)
+            .is_some_and(|entry| matches!(entry.status.as_str(), "pending" | "ready"));
+        if !cancellable {
+            return false;
+        }
+        if let Some(cancel) = state.suggestion_cancels.remove(&key) {
+            cancel.cancel();
+        }
         let Some(entry) = state.suggestion_cache.get_mut(&key) else {
             return false;
         };
-        if !matches!(entry.status.as_str(), "pending" | "ready") {
-            return false;
-        }
         entry.status = "cancelled".to_string();
         entry.text.clear();
         entry.error = None;
@@ -2842,6 +3081,7 @@ impl Core {
         connection.headers = parsed.headers;
         connection.request_extra = parsed.request_extra;
         connection.models = parsed.models;
+        connection.image_max_bytes = parsed.image_max_bytes;
         match host.save_connection(
             &name,
             connection,
@@ -5960,27 +6200,137 @@ mod tests {
     }
 
     #[test]
+    fn pending_model_and_effort_apply_to_next_message_without_interrupting_run() {
+        let (slow_base, slow) = start_sleep_server(1);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let alt_address = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(String::new()));
+        let captured = Arc::clone(&recorded);
+        let alt = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            *captured.lock().unwrap() = read_request(&mut stream);
+            let body = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(slow_base),
+            model: Some("gpt-6.1-sol".to_string()),
+            api_key_env: Some("DOT_CODE_PENDING_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut alt_connection = Connection::new(
+            ProviderKind::Responses,
+            format!("http://{alt_address}/v1"),
+            "claude-sonnet-4-6",
+        );
+        alt_connection.api_key_env = Some("DOT_CODE_PENDING_TEST_KEY".to_string());
+        host.save_connection("alt", alt_connection, None, false, false)
+            .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let effort: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("xhigh".to_string())))
+                .unwrap();
+        assert_eq!(effort["ok"], true);
+        assert!(workbench.send("run a long command".to_string(), Vec::new()));
+        wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+
+        let switched: Value = serde_json::from_str(
+            &workbench.select_model("alt".to_string(), "claude-sonnet-4-6".to_string()),
+        )
+        .unwrap();
+        assert_eq!(switched["ok"], true);
+        assert_eq!(switched["pending"], true);
+        assert_eq!(switched["reasoningEffort"], "high");
+        let pending = read_snapshot(&workbench);
+        assert_eq!(pending["running"], true);
+        assert_eq!(pending["model"], "claude-sonnet-4-6");
+        assert_eq!(pending["connection"], "alt");
+        assert_eq!(pending["reasoningEffort"], "high");
+        assert_eq!(pending["pending"]["model"], "claude-sonnet-4-6");
+
+        let effort: Value =
+            serde_json::from_str(&workbench.set_reasoning_effort(Some("low".to_string()))).unwrap();
+        assert_eq!(effort["ok"], true);
+        assert_eq!(effort["pending"], true);
+        assert_eq!(read_snapshot(&workbench)["reasoningEffort"], "low");
+        assert!(recorded.lock().unwrap().is_empty());
+
+        assert!(workbench.cancel());
+        let stopped = wait_for(&workbench, |snapshot| snapshot["running"] == false);
+        assert_eq!(stopped["model"], "claude-sonnet-4-6");
+        assert!(workbench.send("next message".to_string(), Vec::new()));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false && snapshot["status"] == "completed"
+        });
+        assert_eq!(done["model"], "claude-sonnet-4-6");
+        assert_eq!(done["reasoningEffort"], "low");
+        assert!(done["pending"].is_null());
+        let request = recorded.lock().unwrap().clone();
+        assert!(request.contains("claude-sonnet-4-6"));
+        assert!(request.contains("\"effort\":\"low\""));
+        alt.join().unwrap();
+        slow.join().unwrap();
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions
+            .into_iter()
+            .find(|meta| meta.id == done["activeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(meta.model, "claude-sonnet-4-6");
+        assert_eq!(meta.reasoning_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
     fn model_catalog_passes_through_reported_reasoning_efforts() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            let body = json!({
-                "data": [
-                    {"id": "model-a", "reasoning_efforts": ["high", "low"]},
-                    {"id": "vendor/custom-model", "display_name": "Custom"},
-                    {"id": "gpt-4o-mini"}
-                ]
-            })
-            .to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                read_request(&mut stream);
+                let body = json!({
+                    "data": [
+                        {"id": "model-a", "reasoning_efforts": ["high", "low"]},
+                        {"id": "vendor/custom-model", "display_name": "Custom"},
+                        {"id": "gpt-4o-mini"}
+                    ]
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
         });
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
@@ -6001,6 +6351,17 @@ mod tests {
         let loaded = wait_for(&workbench, |snapshot| {
             snapshot["models"]["connection"] == "local" && snapshot["models"]["loading"] == false
         });
+        assert!(workbench.load_connection_models("local".to_string()));
+        let catalog = wait_for(&workbench, |snapshot| {
+            snapshot["modelCatalogs"]["local"]["loading"] == false
+        });
+        assert_eq!(
+            catalog["modelCatalogs"]["local"]["models"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
         let models = loaded["models"]["models"].as_array().unwrap();
         let model_a = models
             .iter()

@@ -247,6 +247,36 @@ pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: Str
     });
 }
 
+pub(crate) fn spawn_connection_models(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    connection: String,
+    request: u64,
+) {
+    run_blocking(move || {
+        let result = host.models(Some(&connection));
+        let mut state = lock_state(&state);
+        let Some(catalog) = state.model_catalogs.get_mut(&connection) else {
+            return;
+        };
+        if catalog.request != request {
+            return;
+        }
+        catalog.loading = false;
+        match result {
+            Ok(models) => {
+                catalog.models = models;
+                catalog.error = None;
+            }
+            Err(error) => {
+                catalog.models = Vec::new();
+                catalog.error = Some(error.to_string());
+            }
+        }
+        state.bump();
+    });
+}
+
 pub(crate) fn spawn_models_probe(
     host: Host,
     state: Arc<Mutex<State>>,
@@ -406,11 +436,13 @@ pub(crate) fn spawn_suggestion(
     state: Arc<Mutex<State>>,
     session_id: String,
     turn: u32,
+    cancel: CancelToken,
 ) {
     run_blocking(move || {
-        let result = host.suggest_next(&session_id, turn);
+        let result = host.suggest_next_with_cancel(&session_id, turn, &cancel);
         let mut state = lock_state(&state);
         let key = (session_id.clone(), turn);
+        state.suggestion_cancels.remove(&key);
         let updated = match state.suggestion_cache.get_mut(&key) {
             Some(entry) => {
                 if entry.status == "cancelled" {
@@ -420,6 +452,11 @@ pub(crate) fn spawn_suggestion(
                     Ok(text) => {
                         entry.status = "ready".to_string();
                         entry.text = text;
+                        entry.error = None;
+                    }
+                    Err(_error) if cancel.is_cancelled() => {
+                        entry.status = "cancelled".to_string();
+                        entry.text.clear();
                         entry.error = None;
                     }
                     Err(error) => {

@@ -16,7 +16,7 @@ const MAX_TABLE_COLUMNS: usize = 100;
 const MAX_BROWSE_ENTRIES: usize = 2000;
 const MAX_BROWSE_SCAN: usize = 10_000;
 const MAX_ATTACHMENT_CHARS: usize = 200_000;
-const MAX_ATTACHMENT_BYTES: u64 = 800_000;
+const MAX_ATTACHMENT_BYTES: u64 = 200_000;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -601,6 +601,12 @@ pub fn inspect_attachment(raw: &Path) -> Result<AttachmentInfo, HostError> {
     if !(is_known_text_name(&name) || is_known_text_extension(&extension) || is_text_mime(mime)) {
         return Ok(info);
     }
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(HostError::message(format!(
+            "{name} is too large; limit {} KB",
+            MAX_ATTACHMENT_BYTES / 1_000
+        )));
+    }
     let mut bytes = Vec::new();
     File::open(&canonical)?
         .take(MAX_ATTACHMENT_BYTES)
@@ -1037,14 +1043,16 @@ mod tests {
 
         let many = "a".repeat(MAX_ATTACHMENT_CHARS + 5);
         fs::write(root.join("large.txt"), many).unwrap();
-        let large = inspect_attachment(&root.join("large.txt")).unwrap();
-        assert_eq!(large.kind, "text");
-        assert_eq!(large.chars, Some(MAX_ATTACHMENT_CHARS));
-        assert_eq!(large.truncated, Some(true));
-        assert_eq!(
-            large.text.as_ref().unwrap().chars().count(),
-            MAX_ATTACHMENT_CHARS
-        );
+        let error = inspect_attachment(&root.join("large.txt"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("too large"));
+        let fits = "a".repeat(MAX_ATTACHMENT_CHARS);
+        fs::write(root.join("fits.txt"), fits).unwrap();
+        let limit = inspect_attachment(&root.join("fits.txt")).unwrap();
+        assert_eq!(limit.kind, "text");
+        assert_eq!(limit.chars, Some(MAX_ATTACHMENT_CHARS));
+        assert_eq!(limit.truncated, Some(false));
     }
 
     #[cfg(unix)]

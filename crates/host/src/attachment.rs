@@ -25,7 +25,7 @@ pub struct Attachment {
     pub info: ImageInfo,
 }
 
-pub fn prepare(path: &Path) -> Result<Attachment, HostError> {
+pub fn prepare(path: &Path, max_bytes: usize) -> Result<Attachment, HostError> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -56,7 +56,7 @@ pub fn prepare(path: &Path) -> Result<Attachment, HostError> {
             images::MAX_INPUT_BYTES / 1_000_000
         )));
     }
-    let prepared = images::prepare(&data, images::MAX_OUTPUT_BYTES)
+    let prepared = images::prepare(&data, max_bytes)
         .map_err(|reason| HostError::message(format!("{name}: {reason}")))?;
     let summary = prepared.summary(&name);
     let info = ImageInfo {

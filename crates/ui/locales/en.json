@@ -1697,7 +1697,16 @@
       "rewound_replaced_one": "Rewound; your changes to %{count} file were replaced",
       "shell_queued": "Shell command queued",
       "shell_queued_after_turn": "Shell command queued for after this turn",
-      "unpinned": "Unpinned"
+      "unpinned": "Unpinned",
+      "copy_reply_range": "There is no reply at that position (%{count} replies exist).",
+      "no_code_block": "No code block in that reply.",
+      "code_block_copied": "code block copied",
+      "choose_code_block_title": "Copy which code block?",
+      "choose_code_block_body": "The reply has %{count} code blocks. Enter a number from 1.",
+      "choose_code_block_confirm": "Copy"
+    },
+    "drafts": {
+      "save_failed": "Could not save this draft. Remove some attachments or try again."
     }
   },
   "components": {
@@ -3369,7 +3378,12 @@
       "cannot_open_server_lock": "cannot open server lock: %{error}",
       "cannot_bind_socket": "cannot bind %{socket}: %{error}",
       "cannot_secure_socket": "cannot secure %{socket}: %{error}",
-      "cannot_start_server": "cannot start dot-code server: %{error}"
+      "cannot_start_server": "cannot start dot-code server: %{error}",
+      "attachment_text_too_large": "%{name} is too large; limit %{limit} KB",
+      "attachments_store_limit": "Attachments exceed the 80 MB limit. Remove some before attaching more.",
+      "drafts_total_limit": "Saved drafts exceed 96 MB. Remove some attachments before saving more.",
+      "draft_value_limit": "Draft is too large (48 MB per draft). Remove some attachments.",
+      "draft_invalid": "Draft attachments must be a JSON array."
     },
     "messages": {
       "api_key_saved": "Saved API key for %{service} (%{env}).",
@@ -5846,7 +5860,33 @@
     "wait_turn_before_switch_model": "Wait for the current turn to end before switching models.",
     "waiting_for_decision": "WAITING FOR YOUR DECISION · %{count}",
     "worktree_created": "Worktree created.",
-    "effort_unsupported_saved": "Saved %{effort} is not supported by %{model}; it will not be sent."
+    "effort_unsupported_saved": "Saved %{effort} is not supported by %{model}; it will not be sent.",
+    "model_list_accessibility": "Models",
+    "next_message_tag": "next",
+    "model_for_next_message": "%{model} will be used for your next message",
+    "model_set": "Model set to %{model}",
+    "model_default_set": "New conversations will use %{model} on %{connection}",
+    "effort_clamped": "Reasoning effort %{before} → %{after} (%{model} takes its nearest supported level)",
+    "effort_cleared_for_model": "Reasoning effort %{before} cleared (%{model} does not take a reasoning effort)",
+    "effort_set": "Reasoning effort set to %{effort}",
+    "effort_set_next": "Reasoning effort %{effort} will be used for your next message",
+    "no_connection_to_logout": "There is no connection to sign out of.",
+    "logout_title": "Sign out of this connection?",
+    "logout_body": "Remove the saved credential for %{connection}.",
+    "logout_confirm": "Sign out",
+    "logged_out": "Signed out of %{connection}",
+    "logout_failed": "Could not sign out of this connection.",
+    "copy_usage": "Use /copy, /copy N (the Nth reply from the end), or /copy code.",
+    "nothing_to_fork": "Nothing to fork yet: send a message first.",
+    "theme_set": "Theme: %{theme}",
+    "scheme_set": "Color scheme: %{scheme}",
+    "theme_usage": "Use /theme [dark|light|auto] or a theme name (ascii, amber, monochrome).",
+    "command_unsupported": "%{command} is not available in this interface.",
+    "quit_title": "Quit Dot Code?",
+    "quit_body": "Running work will be cancelled.",
+    "quit_confirm": "Quit",
+    "unknown_command": "%{command} is not a command here. Type / to see them; start with a space to send it to the model.",
+    "unknown_command_hint": "%{command} is not a command here. Did you mean %{hint}? Type / to see them; start with a space to send it to the model."
   },
   "welcome": {
     "ready_tagline": "One loop, one bash tool, and a transcript the model edits itself.",
@@ -6473,6 +6513,36 @@
       },
       "help": {
         "description": "keys and commands"
+      },
+      "fork": {
+        "description": "copy this conversation into a new session and go on there"
+      },
+      "resume": {
+        "description": "switch to an earlier session"
+      },
+      "status": {
+        "description": "model, credentials, context and cost of this session"
+      },
+      "usage": {
+        "description": "this session's tokens and cost"
+      },
+      "logout": {
+        "description": "remove the saved credential for a connection"
+      },
+      "thinking": {
+        "description": "show or hide reasoning summaries"
+      },
+      "theme": {
+        "description": "switch dark, light or auto colors"
+      },
+      "vim": {
+        "description": "vim keys in the input"
+      },
+      "mouse": {
+        "description": "toggle terminal mouse capture"
+      },
+      "quit": {
+        "description": "leave Dot Code"
       }
     },
     "message": {

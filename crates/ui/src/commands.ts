@@ -108,7 +108,82 @@ export const BUILTIN_COMMANDS: BuiltinCommand[] = [
       return t("commands.builtin.help.description");
     },
   },
+  {
+    name: "/fork",
+    get description() {
+      return t("commands.builtin.fork.description");
+    },
+  },
+  {
+    name: "/resume",
+    get description() {
+      return t("commands.builtin.resume.description");
+    },
+  },
+  {
+    name: "/status",
+    get description() {
+      return t("commands.builtin.status.description");
+    },
+  },
+  {
+    name: "/usage",
+    get description() {
+      return t("commands.builtin.usage.description");
+    },
+  },
+  {
+    name: "/logout",
+    get description() {
+      return t("commands.builtin.logout.description");
+    },
+  },
+  {
+    name: "/thinking",
+    get description() {
+      return t("commands.builtin.thinking.description");
+    },
+  },
+  {
+    name: "/theme",
+    get description() {
+      return t("commands.builtin.theme.description");
+    },
+  },
+  {
+    name: "/vim",
+    get description() {
+      return t("commands.builtin.vim.description");
+    },
+  },
+  {
+    name: "/mouse",
+    get description() {
+      return t("commands.builtin.mouse.description");
+    },
+  },
+  {
+    name: "/quit",
+    get description() {
+      return t("commands.builtin.quit.description");
+    },
+  },
 ];
+
+export const BUILTIN_ALIASES: Record<string, string> = {
+  "/exit": "/quit",
+  "/clear": "/new",
+  "/branch": "/fork",
+};
+
+export function resolveBuiltinAlias(name: string): string {
+  return BUILTIN_ALIASES[name] ?? name;
+}
+
+export function isBuiltinCommand(name: string): boolean {
+  const resolved = resolveBuiltinAlias(name);
+  return BUILTIN_COMMANDS.some((command) => command.name === resolved);
+}
 
 export const BUILTIN_MESSAGE_COMMANDS: { name: string; description: string; body: string }[] = [
   {

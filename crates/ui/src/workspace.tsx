@@ -45,7 +45,16 @@ import { SideDrawer } from "./drawer";
 import { exportSessionFile, FindBar, MainHeader } from "./header";
 import { QuickSwitcher } from "./palette";
 import { localizeHostMessage } from "./host-messages";
-import { setUiDensity } from "./i18n";
+import {
+  applyServerLanguagePreference,
+  onLanguagePreferenceChange,
+  setUiDensity,
+} from "./i18n";
+import {
+  allModelFavorites,
+  applyServerModelFavorites,
+  onModelFavoritesChange,
+} from "./model-favorites";
 import { SettingsDialog } from "./settings";
 import { SidebarView } from "./sidebar";
 import {
@@ -137,11 +146,32 @@ function draftKeyFor(activeId: string | null, cwd: string): string {
   return activeId ?? `new:${cwd}`;
 }
 
+interface StoredAttachment {
+  key?: string;
+  kind?: string;
+  name?: string;
+  path?: string;
+  mime?: string;
+  size?: number;
+  bytes?: number;
+  originalBytes?: number;
+  resized?: boolean;
+  text?: string | null;
+  truncated?: boolean;
+}
+
+interface StoredDraft {
+  seq?: number;
+  text?: string;
+  attachments?: StoredAttachment[];
+}
+
 interface ServerPush {
   type?: string;
   snapshot?: unknown;
   settings?: SettingsInfoRow;
-  preferences?: { appearance?: string | null; shortcuts?: string | null };
+  preferences?: Record<string, string | null>;
+  drafts?: Record<string, StoredDraft>;
 }
 
 function parseAppearance(raw: string): AppearancePrefs | null {
@@ -233,6 +263,166 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const attachmentDraftKey = () =>
     draftKeyFor(state().activeId, state().cwd);
 
+  const storedDraftSeqs = new Map<string, number>();
+  const draftSendSeq = new Map<string, number>();
+  const savedDraftSnapshots = new Map<string, string>();
+  const draftSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const storedAttachmentRefs = (list: AttachmentDraft[]) =>
+    list.map((attachment) => ({
+      key: attachment.key,
+      kind: attachment.kind,
+      name: attachment.name,
+      path: attachment.path,
+      mime: attachment.mime,
+      size: attachment.size,
+      bytes: attachment.bytes,
+      originalBytes: attachment.originalBytes,
+      resized: attachment.resized,
+      text: attachment.text ?? null,
+      truncated: attachment.truncated,
+    }));
+
+  const draftSnapshotKey = (text: string, list: AttachmentDraft[]) =>
+    JSON.stringify({ text, attachments: storedAttachmentRefs(list) });
+
+  const hydrateStoredAttachments = (stored: StoredAttachment[]): AttachmentDraft[] => {
+    const result: AttachmentDraft[] = [];
+    for (const item of stored) {
+      const kind = item.kind;
+      const path = typeof item.path === "string" ? item.path : "";
+      if (kind === "image") {
+        if (!path) {
+          continue;
+        }
+        const inspected = parseActionResult(props.client.inspectImage(path));
+        if (!inspected.ok || !inspected.image) {
+          continue;
+        }
+        const image = inspected.image;
+        if (path.includes("/attachments/")) {
+          ownedTempKinds.set(normalizeAttachmentPath(path), "image");
+        }
+        result.push({
+          key: typeof item.key === "string" && item.key ? item.key : `image:${path}:${++attachmentSeq}`,
+          kind: "image",
+          name: item.name ?? image.name,
+          path: image.path || path,
+          mime: image.mime || item.mime || "image/png",
+          size: image.bytes ?? item.size ?? 0,
+          bytes: image.bytes,
+          originalBytes: image.originalBytes,
+          resized: image.resized,
+          image,
+        });
+        continue;
+      }
+      if (kind === "text") {
+        let text = typeof item.text === "string" ? item.text : null;
+        let truncated = item.truncated === true;
+        let mime = item.mime ?? "text/plain";
+        let size = item.size ?? text?.length ?? 0;
+        if (text === null) {
+          const inspected = parseJson<{
+            ok?: boolean;
+            attachment?: {
+              name?: string;
+              path?: string;
+              mime?: string;
+              kind?: string;
+              size?: number;
+              text?: string | null;
+              truncated?: boolean;
+            };
+          } | null>(props.client.inspectAttachment?.(path) ?? "", null);
+          const attachment = inspected?.ok ? inspected.attachment : null;
+          if (!attachment || typeof attachment.text !== "string") {
+            continue;
+          }
+          text = attachment.text;
+          truncated = attachment.truncated === true;
+          mime = attachment.mime ?? mime;
+          size = attachment.size ?? size;
+        }
+        if (!path && text === null) {
+          continue;
+        }
+        result.push({
+          key: typeof item.key === "string" && item.key ? item.key : `text:${path}:${++attachmentSeq}`,
+          kind: "text",
+          name: item.name ?? path.split("/").pop() ?? "file",
+          path,
+          mime,
+          size,
+          text,
+          truncated,
+        });
+        continue;
+      }
+      if (kind === "file" && path) {
+        result.push({
+          key: typeof item.key === "string" && item.key ? item.key : `file:${path}:${++attachmentSeq}`,
+          kind: "file",
+          name: item.name ?? path.split("/").pop() ?? "file",
+          path,
+          mime: item.mime ?? "",
+          size: item.size ?? 0,
+          truncated: item.truncated,
+        });
+      }
+    }
+    return result;
+  };
+
+  const initialDrafts = (() => {
+    try {
+      const raw = props.client.getDrafts?.();
+      if (!raw) {
+        return null;
+      }
+      return parseJson<Record<string, StoredDraft> | null>(raw, null);
+    } catch {
+      return null;
+    }
+  })();
+  if (initialDrafts && typeof initialDrafts === "object") {
+    for (const [key, entry] of Object.entries(initialDrafts)) {
+      if (!entry || typeof entry.text !== "string") {
+        continue;
+      }
+      const seq = typeof entry.seq === "number" ? entry.seq : 0;
+      const hydrated = hydrateStoredAttachments(
+        Array.isArray(entry.attachments) ? entry.attachments : [],
+      );
+      storedDraftSeqs.set(key, seq);
+      draftSendSeq.set(key, seq);
+      draftStore.set(key, entry.text);
+      attachmentStore.set(key, hydrated);
+      savedDraftSnapshots.set(key, draftSnapshotKey(entry.text, hydrated));
+    }
+    const initialKey = draftKeyFor(initial.activeId, initial.cwd);
+    if (draftStore.has(initialKey)) {
+      draft.set(draftStore.get(initialKey) ?? "");
+      attachments.set(attachmentStore.get(initialKey) ?? []);
+    }
+  }
+
+  const pushPreference = (key: string, value: string | null): void => {
+    try {
+      const raw = props.client.setUiPreference?.(key, value);
+      if (raw) {
+        const result = parseJson<{ ok?: boolean; error?: string }>(raw, { ok: true });
+        if (result.ok === false && result.error) {
+          notice.set(localizeHostMessage(result.error));
+        }
+      }
+    } catch (error) {
+      notice.set(
+        localizeHostMessage(error instanceof Error ? error.message : String(error)),
+      );
+    }
+  };
+
   const rememberTempPath = (path: string, kind: AttachmentDraft["kind"]) => {
     if (!path || !isStagedAttachmentPath(path)) {
       return;
@@ -281,6 +471,111 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
+  const saveDraftNow = (key: string, text: string, list: AttachmentDraft[]): boolean => {
+    if (!key || !props.client.setDraft) {
+      return false;
+    }
+    const snap = draftSnapshotKey(text, list);
+    if (savedDraftSnapshots.get(key) === snap) {
+      return true;
+    }
+    if (text.length === 0 && list.length === 0 && !savedDraftSnapshots.has(key)) {
+      return false;
+    }
+    const next =
+      Math.max(draftSendSeq.get(key) ?? 0, storedDraftSeqs.get(key) ?? 0) + 1;
+    draftSendSeq.set(key, next);
+    let raw = "";
+    try {
+      raw = props.client.setDraft(key, text, JSON.stringify(storedAttachmentRefs(list)), next);
+    } catch (error) {
+      notice.set(
+        localizeHostMessage(
+          error instanceof Error ? error.message : String(error),
+          t("workspace.drafts.save_failed"),
+        ),
+      );
+      return false;
+    }
+    const result = parseJson<{
+      ok?: boolean;
+      stale?: boolean;
+      error?: string;
+      seq?: number;
+    }>(raw, { ok: false, error: t("workspace.drafts.save_failed") });
+    if (!result.ok) {
+      notice.set(
+        localizeHostMessage(result.error ?? t("workspace.drafts.save_failed")),
+      );
+      return false;
+    }
+    if (result.stale) {
+      return false;
+    }
+    savedDraftSnapshots.set(key, snap);
+    storedDraftSeqs.set(key, Math.max(storedDraftSeqs.get(key) ?? 0, result.seq ?? next));
+    return true;
+  };
+
+  const flushDraftSave = (key: string, text?: string, list?: AttachmentDraft[]) => {
+    const timer = draftSaveTimers.get(key);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      draftSaveTimers.delete(key);
+    }
+    if (text === undefined || list === undefined) {
+      if (key !== attachmentDraftKey()) {
+        return;
+      }
+      saveDraftNow(key, draft(), attachments());
+      return;
+    }
+    saveDraftNow(key, text, list);
+  };
+
+  const applyRemoteDrafts = (drafts?: Record<string, StoredDraft>) => {
+    if (!drafts || typeof drafts !== "object") {
+      return;
+    }
+    let activeText: string | null = null;
+    let activeAttachments: AttachmentDraft[] | null = null;
+    const activeKey = attachmentDraftKey();
+    for (const [key, entry] of Object.entries(drafts)) {
+      if (!entry || typeof entry.text !== "string") {
+        continue;
+      }
+      const seq = typeof entry.seq === "number" ? entry.seq : 0;
+      if (seq <= (storedDraftSeqs.get(key) ?? 0)) {
+        continue;
+      }
+      const hydrated = hydrateStoredAttachments(
+        Array.isArray(entry.attachments) ? entry.attachments : [],
+      );
+      const incomingSnap = draftSnapshotKey(entry.text, hydrated);
+      if (key === activeKey) {
+        const currentLocal = draftSnapshotKey(draft(), attachments());
+        const baseline =
+          savedDraftSnapshots.get(key) ?? draftSnapshotKey("", []);
+        if (currentLocal !== baseline && currentLocal !== incomingSnap) {
+          continue;
+        }
+      }
+      storedDraftSeqs.set(key, seq);
+      savedDraftSnapshots.set(key, incomingSnap);
+      draftStore.set(key, entry.text);
+      attachmentStore.set(key, hydrated);
+      if (key === activeKey) {
+        activeText = entry.text;
+        activeAttachments = hydrated;
+      }
+    }
+    if (activeText !== null) {
+      draft.set(activeText);
+      attachments.set(activeAttachments ?? []);
+      syncAttachmentStore();
+    }
+  };
+
   const applyAppearance = (prefs: AppearancePrefs) => {
     const next: AppearancePrefs = { ...prefs, themeId: normalizeThemeId(prefs.themeId) };
     Theme.selectTheme(next.themeId);
@@ -301,15 +596,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const next = clampPanelWidth(size, SIDEBAR_MIN, SIDEBAR_MAX);
     sidebarWidth.set(next);
     Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(next))).catch(() => {});
+    pushPreference("sidebarWidth", String(next));
   };
 
   const setDrawerWidth = (size: number) => {
     const next = clampPanelWidth(size, drawerMinWidth(), drawerMaxWidth());
     drawerWidth.set(next);
     Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(next))).catch(() => {});
+    pushPreference("drawerWidth", String(next));
   };
   let appearanceFromServer = false;
   let shortcutsFromServer = false;
+  let lastEditorPushed: string | null = null;
 
   Promise.resolve(Storage.getItem(APPEARANCE_KEY))
     .then((raw) => {
@@ -386,6 +684,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const persistSessionPrefs = (next: Record<string, SessionPrefs>) => {
     sessionPrefs.set(next);
     Promise.resolve(Storage.setItem(SESSION_PREFS_KEY, JSON.stringify(next))).catch(() => {});
+    pushPreference("sessionPrefs", JSON.stringify(next));
   };
 
   const setAppearance = (prefs: AppearancePrefs) => {
@@ -404,6 +703,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const open = settingsOpen();
     if (lastSettingsOpen && !open) {
       setTimeout(() => focusComposer(), 0);
+      void Promise.resolve(Storage.getItem("dotcode.editor"))
+        .then((raw) => {
+          if (typeof raw === "string" && raw.length > 0 && raw !== lastEditorPushed) {
+            lastEditorPushed = raw;
+            pushPreference("editor", raw);
+          }
+        })
+        .catch(() => {});
     }
     lastSettingsOpen = open;
   });
@@ -478,9 +785,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       persistSessionPrefs(next);
       nextQuestionDefaults.set(enabled);
       Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, enabled ? "true" : "false")).catch(() => {});
+      pushPreference("nextQuestion", enabled ? "true" : "false");
     } else {
       nextQuestionDefaults.set(enabled);
       Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, enabled ? "true" : "false")).catch(() => {});
+      pushPreference("nextQuestion", enabled ? "true" : "false");
     }
     toast(
       enabled
@@ -536,6 +845,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!enabled) {
       notifyEnabled.set(false);
       Promise.resolve(Storage.setItem(NOTIFY_KEY, "false")).catch(() => {});
+      pushPreference("notify", "false");
       return true;
     }
     try {
@@ -555,6 +865,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
       notifyEnabled.set(true);
       Promise.resolve(Storage.setItem(NOTIFY_KEY, "true")).catch(() => {});
+      pushPreference("notify", "true");
       return true;
     } catch (error) {
       toast(
@@ -689,6 +1000,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const previousKey = draftKeyFor(previous.activeId, previous.cwd);
     const nextKey = draftKeyFor(next.activeId, next.cwd);
     if (previousKey !== nextKey) {
+      flushDraftSave(previousKey, draft(), attachments());
       draftStore.set(previousKey, draft());
       attachmentStore.set(previousKey, attachments());
       draft.set(draftStore.get(nextKey) ?? "");
@@ -717,19 +1029,76 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!prefs) {
       return;
     }
-    if (typeof prefs.appearance === "string") {
+    const value = (key: string): string | null =>
+      typeof prefs[key] === "string" ? (prefs[key] as string) : null;
+    const appearanceValue = value("appearance");
+    if (appearanceValue !== null) {
       appearanceFromServer = true;
-      const parsed = parseAppearance(prefs.appearance);
+      const parsed = parseAppearance(appearanceValue);
       if (parsed && JSON.stringify(parsed) !== JSON.stringify(appearance())) {
         applyAppearance(parsed);
       }
     }
-    if (typeof prefs.shortcuts === "string") {
+    const shortcutsValue = value("shortcuts");
+    if (shortcutsValue !== null) {
       shortcutsFromServer = true;
-      const parsed = parseJson<Record<string, string> | null>(prefs.shortcuts, null);
+      const parsed = parseJson<Record<string, string> | null>(shortcutsValue, null);
       if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(shortcuts())) {
         shortcuts.set(parsed);
       }
+    }
+    const notify = value("notify");
+    if (notify === "true" || notify === "false") {
+      notifyEnabled.set(notify === "true");
+      Promise.resolve(Storage.setItem(NOTIFY_KEY, notify)).catch(() => {});
+    }
+    const editor = value("editor");
+    if (editor !== null) {
+      lastEditorPushed = editor;
+      Promise.resolve(Storage.setItem("dotcode.editor", editor)).catch(() => {});
+    }
+    const sidebarWidthValue = value("sidebarWidth");
+    if (sidebarWidthValue !== null) {
+      const width = Number(sidebarWidthValue);
+      if (Number.isFinite(width) && width > 0) {
+        const clamped = clampPanelWidth(width, SIDEBAR_MIN, SIDEBAR_MAX);
+        sidebarWidth.set(clamped);
+        Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(clamped))).catch(() => {});
+      }
+    }
+    const drawerWidthValue = value("drawerWidth");
+    if (drawerWidthValue !== null) {
+      const width = Number(drawerWidthValue);
+      if (Number.isFinite(width) && width > 0) {
+        const clamped = clampPanelWidth(width, drawerMinWidth(), drawerMaxWidth());
+        drawerWidth.set(clamped);
+        Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(clamped))).catch(() => {});
+      }
+    }
+    const hidden = value("sidebarHidden");
+    if (hidden === "true" || hidden === "false") {
+      sidebarHidden.set(hidden === "true");
+    }
+    const nextQuestion = value("nextQuestion");
+    if (nextQuestion === "true" || nextQuestion === "false") {
+      nextQuestionDefaults.set(nextQuestion === "true");
+      Promise.resolve(Storage.setItem(NEXT_QUESTION_KEY, nextQuestion)).catch(() => {});
+    }
+    const prefsValue = value("sessionPrefs");
+    if (prefsValue !== null) {
+      const parsed = parseJson<Record<string, SessionPrefs> | null>(prefsValue, null);
+      if (parsed && typeof parsed === "object" && JSON.stringify(parsed) !== JSON.stringify(sessionPrefs())) {
+        sessionPrefs.set(parsed);
+        Promise.resolve(Storage.setItem(SESSION_PREFS_KEY, prefsValue)).catch(() => {});
+      }
+    }
+    const favorites = value("favorites") ?? value("modelFavorites");
+    if (favorites !== null) {
+      applyServerModelFavorites(favorites);
+    }
+    const language = value("language");
+    if (language !== null) {
+      applyServerLanguagePreference(language);
     }
   };
 
@@ -742,6 +1111,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       settingsInfo.set(payload.settings);
     }
     applyRemotePreferences(payload.preferences);
+    applyRemoteDrafts(payload.drafts);
     if (payload.snapshot) {
       applySnapshot(parseSnapshot(payload.snapshot));
     }
@@ -767,6 +1137,17 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const subscribed = untracked(() =>
       props.client.subscribe ? props.client.subscribe(listener) : false,
     );
+    if (!subscribed) {
+      if (props.client.getUiPreferences) {
+        const prefs = parseJson<Record<string, string | null> | null>(
+          props.client.getUiPreferences(),
+          null,
+        );
+        if (prefs) {
+          applyRemotePreferences(prefs);
+        }
+      }
+    }
     subscribing = false;
     return () => {
       active = false;
@@ -775,14 +1156,59 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       }
     };
   });
+  effect(() => {
+    const key = attachmentDraftKey();
+    const text = draft();
+    const list = attachments();
+    if (!props.client.setDraft) {
+      return;
+    }
+    const snap = draftSnapshotKey(text, list);
+    if (savedDraftSnapshots.get(key) === snap) {
+      return;
+    }
+    if (text.length === 0 && list.length === 0 && !savedDraftSnapshots.has(key)) {
+      return;
+    }
+    const existing = draftSaveTimers.get(key);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      draftSaveTimers.delete(key);
+      saveDraftNow(key, text, list);
+    }, 250);
+    draftSaveTimers.set(key, timer);
+    cleanup(() => {
+      const active = draftSaveTimers.get(key);
+      if (active === timer) {
+        clearTimeout(timer);
+        draftSaveTimers.delete(key);
+      }
+    });
+  });
+
+  const offFavorites = onModelFavoritesChange((map) => {
+    pushPreference("favorites", JSON.stringify(map));
+  });
+  cleanup(offFavorites);
+  const offLanguage = onLanguagePreferenceChange((preference) => {
+    pushPreference("language", preference);
+  });
+  cleanup(offLanguage);
+
   cleanup(() => {
     clearTimeout(queueFlushTimer);
-    for (const [path, kind] of [...ownedTempKinds]) {
-      if (kind !== "file") {
-        discardStagedAttachment(props.client, path);
-      }
+    for (const timer of draftSaveTimers.values()) {
+      clearTimeout(timer);
     }
-    ownedTempKinds.clear();
+    draftSaveTimers.clear();
+    const currentKey = attachmentDraftKey();
+    draftStore.set(currentKey, draft());
+    attachmentStore.set(currentKey, attachments());
+    for (const [key, text] of draftStore) {
+      saveDraftNow(key, text, attachmentStore.get(key) ?? []);
+    }
     props.client.shutdown();
   });
 
@@ -830,6 +1256,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     animateChrome(() => sidebarHidden.set(hidden));
+    pushPreference("sidebarHidden", hidden ? "true" : "false");
   };
 
   const toggleSidebar = () => setSidebarHidden(!sidebarHidden());
@@ -1280,6 +1707,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const key = draftKeyFor(state().activeId, state().cwd);
     draftStore.set(key, "");
     attachmentStore.set(key, []);
+    flushDraftSave(key, "", []);
     notice.set(null);
     pruneOwnedTempFiles(true);
   };
@@ -1448,34 +1876,99 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  const copyLastReply = () => {
-    const reply = [...state().events]
-      .reverse()
-      .find((event) => event.kind === "assistant" && event.text.trim().length > 0);
-    if (!reply) {
-      toast(t("workspace.toast.no_reply_to_copy"));
-      return;
-    }
-    Promise.resolve(Clipboard.writeText(reply.text))
+  const copyText = (text: string, message: string) => {
+    notice.set(message);
+    Promise.resolve(Clipboard.writeText(text))
       .then((result) => {
-        toast(
-          result === "failed"
-            ? t("workspace.toast.copy_failed")
-            : t("workspace.toast.reply_copied"),
-          undefined,
-          result === "failed" ? "danger" : "default",
-        );
+        if (result === "failed") {
+          notice.set(t("workspace.toast.copy_failed"));
+        }
       })
-      .catch(() => toast(t("workspace.toast.copy_failed"), undefined, "danger"));
+      .catch(() => notice.set(t("workspace.toast.copy_failed")));
   };
 
-  const exportActive = (format: "md" | "html" = "html") => {
+  const copyLastReply = (index = 1, codeOnly = false) => {
+    const replies = state()
+      .events.filter((event) => event.kind === "assistant" && event.text.trim().length > 0)
+      .map((event) => event.text);
+    if (replies.length === 0) {
+      notice.set(t("workspace.toast.no_reply_to_copy"));
+      return;
+    }
+    if (!Number.isInteger(index) || index < 1 || index > replies.length) {
+      notice.set(t("workspace.toast.copy_reply_range", { count: replies.length }));
+      return;
+    }
+    const reply = replies[replies.length - index];
+    if (!codeOnly) {
+      copyText(reply, t("workspace.toast.reply_copied"));
+      return;
+    }
+    const blocks: string[] = [];
+    const parts = reply.split("```");
+    for (let index = 1; index + 1 < parts.length; index += 2) {
+      const raw = parts[index];
+      const newline = raw.indexOf("\n");
+      const body = newline >= 0 ? raw.slice(newline + 1) : raw;
+      blocks.push(body.replace(/\n$/, ""));
+    }
+    if (blocks.length === 0) {
+      notice.set(t("workspace.toast.no_code_block"));
+      return;
+    }
+    if (blocks.length === 1) {
+      copyText(blocks[0], t("workspace.toast.code_block_copied"));
+      return;
+    }
+    prompt({
+      title: t("workspace.toast.choose_code_block_title"),
+      body: t("workspace.toast.choose_code_block_body", { count: blocks.length }),
+      placeholder: "1",
+      confirmLabel: t("workspace.toast.choose_code_block_confirm"),
+      onConfirm: (value) => {
+        const pick = Number(value.trim());
+        if (!Number.isInteger(pick) || pick < 1 || pick > blocks.length) {
+          toast(t("workspace.toast.copy_reply_range", { count: blocks.length }));
+          return;
+        }
+        copyText(blocks[pick - 1], t("workspace.toast.code_block_copied"));
+      },
+    });
+  };
+
+  const exportActive = (format: "md" | "html" = "html", destination?: string) => {
     const id = state().activeId;
     if (!id) {
       toast(t("workspace.toast.open_conversation_to_export"), undefined, "danger");
       return;
     }
-    void exportSessionFile(model, format, id);
+    if (!destination) {
+      void exportSessionFile(model, format, id);
+      return;
+    }
+    const target = destination.trim();
+    if (!target) {
+      return;
+    }
+    const absolute =
+      target.startsWith("/") || /^[A-Za-z]:[\\/]/.test(target)
+        ? target
+        : state().cwd
+          ? `${state().cwd.replace(/[\\/]+$/, "")}/${target}`
+          : target;
+    const raw = props.client.exportSession?.(id, format, absolute);
+    if (!raw) {
+      toast(t("header.export_unavailable"), undefined, "danger");
+      return;
+    }
+    const result = parseJson<{ ok: boolean; path?: string; error?: string }>(raw, {
+      ok: false,
+    });
+    if (result.ok) {
+      notice.set(t("header.exported_to", { path: result.path ?? absolute }));
+    } else {
+      toast(result.error ?? t("header.export_failed"), undefined, "danger");
+    }
   };
 
   const cancelRun = () => {
@@ -1820,8 +2313,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     props.client.requestSuggestion(sid, turn);
   };
 
-  const cancelSuggestion = (turn: number) => {
-    const sid = state().activeId;
+  const cancelSuggestion = (turn: number, sessionId?: string | null) => {
+    const sid = sessionId ?? state().activeId;
     if (!sid || !props.client.cancelSuggestion) {
       return;
     }
@@ -1946,6 +2439,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     helpOpen() ||
     lightbox() !== null;
 
+  let lastEscAt = 0;
   effect(() => {
     const bindings: (() => void)[] = [];
     const action = (id: string) => {
@@ -2030,9 +2524,36 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             return;
           }
           if ((state().running && !state().cancelling) || state().shellRunning) {
+            lastEscAt = 0;
             cancelRun();
             return;
           }
+          const suggestion = state().suggestion;
+          if (
+            suggestion &&
+            suggestion.sessionId === state().activeId &&
+            (suggestion.status === "ready" || suggestion.status === "pending") &&
+            model.draft().trim().length === 0 &&
+            model.attachments().length === 0 &&
+            model.nextQuestion()
+          ) {
+            model.cancelSuggestion(suggestion.turn, suggestion.sessionId);
+            lastEscAt = 0;
+            focusComposer();
+            return;
+          }
+          const now = Date.now();
+          if (now - lastEscAt < 1000) {
+            lastEscAt = 0;
+            if (model.draft().trim().length > 0 || model.attachments().length > 0) {
+              clearComposer();
+            } else if (state().activeId && state().events.some((event) => event.kind === "user")) {
+              requestLatestRewind();
+            }
+            focusComposer();
+            return;
+          }
+          lastEscAt = now;
           focusComposer();
         },
         { when: "always" },
@@ -2043,6 +2564,9 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       const seenCombos: Record<string, true> = {};
       for (const [id, combo] of Object.entries(combos)) {
         if (!combo || seenCombos[combo]) {
+          continue;
+        }
+        if (platform.idiom === "terminal" && id === "terminal" && combo === "mod+j") {
           continue;
         }
         seenCombos[combo] = true;

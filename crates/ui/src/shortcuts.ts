@@ -60,7 +60,9 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
     get detail() {
       return t("shortcuts.action.terminal.detail");
     },
-    defaultCombo: "mod+j",
+    get defaultCombo() {
+      return platform.idiom === "terminal" ? "mod+alt+j" : "mod+j";
+    },
   },
   {
     id: "panel",

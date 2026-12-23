@@ -207,8 +207,26 @@ impl Workbench {
         true
     }
 
+    pub fn get_ui_preferences(&mut self) -> String {
+        self.call_string("get_ui_preferences", json!([]))
+    }
+
     pub fn set_ui_preference(&mut self, key: String, value: Option<String>) -> String {
         self.call_string("set_ui_preference", json!([key, value]))
+    }
+
+    pub fn get_drafts(&mut self) -> String {
+        self.call_string("get_drafts", json!([]))
+    }
+
+    pub fn set_draft(
+        &mut self,
+        key: String,
+        text: String,
+        attachments_json: String,
+        seq: u32,
+    ) -> String {
+        self.call_string("set_draft", json!([key, text, attachments_json, seq]))
     }
 
     pub fn delete_session(&mut self, id: String) -> bool {
@@ -620,6 +638,10 @@ impl Workbench {
         self.call_bool("load_models", json!([connection]))
     }
 
+    pub fn load_connection_models(&mut self, connection: String) -> bool {
+        self.call_bool("load_connection_models", json!([connection]))
+    }
+
     pub fn probe_models(&mut self, key: String, draft_json: String) -> String {
         self.call_string("probe_models", json!([key, draft_json]))
     }
@@ -1000,7 +1022,26 @@ fn lock_terminals(
 }
 
 const MAX_STAGED_ATTACHMENT_BYTES: usize = 20_000_000;
+const MAX_ATTACHMENT_STORE_BYTES: u64 = 80_000_000;
 const ATTACHMENTS_DIR: &str = "attachments";
+
+fn directory_bytes(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if metadata.is_dir() {
+            total = total.saturating_add(directory_bytes(&entry.path()));
+        } else {
+            total = total.saturating_add(metadata.len());
+        }
+    }
+    total
+}
 
 fn sanitize_attachment_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
@@ -1048,6 +1089,14 @@ fn stage_attachment_bytes(root: &Path, name: &str, bytes: &[u8]) -> Result<PathB
     ensure_private_dir(&store).map_err(|error| error.to_string())?;
     ensure_private_dir(&directory).map_err(|error| error.to_string())?;
     let path = directory.join(&safe_name);
+    if path.is_file() {
+        return path.canonicalize().map_err(|error| error.to_string());
+    }
+    if directory_bytes(&store).saturating_add(bytes.len() as u64) > MAX_ATTACHMENT_STORE_BYTES {
+        return Err(
+            "Attachments exceed the 80 MB limit. Remove some before attaching more.".to_string(),
+        );
+    }
     let mut options = fs::OpenOptions::new();
     options.create(true).write(true).truncate(true);
     #[cfg(unix)]
@@ -1560,6 +1609,39 @@ mod tests {
             receiver.recv_timeout(Duration::from_millis(300)).is_err(),
             "pushed after stop"
         );
+        drop(server);
+    }
+
+    #[test]
+    fn workbenches_share_preferences_and_drafts_through_the_server() {
+        let home = tempfile::tempdir().unwrap();
+        let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let mut first = client_for(home.path(), "ui-draft-first");
+        let mut second = client_for(home.path(), "ui-draft-second");
+        snapshot(&mut first);
+        snapshot(&mut second);
+        let prefs: Value = serde_json::from_str(
+            &first.set_ui_preference("notify".to_string(), Some("true".to_string())),
+        )
+        .unwrap();
+        assert_eq!(prefs["notify"], "true");
+        let saved: Value = serde_json::from_str(&first.set_draft(
+            "s1".to_string(),
+            "persisted draft".to_string(),
+            "[{\"kind\":\"text\",\"name\":\"notes.txt\",\"path\":\"/tmp/notes.txt\",\"mime\":\"text/plain\",\"size\":4,\"text\":\"note\"}]".to_string(),
+            2,
+        ))
+        .unwrap();
+        assert_eq!(saved["ok"], true);
+        let pushed: Value = serde_json::from_str(&second.refresh()).unwrap();
+        assert_eq!(pushed["modelCatalogs"], json!({}));
+        let drafts: Value = serde_json::from_str(&second.get_drafts()).unwrap();
+        assert_eq!(drafts["s1"]["text"], "persisted draft");
+        assert_eq!(drafts["s1"]["seq"], 2);
+        assert_eq!(drafts["s1"]["attachments"][0]["name"], "notes.txt");
+        let second_prefs: Value = serde_json::from_str(&second.get_ui_preferences()).unwrap();
+        assert_eq!(second_prefs["notify"], "true");
+        first.shutdown();
         drop(server);
     }
 

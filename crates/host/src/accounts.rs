@@ -811,6 +811,13 @@ impl Host {
         connection.model = model;
         connection.api_key_env = api_key_env;
         connection.models = models;
+        if let Some(limit) = connection.image_max_bytes {
+            if !(1_024..=4_000_000).contains(&limit) {
+                return Err(HostError::message(
+                    "image_max_bytes must be between 1024 and 4000000",
+                ));
+            }
+        }
         connection.reasoning_effort = self.validate_reasoning_effort(
             Some(name),
             &connection.model,
