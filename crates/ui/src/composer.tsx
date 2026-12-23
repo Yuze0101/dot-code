@@ -2218,11 +2218,9 @@ export function ComposerDock(props: { model: AppModel }) {
   return (
     <View
       testID="composer-dock"
-      class={`flex w-full min-w-0 shrink-0 flex-col border-t ${
-        platform.idiom === "terminal" ? "px-2" : "px-0"
-      } ${
+      class={`flex w-full min-w-0 shrink-0 flex-col px-3 ${
         compactUi() ? "py-2" : "py-3"
-      } ${dragActive() ? "border-primary bg-secondary" : "border-border bg-card"}`}
+      }`}
       onFileDragEnter={() => dragActive.set(true)}
       onFileDragLeave={() => dragActive.set(false)}
       onFileDrop={(event) => {
@@ -2237,8 +2235,8 @@ export function ComposerDock(props: { model: AppModel }) {
       }}
     >
       <View
-        class={`flex w-full min-w-0 flex-col gap-2 ${
-          platform.idiom === "terminal" ? "" : "mx-auto max-w-[880px] px-5"
+        class={`mx-auto flex w-full min-w-0 max-w-[880px] flex-col gap-2 ${
+          compactUi() ? "px-3" : "px-5"
         }`}
       >
         <NoticeStack model={model} />
