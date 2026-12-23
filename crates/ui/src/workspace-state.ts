@@ -746,3 +746,24 @@ export function toolCallStatus(
   }
   return "error";
 }
+
+export function notificationSessionId(notificationId: string): string | null {
+  const prefix = "dot-code:";
+  if (!notificationId.startsWith(prefix)) {
+    return null;
+  }
+  const id = notificationId.slice(prefix.length);
+  return id.length > 0 ? id : null;
+}
+
+export function openNotificationSession(
+  notificationId: string,
+  select: (sessionId: string) => boolean,
+): string | null {
+  const id = notificationSessionId(notificationId);
+  if (!id) {
+    return null;
+  }
+  return select(id) ? id : null;
+}
+

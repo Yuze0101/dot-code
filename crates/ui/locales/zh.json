@@ -1635,10 +1635,9 @@
       "shell_failed": "无法运行此 shell 命令。",
       "shell_unavailable": "当前宿主版本不支持 shell 命令。",
       "shell_usage": "在 ! 后输入命令即可在 shell 中运行（!! 不会把输出提供给模型）。",
-      "stop_before_add_project": "请先停止当前轮次，再添加项目。",
-      "stop_before_new_chat": "请先停止当前轮次，再开始新对话。",
       "stop_before_rewind": "请先停止当前轮次，再回退。",
-      "stop_before_trust": "请先停止当前轮次，再更改项目信任状态。"
+      "steer_failed": "无法引导正在运行的回复。",
+      "turn_running_background": "后台仍有回合正在运行，请等待它结束后再发送。"
     },
     "notifications": {
       "blocked": "系统已阻止通知。",
@@ -1698,6 +1697,9 @@
       "shell_queued": "shell 命令已排队",
       "shell_queued_after_turn": "shell 命令已排队，将在本轮结束后运行",
       "unpinned": "已取消固定",
+      "queued_returned": "已将 %{count} 条排队消息退回输入框。",
+      "queued_returned_other": "已将 %{count} 条排队消息退回 %{title}。",
+      "stop_arming": "回合刚开始，请稍后再停止。",
       "copy_reply_range": "该位置没有可复制的回复（共有 %{count} 条回复）。",
       "no_code_block": "该回复中没有代码块。",
       "code_block_copied": "代码块已复制",
@@ -1707,7 +1709,10 @@
     },
     "drafts": {
       "save_failed": "无法保存草稿。请移除一些附件或重试。"
-    }
+    },
+    "untitled_session": "未命名会话",
+    "retry_failed": "无法重试该回合。"
+
   },
   "components": {
     "approval_card": {
@@ -5886,7 +5891,10 @@
     "quit_body": "正在运行的任务将被取消。",
     "quit_confirm": "退出",
     "unknown_command": "%{command} 不是可用的命令。输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。",
-    "unknown_command_hint": "%{command} 不是可用的命令。你是不是想输入 %{hint}？输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。"
+    "unknown_command_hint": "%{command} 不是可用的命令。你是不是想输入 %{hint}？输入 / 查看命令；在开头加一个空格可将其作为普通文本发送给模型。",
+    "turn_failed_title": "回合未完成",
+    "turn_failed_body": "上一条消息未完成：%{message}"
+
   },
   "welcome": {
     "ready_tagline": "一个循环，一个 Bash 工具，以及由模型自行编辑的对话记录。",
@@ -5934,6 +5942,14 @@
       "terminal": {
         "detail": "集成 PTY 停靠栏",
         "label": "切换终端"
+      },
+      "archived_conversations": {
+        "label": "已归档会话",
+        "detail": "查看所有项目中的已归档会话"
+      },
+      "active_conversations": {
+        "label": "活跃会话",
+        "detail": "返回活跃会话列表"
       }
     },
     "drawers": {
@@ -6322,12 +6338,15 @@
       },
       "progress": {
         "other_window": "正在另一个窗口工作",
-        "responding": "正在回复"
+        "responding": "正在回复",
+        "running_background": "正在后台运行"
       },
       "toast": {
         "reviewed_one": "已标记为已查看",
         "reviewed_many": "已标记 %{count} 个为已查看",
-        "undo": "撤销"
+        "undo": "撤销",
+        "stopping": "正在停止…",
+        "stop_failed": "无法停止该会话。"
       },
       "filter": {
         "running": "运行中",
@@ -6340,7 +6359,6 @@
       "action": {
         "mark_all_reviewed": "全部标记为已查看",
         "stop": "停止",
-        "running_elsewhere": "正在其他窗口运行",
         "mark_reviewed": "标记为已查看"
       },
       "empty": {
@@ -6675,7 +6693,8 @@
       "copied": "消息已复制",
       "copy": "复制消息",
       "rewind": "回到发送这条消息之前",
-      "rewind_action": "回退"
+      "rewind_action": "回退",
+      "copy_failed": "无法复制到剪贴板。"
     },
     "output": {
       "no_file_recorded": "此步骤没有记录输出文件。",
@@ -6754,14 +6773,16 @@
     },
     "waiting_host_events": "等待宿主事件…",
     "work": {
-      "commands_many": "%{count} 条命令",
-      "commands_one": "%{count} 条命令",
       "failed": "%{count} 项失败",
       "responding": "正在回复",
       "stopped": "%{count} 项已停止",
       "worked": "已完成",
       "worked_for": "耗时 %{duration}",
       "working": "处理中"
+    },
+    "file": {
+      "attached_files": "已附加文件",
+      "open_accessibility": "打开 %{name}"
     }
   },
   "header": {
@@ -6959,7 +6980,8 @@
     "session_actions": "会话操作",
     "session_actions_named": "会话操作：%{title}",
     "project_actions": "项目操作",
-    "project_actions_named": "项目操作：%{project}"
+    "project_actions_named": "项目操作：%{project}",
+    "show_archived_count": "显示已归档会话 (%{count})"
   },
   "reasoning": {
     "effort": {

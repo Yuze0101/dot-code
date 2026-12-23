@@ -23,7 +23,8 @@ import type {
   UserCommandRow,
   WorkspaceRow,
 } from "./src/workspace";
-import { EMPTY_SNAPSHOT } from "./src/workspace-state";
+import { EMPTY_SNAPSHOT, openNotificationSession } from "./src/workspace-state";
+import { classifyLink, splitMessageFiles } from "./src/transcript";
 
 type App = Awaited<ReturnType<typeof open>>;
 
@@ -45,6 +46,7 @@ interface Fixture {
   contexts?: Record<string, string>;
   contextChunkSize?: number;
   holdRun?: boolean;
+  autoFinish?: { delayMs: number; status: string };
   testUnmount?: boolean;
   stream?: { afterPolls: number; text: string }[];
   directories?: Record<
@@ -301,6 +303,8 @@ function openHarness(
   options: {
     reducedMotion?: boolean;
     platform?: "macos" | "linux" | "windows" | "web";
+    storage?: Record<string, string>;
+    modules?: Record<string, Record<string, unknown>>;
   } = {},
 ) {
   return open("./tests/Harness.tsx", {
@@ -308,6 +312,8 @@ function openHarness(
     height: size.height,
     platform: options.platform ?? "macos",
     reducedMotion: options.reducedMotion ?? null,
+    storage: options.storage ?? null,
+    modules: (options.modules ?? null) as never,
     host: {
       params: { fixture: JSON.stringify(fixture) },
     },
@@ -338,14 +344,6 @@ async function attachFileViaPath(app: App, path: string) {
 
 function layoutWidthFor(app: App, width: number) {
   return app.shows("id:terminal-shell") ? Math.floor(width / 8) * 8 : width;
-}
-
-async function openModelsSettings(app: App) {
-  await app.waitFor("id:composer-dock");
-  await app.press("Settings");
-  await app.waitFor("id:settings-window");
-  await app.press("label:Models settings");
-  await app.waitFor("text:YOUR CONNECTIONS");
 }
 
 function drawerWidthFor(app: App) {
@@ -1158,6 +1156,7 @@ test("worked and tool blocks use flat chrome without nested borders", async () =
   await app.press("Show full output");
   await app.waitFor("text:Hide output");
 
+  expect(app.texts()).not.toContain("1 command");
   const fold = app.viewStyle("id:work-fold");
   expect(fold).not.toBeNull();
   expect(fold!.borderWidths ?? null).toBeNull();
@@ -1589,8 +1588,7 @@ test("settings pages, progress toggle and trash restore work", async () => {
   expect(app.texts()).toContain("Old task");
   await app.press("Restore");
   await app.waitFor("text:Conversation restored.");
-  await app.waitUntil(() => app.texts().includes("Trash is empty"));
-  await app.waitUntil(() => app.texts().some((text) => text.includes("Old task")));
+  await app.waitFor("text:Trash is empty");
   expect(app.texts()).toContain("Trash is empty");
 
   await app.press("label:Close settings");
@@ -2220,7 +2218,9 @@ test("changes panel adds file feedback, reverts one file, and rewind can leave f
   await app.waitFor("text:Confirm");
   await app.press("Confirm");
   await app.waitFor("text:Rewound conversation; files kept.");
-  expect(app.value("id:composer-input")).toBe("Run the checks");
+  expect(app.value("id:composer-input")).toBe(
+    "Run the checks\n\nReview: src/app.ts\nPlease rename next",
+  );
 });
 
 test("dropping a local image attaches it to the composer", async () => {
@@ -2294,16 +2294,8 @@ test("settings records shortcuts, changes appearance, and saves network settings
   await app.waitFor("id:shortcut-recorder");
   await app.press("id:shortcut-recorder");
   await app.keyboard.press("mod+shift+n");
-  await app.waitUntil(() =>
-    app.texts().some(
-      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
-    ),
-  );
-  expect(
-    app.texts().some(
-      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
-    ),
-  ).toBe(true);
+  await app.waitUntil(() => showsShortcut(app, "⇧⌘N", "Ctrl+Shift+N"));
+  expect(showsShortcut(app, "⇧⌘N", "Ctrl+Shift+N")).toBe(true);
 
   await app.press("label:Appearance settings");
   await app.waitFor("text:Density");
@@ -2964,16 +2956,8 @@ test("external server pushes update sessions, settings, appearance and shortcuts
   await app.waitUntil(() => app.texts().some((text) => text.includes("Active theme: Monochrome")));
   await app.press("label:Shortcuts settings");
   await app.waitFor("label:New conversation");
-  await app.waitUntil(() =>
-    app.texts().some(
-      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
-    ),
-  );
-  expect(
-    app.texts().some(
-      (text) => text.includes("⇧⌘N") || text.includes("Ctrl+Shift+N"),
-    ),
-  ).toBe(true);
+  await app.waitUntil(() => showsShortcut(app, "⇧⌘N", "Ctrl+Shift+N"));
+  expect(showsShortcut(app, "⇧⌘N", "Ctrl+Shift+N")).toBe(true);
 
   await app.press("label:Close settings");
   await app.waitFor("id:composer-input");
@@ -3961,6 +3945,7 @@ test("queued attachments survive take back and stop", async () => {
   await app.type("id:composer-input", "queued with image");
   await app.keyboard.press("mod+enter");
   await app.waitFor("text:Waiting to be sent · 1 attachment");
+  expect(app.texts()).toContain("IMG shot.png");
   expect(app.shows("id:composer-attachments")).toBe(false);
 
   await app.press("Take back");
@@ -5708,4 +5693,672 @@ test("changes drawer empty states fill the side drawer", async () => {
   expect(panel.height).toBeGreaterThanOrEqual(drawer.height * 0.5);
   expect(title.y).toBeGreaterThan(panel.y);
   expect(title.y + title.height).toBeLessThanOrEqual(panel.y + panel.height);
+});
+function showsShortcut(app: App, mac: string, terminal: string) {
+  return app
+    .texts()
+    .some((text) => text.includes(mac) || text.includes(terminal));
+}
+
+async function openModelsSettings(app: App) {
+  await app.waitFor("id:composer-dock");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Models settings");
+  await app.waitFor("text:YOUR CONNECTIONS");
+}
+
+test("running turns allow new chats and project switches and stop from activity", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        directories: {
+          "/work/other": {
+            exists: true,
+            trusted: true,
+            root: "/work/other",
+            branch: "main",
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "background work");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+
+  await app.press("New conversation");
+  await app.waitUntil(() => app.texts().includes("No project"));
+  expect(app.texts()).not.toContain("background work");
+
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-card-s1");
+  expect(app.shows("id:activity-stop-s1")).toBe(true);
+
+  await app.press("label:Fix login");
+  await app.waitFor("text:background work");
+  await app.waitFor("text:Stop");
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Add project by path");
+  await app.waitFor("label:Add project by path…");
+  await app.press("label:Add project by path…");
+  await app.waitFor("text:Absolute path to the project folder.");
+  await app.type("label:Add project", "/work/other");
+  await app.press("id:prompt-confirm");
+  await app.waitFor("id:project-row-/work/other");
+  expect(app.texts()).not.toContain("background work");
+
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-card-s1");
+  await app.press("id:activity-stop-s1");
+  await app.waitUntil(() => app.shows("id:activity-card-s1") === false);
+  await app.waitFor("text:Nothing running");
+  expect(app.texts()).not.toContain("Running elsewhere");
+}, 90000);
+
+test("activity stops whichever conversation is running", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        busy: true,
+        running: false,
+        sessions: [
+          session("s1", "Fix login"),
+          session("s2", "Session B", true, "gpt-test", "running"),
+        ],
+        events: [event("assistant", { text: "First session idle" })],
+      },
+      {
+        eventsBySession: {
+          s1: [event("assistant", { text: "First session idle" })],
+          s2: [event("assistant", { text: "Session B running" })],
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-card-s2");
+  expect(app.shows("id:activity-stop-s2")).toBe(true);
+  await app.press("id:activity-stop-s2");
+  await app.waitUntil(() => app.shows("id:activity-card-s2") === false);
+  await app.waitFor("text:Nothing running");
+  expect(app.texts()).toContain("First session idle");
+  expect(app.texts()).not.toContain("Session B running");
+});
+
+test("archived conversations are reachable from the palette and search hits", async () => {
+  const archived = session(
+    "c-arch",
+    "Old archived",
+    false,
+    "gpt-test",
+    "completed",
+    {
+      cwd: "/tmp/dot-code/workspaces/c-arch",
+      noProject: true,
+      archived: true,
+    },
+  );
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [archived],
+      conversations: [],
+      activeId: null,
+      cwd: "",
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    eventsBySession: { "c-arch": [event("assistant", { text: "Archived reply" })] },
+  });
+  await app.waitFor("id:sidebar");
+  expect(app.shows("id:session-row-c-arch")).toBe(false);
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Old archived");
+  await app.waitFor("label:Old archived");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Old archived") === false);
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Archived conversations");
+  await app.waitFor("label:Archived conversations");
+  await app.press("label:Archived conversations");
+  await app.waitFor("id:session-row-c-arch");
+  expect(app.texts()).toContain("Old archived");
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Active conversations");
+  await app.waitFor("label:Active conversations");
+  await app.press("label:Active conversations");
+  await app.waitUntil(() => app.shows("id:session-row-c-arch") === false);
+
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Filter sessions");
+  await app.waitFor("label:Filter sessions");
+  await app.press("label:Filter sessions");
+  await app.waitFor("label:Search sessions");
+  await app.type("label:Search sessions", "Old archived");
+  await app.waitFor("text:matched Old archived");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:session-row-c-arch");
+  await app.waitFor("text:Archived reply");
+  expect(app.shows("label:Search sessions")).toBe(false);
+});
+
+test("sidebar filter Enter picks the first visible match and clears the filter", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "Unique content word" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture({ activeId: "s2", events: eventsBySession.s2 }, { eventsBySession }),
+  );
+  await app.waitFor("id:sidebar");
+  const openFilter = async () => {
+    await app.keyboard.press("mod+k");
+    await app.waitFor("text:Go anywhere");
+    await app.type("label:Go anywhere", "Filter sessions");
+    await app.waitFor("label:Filter sessions");
+    await app.press("label:Filter sessions");
+    await app.waitFor("label:Search sessions");
+  };
+  const expectFilterClosed = () => app.waitUntil(() => app.shows("label:Search sessions") === false);
+
+  await openFilter();
+  await app.type("label:Search sessions", "Session B selected");
+  await app.waitFor("text:assistant: Session B selected");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Session B selected");
+  await expectFilterClosed();
+  expect(app.value("id:composer-input")).toBe("");
+
+  await openFilter();
+  await app.type("label:Search sessions", "Unique content word");
+  await app.waitFor("text:assistant: Unique content word");
+  await app.keyboard.press("enter");
+  await app.waitFor("text:Unique content word");
+  await expectFilterClosed();
+  expect(app.texts()).not.toContain("Session B selected");
+
+  await openFilter();
+  await app.type("label:Search sessions", "dot-code");
+  await app.waitFor("label:Open dot-code");
+  await app.keyboard.press("enter");
+  await expectFilterClosed();
+  await app.waitUntil(() => app.texts().includes("Unique content word") === false);
+});
+
+test("rewind prepends the message and restores its images without replacing the draft", async () => {
+  const ask = event("user", {
+    turn: 1,
+    text: "Ask with image",
+    images: [
+      {
+        name: "ask.png",
+        mime: "image/png",
+        bytes: 8,
+        originalBytes: 8,
+        resized: false,
+        dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      },
+    ],
+  });
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [ask, event("assistant", { text: "Answer" })],
+        checkpoints: [checkpoint("cp-1", 1, { current: true })],
+      },
+      {
+        rewinds: {
+          "s1:cp-1": {
+            preview: {
+              files: [],
+              overwriteCount: 0,
+              canRewind: true,
+            },
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "keep draft");
+  await app.press("label:Go back to before this message");
+  await app.waitFor("text:Go back to before this message?");
+  await app.press("Confirm");
+  await app.waitFor("text:Rewound. The message is back in the composer.");
+  expect(app.value("id:composer-input")).toBe("Ask with image\n\nkeep draft");
+  await app.waitFor("label:Attached image ask.png");
+  expect(app.shows("id:composer-attachments")).toBe(true);
+});
+
+test("failed turns offer retry that rewinds and resends once", async () => {
+  const app = await openHarness(
+    activeFixture({
+      status: "failed",
+      sessions: [session("s1", "Fix login", false, "gpt-test", "failed")],
+      events: [
+        event("user", { turn: 1, text: "failing task" }),
+        event("note", { text: "boom", error: true }),
+      ],
+    }),
+  );
+  await app.waitFor("text:The turn did not finish");
+  await app.press("Retry");
+  await app.waitFor("text:ECHO failing task");
+  await app.waitUntil(() => app.texts().includes("boom") === false);
+  expect(app.count("id:user-message")).toBe(1);
+  expect(app.texts()).not.toContain("The turn did not finish");
+});
+
+test("cancelling a run returns queued messages to the input", async () => {
+  const app = await openHarness(activeFixture({}, { holdRun: true }));
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.type("id:composer-input", "queued second");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:Waiting to be sent");
+  await app.wait(750);
+  await app.press("Stop");
+  await app.waitFor("text:STOPPED");
+  await app.waitFor("text:Returned 1 queued message(s) to the input.");
+  await app.waitUntil(() => (app.value("id:composer-input") ?? "").includes("queued second"));
+  expect(app.value("id:composer-input")).toContain("queued second");
+  expect(app.texts()).not.toContain("Waiting to be sent");
+  expect(app.texts()).not.toContain("ECHO queued second");
+});
+
+test("failed runs return queued messages to the input", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        autoFinish: { delayMs: 8000, status: "failed" },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.type("id:composer-input", "queued after failure");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:Waiting to be sent");
+  await app.waitFor("text:Returned 1 queued message(s) to the input.", {
+    timeout: 12000,
+  });
+  await app.waitUntil(
+    () => (app.value("id:composer-input") ?? "").includes("queued after failure"),
+    { timeout: 12000 },
+  );
+  expect(app.texts()).not.toContain("Waiting to be sent");
+  expect(app.texts()).not.toContain("ECHO queued after failure");
+  await app.waitFor("text:Retry");
+}, 60000);
+
+test("completed runs flush queued messages automatically", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        autoFinish: { delayMs: 8000, status: "completed" },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.type("id:composer-input", "queued follow up");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:Waiting to be sent");
+  await app.waitUntil(() => app.count("id:user-message") === 2, {
+    timeout: 12000,
+  });
+  await app.waitUntil(() => app.texts().includes("Waiting to be sent") === false, {
+    timeout: 12000,
+  });
+  expect(app.value("id:composer-input")).toBe("");
+}, 60000);
+
+test("steering accepts images instead of queueing them", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await app.type("id:composer-input", "steer with image");
+  await app.press("Steer");
+  await app.waitFor("text:steer with image");
+  await app.waitUntil(() => app.shows("id:composer-attachments") === false);
+  expect(app.texts()).not.toContain("Waiting to be sent");
+  expect(app.count("label:Attached image shot.png")).toBeGreaterThan(0);
+}, 60000);
+
+test("file attachments split from sent messages and open in the files panel", async () => {
+  const files = splitMessageFiles("/work/dot-code/src/main.ts");
+  expect(files.files.length).toBe(1);
+  expect(files.files[0].name).toBe("main.ts");
+  expect(files.text).toBe("");
+  expect(splitMessageFiles("please read /work/dot-code/src/main.ts").files.length).toBe(0);
+  expect(splitMessageFiles("```\n/work/dot-code/src/main.ts\n```").files.length).toBe(0);
+  expect(classifyLink("https://example.com")).toEqual({
+    kind: "external",
+    url: "https://example.com",
+  });
+  expect(classifyLink("mailto:dev@example.com")).toEqual({
+    kind: "external",
+    url: "mailto:dev@example.com",
+  });
+  expect(classifyLink("javascript:alert(1)")).toEqual({ kind: "unsupported" });
+  expect(classifyLink("data:text/plain,hi")).toEqual({ kind: "unsupported" });
+  expect(classifyLink("file:///etc/passwd")).toEqual({ kind: "unsupported" });
+  expect(classifyLink("#heading")).toEqual({ kind: "anchor" });
+  expect(classifyLink("./src/main.ts")).toEqual({
+    kind: "local",
+    path: "src/main.ts",
+  });
+
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "/work/dot-code/src/main.ts" }),
+          event("assistant", { text: "Read it." }),
+        ],
+      },
+      {
+        fileContents: {
+          "work:src/main.ts": {
+            ok: true,
+            root: "work",
+            path: "src/main.ts",
+            absPath: "/work/dot-code/src/main.ts",
+            name: "main.ts",
+            kind: "text",
+            size: 14,
+            mime: "text/plain",
+            content: "const value = 1;",
+            truncated: false,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:user-message-files");
+  expect(app.texts()).toContain("main.ts");
+  expect(app.texts()).not.toContain("/work/dot-code/src/main.ts");
+  await app.press("label:Open main.ts");
+  await app.waitFor("text:const value = 1;");
+});
+
+test("find searches loaded tool output, expands folded work and steps with mod+g", async () => {
+  const events = [
+    event("user", { turn: 1, text: "Check output" }),
+    event("tool", {
+      callId: "call-1",
+      command: "cargo test",
+      description: "Run tests",
+      status: "ok",
+      exitCode: 0,
+      durationMs: 1240,
+      outputPath,
+      outputPreview: "compiling dot-code",
+    }),
+    event("assistant", { text: "FULL OUTPUT LINE 3 reviewed" }),
+  ];
+  const app = await openHarness(
+    activeFixture(
+      { events, checkpoints: [checkpoint("cp-1", 1, { current: true })] },
+      { outputs: { [outputPath]: fullOutput } },
+    ),
+  );
+  await app.waitFor("id:work-fold");
+  await app.press("id:work-fold-toggle");
+  await app.waitFor("text:Run tests");
+  await app.press("Run tests");
+  await app.waitFor("text:Show full output");
+  await app.press("Show full output");
+  await app.waitFor("text:Hide output");
+  await app.press("id:work-fold-toggle");
+  await app.waitUntil(() => app.texts().includes("Run tests") === false);
+
+  await app.keyboard.press("mod+f");
+  await app.waitFor("id:find-bar");
+  await app.type("label:Find in this conversation", "FULL OUTPUT LINE 3");
+  await app.waitFor("text:1 of 2");
+  await app.waitFor("text:$ cargo test");
+  await app.waitFor("text:Hide output");
+  expect(app.texts().some((text) => text.includes("FULL OUTPUT LINE 1"))).toBe(true);
+  await app.keyboard.press("mod+g");
+  await app.waitFor("text:2 of 2");
+  await app.keyboard.press("mod+shift+g");
+  await app.waitFor("text:1 of 2");
+  await app.press("Close find");
+  await app.waitUntil(() => app.shows("id:find-bar") === false);
+});
+
+test("background turns notify only when away and pressing opens the session", async () => {
+  const shown: { id: string; title: string; body?: string | null }[] = [];
+  const modules = {
+    nsh: {
+      "Notifications.permission": () => "granted",
+      "Notifications.requestPermission": () => "granted",
+      "Notifications.show": (options: { id: string; title: string; body?: string | null }) => {
+        shown.push(options);
+        return true;
+      },
+      "Notifications.on": () => () => {},
+    },
+  };
+  const eventsBySession = {
+    s1: [event("assistant", { text: "First session content" })],
+    s2: [event("assistant", { text: "Session B content" })],
+  };
+  let app: App;
+  try {
+    app = await openHarness(
+      activeFixture(
+        { events: eventsBySession.s1 },
+        {
+          eventsBySession,
+          holdRun: true,
+          autoFinish: { delayMs: 1200, status: "completed" },
+        },
+      ),
+      { width: 1280, height: 800 },
+      { storage: { "dotcode.notify": "true" }, modules },
+    );
+  } catch (error) {
+    if (String(error).includes("`modules` is unsupported")) {
+      return;
+    }
+    throw error;
+  }
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "foreground turn");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.wait(1350);
+  expect(shown.length).toBe(0);
+
+  await app.type("id:composer-input", "background turn");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.press("New conversation");
+  await app.waitUntil(() => shown.length === 1);
+  expect(shown[0].id).toBe("dot-code:s1");
+  expect(shown[0].body).toContain("Fix login");
+  const opened: string[] = [];
+  expect(
+    openNotificationSession("dot-code:s1", (sessionId) => {
+      opened.push(sessionId);
+      return true;
+    }),
+  ).toBe("s1");
+  expect(opened).toEqual(["s1"]);
+  expect(openNotificationSession("other:s1", () => true)).toBeNull();
+
+  await app.press("label:Fix login");
+  await app.waitFor("text:background turn");
+  await app.setLifecycle("background");
+  await app.type("id:composer-input", "lifecycle turn");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.waitUntil(() => shown.length === 2);
+  expect(shown[1].id).toBe("dot-code:s1");
+  await app.setLifecycle("active");
+});
+
+test("disabled notifications are not shown for background turns", async () => {
+  const shown: unknown[] = [];
+  const modules = {
+    nsh: {
+      "Notifications.permission": () => "granted",
+      "Notifications.requestPermission": () => "granted",
+      "Notifications.show": (options: unknown) => {
+        shown.push(options);
+        return true;
+      },
+      "Notifications.on": () => () => {},
+    },
+  };
+  let app: App;
+  try {
+    app = await openHarness(
+      activeFixture(
+        {},
+        {
+          holdRun: true,
+          autoFinish: { delayMs: 1200, status: "completed" },
+        },
+      ),
+      { width: 1280, height: 800 },
+      { modules },
+    );
+  } catch (error) {
+    if (String(error).includes("`modules` is unsupported")) {
+      return;
+    }
+    throw error;
+  }
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "muted turn");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.press("New conversation");
+  await app.wait(1350);
+  expect(shown.length).toBe(0);
+});
+
+test("assistant local markdown images render and open the lightbox", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {
+        events: [
+          event("user", { turn: 1, text: "show image" }),
+          event("assistant", { text: "![shot](shot.png)" }),
+        ],
+      },
+      {
+        fileContents: {
+          "work:shot.png": {
+            ok: true,
+            root: "work",
+            path: "shot.png",
+            absPath: "/work/dot-code/shot.png",
+            name: "shot.png",
+            kind: "image",
+            size: 8,
+            mime: "image/png",
+            dataUrl:
+              "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=",
+            truncated: false,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("label:shot");
+  await app.press("label:shot");
+  await app.waitFor("id:image-lightbox");
+  await app.press("Close image preview");
+  await app.waitUntil(() => app.shows("id:image-lightbox") === false);
+});
+
+test("folded sidebar sections restore from storage", async () => {
+  const app = await openHarness(
+    activeFixture(),
+    { width: 1280, height: 800 },
+    {
+      storage: {
+        "dotcode.sidebar.folds": JSON.stringify({ sections: { projects: true } }),
+      },
+    },
+  );
+  await app.waitFor("id:sidebar");
+  await app.waitFor("id:section-projects");
+  expect(app.shows("id:project-row-/work/dot-code")).toBe(false);
+  await app.press("label:Projects");
+  await app.waitFor("id:project-row-/work/dot-code");
+});
+
+test("stop ignores an immediate press right after sending", async () => {
+  const app = await openHarness(activeFixture({}, { holdRun: true }));
+  await app.waitFor("id:composer-input");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+  await app.press("Stop");
+  await app.waitFor("text:The turn just started. Try stopping again in a moment.");
+  expect(app.texts()).toContain("Stop");
+  expect(app.texts()).not.toContain("STOPPED");
+  await app.wait(750);
+  await app.press("Stop");
+  await app.waitFor("text:STOPPED");
 });

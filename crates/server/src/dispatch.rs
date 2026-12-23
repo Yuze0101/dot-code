@@ -18,7 +18,11 @@ pub(crate) fn dispatch_core(
     match method {
         "refresh" => Ok(json!(core.refresh())),
         "set_query" => Ok(json!(core.set_query(arg::<String>(params, 0)?))),
-        "cancel" => Ok(json!(core.cancel())),
+        "cancel" => Ok(json!(match arg::<Option<String>>(params, 0)? {
+            Some(id) if !id.trim().is_empty() => core.cancel_session(id),
+            _ => core.cancel(),
+        })),
+        "cancel_session" => Ok(json!(core.cancel_session(arg::<String>(params, 0)?))),
         "rename_session" => Ok(json!(
             core.rename_session(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
         )),

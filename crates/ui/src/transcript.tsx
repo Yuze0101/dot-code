@@ -14,10 +14,13 @@ import {
   imageAttachmentMeta,
   emptyToolDiff,
   emptyToolOutput,
+  parseJson,
   parseOutputChunk,
 } from "./workspace-state";
 import type {
   EventRow,
+  FileContentRow,
+  Snapshot,
   ToolDiffView,
   ToolOutputView,
 } from "./workspace-types";
@@ -26,12 +29,269 @@ import { compactUi } from "./i18n";
 import { t } from "nsh/i18n";
 import { localizeHostMessage } from "./host-messages";
 import { NoticeBanner, WithTooltip } from "./ui-kit";
+import { FileTypeIcon } from "./file-type-icon";
+import { fileTypeDescriptor } from "./file-types";
 
 const OUTPUT_CHUNK = 65_536;
 const DIFF_CHUNK = 65_536;
 const PAGE_SIZE = 10;
 
+export type LinkAction =
+  | { kind: "external"; url: string }
+  | { kind: "local"; path: string }
+  | { kind: "anchor" }
+  | { kind: "unsupported" };
+
+export function classifyLink(url: string): LinkAction {
+  const raw = String(url ?? "").trim();
+  if (!raw || raw.startsWith("#")) {
+    return { kind: "anchor" };
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    return { kind: "external", url: raw };
+  }
+  if (/^mailto:/i.test(raw)) {
+    return { kind: "external", url: raw };
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
+    return { kind: "unsupported" };
+  }
+  const path = raw.replace(/^\.\//, "").split("#")[0].split("?")[0];
+  if (!path) {
+    return { kind: "anchor" };
+  }
+  return { kind: "local", path };
+}
+
+export interface MessageFileRef {
+  name: string;
+  path: string;
+}
+
+function messageFileToken(token: string): MessageFileRef | null {
+  let path = token;
+  if (token.startsWith('"')) {
+    try {
+      path = JSON.parse(token) as string;
+    } catch {
+      return null;
+    }
+  } else if (/[\s"'`|<>;$]/.test(token)) {
+    return null;
+  }
+  if (
+    typeof path !== "string" ||
+    /[\x00-\x1f\x7f]/.test(path) ||
+    !/^(?:\/(?!\/)|[a-z]:[\\/]|\\\\[^\\]+\\[^\\]+\\)/i.test(path)
+  ) {
+    return null;
+  }
+  const name = path.startsWith("/")
+    ? path.split("/").pop()
+    : path.split(/[\\/]/).pop();
+  if (!name || !/\.[a-z0-9]{1,12}$/i.test(name)) {
+    return null;
+  }
+  return { name, path };
+}
+
+function splitBlockTokens(source: string): string[] | null {
+  const tokens: string[] = [];
+  let index = 0;
+  while (index < source.length) {
+    while (index < source.length && /\s/.test(source[index])) {
+      index += 1;
+    }
+    if (index >= source.length) {
+      break;
+    }
+    const rest = source.slice(index);
+    const quoted = /^"(?:[^"\\]|\\.)*"/.exec(rest);
+    if (quoted) {
+      tokens.push(quoted[0]);
+      index += quoted[0].length;
+      continue;
+    }
+    if (rest.startsWith('"')) {
+      return null;
+    }
+    const plain = /^[^\s"]+/.exec(rest);
+    if (!plain) {
+      return null;
+    }
+    tokens.push(plain[0]);
+    index += plain[0].length;
+  }
+  return tokens.length > 0 ? tokens : null;
+}
+
+export function splitMessageFiles(text: string): {
+  text: string;
+  files: MessageFileRef[];
+} {
+  const chunks = String(text || "").split(/(\r?\n[ \t]*\r?\n)/);
+  const files: MessageFileRef[] = [];
+  let fence: string | null = null;
+  for (let index = 0; index < chunks.length; index += 2) {
+    const block = chunks[index];
+    const inCode = Boolean(fence);
+    for (const line of block.split(/\r?\n/)) {
+      const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (!match) {
+        continue;
+      }
+      if (!fence) {
+        fence = match[1];
+      } else if (
+        match[1][0] === fence[0] &&
+        match[1].length >= fence.length &&
+        !match[2].trim()
+      ) {
+        fence = null;
+      }
+    }
+    if (inCode || fence || /^(?: {4}|\t)/m.test(block)) {
+      continue;
+    }
+    const source = block.trim();
+    if (!source) {
+      continue;
+    }
+    const tokens = splitBlockTokens(source);
+    if (!tokens) {
+      continue;
+    }
+    const refs = tokens.map(messageFileToken);
+    if (refs.some((file) => !file)) {
+      continue;
+    }
+    files.push(...(refs as MessageFileRef[]));
+    chunks[index] = "";
+    if (index > 0) {
+      chunks[index - 1] = "";
+    } else if (index + 1 < chunks.length) {
+      chunks[index + 1] = "";
+    }
+  }
+  return {
+    text: files.length > 0 ? chunks.join("").trim() : String(text || ""),
+    files,
+  };
+}
+
+export function outputViewKey(snapshot: Snapshot, event: EventRow): string {
+  return `${snapshot.activeId ?? ""}:${event.callId || event.outputPath || event.command}`;
+}
+
+export function eventMatchesFind(
+  event: EventRow,
+  snapshot: Snapshot,
+  outputs: Record<string, ToolOutputView>,
+  query: string,
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle || event.kind === "thinking") {
+    return false;
+  }
+  if (
+    event.text.toLowerCase().includes(needle) ||
+    event.description.toLowerCase().includes(needle) ||
+    event.command.toLowerCase().includes(needle)
+  ) {
+    return true;
+  }
+  if (event.kind === "tool") {
+    const view = outputs[outputViewKey(snapshot, event)];
+    if (view?.loaded && view.text.toLowerCase().includes(needle)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findMatches(
+  snapshot: Snapshot,
+  outputs: Record<string, ToolOutputView>,
+  query: string,
+): EventRow[] {
+  if (!query.trim()) {
+    return [];
+  }
+  return snapshot.events.filter((event) =>
+    eventMatchesFind(event, snapshot, outputs, query),
+  );
+}
+
+function relativeLocalPath(path: string, cwd: string): string {
+  if (cwd && path.startsWith(`${cwd.replace(/\/$/, "")}/`)) {
+    return path.slice(cwd.replace(/\/$/, "").length + 1);
+  }
+  return path;
+}
+
+function openLocalFile(model: AppModel, path: string) {
+  const cwd = model.state().cwd;
+  const relative = relativeLocalPath(path, cwd);
+  model.openDrawer("files", {
+    root: "work",
+    path: relative,
+    name: path.split(/[\\/]/).pop() ?? path,
+  });
+}
+
+function localImageSource(model: AppModel, src: string): string | null {
+  if (/^(?:https?:|data:|asset:|blob:)/i.test(src)) {
+    return src;
+  }
+  const raw = src.replace(/^file:\/\//, "");
+  const cwd = model.state().cwd;
+  const relative = relativeLocalPath(raw, cwd);
+  const response = model.client.readFile?.("work", relative) ?? "";
+  const parsed = parseJson<FileContentRow | null>(response, null);
+  if (parsed?.ok && parsed.kind === "image" && parsed.dataUrl) {
+    return parsed.dataUrl;
+  }
+  return null;
+}
+
+function MarkdownImage(props: { image: { src: string; alt?: string; title?: string }; model: AppModel }) {
+  const title = () => props.image.alt || props.image.title || props.image.src;
+  const resolved = () => localImageSource(props.model, props.image.src);
+  const open = () => {
+    const src = resolved() ?? props.image.src;
+    props.model.openLightbox([{ src, title: title(), path: null }], 0);
+  };
+  return (
+    <View
+      role="button"
+      focusable
+      accessibilityLabel={title()}
+      onPress={open}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          open();
+        }
+      }}
+      class="flex min-w-0 max-w-full cursor-pointer flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    >
+      <If when={resolved() !== null}>
+        <Image
+          src={resolved() ?? ""}
+          accessibilityLabel={title()}
+          class="max-h-[360px] max-w-full object-contain"
+        />
+      </If>
+      <If when={resolved() === null}>
+        <Text class="font-mono text-[11px] text-muted-foreground">
+          {props.image.alt || props.image.src}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
 function CopyActionButton(props: {
+  model: AppModel;
   text: string;
   label: string;
   copiedLabel: string;
@@ -59,12 +319,21 @@ function CopyActionButton(props: {
     );
   }
   const copy = () => {
-    Promise.resolve(Clipboard.writeText(props.text)).catch(() => {});
-    copied.set(true);
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
-    timer = setTimeout(() => copied.set(false), 1600);
+    Promise.resolve(Clipboard.writeText(props.text))
+      .then((result) => {
+        if (result === "failed") {
+          props.model.toast(t("transcript.message.copy_failed"), undefined, "danger");
+          return;
+        }
+        copied.set(true);
+        if (timer !== null) {
+          clearTimeout(timer);
+        }
+        timer = setTimeout(() => copied.set(false), 1600);
+      })
+      .catch(() => {
+        props.model.toast(t("transcript.message.copy_failed"), undefined, "danger");
+      });
   };
   return (
     <WithTooltip label={copied() ? props.copiedLabel : props.label}>
@@ -175,16 +444,18 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
       markdown={props.text}
       selectable
       links="report"
+      codeBlockActions={[{ id: "copy" }]}
       streamingCaret={
         props.streaming ? (
           <Text class="font-mono text-xs text-primary">▌</Text>
         ) : undefined
       }
+      renderImage={(value) => <MarkdownImage image={value} model={model} />}
       class="w-full min-w-0"
       onLinkPress={(event) => {
-        const url = event.url;
-        if (/^https?:\/\//i.test(url)) {
-          void Promise.resolve(openUrl(url))
+        const action = classifyLink(event.url);
+        if (action.kind === "external") {
+          void Promise.resolve(openUrl(action.url))
             .then((result) => {
               if (!result.opened) {
                 model.toast(t("transcript.error.open_link_failed"), undefined, "danger");
@@ -195,14 +466,15 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
             });
           return;
         }
-        const clean = url.replace(/^\.\//, "").split("#")[0];
-        if (clean.length > 0) {
-          model.openDrawer("files", {
-            root: "work",
-            path: clean,
-            name: clean.split("/").pop() ?? clean,
-          });
+        if (action.kind === "local") {
+          openLocalFile(model, action.path);
         }
+      }}
+      onImagePress={(event) => {
+        const image = event.image;
+        const src = localImageSource(model, image.src) ?? image.src;
+        const title = image.alt || image.title || image.src;
+        model.openLightbox([{ src, title, path: null }], 0);
       }}
     />
   );
@@ -225,6 +497,21 @@ function ToolStep(props: {
   effect(() => {
     if (toolFailed(props.event) || shell()) {
       expanded.set(true);
+    }
+  });
+
+  effect(() => {
+    const query = model.findQuery().trim();
+    if (!query) {
+      return;
+    }
+    if (!eventMatchesFind(props.event, model.state(), model.outputs(), query)) {
+      return;
+    }
+    expanded.set(true);
+    const output = model.outputs()[outputViewKey(model.state(), props.event)];
+    if (output?.loaded && output.text.toLowerCase().includes(query.toLowerCase())) {
+      outputOpen.set(true);
     }
   });
 
@@ -571,6 +858,19 @@ function WorkFold(props: {
   onLoadDiff: (event: EventRow, append: boolean) => void;
 }) {
   const open = signal(false);
+  effect(() => {
+    const query = props.model.findQuery().trim();
+    if (!query) {
+      return;
+    }
+    if (
+      props.events.some((event) =>
+        eventMatchesFind(event, props.model.state(), props.model.outputs(), query),
+      )
+    ) {
+      open.set(true);
+    }
+  });
   const tools = () => props.events.filter((event) => event.kind === "tool");
   const failedCount = () => tools().filter(toolFailed).length;
   const stoppedCount = () => tools().filter(toolStopped).length;
@@ -589,13 +889,6 @@ function WorkFold(props: {
       parts[0] = t("transcript.work.worked_for", {
         duration: durationLabel(duration),
       });
-    }
-    if (tools().length > 0) {
-      parts.push(
-        tools().length === 1
-          ? t("transcript.work.commands_one", { count: tools().length })
-          : t("transcript.work.commands_many", { count: tools().length }),
-      );
     }
     if (failedCount() > 0) {
       parts.push(t("transcript.work.failed", { count: failedCount() }));
@@ -646,11 +939,6 @@ function WorkFold(props: {
         >
           {summary()}
         </Text>
-        <If when={!props.live && failedCount() > 0}>
-          <Text class="shrink-0 font-mono text-[11px] text-destructive">
-            {t("transcript.work.failed", { count: failedCount() })}
-          </Text>
-        </If>
       </View>
       <If when={open()}>
         <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-1.5 py-0.5">
@@ -709,6 +997,7 @@ function WorkFold(props: {
 function UserMessage(props: { event: EventRow; model: AppModel; active: boolean }) {
   const model = props.model;
   const event = props.event;
+  const message = () => splitMessageFiles(event.text);
   const openImagePreview = (image: EventRow["images"][number]) => {
     const items = event.images
       .filter((item) => (item.dataUrl ?? "").length > 0)
@@ -805,15 +1094,49 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
           </If>
         </View>
       </If>
-      <If when={event.text.trim().length > 0}>
+      <If when={message().files.length > 0}>
+        <View
+          testID="user-message-files"
+          role="group"
+          accessibilityLabel={t("transcript.file.attached_files")}
+          class="flex max-w-[72%] min-w-0 flex-wrap flex-row justify-end gap-1.5"
+        >
+          {message().files.map((file) => (
+            <View
+              role="button"
+              focusable
+              accessibilityLabel={t("transcript.file.open_accessibility", {
+                name: file.name,
+              })}
+              onPress={() => openLocalFile(model, file.path)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  openLocalFile(model, file.path);
+                }
+              }}
+              class="flex min-w-0 max-w-[260px] cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-primary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <FileTypeIcon path={file.path} size="xs" />
+              <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
+                {file.name}
+              </Text>
+              <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                {fileTypeDescriptor(file.path).label}
+              </Text>
+            </View>
+          ))}
+        </View>
+      </If>
+      <If when={message().text.trim().length > 0}>
         <View class="flex max-w-[72%] min-w-0 flex-col border border-border bg-card px-3 py-2">
           <Text class="font-mono text-sm leading-relaxed text-foreground">
-            {event.text}
+            {message().text}
           </Text>
         </View>
       </If>
       <View class="flex flex-row items-center gap-1">
         <CopyActionButton
+          model={model}
           text={event.text}
           label={t("transcript.message.copy")}
           copiedLabel={t("transcript.message.copied")}
@@ -886,6 +1209,8 @@ export function TranscriptView(props: { model: AppModel }) {
     return project.cwd.length > 0 && project.exists && !project.trusted ? project : null;
   };
   const visibleCount = signal(PAGE_SIZE);
+  const following = signal(true);
+  const newContentCount = signal(0);
   const hoverTurn = signal<number | null>(null);
   const railFocus = signal(-1);
   const railFocused = signal(false);
@@ -899,6 +1224,7 @@ export function TranscriptView(props: { model: AppModel }) {
     }
   > = {};
   let lastTimelineSession: string | null | undefined = undefined;
+  let newContentBaseline = "";
 
   effect(() => {
     const id = snapshot().activeId;
@@ -909,6 +1235,31 @@ export function TranscriptView(props: { model: AppModel }) {
       railFocus.set(-1);
       railFocused.set(false);
     }
+  });
+
+  effect(() => {
+    const current = snapshot();
+    const currentEvents = current.events;
+    const last = currentEvents[currentEvents.length - 1];
+    const streamed = last ? last.text.length : 0;
+    if (following()) {
+      newContentCount.set(0);
+      newContentBaseline = `${current.activeId ?? ""}:${currentEvents.length}:${streamed}`;
+      return;
+    }
+    const baseline = newContentBaseline;
+    if (!baseline) {
+      return;
+    }
+    const [baselineSession, baselineCount, baselineStreamed] = baseline.split(":");
+    if (baselineSession !== (current.activeId ?? "")) {
+      newContentCount.set(0);
+      return;
+    }
+    const newEvents = Math.max(0, currentEvents.length - Number(baselineCount));
+    const grew = newEvents === 0 && streamed !== Number(baselineStreamed);
+    const next = newEvents + (grew ? 1 : 0);
+    newContentCount.set(next);
   });
 
   const outputKey = (event: EventRow) =>
@@ -1038,12 +1389,14 @@ export function TranscriptView(props: { model: AppModel }) {
   };
 
   const currentFindEvent = () => {
-    const query = model.findQuery().trim().toLowerCase();
+    const query = model.findQuery().trim();
     if (!query) {
       return null;
     }
-    const matches = events().filter((event) => event.text.toLowerCase().includes(query));
-    return matches.length > 0 ? matches[Math.min(model.findIndex(), matches.length - 1)] ?? null : null;
+    const matches = findMatches(snapshot(), model.outputs(), query);
+    return matches.length > 0
+      ? matches[Math.min(Math.max(model.findIndex(), 0), matches.length - 1)] ?? null
+      : null;
   };
 
   const renderShells = (events: EventRow[]) => {
@@ -1133,6 +1486,7 @@ export function TranscriptView(props: { model: AppModel }) {
             <MarkdownBlock text={answer?.text ?? ""} model={model} />
             <View class="flex flex-row items-center gap-1">
               <CopyActionButton
+                model={model}
                 text={answer?.text ?? ""}
                 label={t("transcript.reply.copy")}
                 copiedLabel={t("transcript.reply.copied")}
@@ -1283,6 +1637,42 @@ export function TranscriptView(props: { model: AppModel }) {
     }
   };
 
+  let lastFindReveal = "";
+  effect(() => {
+    const query = model.findQuery().trim();
+    if (!query) {
+      lastFindReveal = "";
+      return;
+    }
+    const matches = findMatches(snapshot(), model.outputs(), query);
+    if (matches.length === 0) {
+      return;
+    }
+    const index = Math.min(Math.max(model.findIndex(), 0), matches.length - 1);
+    const target = matches[index];
+    const key = `${query}|${index}|${target.kind}|${target.callId || target.text.slice(0, 48)}`;
+    if (key === lastFindReveal) {
+      return;
+    }
+    lastFindReveal = key;
+    const all = groupTurns();
+    const groupIndex = all.findIndex(
+      (group) => group.user === target || group.events.includes(target),
+    );
+    if (groupIndex < 0) {
+      return;
+    }
+    if (groupIndex < visibleStart()) {
+      visibleCount.set(Math.max(PAGE_SIZE, all.length - groupIndex));
+    }
+    setTimeout(() => {
+      turnRefs[groupIndex]?.reveal({
+        vertical: "center",
+        animated: !reduceMotion(),
+      });
+    }, 0);
+  });
+
   return (
     <View testID="transcript" class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       <If when={untrustedProject() !== null}>
@@ -1334,8 +1724,15 @@ export function TranscriptView(props: { model: AppModel }) {
               class="min-h-0 flex-1"
               showScrollToBottom
               scrollToBottomLabel={t("transcript.back_to_latest")}
+              newMessageCount={newContentCount()}
               threshold={32}
               initialScrollAtEnd
+              onFollowChange={(event) => {
+                following.set(event.follow);
+                if (event.follow) {
+                  newContentCount.set(0);
+                }
+              }}
             >
               <View
                 class={`mx-auto flex w-full max-w-[880px] flex-col ${

@@ -1635,10 +1635,9 @@
       "shell_failed": "Could not run this shell command.",
       "shell_unavailable": "Shell commands are not available in this host build.",
       "shell_usage": "Write a command after ! to run it in your shell (!! keeps its output from the model).",
-      "stop_before_add_project": "Stop the current turn before adding a project.",
-      "stop_before_new_chat": "Stop the current turn before starting a new conversation.",
       "stop_before_rewind": "Stop the current turn before rewinding.",
-      "stop_before_trust": "Stop the current turn before changing project trust."
+      "steer_failed": "Could not steer the running turn.",
+      "turn_running_background": "A turn is still running in the background. Wait for it to finish before sending."
     },
     "notifications": {
       "blocked": "Notifications are blocked by the system.",
@@ -1698,6 +1697,9 @@
       "shell_queued": "Shell command queued",
       "shell_queued_after_turn": "Shell command queued for after this turn",
       "unpinned": "Unpinned",
+      "queued_returned": "Returned %{count} queued message(s) to the input.",
+      "queued_returned_other": "Returned %{count} queued message(s) to %{title}.",
+      "stop_arming": "The turn just started. Try stopping again in a moment.",
       "copy_reply_range": "There is no reply at that position (%{count} replies exist).",
       "no_code_block": "No code block in that reply.",
       "code_block_copied": "code block copied",
@@ -1707,7 +1709,10 @@
     },
     "drafts": {
       "save_failed": "Could not save this draft. Remove some attachments or try again."
-    }
+    },
+    "untitled_session": "Untitled session",
+    "retry_failed": "Could not retry the turn."
+
   },
   "components": {
     "approval_card": {
@@ -5886,7 +5891,10 @@
     "quit_body": "Running work will be cancelled.",
     "quit_confirm": "Quit",
     "unknown_command": "%{command} is not a command here. Type / to see them; start with a space to send it to the model.",
-    "unknown_command_hint": "%{command} is not a command here. Did you mean %{hint}? Type / to see them; start with a space to send it to the model."
+    "unknown_command_hint": "%{command} is not a command here. Did you mean %{hint}? Type / to see them; start with a space to send it to the model.",
+    "turn_failed_title": "The turn did not finish",
+    "turn_failed_body": "Your last message was not completed: %{message}"
+
   },
   "welcome": {
     "ready_tagline": "One loop, one bash tool, and a transcript the model edits itself.",
@@ -5934,6 +5942,14 @@
       "terminal": {
         "detail": "Integrated PTY dock",
         "label": "Toggle terminal"
+      },
+      "archived_conversations": {
+        "label": "Archived conversations",
+        "detail": "Show archived conversations from every project"
+      },
+      "active_conversations": {
+        "label": "Active conversations",
+        "detail": "Return to active conversations"
       }
     },
     "drawers": {
@@ -6322,12 +6338,15 @@
       },
       "progress": {
         "other_window": "Working in another window",
-        "responding": "Responding"
+        "responding": "Responding",
+        "running_background": "Running in the background"
       },
       "toast": {
         "reviewed_one": "Marked as reviewed",
         "reviewed_many": "%{count} marked as reviewed",
-        "undo": "Undo"
+        "undo": "Undo",
+        "stopping": "Stopping...",
+        "stop_failed": "Could not stop that conversation."
       },
       "filter": {
         "running": "Running",
@@ -6340,7 +6359,6 @@
       "action": {
         "mark_all_reviewed": "Mark all reviewed",
         "stop": "Stop",
-        "running_elsewhere": "Running elsewhere",
         "mark_reviewed": "Mark reviewed"
       },
       "empty": {
@@ -6675,7 +6693,8 @@
       "copied": "Message copied",
       "copy": "Copy message",
       "rewind": "Go back to before this message",
-      "rewind_action": "Rewind"
+      "rewind_action": "Rewind",
+      "copy_failed": "Could not copy to the clipboard."
     },
     "output": {
       "no_file_recorded": "No output file was recorded for this step.",
@@ -6754,14 +6773,16 @@
     },
     "waiting_host_events": "Waiting for host events…",
     "work": {
-      "commands_many": "%{count} commands",
-      "commands_one": "%{count} command",
       "failed": "%{count} failed",
       "responding": "Responding",
       "stopped": "%{count} stopped",
       "worked": "Worked",
       "worked_for": "Worked for %{duration}",
       "working": "Working"
+    },
+    "file": {
+      "attached_files": "Attached files",
+      "open_accessibility": "Open %{name}"
     }
   },
   "header": {
@@ -6959,7 +6980,8 @@
     "session_actions": "Session actions",
     "session_actions_named": "Session actions: %{title}",
     "project_actions": "Project actions",
-    "project_actions_named": "Project actions: %{project}"
+    "project_actions_named": "Project actions: %{project}",
+    "show_archived_count": "Show archived conversations (%{count})"
   },
   "reasoning": {
     "effort": {

@@ -11,6 +11,13 @@ use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
 #[derive(Clone, Debug, Default)]
+pub(crate) struct RetryTarget {
+    pub(crate) turn: Option<u32>,
+    pub(crate) text: String,
+    pub(crate) images: Vec<ImageSummary>,
+}
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SessionData {
     events: Vec<UiEvent>,
     pub(crate) context_tokens: u64,
@@ -346,19 +353,47 @@ impl SessionData {
                 .any(|question| question.response.is_none())
     }
 
-    pub(crate) fn retry_text(&self, status: &str) -> Option<String> {
-        if status != "cancelled" {
+    fn retry_user_index(&self, status: &str) -> Option<usize> {
+        if !matches!(status, "cancelled" | "error" | "failed") {
             return None;
         }
-        let index = self
-            .events
+        let end = if status == "cancelled" {
+            self.events
+                .iter()
+                .rposition(|event| event.kind == "cancelled")?
+        } else {
+            self.events.len()
+        };
+        self.events[..end]
             .iter()
-            .rposition(|event| event.kind == "cancelled")?;
-        self.events[..index]
+            .rposition(|event| event.kind == "user")
+    }
+
+    pub(crate) fn retry_text(&self, status: &str) -> Option<String> {
+        let index = self.retry_user_index(status)?;
+        Some(self.events[index].text.clone())
+    }
+
+    pub(crate) fn retry_target(&self, status: &str) -> Option<RetryTarget> {
+        let index = self.retry_user_index(status)?;
+        let event = &self.events[index];
+        let images = event
+            .images
             .iter()
-            .rev()
-            .find(|event| event.kind == "user")
-            .map(|event| event.text.clone())
+            .map(|image| ImageSummary {
+                name: image.name.clone(),
+                mime: image.mime.clone(),
+                bytes: image.bytes,
+                original_bytes: image.original_bytes,
+                resized: image.resized,
+                data_url: image.data_url.clone(),
+            })
+            .collect();
+        Some(RetryTarget {
+            turn: event.turn,
+            text: event.text.clone(),
+            images,
+        })
     }
 
     fn checkpoints_snapshot(&self) -> Vec<UiCheckpoint> {
@@ -867,13 +902,14 @@ impl State {
         }
     }
 
-    pub(crate) fn retry_text_for_active(&self) -> Option<String> {
+    pub(crate) fn retry_target_for_active(&self) -> Option<(String, RetryTarget)> {
         let active = self.active.as_deref()?;
         if self.running.is_some() {
             return None;
         }
         let meta = self.sessions.iter().find(|meta| meta.id == active)?;
-        self.cache.get(active)?.retry_text(&meta.status)
+        let data = self.cache.get(active)?;
+        Some((active.to_string(), data.retry_target(&meta.status)?))
     }
 
     fn project_row(&self, cwd: &str, sessions: Vec<SessionRow>) -> ProjectRow {
@@ -890,6 +926,11 @@ impl State {
             trusted: info.is_some_and(|project| project.trusted),
             exists: info.is_none_or(|project| project.exists),
             sessions,
+            archived_count: self
+                .sessions
+                .iter()
+                .filter(|meta| meta.cwd == cwd && !meta.no_project && meta.archived)
+                .count() as u32,
         }
     }
 }
@@ -1044,6 +1085,7 @@ struct ProjectRow {
     trusted: bool,
     exists: bool,
     sessions: Vec<SessionRow>,
+    archived_count: u32,
 }
 
 impl ProjectRow {
@@ -1426,6 +1468,51 @@ mod tests {
         );
         assert!(data.retry_text("completed").is_none());
         assert!(data.retry_text("running").is_none());
+    }
+
+    #[test]
+    fn error_and_failed_turns_retry_with_the_same_message_and_images() {
+        let mut data = SessionData::default();
+        data.apply(
+            &Event::UserMessage {
+                session_id: "session".to_string(),
+                text: "Retry this failed turn".to_string(),
+                images: vec![ImageSummary {
+                    name: "shot.png".to_string(),
+                    mime: "image/png".to_string(),
+                    bytes: 68,
+                    original_bytes: 68,
+                    resized: false,
+                    data_url: Some("data:image/png;base64,AAAA".to_string()),
+                }],
+                turn: Some(2),
+            },
+            true,
+        );
+        data.apply(
+            &Event::Error {
+                session_id: "session".to_string(),
+                message: "boom".to_string(),
+            },
+            true,
+        );
+        assert_eq!(
+            data.retry_text("error").as_deref(),
+            Some("Retry this failed turn")
+        );
+        assert_eq!(
+            data.retry_text("failed").as_deref(),
+            Some("Retry this failed turn")
+        );
+        let target = data.retry_target("error").unwrap();
+        assert_eq!(target.turn, Some(2));
+        assert_eq!(target.images.len(), 1);
+        assert_eq!(
+            target.images[0].data_url.as_deref(),
+            Some("data:image/png;base64,AAAA")
+        );
+        assert!(data.retry_text("completed").is_none());
+        assert!(data.retry_text("idle").is_none());
     }
 
     #[test]

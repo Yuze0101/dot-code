@@ -93,6 +93,7 @@ interface Fixture {
   contextChunkSize?: number;
   contextFailures?: number;
   holdRun?: boolean;
+  autoFinish?: { delayMs: number; status: string };
   stream?: StreamChunk[];
   directories?: Record<string, DirectoryState>;
   modelCatalog?: Record<string, ModelCatalogEntry>;
@@ -327,18 +328,21 @@ function cleanTitle(text: string): string {
 
 type ProjectMeta = Omit<ProjectRow, "sessions">;
 
-function retryFromEvents(events: EventRow[]): string | null {
-  let cancelledIndex = -1;
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    if (events[index].kind === "cancelled") {
-      cancelledIndex = index;
-      break;
+function retryFromEvents(events: EventRow[], status: string): string | null {
+  let end = events.length;
+  if (status === "cancelled") {
+    end = -1;
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      if (events[index].kind === "cancelled") {
+        end = index;
+        break;
+      }
+    }
+    if (end < 0) {
+      return null;
     }
   }
-  if (cancelledIndex < 0) {
-    return null;
-  }
-  for (let index = cancelledIndex - 1; index >= 0; index -= 1) {
+  for (let index = end - 1; index >= 0; index -= 1) {
     if (events[index].kind === "user") {
       return events[index].text;
     }
@@ -347,7 +351,9 @@ function retryFromEvents(events: EventRow[]): string | null {
 }
 
 function computeRetry(events: EventRow[], status: string): string | null {
-  return status === "cancelled" ? retryFromEvents(events) : null;
+  return ["cancelled", "error", "failed"].includes(status)
+    ? retryFromEvents(events, status)
+    : null;
 }
 
 function catalogModelEfforts(
@@ -389,6 +395,7 @@ class FakeWorkbench implements WorkbenchClient {
   contextChunkSize?: number;
   contextFailuresLeft: number;
   holdRun: boolean;
+  autoFinish: { delayMs: number; status: string } | null;
   stream: StreamChunk[];
   streamIndex = 0;
   runningSession: string | null;
@@ -476,6 +483,7 @@ class FakeWorkbench implements WorkbenchClient {
   lastRemovedSkill: string | null = null;
   lastSavedScripts: Record<string, ProjectScriptRow[]> = {};
   lastSentImages: string[] = [];
+  lastSteeredImages: string[] = [];
   shutdownCount = 0;
   subscribes = 0;
   unsubscribes = 0;
@@ -681,10 +689,14 @@ class FakeWorkbench implements WorkbenchClient {
     this.contextChunkSize = fixture.contextChunkSize;
     this.contextFailuresLeft = fixture.contextFailures ?? 0;
     this.holdRun = fixture.holdRun ?? false;
+    this.autoFinish = fixture.autoFinish ?? null;
     this.stream = fixture.stream ?? [];
     this.revision = fixture.snapshot.revision;
     this.runningSession =
-      fixture.snapshot.busy && fixture.snapshot.activeId ? fixture.snapshot.activeId : null;
+      this.allSessions.find((session) => session.running)?.id ??
+      (fixture.snapshot.busy && fixture.snapshot.activeId
+        ? fixture.snapshot.activeId
+        : null);
     this.modelCatalog = fixture.modelCatalog ?? {};
     this.modelCatalogAfterSave = fixture.modelCatalogAfterSave ?? {};
     this.modelProbes = fixture.modelProbes ?? {};
@@ -958,6 +970,9 @@ class FakeWorkbench implements WorkbenchClient {
       trusted: directory?.trusted ?? meta?.trusted ?? false,
       exists: directory?.exists ?? meta?.exists ?? true,
       sessions,
+      archivedCount: this.allSessions.filter(
+        (session) => !session.noProject && session.cwd === cwd && session.archived,
+      ).length,
     };
   }
 
@@ -1061,9 +1076,6 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   newChat(cwd: string): boolean {
-    if (this.runningSession !== null) {
-      return false;
-    }
     const target = cwd.trim();
     if (!target) {
       this.currentProjectCwd = "";
@@ -1083,7 +1095,7 @@ class FakeWorkbench implements WorkbenchClient {
         contextTokens: 0,
         costUsd: null,
         loading: false,
-        cancelling: false,
+        cancelling: this.runningSession !== null ? this.current.cancelling : false,
         error: null,
       };
       this.publish();
@@ -1124,7 +1136,7 @@ class FakeWorkbench implements WorkbenchClient {
       contextTokens: 0,
       costUsd: null,
       loading: false,
-      cancelling: false,
+      cancelling: this.runningSession !== null ? this.current.cancelling : false,
       error: null,
     };
     this.publish();
@@ -2434,16 +2446,42 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   steer(text: string, images: string[]): boolean {
-    if (this.runningSession === null || images.length > 0 || !text.trim()) {
+    if (this.runningSession === null || (!text.trim() && images.length === 0)) {
       return false;
     }
     const events = this.copyEvents(this.runningSession);
-    const user = { ...blankEvent("user"), text: text.trim() };
+    const user = { ...blankEvent("user"), text: text.trim() || "(see the image)" };
+    user.images = images.map((path) => {
+      const inspected = JSON.parse(this.inspectImage(path)) as {
+        ok: boolean;
+        image?: PreparedImage;
+      };
+      if (!inspected.ok || !inspected.image) {
+        return {
+          name: path.split("/").filter(Boolean).pop() ?? "image",
+          mime: "image/png",
+          bytes: 0,
+          originalBytes: 0,
+          resized: false,
+        };
+      }
+      return {
+        name: inspected.image.name,
+        mime: inspected.image.mime,
+        bytes: inspected.image.bytes,
+        originalBytes: inspected.image.originalBytes,
+        resized: inspected.image.resized,
+        dataUrl: inspected.image.dataUrl ?? null,
+      };
+    });
+    this.lastSteeredImages = [...images];
     this.eventsBySession[this.runningSession] = [...events, user];
-    this.current = {
-      ...this.current,
-      events: [...events, user],
-    };
+    if (this.current.activeId === this.runningSession) {
+      this.current = {
+        ...this.current,
+        events: [...events, user],
+      };
+    }
     this.publish();
     return true;
   }
@@ -3376,7 +3414,38 @@ class FakeWorkbench implements WorkbenchClient {
       error: null,
     };
     this.publish();
+    if (this.holdRun && this.autoFinish) {
+      const finish = this.autoFinish;
+      setTimeout(() => {
+        if (this.runningSession === activeId) {
+          this.finishRun(finish.status);
+        }
+      }, finish.delayMs);
+    }
     return true;
+  }
+
+  finishRun(status: string) {
+    const targetId = this.runningSession ?? this.current.activeId;
+    if (!targetId) {
+      return;
+    }
+    const events = this.copyEvents(targetId).map((event) =>
+      event.kind === "assistant" && event.streaming
+        ? { ...event, streaming: false }
+        : event,
+    );
+    this.eventsBySession[targetId] = events;
+    this.setSession(targetId, { status });
+    this.runningSession = null;
+    if (this.current.activeId === targetId) {
+      this.current = {
+        ...this.current,
+        events,
+        error: status === "completed" ? null : "Turn failed",
+      };
+    }
+    this.publish();
   }
 
   retry(): boolean {
@@ -3384,7 +3453,22 @@ class FakeWorkbench implements WorkbenchClient {
     if (!text || this.runningSession !== null) {
       return false;
     }
-    this.current = { ...this.current, retryText: null };
+    const activeId = this.current.activeId;
+    if (activeId) {
+      const events = this.copyEvents(activeId);
+      let index = -1;
+      for (let position = events.length - 1; position >= 0; position -= 1) {
+        if (events[position].kind === "user" && events[position].text === text) {
+          index = position;
+          break;
+        }
+      }
+      if (index >= 0) {
+        const kept = events.slice(0, index);
+        this.eventsBySession[activeId] = kept;
+        this.current = { ...this.current, events: kept, retryText: null };
+      }
+    }
     return this.send(text, []);
   }
 
@@ -3408,15 +3492,26 @@ class FakeWorkbench implements WorkbenchClient {
     this.eventsBySession[id] = withDivider;
     this.setSession(id, { status: "cancelled" });
     this.runningSession = null;
-    this.current = {
-      ...this.current,
-      events: withDivider,
-      cancelling: false,
-      error: null,
-      retryText: retryFromEvents(withDivider),
-    };
+    if (this.current.activeId === id) {
+      this.current = {
+        ...this.current,
+        events: withDivider,
+        cancelling: false,
+        error: null,
+        retryText: retryFromEvents(withDivider, "cancelled"),
+      };
+    } else {
+      this.current = { ...this.current, cancelling: false };
+    }
     this.publish();
     return true;
+  }
+
+  cancelSession(sessionId: string): boolean {
+    if (this.runningSession !== sessionId) {
+      return false;
+    }
+    return this.cancel();
   }
 
   shutdown(): boolean {
@@ -3598,17 +3693,34 @@ class FakeWorkbench implements WorkbenchClient {
 
   searchSessions(query: string): string {
     const needle = query.trim().toLowerCase();
+    if (!needle) {
+      return JSON.stringify({ ok: true, query, hits: [], projects: [] });
+    }
     const hits = this.allSessions
-      .filter((session) => session.title.toLowerCase().includes(needle))
-      .map((session) => ({
-        id: session.id,
-        title: session.title,
-        cwd: session.cwd,
-        project: session.noProject ? "" : projectName(session.cwd),
-        archived: session.archived,
-        updatedAt: session.updatedAt,
-        line: `matched ${query.trim()}`,
-      }));
+      .map((session) => {
+        const titleMatch = session.title.toLowerCase().includes(needle);
+        const events = this.copyEvents(session.id);
+        const contentMatch = events.find((event) =>
+          `${event.text} ${event.description} ${event.command}`
+            .toLowerCase()
+            .includes(needle),
+        );
+        if (!titleMatch && !contentMatch) {
+          return null;
+        }
+        return {
+          id: session.id,
+          title: session.title,
+          cwd: session.cwd,
+          project: session.noProject ? "" : projectName(session.cwd),
+          archived: session.archived,
+          updatedAt: session.updatedAt,
+          line: contentMatch
+            ? `${contentMatch.kind}: ${contentMatch.text || contentMatch.description || contentMatch.command}`.slice(0, 90)
+            : `matched ${query.trim()}`,
+        };
+      })
+      .filter((hit): hit is NonNullable<typeof hit> => hit !== null);
     return JSON.stringify({
       ok: true,
       query,
@@ -4247,19 +4359,7 @@ class FakeWorkbench implements WorkbenchClient {
   }
 
   finishStream() {
-    const targetId = this.runningSession ?? this.current.activeId;
-    if (!targetId) {
-      return;
-    }
-    const events = this.copyEvents(targetId).map((event) =>
-      event.kind === "assistant" && event.streaming
-        ? { ...event, streaming: false }
-        : event,
-    );
-    this.eventsBySession[targetId] = events;
-    this.setSession(targetId, { status: "completed" });
-    this.runningSession = null;
-    this.publish();
+    this.finishRun("completed");
   }
 
   publish() {

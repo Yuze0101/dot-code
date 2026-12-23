@@ -4,6 +4,7 @@ import {
   effect,
   keymap,
   LayoutAnimation,
+  lifecycle,
   Notifications,
   platform,
   reduceMotion,
@@ -16,6 +17,7 @@ import {
   windowSize,
 } from "nsh";
 import { t } from "nsh/i18n";
+import { Window } from "nsh/desktop";
 import { ResizablePanel, ResizablePanelGroup, showToast, Theme } from "nsh-glyph";
 import type {
   AppModel,
@@ -39,6 +41,7 @@ import {
   discardStagedAttachment,
   isStagedAttachmentPath,
   normalizeAttachmentPath,
+  stageAttachmentBytes,
 } from "./attachment-staging";
 import { GlobalDialogs, GlobalHelp, ImageLightbox } from "./dialogs";
 import { SideDrawer } from "./drawer";
@@ -79,7 +82,9 @@ import type {
   ToolOutputView,
   WorkbenchClient,
 } from "./workspace-types";
+import { isRunningSession } from "./seen";
 import {
+  openNotificationSession,
   parseActionResult,
   parseJson,
   parseSnapshot,
@@ -198,6 +203,50 @@ function modelReady(snapshot: Snapshot): boolean {
     return false;
   }
   return snapshot.profiles.some((profile) => profile.credentialReady) || snapshot.model !== "";
+}
+
+const FAILED_TURN_STATUSES = ["error", "failed", "interrupted", "cancelled", "stopped"];
+
+function failedTurn(status: string | null | undefined): boolean {
+  return FAILED_TURN_STATUSES.includes((status ?? "").trim());
+}
+
+function allSnapshotSessions(snapshot: Snapshot): Snapshot["sessions"] {
+  const seen = new Set<string>();
+  const rows: Snapshot["sessions"] = [];
+  const add = (session: Snapshot["sessions"][number]) => {
+    if (!seen.has(session.id)) {
+      seen.add(session.id);
+      rows.push(session);
+    }
+  };
+  for (const project of snapshot.projects) {
+    for (const session of project.sessions) {
+      add(session);
+    }
+  }
+  for (const session of snapshot.conversations) {
+    add(session);
+  }
+  for (const session of snapshot.sessions) {
+    add(session);
+  }
+  return rows;
+}
+
+function appIsForeground(): boolean {
+  if (lifecycle() !== "active") {
+    return false;
+  }
+  try {
+    const state = Window.get("main")?.state();
+    if (state && !state.focused) {
+      return false;
+    }
+  } catch {
+    // Window access is unavailable in web and terminal builds.
+  }
+  return true;
 }
 
 export function WorkspaceView(props: { client: WorkbenchClient }) {
@@ -941,6 +990,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     state().questions.some((question) => question.response === null);
 
   let queueFlushTimer = 0;
+  let stopArmedAt = 0;
 
   const flushQueue = () => {
     const current = state();
@@ -974,25 +1024,77 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  const notifyTurnDone = (next: Snapshot) => {
+  const notifySessionDone = (sessionId: string, title: string, failed: boolean) => {
     if (!notifyEnabled()) {
       return;
     }
-    const failed = next.status === "error" || next.status === "failed" || next.status === "cancelled";
+    if (appIsForeground() && state().activeId === sessionId) {
+      return;
+    }
     try {
       Promise.resolve(
         Notifications.show({
-          id: `dot-code:${next.activeId ?? "session"}`,
+          id: `dot-code:${sessionId}`,
           title: failed
             ? t("workspace.notifications.title.attention")
             : t("workspace.notifications.title.ready"),
-          body: next.title || "Dot Code",
+          body: title || "Dot Code",
           silent: false,
         }),
       ).catch(() => {});
     } catch {
       // Notifications unavailable in this build.
     }
+  };
+
+  const restoreQueuedForSession = (sessionId: string, title: string) => {
+    const entries = queued().filter((item) => item.sessionId === sessionId);
+    if (entries.length === 0) {
+      return;
+    }
+    queued.update((items) => items.filter((item) => item.sessionId !== sessionId));
+    const combined = entries
+      .map((entry) =>
+        entry.kind === "shell"
+          ? `${entry.share === false ? "!!" : "!"}${entry.text}`
+          : entry.text,
+      )
+      .filter((text) => text.trim().length > 0)
+      .join("\n");
+    const returned = entries.flatMap((entry) => entry.attachments);
+    const mergeAttachments = (existing: AttachmentDraft[]) => {
+      if (returned.length === 0) {
+        return existing;
+      }
+      const known = new Set(existing.map((item) => item.key));
+      return [...returned.filter((item) => !known.has(item.key)), ...existing];
+    };
+    const prependText = (current: string) => {
+      if (!combined) {
+        return current;
+      }
+      return current.trim().length > 0 ? `${combined}\n${current}` : combined;
+    };
+    if (state().activeId === sessionId) {
+      const nextText = prependText(draft());
+      draft.set(nextText);
+      attachments.update(mergeAttachments);
+      draftStore.set(attachmentDraftKey(), nextText);
+      syncAttachmentStore();
+      focusComposer();
+    } else {
+      const current = draftStore.get(sessionId) ?? "";
+      draftStore.set(sessionId, prependText(current));
+      attachmentStore.set(sessionId, mergeAttachments(attachmentStore.get(sessionId) ?? []));
+    }
+    toast(
+      state().activeId === sessionId
+        ? t("workspace.toast.queued_returned", { count: entries.length })
+        : t("workspace.toast.queued_returned_other", {
+            count: entries.length,
+            title: title || t("workspace.untitled_session"),
+          }),
+    );
   };
 
   const applySnapshot = (next: Snapshot) => {
@@ -1010,11 +1112,46 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       fileTabs.set([]);
       filePreview.set(null);
     }
+    const previousRunning = new Set(
+      allSnapshotSessions(previous)
+        .filter(isRunningSession)
+        .map((session) => session.id),
+    );
+    const nextRunning = new Set(
+      allSnapshotSessions(next)
+        .filter(isRunningSession)
+        .map((session) => session.id),
+    );
+    const finished = [...previousRunning].filter((id) => !nextRunning.has(id));
+    const started = [...nextRunning].filter((id) => !previousRunning.has(id));
+    if (next.activeId && started.includes(next.activeId)) {
+      stopArmedAt = Date.now() + 700;
+    } else if (!next.running) {
+      stopArmedAt = 0;
+    }
     state.set(next);
     activeId.set(next.activeId);
-    if (previous.running && !next.running) {
-      notifyTurnDone(next);
-      if (queued().some((item) => item.sessionId === next.activeId)) {
+    if (!next.running && notice() === t("workspace.toast.stop_arming")) {
+      notice.set(null);
+    }
+    if (
+      previous.running &&
+      previous.activeId !== null &&
+      !nextRunning.has(previous.activeId) &&
+      !finished.includes(previous.activeId)
+    ) {
+      finished.push(previous.activeId);
+    }
+    const rows = allSnapshotSessions(next);
+    for (const id of finished) {
+      const row = rows.find((session) => session.id === id);
+      const status = id === next.activeId ? next.status || row?.status || "" : row?.status ?? "";
+      const failed = failedTurn(status);
+      const title = row?.title || (id === next.activeId ? next.title : "") || "Dot Code";
+      notifySessionDone(id, title, failed);
+      if (failed) {
+        restoreQueuedForSession(id, title);
+      } else if (id === next.activeId && queued().some((item) => item.sessionId === id)) {
         clearTimeout(queueFlushTimer);
         queueFlushTimer = setTimeout(flushQueue, 40);
       }
@@ -1356,10 +1493,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const newChat = (cwd = "") => {
-    if (state().busy) {
-      notice.set(t("workspace.notice.stop_before_new_chat"));
-      return;
-    }
     const target = cwd.trim();
     if (props.client.newChat(target)) {
       notice.set(null);
@@ -1379,10 +1512,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const addProject = async (path?: string) => {
-    if (state().busy) {
-      notice.set(t("workspace.notice.stop_before_add_project"));
-      return;
-    }
     let target = (path ?? "").trim();
     if (!target) {
       const initial = state().currentProject.cwd || state().cwd || "";
@@ -1443,10 +1572,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const trustProject = (path: string) => {
     if (!path) {
-      return;
-    }
-    if (state().busy) {
-      notice.set(t("workspace.notice.stop_before_trust"));
       return;
     }
     const result = parseActionResult(props.client.trustProject(path));
@@ -1555,6 +1680,36 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       resized: image.resized,
       image,
     };
+  };
+
+  const attachmentFromDataUrl = (
+    image: Snapshot["events"][number]["images"][number],
+  ): AttachmentDraft | null => {
+    const dataUrl = image.dataUrl ?? "";
+    const marker = ";base64,";
+    const index = dataUrl.indexOf(marker);
+    if (!dataUrl.startsWith("data:image/") || index < 0) {
+      return null;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(
+        Buffer.from(dataUrl.slice(index + marker.length), "base64"),
+      );
+    } catch {
+      return null;
+    }
+    const staged = stageAttachmentBytes(
+      props.client,
+      image.name,
+      bytes,
+      image.mime,
+      image.name,
+    );
+    if (!staged.ok || !staged.path) {
+      return null;
+    }
+    return inspectImageAttachment(staged.path);
   };
 
   const attachImagePath = (path: string) => {
@@ -1729,10 +1884,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!text && currentAttachments.length === 0) {
       return false;
     }
-    if (props.client.steer && currentAttachments.length === 0 && props.client.steer(text, [])) {
-      clearComposer();
-      notice.set(null);
-      return true;
+    const outgoing = composeOutgoing(text, currentAttachments);
+    const imagePaths = attachmentImagePaths(currentAttachments);
+    if (props.client.steer) {
+      if (props.client.steer(outgoing, imagePaths)) {
+        clearComposer();
+        notice.set(null);
+        return true;
+      }
+      if (imagePaths.length > 0) {
+        notice.set(t("workspace.notice.steer_failed"));
+        return false;
+      }
     }
     return queueCurrent();
   };
@@ -1758,6 +1921,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     if (state().running) {
       return steerCurrent();
+    }
+    if (state().busy) {
+      notice.set(t("workspace.notice.turn_running_background"));
+      return false;
     }
     const text = draft().trim();
     const currentAttachments = attachments();
@@ -1971,9 +2138,35 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  const cancelRun = () => {
-    if ((state().running && !state().cancelling) || state().shellRunning) {
-      props.client.cancel();
+  const cancelRun = (sessionId?: string) => {
+    const current = state();
+    if (sessionId) {
+      const activeTarget =
+        sessionId === current.activeId && (current.running || current.shellRunning !== null);
+      if (!activeTarget) {
+        const ok = props.client.cancelSession
+          ? props.client.cancelSession(sessionId)
+          : props.client.cancel();
+        if (ok) {
+          toast(t("drawer.activity.toast.stopping"));
+        } else {
+          toast(t("drawer.activity.toast.stop_failed"), undefined, "danger");
+        }
+        refresh();
+        return;
+      }
+    }
+    if (current.running && !current.cancelling && Date.now() < stopArmedAt) {
+      notice.set(t("workspace.toast.stop_arming"));
+      return;
+    }
+    if ((current.running && !current.cancelling) || current.shellRunning) {
+      if (props.client.cancel()) {
+        notice.set(null);
+        refresh();
+      } else {
+        toast(t("drawer.activity.toast.stop_failed"), undefined, "danger");
+      }
     }
   };
 
@@ -1981,6 +2174,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (!state().running && state().retryText !== null) {
       if (props.client.retry()) {
         notice.set(null);
+        refresh();
       } else {
         notice.set(t("workspace.notice.retry_failed"));
       }
@@ -2056,6 +2250,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       checkpointId: checkpoint.id,
       turn: checkpoint.turn,
       messageText: event.text,
+      images: event.images,
       title: checkpoint.title || event.text.split("\n")[0].slice(0, 80),
     });
   };
@@ -2083,6 +2278,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       checkpointId: checkpoint.id,
       turn: checkpoint.turn,
       messageText: userEvent?.text ?? "",
+      images: userEvent?.images ?? [],
       title: checkpoint.title || t("workspace.rewind.default_title"),
     });
   };
@@ -2129,11 +2325,30 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     });
     if (parsed.ok) {
       rewindState.set(null);
-      if (current.request.messageText.trim().length > 0) {
-        draft.set(current.request.messageText);
-        draftStore.set(draftKeyFor(state().activeId, state().cwd), draft());
+      const messageText = current.request.messageText;
+      const existingDraft = draft();
+      if (messageText.trim().length > 0) {
+        draft.set(
+          existingDraft.trim().length > 0
+            ? `${messageText}\n\n${existingDraft}`
+            : messageText,
+        );
       }
-      attachments.set([]);
+      const restored: AttachmentDraft[] = [];
+      for (const image of current.request.images ?? []) {
+        const attachment = attachmentFromDataUrl(image);
+        if (
+          attachment &&
+          !attachments().some((item) => item.path === attachment.path) &&
+          !restored.some((item) => item.path === attachment.path)
+        ) {
+          restored.push(attachment);
+        }
+      }
+      if (restored.length > 0) {
+        attachments.update((items) => [...restored, ...items]);
+      }
+      draftStore.set(draftKeyFor(state().activeId, state().cwd), draft());
       syncAttachmentStore();
       pruneOwnedTempFiles(true);
       refresh();
@@ -2322,6 +2537,31 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const suggestion = (): SuggestionRow | null => state().suggestion ?? null;
+
+  effect(() => {
+    let dispose: (() => void) | null = null;
+    try {
+      dispose = Notifications.on("press", (press) => {
+        const opened = openNotificationSession(press.id, (sessionId) =>
+          props.client.select(sessionId),
+        );
+        if (opened) {
+          notice.set(null);
+          refresh();
+          focusComposer();
+        }
+      });
+    } catch {
+      dispose = null;
+    }
+    cleanup(() => {
+      try {
+        dispose?.();
+      } catch {
+        // Notifications unavailable in this build.
+      }
+    });
+  });
 
   const model: AppModel = {
     client: props.client,

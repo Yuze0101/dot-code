@@ -108,6 +108,16 @@ export function QuickSwitcher(props: { model: AppModel }) {
     return () => clearTimeout(timer);
   });
 
+  const selectHit = (hit: SearchHitRow) => {
+    const targetArchived = hit.archived === true;
+    if (targetArchived !== model.state().archivedView) {
+      if (model.client.setArchivedView(targetArchived)) {
+        model.refresh();
+      }
+    }
+    model.selectSession(hit.id);
+  };
+
   const openDrawer = (kind: DrawerKind, label: string): PaletteItem => ({
     id: `drawer:${kind}`,
     group: t("palette.groups.side_panel"),
@@ -314,6 +324,23 @@ export function QuickSwitcher(props: { model: AppModel }) {
         run: () => model.newChat(),
       },
       {
+        id: "action:archived",
+        group: t("palette.groups.actions"),
+        label: snapshot.archivedView
+          ? t("palette.actions.active_conversations.label")
+          : t("palette.actions.archived_conversations.label"),
+        detail: snapshot.archivedView
+          ? t("palette.actions.active_conversations.detail")
+          : t("palette.actions.archived_conversations.detail"),
+        icon: "archive",
+        run: () => {
+          const next = !model.state().archivedView;
+          if (model.client.setArchivedView(next)) {
+            model.refresh();
+          }
+        },
+      },
+      {
         id: "action:add_project",
         group: t("palette.groups.actions"),
         label: t("palette.actions.add_project.label"),
@@ -458,7 +485,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
           label: hit.title || t("palette.item.untitled"),
           detail: hit.line || hit.project,
           icon: "search",
-          run: () => model.selectSession(hit.id),
+          run: () => selectHit(hit),
         });
       }
     }

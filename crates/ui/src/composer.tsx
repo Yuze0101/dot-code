@@ -1662,10 +1662,20 @@ function NoticeStack(props: { model: AppModel }) {
       <If when={!waiting() && retryText() !== null}>
         <NoticeBanner
           tone="warning"
-          title={t("composer.turn_cancelled_title")}
-          body={t("composer.turn_cancelled_body", {
-            message: retryText() ?? "",
-          })}
+          title={
+            ["error", "failed"].includes(snapshot().status)
+              ? t("composer.turn_failed_title")
+              : t("composer.turn_cancelled_title")
+          }
+          body={
+            ["error", "failed"].includes(snapshot().status)
+              ? t("composer.turn_failed_body", {
+                  message: retryText() ?? "",
+                })
+              : t("composer.turn_cancelled_body", {
+                  message: retryText() ?? "",
+                })
+          }
           actions={[
             { id: "retry", label: t("composer.retry") },
           ]}
@@ -2860,7 +2870,7 @@ export function ComposerDock(props: { model: AppModel }) {
                     ? entry.text || t("composer.queue_attachments_only")
                     : `${entry.text.slice(0, 160)}…`}
                 </Text>
-                <If when={expanded && entry.attachments.length > 0}>
+                <If when={entry.attachments.length > 0}>
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1 pt-1">
                     {entry.attachments.map((attachment) => (
                       <Badge

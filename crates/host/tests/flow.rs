@@ -2001,7 +2001,7 @@ fn session_storage_inside_the_repository_is_not_tracked() {
 }
 
 #[test]
-fn sessions_outside_a_git_repository_report_no_changes() {
+fn sessions_outside_a_git_repository_record_private_changes() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let (_, _, events) = run_with_replies(
@@ -2017,8 +2017,8 @@ fn sessions_outside_a_git_repository_report_no_changes() {
         ],
     );
     assert!(work.path().join("file.txt").exists());
-    assert!(changes_of(&events).is_empty());
-    assert!(!events
+    assert_eq!(changes_of(&events).len(), 1);
+    assert!(events
         .iter()
         .any(|stored| matches!(stored.event, Event::CheckpointCreated { .. })));
 }
@@ -5244,10 +5244,23 @@ fn rewind_rejects_unknown_reverted_busy_and_expired_targets() {
         "test-model",
     );
     let plain = run_task(&non_git_host, non_git.path(), RunSelection::New, "plain");
-    let error = non_git_host
+    let plain_checkpoints = checkpoints_of(&non_git_host, &plain.session_id);
+    assert_eq!(plain_checkpoints.len(), 1);
+    let preview = non_git_host
+        .preview_rewind_to_checkpoint(&plain.session_id, &plain_checkpoints[0].id)
+        .unwrap();
+    assert!(preview.can_rewind);
+    assert!(preview.context_available);
+    assert!(preview.files.is_empty());
+    let rewound = non_git_host
         .rewind_to_turn(&plain.session_id, 1, false)
-        .unwrap_err();
-    assert_eq!(rewind_failure(error).code, "not_git_repository");
+        .unwrap();
+    assert!(rewound.restored_context);
+    assert!(non_git_host
+        .events(&plain.session_id)
+        .unwrap()
+        .into_iter()
+        .any(|stored| matches!(stored.event, Event::RewindApplied { .. })));
 }
 
 #[test]

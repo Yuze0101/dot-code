@@ -11,9 +11,9 @@ use crate::sync::{
 };
 use dot_code_host::{
     ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, ConnectionDraft,
-    GitAction, Host, HostError, PermissionEffect, ProjectScript, ProviderKind, QuestionAnswer,
-    QuestionOutcome, QuestionResponse, ReviewStatus, clamp_reasoning_effort,
-    normalize_reasoning_effort, workspace_files,
+    GitAction, Host, HostError, ImageSummary, PermissionEffect, ProjectScript, ProviderKind,
+    QuestionAnswer, QuestionOutcome, QuestionResponse, ReviewStatus, SteerInput,
+    clamp_reasoning_effort, normalize_reasoning_effort, workspace_files,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -162,9 +162,38 @@ impl Core {
     }
 
     pub fn cancel(&mut self) -> bool {
+        self.cancel_matching(None)
+    }
+
+    pub fn cancel_session(&mut self, session_id: String) -> bool {
+        let matches = {
+            let state = lock_state(&self.state);
+            state.running.as_deref() == Some(session_id.as_str())
+                || state
+                    .shell
+                    .as_ref()
+                    .is_some_and(|shell| shell.session_id == session_id)
+        };
+        if !matches {
+            return false;
+        }
+        self.cancel_matching(Some(&session_id))
+    }
+
+    fn cancel_matching(&mut self, target: Option<&str>) -> bool {
         let (running, shell) = {
             let state = lock_state(&self.state);
-            (state.running.clone(), state.shell.clone())
+            (
+                state
+                    .running
+                    .clone()
+                    .filter(|id| target.is_none_or(|target| target == id)),
+                state
+                    .shell
+                    .as_ref()
+                    .filter(|shell| target.is_none_or(|target| target == shell.session_id))
+                    .map(|shell| (shell.session_id.clone(), shell.cancel.clone())),
+            )
         };
         let mut cancelled = false;
         let mut model_cancelled = false;
@@ -179,8 +208,8 @@ impl Core {
                 model_cancelled = true;
             }
         }
-        if let Some(shell) = shell {
-            shell.cancel.cancel();
+        if let Some((_, token)) = shell {
+            token.cancel();
             cancelled = true;
         }
         if !cancelled {
@@ -1197,9 +1226,6 @@ impl Core {
     }
 
     pub fn new_chat(&mut self, cwd: String) -> bool {
-        if lock_state(&self.state).running.is_some() {
-            return false;
-        }
         let cwd = cwd.trim();
         let host = match &self.host {
             Ok(host) => host,
@@ -1213,7 +1239,9 @@ impl Core {
             state.archived_view = false;
             state.initialized = true;
             state.loading = false;
-            state.cancelling = false;
+            if state.running.is_none() {
+                state.cancelling = false;
+            }
             state.cwd.clear();
             state.project_root.clear();
             state.trusted = false;
@@ -1236,7 +1264,9 @@ impl Core {
         state.archived_view = false;
         state.initialized = true;
         state.loading = false;
-        state.cancelling = false;
+        if state.running.is_none() {
+            state.cancelling = false;
+        }
         state.cwd = project.cwd.clone();
         state.project_root = project.root.clone();
         state.trusted = project.trusted;
@@ -2509,11 +2539,32 @@ impl Core {
     }
 
     pub fn retry(&mut self) -> bool {
-        let text = lock_state(&self.state).retry_text_for_active();
-        let Some(text) = text else {
+        let Some((session_id, target)) = lock_state(&self.state).retry_target_for_active() else {
             return false;
         };
-        self.send(text, Vec::new())
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(_) => return false,
+        };
+        if let Some(turn) = target.turn
+            && host
+                .rewind_to_turn_mode(&session_id, turn, true, false)
+                .is_err()
+        {
+            return false;
+        }
+        let mut images = Vec::new();
+        for image in &target.images {
+            let Some(data_url) = image.data_url.as_deref() else {
+                continue;
+            };
+            let Ok(path) = host.stage_retry_image(&image.name, data_url) else {
+                continue;
+            };
+            images.push(path.display().to_string());
+        }
+        let _ = self.refresh();
+        self.send(target.text, images)
     }
 
     pub fn shutdown(&mut self) -> bool {
@@ -2928,12 +2979,49 @@ impl Core {
 
     pub fn steer(&mut self, text: String, images: Vec<String>) -> bool {
         let text = text.trim().to_string();
-        if text.is_empty() || !images.is_empty() {
+        if text.is_empty() && images.is_empty() {
             return false;
         }
-        let Some(active) = lock_state(&self.state).active.clone() else {
-            return false;
+        let (active, cwd) = {
+            let state = lock_state(&self.state);
+            let Some(active) = state.active.clone() else {
+                return false;
+            };
+            let cwd = state
+                .sessions
+                .iter()
+                .find(|meta| meta.id == active)
+                .map(|meta| meta.cwd.clone())
+                .unwrap_or_default();
+            (active, cwd)
         };
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(_) => return false,
+        };
+        let cwd = PathBuf::from(cwd);
+        let mut summaries = Vec::with_capacity(images.len());
+        for raw in images {
+            let path = {
+                let raw = PathBuf::from(raw);
+                if raw.is_absolute() {
+                    raw
+                } else {
+                    cwd.join(raw)
+                }
+            };
+            let Ok(info) = host.inspect_image(&path) else {
+                return false;
+            };
+            summaries.push(ImageSummary {
+                name: info.name,
+                mime: info.mime,
+                bytes: info.bytes,
+                original_bytes: info.original_bytes,
+                resized: info.resized,
+                data_url: Some(info.data_url),
+            });
+        }
         let run = lock_run(&self.active_run);
         let Some(active_run) = run.as_ref().filter(|run| run.session_id == active) else {
             return false;
@@ -2942,7 +3030,10 @@ impl Core {
             .steer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        queue.push(text);
+        queue.push(SteerInput {
+            text,
+            images: summaries,
+        });
         true
     }
 
@@ -4558,6 +4649,126 @@ mod tests {
         )
     }
 
+    fn start_bash_then_text_server(
+        command: &str,
+        description: &str,
+    ) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let command = command.to_string();
+        let description = description.to_string();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let item = json!({
+                "type": "function_call",
+                "call_id": "call_edit",
+                "name": "bash",
+                "arguments": json!({
+                    "command": command,
+                    "description": description
+                })
+                .to_string()
+            });
+            let done = json!({"type": "response.output_item.done", "item": item});
+            let completed = json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [item],
+                    "usage": {
+                        "input_tokens": 12,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0}
+                    }
+                }
+            });
+            let body = format!(
+                "event: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {completed}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let body = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{address}/v1"), handle)
+    }
+
+    fn start_pause_server(command: &str) -> (String, Arc<Mutex<String>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(String::new()));
+        let captured = Arc::clone(&recorded);
+        let command = command.to_string();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let item = json!({
+                "type": "function_call",
+                "call_id": "call_pause",
+                "name": "bash",
+                "arguments": json!({
+                    "command": command,
+                    "description": "Pause briefly"
+                })
+                .to_string()
+            });
+            let done = json!({"type": "response.output_item.done", "item": item});
+            let completed = json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [item],
+                    "usage": {
+                        "input_tokens": 12,
+                        "output_tokens": 4,
+                        "input_tokens_details": {"cached_tokens": 0}
+                    }
+                }
+            });
+            let body = format!(
+                "event: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {completed}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            *captured.lock().unwrap() = read_request(&mut stream);
+            let body = concat!(
+                "event: response.output_text.delta\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Steered.\"}\n\n",
+                "event: response.completed\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        (format!("http://{address}/v1"), recorded, handle)
+    }
+
     const PNG_BYTES: [u8; 68] = [
         137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
         0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 100, 96, 0, 0, 0, 6, 0,
@@ -4638,6 +4849,128 @@ mod tests {
     }
 
     #[test]
+    fn steering_accepts_images_at_the_next_step() {
+        let (api_base, recorded, server) = start_pause_server("sleep 1");
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::write(work.path().join("shot.png"), PNG_BYTES).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("first task".to_string(), Vec::new()));
+        wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        let image = work.path().join("shot.png").display().to_string();
+        assert!(workbench.steer("steer image".to_string(), vec![image]));
+        let done = wait_for(&workbench, |snapshot| snapshot["status"] == "completed");
+        let user = done["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["kind"] == "user" && event["text"] == "steer image")
+            .unwrap();
+        assert_eq!(user["images"].as_array().unwrap().len(), 1);
+        let body = recorded.lock().unwrap().clone();
+        assert!(body.contains("steer image"));
+        assert!(body.contains("\"input_image\""));
+        assert!(body.contains("data:image/png;base64,"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn retry_resends_with_images_and_rewinds_without_duplicate_history() {
+        let (api_base, server) = start_sleep_server(2);
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::write(work.path().join("shot.png"), PNG_BYTES).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        let image = work.path().join("shot.png").display().to_string();
+        assert!(workbench.send("describe the image".to_string(), vec![image]));
+        wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "user")
+        });
+        assert!(workbench.cancel());
+        let cancelled = wait_for(&workbench, |snapshot| snapshot["running"] == false);
+        assert_eq!(cancelled["status"], "cancelled");
+        let users_before = cancelled["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|event| event["kind"] == "user")
+            .count();
+        assert_eq!(users_before, 1);
+        assert_eq!(
+            cancelled["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["kind"] == "user")
+                .unwrap()["images"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(workbench.retry());
+        let resumed = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|event| event["kind"] == "user")
+                    .count()
+                    == 1
+        });
+        let user = resumed["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["kind"] == "user")
+            .unwrap();
+        assert_eq!(user["text"], "describe the image");
+        assert_eq!(user["images"].as_array().unwrap().len(), 1);
+        assert!(workbench.shutdown());
+        wait_for(&workbench, |snapshot| snapshot["running"] == false);
+        server.join().unwrap();
+    }
+
+    #[test]
     fn cancellation_stops_the_host_run_and_reports_cancelled() {
         let (api_base, server) = start_sleep_server(1);
         let home = tempfile::tempdir().unwrap();
@@ -4684,6 +5017,181 @@ mod tests {
         assert_eq!(sessions[0].status, "cancelled");
         assert!(!workbench.cancel());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn background_runs_survive_new_chat_and_selection_and_cancel_by_session_id() {
+        let (api_base, server) = start_sleep_server(1);
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.set_all_sessions(true));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("background task".to_string(), Vec::new()));
+        let started = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        let session_id = started["activeId"].as_str().unwrap().to_string();
+
+        assert!(workbench.new_chat(String::new()));
+        let cleared = read_snapshot(&workbench);
+        assert_eq!(cleared["activeId"], Value::Null);
+        assert_eq!(cleared["running"], false);
+        assert_eq!(cleared["busy"], true);
+        assert!(
+            cleared["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == session_id && session["running"] == true)
+        );
+
+        assert!(workbench.select(session_id.clone()));
+        let selected = read_snapshot(&workbench);
+        assert_eq!(selected["running"], true);
+        assert_eq!(selected["status"], "running");
+        assert_eq!(selected["events"].as_array().unwrap().len(), 2);
+
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert_eq!(read_snapshot(&workbench)["activeId"], Value::Null);
+        assert!(!workbench.cancel_session("missing-session".to_string()));
+        assert!(workbench.cancel_session(session_id.clone()));
+        let finished = wait_for(&workbench, |snapshot| snapshot["busy"] == false);
+        assert_eq!(finished["activeId"], Value::Null);
+        assert!(
+            finished["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == session_id && session["status"] == "cancelled")
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn non_git_sessions_preview_and_rewind_files_and_conversation() {
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        fs::write(work.path().join("a.txt"), "original\n").unwrap();
+        let (api_base, server) =
+            start_bash_then_text_server("printf 'changed\\n' > a.txt", "Edit a.txt");
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("edit the file".to_string(), Vec::new()));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["checkpoints"]
+                    .as_array()
+                    .is_some_and(|checkpoints| checkpoints.len() == 1)
+        });
+        assert_eq!(done["status"], "completed");
+        assert_eq!(
+            fs::read_to_string(work.path().join("a.txt")).unwrap(),
+            "changed\n"
+        );
+        let session_id = done["activeId"].as_str().unwrap().to_string();
+        let checkpoint_id = done["checkpoints"][0]["id"].as_str().unwrap().to_string();
+        let preview: Value = serde_json::from_str(
+            &workbench.preview_rewind_to_checkpoint(session_id.clone(), checkpoint_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["preview"]["canRewind"], true);
+        assert_eq!(preview["preview"]["files"][0]["path"], "a.txt");
+        let rewound: Value = serde_json::from_str(&workbench.rewind_to_checkpoint(
+            session_id.clone(),
+            checkpoint_id.clone(),
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rewound["ok"], true);
+        assert_eq!(
+            fs::read_to_string(work.path().join("a.txt")).unwrap(),
+            "original\n"
+        );
+        let after = read_snapshot(&workbench);
+        assert!(after["events"].as_array().unwrap().is_empty());
+        server.join().unwrap();
+
+        let (text_base, text_server) = start_text_server();
+        let home2 = tempfile::tempdir().unwrap();
+        let work2 = tempfile::tempdir().unwrap();
+        fs::write(work2.path().join("a.txt"), "keep\n").unwrap();
+        let host2 = Host::at(home2.path().to_path_buf()).unwrap();
+        host2
+            .login_api(ApiLogin {
+                service: "local".to_string(),
+                api_key: "offline-secret".to_string(),
+                default: true,
+                provider: Some(ProviderKind::Responses),
+                api_base: Some(text_base),
+                model: Some("test-model".to_string()),
+                api_key_env: None,
+            })
+            .unwrap();
+        let mut plain = Core::with_host(Ok(host2));
+        assert!(plain.refresh().starts_with('{'));
+        assert!(plain.new_chat(work2.path().display().to_string()));
+        assert!(plain.send("plain question".to_string(), Vec::new()));
+        let done = wait_for(&plain, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["checkpoints"]
+                    .as_array()
+                    .is_some_and(|checkpoints| checkpoints.len() == 1)
+        });
+        let session_id = done["activeId"].as_str().unwrap().to_string();
+        let checkpoint_id = done["checkpoints"][0]["id"].as_str().unwrap().to_string();
+        let preview: Value = serde_json::from_str(
+            &plain.preview_rewind_to_checkpoint(session_id.clone(), checkpoint_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(preview["ok"], true);
+        assert_eq!(preview["preview"]["canRewind"], true);
+        assert!(preview["preview"]["files"].as_array().unwrap().is_empty());
+        let rewound: Value = serde_json::from_str(&plain.rewind_to_checkpoint_mode(
+            session_id,
+            checkpoint_id,
+            false,
+            false,
+        ))
+        .unwrap();
+        assert_eq!(rewound["ok"], true);
+        assert!(
+            read_snapshot(&plain)["events"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        text_server.join().unwrap();
     }
 
     #[test]
@@ -5287,11 +5795,18 @@ mod tests {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .filter(|event| event["kind"] == "tool")
-                    .count()
-                    >= 2
+                    .any(|event| event["kind"] == "tool")
         });
         assert_eq!(resumed["retryText"], Value::Null);
+        assert_eq!(
+            resumed["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["kind"] == "user")
+                .count(),
+            1
+        );
         assert!(workbench.shutdown());
         let stopped = wait_for(&workbench, |snapshot| snapshot["running"] == false);
         assert_eq!(stopped["status"], "cancelled");

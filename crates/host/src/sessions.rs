@@ -669,8 +669,8 @@ impl Host {
                 "step {step} has no recorded changes"
             )));
         }
-        let root = changes::repository_root(Path::new(&meta.cwd))
-            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        let root = changes::apply_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session working directory is unavailable"))?;
         changes::apply_reverse(&root, &patch).map_err(HostError::message)?;
         let mut log = EventLog::open(&dir)?;
         log.append(Event::Note {
@@ -689,8 +689,8 @@ impl Host {
                 "step {step} has no recorded changes"
             )));
         }
-        let root = changes::repository_root(Path::new(&meta.cwd))
-            .ok_or_else(|| HostError::message("the session directory is not a git repository"))?;
+        let root = changes::apply_root(Path::new(&meta.cwd))
+            .ok_or_else(|| HostError::message("the session working directory is unavailable"))?;
         revert::preview(&meta.id, step, &root, &patch)
     }
 
