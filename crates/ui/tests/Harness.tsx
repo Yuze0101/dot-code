@@ -419,6 +419,7 @@ class FakeWorkbench implements WorkbenchClient {
   streamIndex = 0;
   runningSession: string | null;
   revision: number;
+  ignoredProjects = new Set<string>();
   directories: Record<string, DirectoryState>;
   modelCatalog: Record<string, ModelCatalogEntry>;
   modelCatalogAfterSave: Record<string, ModelCatalogEntry>;
@@ -963,6 +964,7 @@ class FakeWorkbench implements WorkbenchClient {
     if (!cwd) {
       return;
     }
+    this.ignoredProjects.delete(cwd);
     this.current = {
       ...this.current,
       recentDirs: [cwd, ...this.current.recentDirs.filter((dir) => dir !== cwd)].slice(0, 8),
@@ -1328,7 +1330,12 @@ class FakeWorkbench implements WorkbenchClient {
       return JSON.stringify({ ok: false, error: this.actionErrors.forgetProject });
     }
     const info = this.resolveDir(target);
+    const missing = !info.exists;
     const key = info.exists ? info.cwd : target;
+    if (missing) {
+      this.ignoredProjects.add(key);
+      this.ignoredProjects.add(target);
+    }
     this.current = {
       ...this.current,
       recentDirs: this.current.recentDirs.filter(
@@ -1337,7 +1344,7 @@ class FakeWorkbench implements WorkbenchClient {
     };
     if (this.currentProjectCwd === key) {
       const hasSessions = this.allSessions.some((session) => session.cwd === key);
-      if (!hasSessions) {
+      if (!hasSessions || missing) {
         const active = this.allSessions.find(
           (session) => session.id === this.current.activeId && !session.noProject,
         );
@@ -4617,6 +4624,7 @@ class FakeWorkbench implements WorkbenchClient {
     }
     const query = this.current.query ?? "";
     const queryEmpty = query.trim().length === 0;
+    const ignoredDir = (cwd: string) => this.ignoredProjects.has(cwd);
     const conversationCwds = new Set(
       this.allSessions
         .filter((session) => session.noProject)
@@ -4637,7 +4645,7 @@ class FakeWorkbench implements WorkbenchClient {
         }));
     const scope: string[] = [];
     const pushScope = (cwd: string) => {
-      if (cwd && !conversationCwds.has(cwd) && !scope.includes(cwd)) {
+      if (cwd && !conversationCwds.has(cwd) && !ignoredDir(cwd) && !scope.includes(cwd)) {
         scope.push(cwd);
       }
     };
@@ -4672,7 +4680,7 @@ class FakeWorkbench implements WorkbenchClient {
       ...projects.flatMap((project) => project.sessions),
       ...conversations,
     ];
-    const currentProject = this.currentProjectCwd
+    const currentProject = this.currentProjectCwd && !ignoredDir(this.currentProjectCwd)
       ? this.projectRow(this.currentProjectCwd, [])
       : {
           cwd: "",
@@ -4685,7 +4693,7 @@ class FakeWorkbench implements WorkbenchClient {
         };
     const catalogCwds: string[] = [];
     const pushCatalog = (cwd: string) => {
-      if (cwd && !conversationCwds.has(cwd) && !catalogCwds.includes(cwd)) {
+      if (cwd && !conversationCwds.has(cwd) && !ignoredDir(cwd) && !catalogCwds.includes(cwd)) {
         catalogCwds.push(cwd);
       }
     };

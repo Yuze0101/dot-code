@@ -1368,6 +1368,46 @@ fn forgetting_a_recent_directory_keeps_its_sessions_and_config_shape() {
 }
 
 #[test]
+fn forgetting_a_missing_directory_clears_trust_and_can_be_restored() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let project = work.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let remembered = host.remember_dir(&project).unwrap();
+    let session = host.create_session(&project).unwrap();
+    host.set_trust(&project, true).unwrap();
+    fs::remove_dir_all(&project).unwrap();
+
+    host.forget_dir(Path::new(&remembered.cwd)).unwrap();
+    assert!(host.recent_dirs().unwrap().is_empty());
+    assert_eq!(
+        host.ignored_projects().unwrap(),
+        vec![remembered.cwd.clone()]
+    );
+    assert_eq!(host.sessions().unwrap()[0].id, session.id);
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+            .unwrap();
+    assert!(stored["projects"].as_object().unwrap().is_empty());
+    assert!(stored["ignored_projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|dir| dir == &remembered.cwd));
+    let missing = host.inspect_project(Path::new(&remembered.cwd)).unwrap();
+    assert!(!missing.exists);
+    assert!(!missing.trusted);
+
+    fs::create_dir_all(Path::new(&remembered.cwd)).unwrap();
+    let restored = host.remember_dir(Path::new(&remembered.cwd)).unwrap();
+    assert!(restored.exists);
+    assert!(!restored.trusted);
+    assert!(host.ignored_projects().unwrap().is_empty());
+    assert_eq!(host.recent_dirs().unwrap(), vec![remembered.cwd.clone()]);
+}
+
+#[test]
 fn session_archive_round_trips_and_reads_legacy_metadata() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

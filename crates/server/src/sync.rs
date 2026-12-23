@@ -119,6 +119,8 @@ pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
 }
 
 pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
+    let ignored = host.ignored_projects().unwrap_or_default();
+    let ignored_dir = |cwd: &str| ignored.iter().any(|dir| dir == cwd);
     let mut projects = std::collections::BTreeMap::new();
     let mut recent_dirs = Vec::new();
     for dir in host.recent_dirs().unwrap_or_default() {
@@ -131,6 +133,13 @@ pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
             .filter(|project| project.exists)
             .map(|project| project.cwd.clone())
             .unwrap_or(dir);
+        if ignored_dir(&key)
+            || info
+                .as_ref()
+                .is_some_and(|project| ignored_dir(&project.cwd))
+        {
+            continue;
+        }
         if !key.is_empty() && !host.is_workspace_dir(Path::new(&key)) && !recent_dirs.contains(&key)
         {
             recent_dirs.push(key);
@@ -142,15 +151,23 @@ pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
         }
     }
     for session in &state.sessions {
-        if session.no_project || host.is_workspace_dir(Path::new(&session.cwd)) {
+        if session.no_project
+            || host.is_workspace_dir(Path::new(&session.cwd))
+            || ignored_dir(&session.cwd)
+        {
             continue;
         }
         if let Ok(info) = host.inspect_project(Path::new(&session.cwd)) {
+            if ignored_dir(&info.cwd) {
+                continue;
+            }
             projects.insert(info.cwd.clone(), info);
         }
     }
     if !state.current_project.is_empty() {
-        if host.is_workspace_dir(Path::new(&state.current_project)) {
+        if host.is_workspace_dir(Path::new(&state.current_project))
+            || ignored_dir(&state.current_project)
+        {
             state.current_project.clear();
         } else if let Ok(info) = host.inspect_project(Path::new(&state.current_project)) {
             let key = if info.exists {
@@ -158,11 +175,16 @@ pub(crate) fn refresh_projects(host: &Host, state: &mut State) {
             } else {
                 state.current_project.clone()
             };
-            state.current_project = key.clone();
-            projects.insert(key, info);
+            if ignored_dir(&key) || ignored_dir(&info.cwd) {
+                state.current_project.clear();
+            } else {
+                state.current_project = key.clone();
+                projects.insert(key, info);
+            }
         }
     }
     state.recent_dirs = recent_dirs;
+    state.ignored_projects = ignored;
     state.project_meta = projects;
 }
 

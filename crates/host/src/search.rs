@@ -207,14 +207,21 @@ impl Host {
                 project_cwds.push(cwd.to_string());
             }
         };
-        for dir in Config::load(&self.home)
-            .map(|config| config.recent_dirs)
-            .unwrap_or_default()
-        {
-            push_project(&dir);
+        let config = Config::load(&self.home).ok();
+        let ignored = config
+            .as_ref()
+            .map(|config| config.ignored_projects.clone())
+            .unwrap_or_default();
+        let ignored_dir = |cwd: &str| ignored.iter().any(|dir| dir == cwd);
+        for dir in config.map(|config| config.recent_dirs).unwrap_or_default() {
+            if !ignored_dir(&dir) {
+                push_project(&dir);
+            }
         }
         for meta in &sessions {
-            push_project(&meta.cwd);
+            if !ignored_dir(&meta.cwd) {
+                push_project(&meta.cwd);
+            }
         }
         let mut projects: Vec<SearchProject> = project_cwds
             .into_iter()

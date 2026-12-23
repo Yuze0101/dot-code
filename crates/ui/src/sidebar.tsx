@@ -24,6 +24,7 @@ import {
   IconButton,
   MenuHeading,
   MenuRow,
+  WithTooltip,
 } from "./ui-kit";
 import type {
   SearchHitRow,
@@ -343,6 +344,12 @@ export function SidebarView(props: { model: AppModel }) {
           onPress: () => model.trustProject(project.cwd),
         });
       }
+    } else {
+      actions.push({
+        label: t("sidebar.refresh_path"),
+        icon: "refresh",
+        onPress: () => model.refresh(),
+      });
     }
     actions.push(
       {
@@ -508,7 +515,11 @@ export function SidebarView(props: { model: AppModel }) {
             {project.name}
           </Text>
           <If when={!project.exists}>
-            <Badge label={t("sidebar.missing")} variant="destructive" />
+            <WithTooltip label={t("sidebar.missing_project_hint")}>
+              <View testID={`project-missing-badge-${project.cwd}`}>
+                <Badge label={t("sidebar.missing_project")} variant="destructive" />
+              </View>
+            </WithTooltip>
           </If>
         </View>
         <If when={project.exists}>
@@ -533,6 +544,28 @@ export function SidebarView(props: { model: AppModel }) {
             </View>
           </View>
         </If>
+        <If when={!project.exists}>
+          <View class="flex h-6 min-w-6 shrink-0 items-center justify-center">
+            <View
+              class={
+                platform.idiom === "terminal"
+                  ? "flex"
+                  : "hidden group-hover:flex group-focus-within:flex"
+              }
+            >
+              <IconButton
+                icon="close"
+                terminalGlyph="×"
+                compact
+                testID={`project-remove-${project.cwd}`}
+                label={t("sidebar.remove_project")}
+                tooltipPlacement="top"
+                tooltipAlign="end"
+                onPress={() => model.removeProject(project.cwd)}
+              />
+            </View>
+          </View>
+        </If>
       </View>
     );
     return (
@@ -549,7 +582,11 @@ export function SidebarView(props: { model: AppModel }) {
             <If when={sessions.length === 0}>
               <View class="flex w-full min-w-0 flex-row items-center gap-1 py-1 pl-[26px] pr-2">
                 <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
-                  {t("sidebar.no_sessions")}
+                  {t(
+                    project.exists
+                      ? "sidebar.no_sessions"
+                      : "sidebar.missing_project_empty",
+                  )}
                 </Text>
                 <If when={project.exists}>
                   <View
