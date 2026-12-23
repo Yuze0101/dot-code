@@ -92,10 +92,10 @@ export function RecoveryCard(props: RecoveryCardProps) {
       <If when={view() !== null}>
         <If when={state() === "recovered"}>
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-b border-border px-1 py-2">
-            <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+            <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
               [OK]
             </Text>
-            <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+            <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
               {(view()?.recoveredLabel ?? "").length > 0
                 ? t("components.recovery_card.recovered_with_label", {
                     label: localizeHostMessage(view()?.recoveredLabel),
@@ -136,17 +136,17 @@ export function RecoveryCard(props: RecoveryCardProps) {
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
                 <Text
-                  class={`shrink-0 font-mono text-[11px] font-bold ${
-                    tone() === "danger" ? "text-destructive" : "text-primary"
+                  class={`shrink-0 font-mono text-meta font-bold ${
+                    tone() === "danger" ? "text-destructive" : "text-accent-foreground"
                   }`}
                 >
                   {tone() === "danger" ? "[!]" : "[~]"}
                 </Text>
-                <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold text-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-body font-bold text-foreground">
                   {localizeHostMessage(view()?.title)}
                 </Text>
               </View>
-              <Text class="w-full font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="w-full font-mono text-body leading-relaxed text-muted-foreground">
                 {localizeHostMessage(view()?.detail)}
               </Text>
             </View>
@@ -156,11 +156,11 @@ export function RecoveryCard(props: RecoveryCardProps) {
             </If>
 
             <If when={state() === "failed"}>
-              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-destructive bg-background px-2 py-1.5">
-                <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-destructive bg-background p-2">
+                <Text class="shrink-0 font-mono text-meta font-bold text-destructive">
                   [ERR]
                 </Text>
-                <Text class="min-w-0 flex-1 font-mono text-[11px] text-destructive">
+                <Text class="min-w-0 flex-1 font-mono text-meta text-destructive">
                   {localizeHostMessage(
                     view()?.error ??
                       t("components.recovery_card.recover_failed_fallback"),
@@ -238,19 +238,19 @@ export function RecoveryCard(props: RecoveryCardProps) {
             </View>
 
             <If when={reasons().length > 0}>
-              <Text class="w-full font-mono text-[11px] text-muted-foreground">
+              <Text class="w-full font-mono text-meta text-muted-foreground">
                 {t("components.recovery_card.unavailable_reasons", {
                   reasons: reasons().join(" · "),
                 })}
               </Text>
             </If>
             <If when={state() === "recovering"}>
-              <Text class="w-full font-mono text-[11px] text-primary">
+              <Text class="w-full font-mono text-meta text-accent-foreground">
                 {t("components.recovery_card.recovering_note")}
               </Text>
             </If>
             <If when={state() === "exporting"}>
-              <Text class="w-full font-mono text-[11px] text-primary">
+              <Text class="w-full font-mono text-meta text-accent-foreground">
                 {t("components.recovery_card.exporting_note")}
               </Text>
             </If>

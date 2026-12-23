@@ -83,7 +83,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
       open={open()}
       onOpenChange={(event) => props.onOpenChange?.(event.open)}
     >
-      <DialogContent showCloseButton={false} class="max-w-[680px]">
+      <DialogContent showCloseButton={false} class="max-w-panel">
         <View
           testID="side-question-sheet"
           class="flex w-full min-w-0 flex-col"
@@ -121,10 +121,10 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
           >
             <View class="flex w-full min-w-0 flex-col gap-3">
               <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-primary bg-secondary px-3 py-2">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.side_question_sheet.question_marker")}
                 </Text>
-                <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+                <Text class="font-mono text-body leading-relaxed text-foreground">
                   {question()}
                 </Text>
               </View>
@@ -139,7 +139,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                       "components.side_question_sheet.reading_context",
                     )}
                   />
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.side_question_sheet.asking_note")}
                   </Text>
                 </View>
@@ -148,7 +148,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
               <If when={state() === "answered"}>
                 <View
                   testID="side-question-answer"
-                  class="flex w-full min-w-0 flex-col gap-2 bg-card px-3 py-3"
+                  class="flex w-full min-w-0 flex-col gap-2 bg-card p-3"
                 >
                   <CodeText
                     text={answer()}
@@ -157,15 +157,15 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                     accessibilityLabel={t(
                       "components.side_question_sheet.answer_accessibility",
                     )}
-                    class="w-full text-[13px]"
+                    class="w-full text-body"
                   />
                   <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
                     <Kbd label="C" />
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("components.side_question_sheet.copy_full_text")}
                     </Text>
                     <If when={copied()}>
-                      <Text class="font-mono text-[11px] font-bold text-primary">
+                      <Text class="font-mono text-meta font-bold text-accent-foreground">
                         {t("components.side_question_sheet.copied")}
                       </Text>
                     </If>
@@ -210,7 +210,7 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                     onPress={props.onRetry}
                   />
                   <If when={props.onRetry === undefined}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("components.side_question_sheet.retry_unavailable")}
                     </Text>
                   </If>
@@ -262,14 +262,14 @@ export function SideQuestionSheet(props: SideQuestionSheetProps) {
                 />
               </View>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.side_question_sheet.badge_btw")}
                 </Text>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.side_question_sheet.footer_note")}
                 </Text>
                 <If when={props.onAsk === undefined}>
-                  <Text class="font-mono text-[11px] text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {t("components.side_question_sheet.no_callback_error")}
                   </Text>
                 </If>

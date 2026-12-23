@@ -36,10 +36,10 @@ function Section(props: {
       class="flex w-full min-w-0 flex-col gap-3 border-t border-border pt-4"
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline gap-2">
-        <Text class="font-mono text-[13px] font-bold text-foreground">
+        <Text class="font-mono text-body font-bold text-foreground">
           {props.title}
         </Text>
-        <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -54,12 +54,12 @@ function Case(props: {
   children?: JSX.Element;
 }) {
   return (
-    <View class="flex min-w-[280px] flex-1 flex-col gap-2 bg-card p-3">
-      <View class="flex w-full min-w-0 flex-col gap-0.5">
-        <Text class="font-mono text-[11px] font-bold text-foreground">
+    <View class="flex min-w-70 flex-1 flex-col gap-2 bg-card p-3">
+      <View class="flex w-full min-w-0 flex-col gap-1">
+        <Text class="font-mono text-meta font-bold text-foreground">
           {props.label}
         </Text>
-        <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 font-mono text-meta text-muted-foreground">
           {props.note ?? ""}
         </Text>
       </View>
@@ -86,7 +86,7 @@ function Bar(props: { children?: JSX.Element }) {
 
 function Log(props: { children: string }) {
   return (
-    <Text class="font-mono text-[11px] text-muted-foreground">
+    <Text class="font-mono text-meta text-muted-foreground">
       {props.children}
     </Text>
   );
@@ -226,7 +226,7 @@ function HighlightsDialogDemo() {
         note={t("showcase.p2.highlights.case_empty_note")}
       >
         <HighlightsDialog open={true} releases={[]} />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("showcase.p2.highlights.case_empty_text")}
         </Text>
       </Case>
@@ -418,7 +418,7 @@ function RecoveryCardDemo() {
         note={t("showcase.p2.recovery.case_empty_note")}
       >
         <RecoveryCard view={null} />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("showcase.p2.recovery.case_empty_text")}
         </Text>
       </Case>
@@ -567,7 +567,7 @@ function IncomingMessageRowDemo() {
           note={t("showcase.p2.incoming.case_empty_note")}
         >
           <IncomingMessageRow message={{ sender: "alice", body: "" }} />
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("showcase.p2.incoming.case_empty_text")}
           </Text>
         </Case>
@@ -890,7 +890,7 @@ function SessionForkDialogDemo() {
         note={t("showcase.p2.session_fork.case_empty_note")}
       >
         <SessionForkDialog open={true} message={null} />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("showcase.p2.session_fork.case_empty_text")}
         </Text>
       </Case>
@@ -1112,7 +1112,7 @@ function WorktreeBadgeDemo() {
         note={t("showcase.p2.worktree.case_main_note")}
       >
         <WorktreeBadge worktree={null} />
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("showcase.p2.worktree.case_main_text")}
         </Text>
       </Case>
@@ -1795,16 +1795,16 @@ export function ShowcaseP2() {
     <View testID="showcase-p2" class="flex w-full min-w-0 flex-col gap-6">
       <View class="flex w-full min-w-0 flex-col gap-2 border-t border-border bg-card p-3 pt-4">
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-          <Text class="font-mono text-[13px] font-bold text-foreground">
+          <Text class="font-mono text-body font-bold text-foreground">
             {t("showcase.p2.header.heading")}
           </Text>
           <Badge label={t("showcase.p2.header.badge_glyph")} variant="accent" />
           <Badge label={t("showcase.p2.header.badge_themes")} variant="outline" />
         </View>
-        <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+        <Text class="font-mono text-body leading-relaxed text-foreground">
           {t("showcase.p2.header.summary")}
         </Text>
-        <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t("showcase.p2.header.policy")}
         </Text>
       </View>

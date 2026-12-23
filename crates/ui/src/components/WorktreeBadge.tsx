@@ -134,32 +134,32 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
             )}
             class="min-w-0 max-w-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <View class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-foreground">
-              <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+            <View class="flex min-w-0 max-w-full cursor-pointer flex-row items-center gap-2 border border-border bg-card px-2 py-1 hover:border-foreground">
+              <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
                 [WT]
               </Text>
               <PixelIcon name="git-branch" size="xs" tone="muted" />
-              <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
+              <Text class="min-w-0 max-w-40 truncate font-mono text-meta font-bold text-foreground">
                 {worktree()?.branch ?? ""}
               </Text>
-              <Text class="min-w-0 max-w-[150px] truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 max-w-38 truncate font-mono text-meta text-muted-foreground">
                 {shortPath()}
               </Text>
               <If when={worktree()?.dirty === true}>
-                <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
+                <Text class="shrink-0 font-mono text-meta font-bold text-destructive">
                   {t("components.worktree_badge.dirty_badge")}
                 </Text>
               </If>
             </View>
           </PopoverTrigger>
-          <PopoverContent contentClass="w-[380px]">
+          <PopoverContent contentClass="w-95">
             <View class="flex w-full min-w-0 flex-col gap-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.worktree_badge.popover_heading")}
                 </Text>
                 <If when={worktree()?.dirty === true}>
-                  <Text class="font-mono text-[11px] font-bold text-destructive">
+                  <Text class="font-mono text-meta font-bold text-destructive">
                     {`[!] ${localizeHostMessage(
                       worktree()?.dirtyLabel,
                       t("components.worktree_badge.dirty_fallback"),
@@ -168,7 +168,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
                 </If>
               </View>
               <View class="flex w-full min-w-0 flex-row items-start gap-2">
-                <Text class="min-w-0 flex-1 font-mono text-[11px] text-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-meta text-foreground">
                   {worktree()?.path ?? ""}
                 </Text>
                 <Button
@@ -193,27 +193,27 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
                 />
               </View>
               <If when={copied()}>
-                <Text class="font-mono text-[11px] font-bold text-primary">
+                <Text class="font-mono text-meta font-bold text-accent-foreground">
                   {t("components.worktree_badge.copied_path")}
                 </Text>
               </If>
               <If when={worktree()?.merging === true}>
-                <Text class="font-mono text-[11px] text-primary">
+                <Text class="font-mono text-meta text-accent-foreground">
                   {t("components.worktree_badge.merging")}
                 </Text>
               </If>
               <If when={worktree()?.removing === true}>
-                <Text class="font-mono text-[11px] text-primary">
+                <Text class="font-mono text-meta text-accent-foreground">
                   {t("components.worktree_badge.removing")}
                 </Text>
               </If>
               <If when={(worktree()?.notice ?? "").length > 0}>
-                <Text class="font-mono text-[11px] font-bold text-primary">
+                <Text class="font-mono text-meta font-bold text-accent-foreground">
                   {`[OK] ${localizeHostMessage(worktree()?.notice)}`}
                 </Text>
               </If>
               <If when={(worktree()?.error ?? "").length > 0}>
-                <Text class="font-mono text-[11px] text-destructive">
+                <Text class="font-mono text-meta text-destructive">
                   {`[ERR] ${localizeHostMessage(worktree()?.error)}`}
                 </Text>
               </If>
@@ -244,7 +244,7 @@ export function WorktreeBadge(props: WorktreeBadgeProps) {
                 />
               </View>
               <If when={mergeReason() !== null || removeReason() !== null}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {[
                     mergeReason() !== null
                       ? t("components.worktree_badge.merge_unavailable_reason", {

@@ -174,7 +174,7 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
         />
       </If>
       <If when={limit().state === "near" && !switchAvailable()}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {localizeHostMessage(
             limit().switchModelReason,
             t("components.usage_limit_banner.switch_unavailable_default_reason"),
@@ -210,11 +210,11 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
           class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-primary bg-card px-3 py-2"
         >
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="font-mono text-[11px] font-bold text-primary">[~]</Text>
-            <Text class="font-mono text-[11px] font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-accent-foreground">[~]</Text>
+            <Text class="font-mono text-meta font-bold text-foreground">
               {t("components.usage_limit_banner.waiting_title")}
             </Text>
-            <Text class="font-mono text-[15px] font-bold tabular-nums text-foreground">
+            <Text class="font-mono text-title font-bold tabular-nums text-foreground">
               {`· ${countdown()}`}
             </Text>
             <If when={limit().modelLabel !== undefined && limit().modelLabel !== null}>
@@ -241,13 +241,13 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
               { percent: Math.round(limit().remainingPercent ?? 0) },
             )}
           />
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.usage_limit_banner.waiting_hint", {
               remaining: limit().remainingLabel ?? countdown(),
             })}
           </Text>
           <If when={props.onCancelWait === undefined}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("components.usage_limit_banner.cancel_unavailable_reason")}
             </Text>
           </If>
@@ -256,8 +256,8 @@ export function UsageLimitBanner(props: UsageLimitBannerProps) {
 
       <If when={limit().state === "resumed"}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-primary bg-card px-3 py-2">
-          <Text class="font-mono text-[11px] font-bold text-primary">[OK]</Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+          <Text class="font-mono text-meta font-bold text-accent-foreground">[OK]</Text>
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
             {limit().message
               ? localizeHostMessage(limit().message)
               : t("components.usage_limit_banner.resumed_default")}

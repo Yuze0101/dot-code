@@ -62,11 +62,11 @@ function actionLabel(action: GitAction | null | undefined): string {
 
 function MenuNote(props: { text: string; badge?: string | null }) {
   return (
-    <View class="ml-auto flex flex-row items-center gap-1.5">
+    <View class="ml-auto flex flex-row items-center gap-2">
       <If when={(props.badge ?? "").length > 0}>
         <Badge label={props.badge ?? ""} variant="outline" />
       </If>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {props.text}
       </Text>
     </View>
@@ -205,7 +205,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
               t("components.git_action_menu.not_git_repo")
             }
           />
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {view().notRepoReason ??
               t("components.git_action_menu.not_git_repo")}
           </Text>
@@ -217,7 +217,7 @@ export function GitActionMenu(props: GitActionMenuProps) {
           <DropdownMenu
             placement="bottom"
             align="start"
-            contentClass="min-w-[280px]"
+            contentClass="min-w-70"
             trigger={
               <DropdownMenuTrigger
                 label={t("components.git_action_menu.trigger")}
@@ -283,23 +283,23 @@ export function GitActionMenu(props: GitActionMenuProps) {
               />
             </DropdownMenuItem>
           </DropdownMenu>
-          <Text class="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <Text class="font-mono text-meta tabular-nums text-muted-foreground">
             {`↑${view().ahead} ↓${view().behind}`}
           </Text>
           <If when={running() !== null}>
-            <Text class="font-mono text-[11px] text-primary">
+            <Text class="font-mono text-meta text-accent-foreground">
               {t("components.git_action_menu.running_action", {
                 action: actionLabel(running()),
               })}
             </Text>
           </If>
           <If when={(view().notice ?? "").length > 0}>
-            <Text class="font-mono text-[11px] font-bold text-primary">
+            <Text class="font-mono text-meta font-bold text-accent-foreground">
               {`[OK] ${view().notice ?? ""}`}
             </Text>
           </If>
           <If when={(view().error ?? "").length > 0}>
-            <Text class="font-mono text-[11px] text-destructive">
+            <Text class="font-mono text-meta text-destructive">
               {`[ERR] ${view().error ?? ""}`}
             </Text>
           </If>

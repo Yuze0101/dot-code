@@ -317,7 +317,7 @@ function rowMenuContent(
       .catch(() => model.toast(t("drawer.files.copy_failed"), undefined, "danger"));
   };
   return (
-    <PopoverContent contentClass="min-w-[210px] p-0">
+    <PopoverContent contentClass="min-w-53 p-0">
       <MenuPanel>
         <MenuHeading text={item.name} />
         <If when={!item.directory}>
@@ -645,7 +645,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
           ? "M"
           : "";
   const statusClass = (status: string | null) =>
-    status === "deleted" ? "text-destructive" : "text-primary";
+    status === "deleted" ? "text-destructive" : "text-accent-foreground";
 
   const openFile = (item: FileEntryRow) => {
     if (item.directory) {
@@ -807,7 +807,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
             class="flex h-6 w-6 shrink-0 items-center justify-center hover:bg-secondary"
           >
             <If when={platform.idiom === "terminal"}>
-              <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+              <Text class="font-mono text-meta text-muted-foreground">⋯</Text>
             </If>
             <If when={platform.idiom !== "terminal"}>
               <PixelIcon name="more-horizontal" size="xs" tone="muted" />
@@ -831,8 +831,8 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     if (entry.folder) {
       return (
         <View
-          class="flex min-w-0 flex-row items-center gap-1.5"
-          style={{ width: rowWidth(), paddingLeft: entry.depth * 14 }}
+          class="flex min-w-0 flex-row items-center gap-2"
+          style={{ width: rowWidth(), paddingLeft: entry.depth * 16 }}
           onContextMenu={() => rowMenuKey.set(entry.id)}
           onLongPress={() => rowMenuKey.set(entry.id)}
         >
@@ -844,9 +844,9 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
             />
           </View>
           <FileTypeIcon path={entry.id} directory scope="tree" />
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta">{entry.label}</Text>
           <If when={(listing()?.error ?? null) !== null}>
-            <Text class="min-w-0 max-w-[45%] truncate font-mono text-[10px] font-bold text-destructive">
+            <Text class="min-w-0 max-w-9/20 truncate font-mono text-meta font-bold text-destructive">
               {listing()?.error ?? ""}
             </Text>
           </If>
@@ -856,34 +856,34 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     }
     return (
       <View
-        class="flex min-w-0 flex-row items-center gap-1.5"
-        style={{ width: rowWidth(), paddingLeft: entry.depth * 14 }}
+        class="flex min-w-0 flex-row items-center gap-2"
+        style={{ width: rowWidth(), paddingLeft: entry.depth * 16 }}
         onContextMenu={() => rowMenuKey.set(entry.id)}
         onLongPress={() => rowMenuKey.set(entry.id)}
       >
         <If when={change() !== null}>
           <Text
-            class={`w-3 shrink-0 font-mono text-[11px] font-bold ${statusClass(change()!.status)}`}
+            class={`w-3 shrink-0 font-mono text-meta font-bold ${statusClass(change()!.status)}`}
           >
             {statusLetter(change()!.status)}
           </Text>
         </If>
         <FileTypeIcon path={entry.id} scope="tree" />
-        <Text class="min-w-0 flex-1 truncate font-mono text-xs">{entry.label}</Text>
+        <Text class="min-w-0 flex-1 truncate font-mono text-meta">{entry.label}</Text>
         <If when={change() !== null}>
           <If when={(change()?.added ?? 0) > 0}>
-            <Text class="shrink-0 font-mono text-[10px] text-primary">
+            <Text class="shrink-0 font-mono text-meta text-accent-foreground">
               {`+${change()!.added}`}
             </Text>
           </If>
           <If when={(change()?.removed ?? 0) > 0}>
-            <Text class="shrink-0 font-mono text-[10px] text-destructive">
+            <Text class="shrink-0 font-mono text-meta text-destructive">
               {`-${change()!.removed}`}
             </Text>
           </If>
         </If>
         <If when={item() !== undefined}>
-          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
             {formatBytes(item()?.size ?? 0)}
           </Text>
         </If>
@@ -911,7 +911,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
       <If when={model.activeId() !== null}>
         <View testID="files-panel" class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
           <View class="flex w-full min-w-0 flex-row items-center gap-1">
-            <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
+            <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-1">
               <Button
                 label={rootLabel()}
                 variant="ghost"
@@ -934,7 +934,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                   <PixelIcon name="more-horizontal" size="xs" tone="muted" />
                 </PopoverTrigger>
               </WithTooltip>
-              <PopoverContent contentClass="min-w-[220px] p-0">
+              <PopoverContent contentClass="min-w-menu p-0">
                 <MenuPanel>
                   <MenuHeading text={t("drawer.files.menu_show")} />
                   <MenuRow
@@ -1017,19 +1017,19 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
           />
 
           <If when={hasCutEntries()}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("drawer.files.entries_truncated")}
             </Text>
           </If>
           <If when={loading() && listings()["."] === undefined}>
             <View class="flex flex-row items-center gap-2">
               <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_files")} />
-              <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_files_ellipsis")}</Text>
+              <Text class="font-mono text-meta text-muted-foreground">{t("drawer.files.loading_files_ellipsis")}</Text>
             </View>
           </If>
           <If when={error() !== null}>
             <View class="flex w-full flex-col gap-1 border border-destructive bg-background p-2">
-              <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
+              <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
               <Button
                 label={t("drawer.common.try_again")}
                 variant="outline"
@@ -1359,15 +1359,15 @@ export function FilePreviewPanel(props: {
         return (
           <View testID="image-file-preview" class="flex w-full min-w-0 flex-col gap-2 p-2">
             <View class="flex w-full min-w-0 flex-row items-center gap-2 border border-border bg-background px-2 py-1">
-              <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">IMG</Text>
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+              <Text class="shrink-0 font-mono text-meta font-bold text-muted-foreground">IMG</Text>
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                 {loaded.name || name}
               </Text>
-              <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                 {`${loaded.mime || "image"} · ${formatBytes(loaded.size)}`}
               </Text>
             </View>
-            <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {t("drawer.files.image_terminal_note")}
             </Text>
             {binaryActions()}
@@ -1390,7 +1390,7 @@ export function FilePreviewPanel(props: {
           <Image
             src={loaded.dataUrl ?? ""}
             accessibilityLabel={loaded.name || name}
-            class="max-h-[360px] w-full object-contain"
+            class="max-h-90 w-full object-contain"
           />
         </View>
       );
@@ -1400,7 +1400,7 @@ export function FilePreviewPanel(props: {
       const rows = table?.rows ?? [];
       return (
         <View class="flex w-full min-w-0 flex-col gap-1">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("drawer.files.csv_read_only_note")}
           </Text>
           <Scroll horizontal scrollbar={false} class="w-full min-w-0">
@@ -1411,12 +1411,12 @@ export function FilePreviewPanel(props: {
                     rowIndex === 0 ? "bg-card" : ""
                   }`}
                 >
-                  <Text class="w-[48px] shrink-0 border-r border-border px-2 py-1 text-right font-mono text-[11px] text-muted-foreground">
+                  <Text class="w-12 shrink-0 border-r border-border px-2 py-1 text-right font-mono text-meta text-muted-foreground">
                     {rowIndex + 1}
                   </Text>
                   {row.map((cell) => (
                     <Text
-                      class={`w-[140px] shrink-0 truncate border-r border-border px-2 py-1 font-mono text-[11px] text-foreground last:border-r-0 ${
+                      class={`w-35 shrink-0 truncate border-r border-border px-2 py-1 font-mono text-meta text-foreground last:border-r-0 ${
                         rowIndex === 0 ? "font-bold" : ""
                       }`}
                     >
@@ -1426,14 +1426,14 @@ export function FilePreviewPanel(props: {
                 </View>
               ))}
               <If when={rows.length === 0}>
-                <Text class="px-2 py-2 font-mono text-[11px] text-muted-foreground">
+                <Text class="p-2 font-mono text-meta text-muted-foreground">
                   {t("drawer.files.csv_no_rows")}
                 </Text>
               </If>
             </View>
           </Scroll>
           <If when={(table?.cut ?? false) || loaded.truncated === true}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("drawer.files.csv_more_rows")}
             </Text>
           </If>
@@ -1506,7 +1506,7 @@ export function FilePreviewPanel(props: {
           <If when={available() === null}>
             <View class="flex flex-row items-center gap-2">
               <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
-              <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
+              <Text class="font-mono text-meta text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
             </View>
           </If>
           <If when={available() === true}>
@@ -1517,7 +1517,7 @@ export function FilePreviewPanel(props: {
               html={embedHtml}
               javaScriptEnabled={false}
               accessibilityLabel={loaded.name || name}
-              class="h-[520px] w-full border border-border bg-white"
+              class="h-130 w-full border border-border bg-background"
               onLoad={() => webError.set(null)}
               onError={(event) =>
                 webError.set(event.message || t("drawer.files.pdf_load_failed"))
@@ -1604,13 +1604,13 @@ export function FilePreviewPanel(props: {
           class="flex min-w-0 flex-1 flex-row items-center gap-1"
         >
           <If when={parentName().length > 0 && platform.idiom !== "terminal"}>
-            <Text class="max-w-[130px] shrink-0 truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="max-w-33 shrink-0 truncate font-mono text-meta text-muted-foreground">
               {parentName()}
             </Text>
-            <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">›</Text>
+            <Text class="shrink-0 font-mono text-meta text-muted-foreground">›</Text>
           </If>
           <FileTypeIcon path={target().path} scope="header" />
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
             {fileName()}
           </Text>
         </View>
@@ -1666,14 +1666,14 @@ export function FilePreviewPanel(props: {
               class="flex h-7 w-7 items-center justify-center hover:bg-secondary"
             >
               <If when={platform.idiom === "terminal"}>
-                <Text class="font-mono text-[11px] text-muted-foreground">⋯</Text>
+                <Text class="font-mono text-meta text-muted-foreground">⋯</Text>
               </If>
               <If when={platform.idiom !== "terminal"}>
                 <PixelIcon name="more-horizontal" size="xs" tone="muted" />
               </If>
             </PopoverTrigger>
           </WithTooltip>
-          <PopoverContent contentClass="min-w-[220px] p-0">
+          <PopoverContent contentClass="min-w-menu p-0">
             <MenuPanel>
               <MenuHeading text={fileName()} />
               <If when={model.client.saveFileAs !== undefined}>
@@ -1711,7 +1711,7 @@ export function FilePreviewPanel(props: {
       <If when={loading() && content() === null}>
         <View class="flex flex-row items-center gap-2">
           <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
-          <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
+          <Text class="font-mono text-meta text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
         </View>
       </If>
       <If when={error() !== null}>
@@ -1726,18 +1726,18 @@ export function FilePreviewPanel(props: {
       <If when={content() !== null}>
         <View class="flex w-full min-w-0 flex-col gap-2">
           <If when={content()?.truncated === true}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("drawer.files.large_file_notice")}
             </Text>
           </If>
           <If when={showSizeLede()}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("drawer.files.read_only_size", { size: formatBytes(content()?.size ?? 0) })}
             </Text>
           </If>
           {body()}
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("drawer.files.meta_mime_size", {
             mime: content()?.mime || t("drawer.files.unknown_type_lower"),
             size: formatBytes(content()?.size ?? 0),

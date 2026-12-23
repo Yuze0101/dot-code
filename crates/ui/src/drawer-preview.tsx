@@ -164,7 +164,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               accessibilityLabel={t("drawer.preview.url_accessibility")}
               autoCorrect={false}
               submitBehavior="submit"
-              class="h-8 min-w-[150px] flex-1"
+              class="h-8 min-w-38 flex-1"
               onChange={(event) => {
                 address.set(event.value);
                 error.set(null);
@@ -244,7 +244,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
           >
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full min-w-0 flex-row justify-center">
-                <View class={phone() ? "w-[380px] max-w-full" : "w-full min-w-0"}>
+                <View class={phone() ? "w-95 max-w-full" : "w-full min-w-0"}>
                   <WebView
                     ref={(node) => webRef.set(node)}
                     src={currentUrl()}
@@ -252,7 +252,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                     incognito={true}
                     allowNavigation={[previewHostOf(currentUrl()) ?? "localhost"]}
                     accessibilityLabel={t("drawer.preview.webview_accessibility")}
-                    class="h-[420px] w-full border border-border bg-background"
+                    class="h-105 w-full border border-border bg-background"
                     onLoadStart={() => {
                       loading.set(true);
                       loadError.set(null);
@@ -292,7 +292,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                     accessibilityLabel={t("drawer.preview.loading_accessibility")}
                   />
                 </If>
-                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                   {hint() ? t("drawer.preview.hint.blank_page") : ""}
                 </Text>
               </View>

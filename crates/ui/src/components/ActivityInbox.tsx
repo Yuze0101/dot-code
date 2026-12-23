@@ -84,7 +84,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
     const list = visible(filter);
     if (list.length === 0) {
       return (
-        <Text class="px-3 py-4 font-mono text-[11px] text-muted-foreground">
+        <Text class="px-3 py-4 font-mono text-meta text-muted-foreground">
           {t("components.activity_inbox.empty")}
         </Text>
       );
@@ -106,7 +106,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 />
               ) : (
                 <Text
-                  class={`font-mono text-[11px] font-bold ${
+                  class={`font-mono text-meta font-bold ${
                     isFailed(item)
                       ? "text-destructive"
                       : isUnread(item)
@@ -117,11 +117,11 @@ export function ActivityInbox(props: ActivityInboxProps) {
                   {isFailed(item) ? "!" : isUnread(item) ? "●" : "○"}
                 </Text>
               )}
-              <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                 {item.title}
               </Text>
               <If when={(item.meta ?? "").length > 0}>
-                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   {item.meta ?? ""}
                 </Text>
               </If>
@@ -147,7 +147,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
                 />
               </If>
             </View>
-            <Text class="truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="truncate font-mono text-meta text-muted-foreground">
               {item.project}
             </Text>
             <If when={hasBody(item)}>
@@ -156,8 +156,8 @@ export function ActivityInbox(props: ActivityInboxProps) {
                   testID={`activity-body-${item.id}`}
                   class={
                     expanded()[item.id] === true
-                      ? "min-w-0 flex-1 font-mono text-[13px] leading-relaxed text-foreground"
-                      : "min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+                      ? "min-w-0 flex-1 font-mono text-body leading-relaxed text-foreground"
+                      : "min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground"
                   }
                 >
                   {expanded()[item.id] === true
@@ -187,12 +187,12 @@ export function ActivityInbox(props: ActivityInboxProps) {
                       toggleExpanded(item.id);
                     }
                   }}
-                  class="flex min-h-6 shrink-0 cursor-pointer flex-row items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  class="flex min-h-6 shrink-0 cursor-pointer flex-row items-center gap-1 font-mono text-meta text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {expanded()[item.id] === true ? "▾" : "▸"}
                   </Text>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {expanded()[item.id] === true
                       ? t("components.activity_inbox.body_collapse")
                       : t("components.activity_inbox.body_expand")}
@@ -201,7 +201,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               </View>
             </If>
             <If when={(item.reason ?? "").length > 0}>
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {item.reason ?? ""}
               </Text>
             </If>
@@ -279,7 +279,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
   return (
     <View testID="activity-inbox" class="flex w-full min-w-0 flex-col gap-2">
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="font-mono text-meta font-bold text-muted-foreground">
           {t("components.activity_inbox.title")}
         </Text>
         <View class="flex-1" />
@@ -293,7 +293,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
         </If>
       </View>
       <If when={!canAct()}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.activity_inbox.read_only")}
         </Text>
       </If>
@@ -330,7 +330,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
         <TabsContent value="all">
           <View class="flex w-full min-w-0 flex-col gap-1 pt-2">
             <If when={running().length > 0}>
-              <Text class="px-3 font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="px-3 font-mono text-meta font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.running", {
                   count: running().length,
                 })}
@@ -338,7 +338,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               {renderItems("running")}
             </If>
             <If when={unread().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-meta font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.unread", {
                   count: unread().length,
                 })}
@@ -346,7 +346,7 @@ export function ActivityInbox(props: ActivityInboxProps) {
               {renderItems("unread")}
             </If>
             <If when={failed().length > 0}>
-              <Text class="px-3 pt-1 font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="px-3 pt-1 font-mono text-meta font-bold text-muted-foreground">
                 {t("components.activity_inbox.section.failed", {
                   count: failed().length,
                 })}

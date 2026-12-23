@@ -509,7 +509,7 @@ export function TerminalDock(props: { model: AppModel }) {
           }
           style={platform.idiom === "terminal" ? undefined : { cursor: "row-resize" }}
           class={`flex w-full shrink-0 items-center justify-center border-b border-border bg-card ${
-            platform.idiom === "terminal" ? "h-7" : "h-2.5"
+            platform.idiom === "terminal" ? "h-7" : "h-3"
           }`}
         >
           <If when={platform.idiom === "terminal"}>
@@ -524,9 +524,9 @@ export function TerminalDock(props: { model: AppModel }) {
                     stepHeight(-40);
                   }
                 }}
-                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Text class="font-mono text-[11px] text-muted-foreground">−</Text>
+                <Text class="font-mono text-meta text-muted-foreground">−</Text>
               </View>
               <View
                 role="button"
@@ -538,9 +538,9 @@ export function TerminalDock(props: { model: AppModel }) {
                     stepHeight(40);
                   }
                 }}
-                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                class="flex h-6 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                <Text class="font-mono text-[11px] text-muted-foreground">+</Text>
+                <Text class="font-mono text-meta text-muted-foreground">+</Text>
               </View>
             </View>
           </If>
@@ -549,11 +549,11 @@ export function TerminalDock(props: { model: AppModel }) {
           </If>
         </View>
         <View class="flex w-full min-w-0 shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1">
-          <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-0.5">
+          <View class="flex min-w-0 flex-1 flex-row flex-wrap items-center gap-1">
             <View
               role="tablist"
               accessibilityLabel={t("terminal.tabs")}
-              class="flex min-w-0 flex-row flex-wrap items-center gap-0.5"
+              class="flex min-w-0 flex-row flex-wrap items-center gap-1"
             >
               {terminals().map((item, index, list) => (
                 <View
@@ -573,19 +573,19 @@ export function TerminalDock(props: { model: AppModel }) {
                       selectTerminal(list[(index - 1 + list.length) % list.length].id);
                     }
                   }}
-                  class={`flex h-7 shrink-0 cursor-pointer flex-row items-center gap-1.5 px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  class={`flex h-7 shrink-0 cursor-pointer flex-row items-center gap-2 px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     item.id === activeId() ? "bg-secondary" : ""
                   }`}
                 >
                   <Text
-                    class={`font-mono text-[11px] ${
+                    class={`font-mono text-meta ${
                       item.id === activeId() ? "font-bold text-foreground" : "text-muted-foreground"
                     }`}
                   >
                     {item.name || t("terminal.tab", { index: index + 1 })}
                   </Text>
                   <If when={item.running}>
-                    <Text class="font-mono text-[11px] text-primary">●</Text>
+                    <Text class="font-mono text-meta text-accent-foreground">●</Text>
                   </If>
                 </View>
               ))}
@@ -614,9 +614,9 @@ export function TerminalDock(props: { model: AppModel }) {
                   sendInterrupt();
                 }
               }}
-              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Text class="font-mono text-[11px] text-muted-foreground">^C</Text>
+              <Text class="font-mono text-meta text-muted-foreground">^C</Text>
             </View>
           </WithTooltip>
           <WithTooltip label={t("terminal.clear_screen")}>
@@ -630,9 +630,9 @@ export function TerminalDock(props: { model: AppModel }) {
                   clearScreen();
                 }
               }}
-              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+              class="flex h-7 cursor-pointer items-center px-2 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <Text class="font-mono text-[11px] text-muted-foreground">{t("terminal.clear")}</Text>
+              <Text class="font-mono text-meta text-muted-foreground">{t("terminal.clear")}</Text>
             </View>
           </WithTooltip>
           <IconButton
@@ -664,10 +664,10 @@ export function TerminalDock(props: { model: AppModel }) {
         <If when={pendingRunning()}>
           <View
             testID="terminal-close-confirm"
-            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-2 border-b border-l-2 border-border border-l-destructive bg-background px-2 py-1.5"
+            class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-2 border-b border-l-2 border-border border-l-destructive bg-background p-2"
           >
-            <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">[!]</Text>
-            <Text class="min-w-[140px] flex-1 truncate font-mono text-[11px] text-foreground">
+            <Text class="shrink-0 font-mono text-meta font-bold text-destructive">[!]</Text>
+            <Text class="min-w-35 flex-1 truncate font-mono text-meta text-foreground">
               {t("terminal.close_confirm", {
                 question: t("terminal.close_running"),
                 name: pendingTerminal()?.name || t("terminal.name"),
@@ -746,20 +746,20 @@ export function TerminalDock(props: { model: AppModel }) {
         </If>
         <If when={sessionId() !== null && activeTerminal() === null}>
           <View class="flex min-h-0 flex-1 items-center justify-center p-4">
-            <Text class="font-mono text-xs text-muted-foreground">{displayStatus()}</Text>
+            <Text class="font-mono text-meta text-muted-foreground">{displayStatus()}</Text>
           </View>
         </If>
         <If when={sessionId() === null}>
           <View class="flex min-h-0 flex-1 items-center justify-center p-4">
-            <Text class="font-mono text-xs text-muted-foreground">{displayStatus()}</Text>
+            <Text class="font-mono text-meta text-muted-foreground">{displayStatus()}</Text>
           </View>
         </If>
 
         <View class="flex w-full shrink-0 flex-row items-center gap-2 border-t border-border bg-card px-2 py-1">
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {displayStatus()}
           </Text>
-          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
             {platform.idiom === "terminal"
               ? t("terminal.status.local_output_tui")
               : t("terminal.status.local_output")}

@@ -5,7 +5,7 @@ import { read, type Readable } from "./shared";
 
 const DEFAULT_MAX_LINES = 40;
 const DEFAULT_MAX_CHARS = 4000;
-const CONTENT_SCROLL_CLASS = "max-h-[200px] w-full min-w-0";
+const CONTENT_SCROLL_CLASS = "max-h-50 w-full min-w-0";
 
 export interface ThinkingBlockProps {
   text: Readable<string>;
@@ -155,7 +155,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
             toggle();
           }
         }}
-        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 p-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <PixelIcon
           name={collapsed() ? "chevron-right" : "chevron-down"}
@@ -163,7 +163,7 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           tone="muted"
         />
         <Text
-          class={`min-w-0 flex-1 truncate font-mono text-xs ${
+          class={`min-w-0 flex-1 truncate font-mono text-meta ${
             running() ? "text-foreground" : "text-muted-foreground"
           }`}
         >
@@ -171,13 +171,13 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
         </Text>
         <View class="flex shrink-0 flex-row items-center gap-2">
           <If when={running() && !hasTimer()}>
-            <Text class="font-mono text-[11px] text-primary">⠋</Text>
+            <Text class="font-mono text-meta text-accent-foreground">⠋</Text>
           </If>
           {duration()}
         </View>
       </View>
       <If when={!collapsed()}>
-        <View class="flex w-full min-w-0 flex-col pb-1 pl-5 pr-2">
+        <View class="flex w-full min-w-0 flex-col pb-1 pl-6 pr-2">
           <Scroll
             testID="thinking-scroll"
             ref={(node) => scrollRef.set(node)}
@@ -188,19 +188,19 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
               <If when={preview().notice.length > 0}>
                 <Text
                   testID="thinking-truncated"
-                  class="font-mono text-[11px] text-muted-foreground"
+                  class="font-mono text-meta text-muted-foreground"
                 >
                   {preview().notice}
                 </Text>
               </If>
               <Text
                 testID="thinking-text"
-                class="w-full font-mono text-[13px] leading-relaxed text-muted-foreground"
+                class="w-full font-mono text-body leading-relaxed text-muted-foreground"
               >
                 {preview().text}
               </Text>
               <If when={interrupted()}>
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.thinking_block.stopped_marker")}
                 </Text>
               </If>

@@ -91,7 +91,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           </AlertDialogHeader>
           <If when={(confirm()?.details ?? "").length > 0}>
             <DialogBody size="sm" gutter={false} accessibilityLabel={t("dialogs.global.details_accessibility")}>
-              <Text class="font-mono text-xs leading-relaxed text-foreground">
+              <Text class="font-mono text-body leading-relaxed text-foreground">
                 {localizeHostMessage(confirm()?.details)}
               </Text>
             </DialogBody>
@@ -123,7 +123,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           }
         }}
       >
-        <DialogContent showCloseButton={false} class="max-w-[460px]">
+        <DialogContent showCloseButton={false} class="max-w-compact">
           <DialogHeader>
             <DialogTitle text={localizeHostMessage(prompt()?.title)} />
             <If when={(prompt()?.body ?? "").length > 0}>
@@ -154,7 +154,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
                 autoFocus
                 autoCorrect={false}
                 submitBehavior="submit"
-                class="min-h-[96px] w-full"
+                class="min-h-24 w-full"
                 onChange={(event) => promptValue.set(event.value)}
                 onSubmit={submitPrompt}
               />
@@ -186,7 +186,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
           }
         }}
       >
-        <DialogContent showCloseButton={false} class="max-w-[580px]">
+        <DialogContent showCloseButton={false} class="max-w-dialog">
           <DialogHeader>
             <DialogTitle text={t("dialogs.rewind.title")} />
             <DialogDescription
@@ -201,17 +201,17 @@ export function GlobalDialogs(props: { model: AppModel }) {
             <If when={rewind()?.loading ?? false}>
               <View class="flex flex-row items-center gap-2 py-2">
                 <Spinner variant="matrix" size="sm" accessibilityLabel={t("dialogs.rewind.loading_accessibility")} />
-                <Text class="font-mono text-xs text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("dialogs.rewind.checking")}
                 </Text>
               </View>
             </If>
             <If when={(rewind()?.error ?? "").length > 0}>
               <View class="flex w-full flex-col gap-2 border border-destructive bg-background p-2">
-                <Text class="font-mono text-xs font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("dialogs.rewind.preview_unavailable")}
                 </Text>
-                <Text class="font-mono text-xs text-destructive">
+                <Text class="font-mono text-meta text-destructive">
                   {localizeHostMessage(rewind()?.error)}
                 </Text>
                 <View class="flex flex-row flex-wrap gap-2">
@@ -227,10 +227,10 @@ export function GlobalDialogs(props: { model: AppModel }) {
             <If when={rewind()?.preview !== null && rewind()?.preview !== undefined}>
               <View class="flex w-full flex-col gap-2">
                 <If when={rewind()!.preview!.files.length > 0}>
-                  <Text class="font-mono text-xs text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("dialogs.rewind.files_affected", { title: rewind()!.request.title })}
                   </Text>
-                  <View class="flex w-full flex-row items-center gap-1.5 border border-border bg-card p-2">
+                  <View class="flex w-full flex-row items-center gap-2 border border-border bg-card p-2">
                     <Checkbox
                       checked={rewind()?.revertFiles ?? true}
                       label={t("dialogs.rewind.revert_files")}
@@ -253,7 +253,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
                   }
                 >
                   <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-                    <Text class="font-mono text-xs font-bold text-destructive">
+                    <Text class="font-mono text-meta font-bold text-destructive">
                       {t(
                         rewind()!.preview!.overwriteCount === 1
                           ? "dialogs.rewind.overwrite_warning_one"
@@ -261,16 +261,16 @@ export function GlobalDialogs(props: { model: AppModel }) {
                         { count: rewind()!.preview!.overwriteCount },
                       )}
                     </Text>
-                    <Text class="font-mono text-xs text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("dialogs.rewind.overwrite_explanation")}
                     </Text>
                   </View>
                 </If>
                 <If when={rewind()!.preview!.files.length > 0}>
-                  <Scroll class="max-h-[260px] w-full">
-                    <View class="flex w-full flex-col gap-1 border border-border bg-card p-1.5">
+                  <Scroll class="max-h-65 w-full">
+                    <View class="flex w-full flex-col gap-1 border border-border bg-card p-2">
                       {rewind()!.preview!.files.map((file) => (
-                        <View class="flex w-full flex-row items-center gap-2 py-0.5">
+                        <View class="flex w-full flex-row items-center gap-2 py-1">
                           <Badge
                             label={confirmLabel(file.status)}
                             variant={
@@ -281,10 +281,10 @@ export function GlobalDialogs(props: { model: AppModel }) {
                                   : "secondary"
                             }
                           />
-                          <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                             {file.path}
                           </Text>
-                          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                             {file.binary
                               ? t("dialogs.rewind.binary")
                               : `+${file.added} -${file.removed}`}
@@ -295,17 +295,17 @@ export function GlobalDialogs(props: { model: AppModel }) {
                   </Scroll>
                 </If>
                 <If when={rewind()!.preview!.files.length === 0}>
-                  <Text class="font-mono text-xs text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("dialogs.rewind.no_file_changes")}
                   </Text>
                 </If>
                 <If when={!rewind()!.preview!.contextAvailable}>
-                  <Text class="font-mono text-xs text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {t("dialogs.rewind.no_context_snapshot")}
                   </Text>
                 </If>
                 <If when={!rewind()!.preview!.canRewind && (rewind()!.preview!.reason ?? "").length > 0}>
-                  <Text class="font-mono text-xs text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {localizeHostMessage(rewind()!.preview!.reason)}
                   </Text>
                 </If>
@@ -432,15 +432,14 @@ export function GlobalHelp(props: { model: AppModel }) {
     >
       <View
         testID="help-dialog"
-        style={
+        class={`pointer-events-auto relative z-50 flex min-h-0 flex-col overflow-hidden border border-border bg-background font-mono text-foreground outline-none ${
           platform.idiom === "terminal"
-            ? { width: "100%", height: "100%" }
-            : { width: 720, maxWidth: "92%", height: 620, maxHeight: "86%" }
-        }
-        class="pointer-events-auto relative z-50 flex min-h-0 w-full flex-col overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none"
+            ? "h-full w-full"
+            : "h-43/50 max-h-155 w-23/25 max-w-dialog-wide"
+        }`}
       >
         <View class="flex shrink-0 flex-row items-center gap-2 border-b border-border px-3 py-2">
-          <Text class="min-w-0 flex-1 font-mono text-sm font-bold text-foreground">
+          <Text class="min-w-0 flex-1 font-mono text-body font-bold text-foreground">
             {t("dialogs.help.title")}
           </Text>
           <Button label={t("dialogs.help.close")} variant="ghost" size="xs" onPress={() => model.closeHelp()} />
@@ -448,24 +447,24 @@ export function GlobalHelp(props: { model: AppModel }) {
         <Scroll class="min-h-0 flex-1">
           <View class="flex w-full min-w-0 flex-col gap-4 p-3">
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">{t("dialogs.help.section.keyboard")}</Text>
+              <Text class="font-mono text-meta font-bold text-muted-foreground">{t("dialogs.help.section.keyboard")}</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {fixedKeys.map((row) => (
-                  <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
-                    <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">
+                  <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2 last:border-b-0">
+                    <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">
                       {row.keys}
                     </Text>
-                    <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                    <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                       {row.label}
                     </Text>
                   </View>
                 ))}
                 {SHORTCUT_ACTIONS.map((action) => (
-                  <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
-                    <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">
+                  <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2 last:border-b-0">
+                    <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">
                       {prettyShortcut(model.shortcut(action.id))}
                     </Text>
-                    <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                    <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                       {action.label}
                     </Text>
                   </View>
@@ -473,14 +472,14 @@ export function GlobalHelp(props: { model: AppModel }) {
               </View>
             </View>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">{t("dialogs.help.section.commands")}</Text>
+              <Text class="font-mono text-meta font-bold text-muted-foreground">{t("dialogs.help.section.commands")}</Text>
               <View class="flex w-full flex-col border border-border bg-background">
                 {BUILTIN_COMMANDS.map((command) => (
-                  <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
-                    <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">
+                  <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2 last:border-b-0">
+                    <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">
                       {command.name}
                     </Text>
-                    <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                    <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                       {command.description}
                     </Text>
                   </View>
@@ -489,16 +488,16 @@ export function GlobalHelp(props: { model: AppModel }) {
             </View>
             <If when={commands().length > 0}>
               <View class="flex w-full flex-col gap-1">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("dialogs.help.section.this_folder")}
                 </Text>
                 <View class="flex w-full flex-col border border-border bg-background">
                   {commands().map((command) => (
-                    <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5 last:border-b-0">
-                      <Text class="w-32 shrink-0 truncate font-mono text-xs font-bold text-foreground">
+                    <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2 last:border-b-0">
+                      <Text class="w-32 shrink-0 truncate font-mono text-meta font-bold text-foreground">
                         {`/${command.name}`}
                       </Text>
-                      <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                      <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                         {command.description}
                       </Text>
                     </View>
@@ -507,25 +506,25 @@ export function GlobalHelp(props: { model: AppModel }) {
               </View>
             </If>
             <View class="flex w-full flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("dialogs.help.section.mentions_and_shell")}
               </Text>
               <View class="flex w-full flex-col border border-border bg-background">
-                <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5">
-                  <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">@path</Text>
-                  <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2">
+                  <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">@path</Text>
+                  <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                     {t("dialogs.help.mentions.include_file")}
                   </Text>
                 </View>
-                <View class="flex w-full flex-row items-center gap-3 border-b border-border px-2 py-1.5">
-                  <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">!command</Text>
-                  <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                <View class="flex w-full flex-row items-center gap-3 border-b border-border p-2">
+                  <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">!command</Text>
+                  <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                     {t("dialogs.help.mentions.run_and_share")}
                   </Text>
                 </View>
-                <View class="flex w-full flex-row items-center gap-3 px-2 py-1.5">
-                  <Text class="w-32 shrink-0 font-mono text-xs font-bold text-foreground">!!command</Text>
-                  <Text class="min-w-0 flex-1 font-mono text-xs text-muted-foreground">
+                <View class="flex w-full flex-row items-center gap-3 p-2">
+                  <Text class="w-32 shrink-0 font-mono text-meta font-bold text-foreground">!!command</Text>
+                  <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
                     {t("dialogs.help.mentions.run_without_sharing")}
                   </Text>
                 </View>
@@ -660,15 +659,14 @@ export function ImageLightbox(props: { model: AppModel }) {
     >
       <View
         testID="image-lightbox"
-        style={{ width: "92%", height: "86%", maxWidth: 1200 }}
-        class="pointer-events-auto relative z-50 flex min-h-0 w-full flex-col overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none"
+        class="pointer-events-auto relative z-50 flex h-43/50 max-h-full min-h-0 w-23/25 max-w-viewer flex-col overflow-hidden border border-border bg-background font-mono text-foreground outline-none"
       >
-        <View class="flex shrink-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-3 py-2">
-          <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+        <View class="flex shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
             {current()?.title ?? t("dialogs.lightbox.title")}
           </Text>
           <If when={items().length > 1}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {`${index() + 1} / ${items().length}`}
             </Text>
             <Button
@@ -710,7 +708,7 @@ export function ImageLightbox(props: { model: AppModel }) {
               disabled={!fit() && zoom() <= 0.25}
               onPress={() => model.updateLightbox({ fit: false, zoom: Math.max(0.25, zoom() - 0.25) })}
             />
-            <Text class="w-10 text-center font-mono text-[11px] text-muted-foreground">
+            <Text class="w-10 text-center font-mono text-meta text-muted-foreground">
               {fit() ? t("dialogs.lightbox.fit") : `${Math.round(zoom() * 100)}%`}
             </Text>
             <Button
@@ -754,15 +752,15 @@ export function ImageLightbox(props: { model: AppModel }) {
           <If when={current() !== null}>
             <If when={platform.idiom === "terminal"}>
               <View class="flex h-full w-full min-h-0 flex-col items-center justify-center gap-3 p-4">
-                <View class="w-full max-w-[420px] border border-border bg-background px-3 py-2">
-                  <Text class="font-mono text-xs font-bold text-foreground">
+                <View class="w-full max-w-compact border border-border bg-background px-3 py-2">
+                  <Text class="font-mono text-meta font-bold text-foreground">
                     {current()?.title ?? t("dialogs.lightbox.title")}
                   </Text>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {current()?.path ?? t("dialogs.lightbox.conversation_attachment")}
                   </Text>
                 </View>
-                <Text class="max-w-[420px] text-center font-mono text-xs leading-relaxed text-muted-foreground">
+                <Text class="max-w-compact text-center font-mono text-body leading-relaxed text-muted-foreground">
                   {t("dialogs.lightbox.terminal_unavailable")}
                 </Text>
               </View>

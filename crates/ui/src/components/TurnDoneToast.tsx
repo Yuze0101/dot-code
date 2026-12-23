@@ -142,7 +142,7 @@ export function TurnDoneToast(props: TurnDoneToastProps) {
         </ToastHost>
       </If>
       <If when={foreground()}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.turn_done_toast.foreground_hint")}
         </Text>
       </If>

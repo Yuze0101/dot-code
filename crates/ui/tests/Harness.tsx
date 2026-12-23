@@ -4807,7 +4807,7 @@ function UnmountProbe() {
           accessibilityLabel="Unmount workspace"
           onPress={() => mounted.set(false)}
         />
-        <Text testID="shutdown-status" class="font-mono text-[10px]">
+        <Text testID="shutdown-status" class="font-mono text-meta">
           {statusLine()}
         </Text>
       </View>
@@ -4825,7 +4825,7 @@ function DebugProbe() {
     );
   });
   return (
-    <Text testID="client-probe" class="font-mono text-[10px]">
+    <Text testID="client-probe" class="font-mono text-meta">
       {text()}
     </Text>
   );

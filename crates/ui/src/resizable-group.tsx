@@ -7,10 +7,10 @@ const GROUP =
 const HANDLE =
   "flex items-center justify-center bg-border hover:bg-primary hover:text-primary-foreground active:bg-primary active:text-primary-foreground focus-visible:bg-primary focus-visible:text-primary-foreground";
 const READOUT =
-  "whitespace-nowrap border border-primary bg-background px-1 font-mono text-[11px] font-bold tabular-nums text-accent-foreground";
-const GRIP_FRAME = "group flex h-7 w-3.5 items-center justify-center";
-const GRIP_GRID = "flex flex-col gap-0.5";
-const GRIP_ROW = "flex flex-row gap-0.5";
+  "whitespace-nowrap border border-primary bg-background px-1 font-mono text-meta font-bold tabular-nums text-accent-foreground";
+const GRIP_FRAME = "group flex h-7 w-4 items-center justify-center";
+const GRIP_GRID = "flex flex-col gap-1";
+const GRIP_ROW = "flex flex-row gap-1";
 const GRIP_DOT =
   "size-0.5 shrink-0 bg-muted-foreground group-hover:bg-primary group-hover:text-primary-foreground group-active:bg-primary group-active:text-primary-foreground";
 

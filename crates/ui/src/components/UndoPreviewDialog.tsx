@@ -72,7 +72,7 @@ function statusClass(status: UndoFileStatus): string {
     case "preserve":
       return "text-muted-foreground";
     case "restore":
-      return "text-primary";
+      return "text-accent-foreground";
   }
 }
 
@@ -126,7 +126,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
       open={open()}
       onOpenChange={(event) => props.onOpenChange(event.open)}
     >
-      <AlertDialogContent class="max-w-[760px]">
+      <AlertDialogContent class="max-w-dialog-wide">
         <AlertDialogHeader>
           <AlertDialogTitle
             text={dialogTitle()}
@@ -152,7 +152,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                     "components.undo_preview_dialog.loading.accessibility",
                   )}
                 />
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.undo_preview_dialog.loading.text")}
                 </Text>
               </View>
@@ -226,22 +226,22 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
                   <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0">
                     <View class="flex w-full min-w-0 flex-row items-center gap-2">
                       <Text
-                        class={`w-28 shrink-0 font-mono text-[11px] font-bold ${statusClass(
+                        class={`w-28 shrink-0 font-mono text-meta font-bold ${statusClass(
                           file.status,
                         )}`}
                       >
                         {statusLabel(file.status)}
                       </Text>
-                      <Text class="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                         {file.path}
                       </Text>
-                      <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                         {file.binary
                           ? t("components.undo_preview_dialog.file.binary")
                           : `+${file.added ?? 0} −${file.removed ?? 0}`}
                       </Text>
                     </View>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {localizeHostMessage(file.detail)}
                     </Text>
                   </View>
@@ -249,7 +249,7 @@ export function UndoPreviewDialog(props: UndoPreviewDialogProps) {
               </View>
             </If>
 
-            <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {t("components.undo_preview_dialog.note")}
             </Text>
           </View>

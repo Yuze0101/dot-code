@@ -180,15 +180,15 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
         pattern: rule().pattern,
       })}
       class={`relative flex w-full min-w-0 flex-col border-b border-border last:border-b-0 data-dragging:bg-secondary data-dragging:opacity-60 data-drag-over:bg-secondary ${
-        rule().disabled ? "opacity-40" : ""
+        rule().disabled ? "opacity-60" : ""
       }`}
       dragValue={canDrag() ? `${dragPrefix}${rule().id}` : undefined}
       dragPreview={
-        <View class="flex w-fit flex-row items-center gap-2 border border-primary bg-background px-2 py-1 font-mono text-xs font-bold text-foreground">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+        <View class="flex w-fit flex-row items-center gap-2 border border-primary bg-background px-2 py-1 font-mono text-meta font-bold text-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {String(index() + 1).padStart(2, "0")}
           </Text>
-          <Text class="font-mono text-xs font-bold text-foreground">
+          <Text class="font-mono text-meta font-bold text-foreground">
             {rule().pattern}
           </Text>
         </View>
@@ -226,15 +226,15 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
     >
       <If when={dragOver() !== null}>
         <View
-          class={`pointer-events-none absolute left-0 right-0 z-10 h-[2px] bg-primary ${
+          class={`pointer-events-none absolute left-0 right-0 z-10 h-0.5 bg-primary ${
             dragOver() === "before" ? "top-0" : "bottom-0"
           }`}
         />
       </If>
       <If when={props.editing === true}>
-        <View class="flex w-full min-w-0 flex-col gap-2 bg-card px-2 py-2">
+        <View class="flex w-full min-w-0 flex-col gap-2 bg-card p-2">
           <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-            <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
               {String(index() + 1).padStart(2, "0")}
             </Text>
             <View class="w-28 shrink-0">
@@ -303,7 +303,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
           </View>
           <If when={localInvalid() !== null || (rule().invalidReason ?? "").length > 0}>
-            <Text class="font-mono text-[11px] font-bold text-destructive">
+            <Text class="font-mono text-meta font-bold text-destructive">
               {t("components.permission_rule_row.invalid_reason", {
                 reason: localizeHostMessage(
                   localInvalid() ?? rule().invalidReason ?? "",
@@ -316,24 +316,24 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
 
       <If when={props.editing !== true}>
         <View
-          class={`flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 px-2 py-1.5 ${
+          class={`flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 p-2 ${
             rule().disabled
               ? "border-dashed border-l-border"
               : "border-l-transparent"
           }`}
         >
           <Text
-            class={`w-6 shrink-0 font-mono text-[11px] tabular-nums ${
+            class={`w-6 shrink-0 font-mono text-meta tabular-nums ${
               rule().disabled ? "text-muted-foreground line-through" : "text-muted-foreground"
             }`}
           >
             {String(index() + 1).padStart(2, "0")}
           </Text>
-          <Text class="w-14 shrink-0 font-mono text-[11px] text-muted-foreground">
+          <Text class="w-14 shrink-0 font-mono text-meta text-muted-foreground">
             {actionLabel(rule().action)}
           </Text>
           <Text
-            class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+            class={`min-w-0 flex-1 truncate font-mono text-body ${
               rule().disabled
                 ? "text-muted-foreground line-through"
                 : "text-foreground"
@@ -348,7 +348,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
             />
           </If>
           <If when={rule().saving === true}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("components.permission_rule_row.status.saving")}
             </Text>
           </If>
@@ -463,9 +463,9 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           props.editing !== true
         }
       >
-        <View class="flex w-full min-w-0 flex-row items-center gap-1.5 border-l-2 border-l-primary bg-card px-2 py-1 pl-3">
-          <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">[!]</Text>
-          <Text class="min-w-0 flex-1 font-mono text-[11px] text-primary">
+        <View class="flex w-full min-w-0 flex-row items-center gap-2 border-l-2 border-l-primary bg-card px-2 py-1 pl-3">
+          <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">[!]</Text>
+          <Text class="min-w-0 flex-1 font-mono text-meta text-accent-foreground">
             {localizeHostMessage(rule().conflictReason)}
           </Text>
         </View>
@@ -478,7 +478,7 @@ export function PermissionRuleRow(props: PermissionRuleRowProps) {
           (rule().description ?? "").length > 0
         }
       >
-        <Text class="border-l-2 border-l-border bg-secondary px-3 py-1.5 pl-3 font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <Text class="border-l-2 border-l-border bg-secondary px-3 py-2 pl-3 font-mono text-body leading-relaxed text-muted-foreground">
           {rule().description ?? ""}
         </Text>
       </If>
@@ -600,14 +600,14 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
       class="flex w-full min-w-0 flex-col bg-background"
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-2">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="font-mono text-meta font-bold text-muted-foreground">
           {t("components.permission_rule_row.list.header")}
         </Text>
-        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
           {t("components.permission_rule_row.list.hint")}
         </Text>
         <If when={saving()}>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.permission_rule_row.status.saving")}
           </Text>
         </If>
@@ -627,7 +627,7 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
       </View>
 
       <If when={error() !== null}>
-        <Text class="border-b border-border bg-card px-2 py-1.5 font-mono text-[11px] font-bold text-destructive">
+        <Text class="border-b border-border bg-card p-2 font-mono text-meta font-bold text-destructive">
           {t("components.permission_rule_row.list.error_prefix", {
             error: localizeHostMessage(error() ?? ""),
           })}
@@ -636,12 +636,12 @@ export function PermissionRuleList(props: PermissionRuleListProps) {
 
       <If when={rules().length === 0}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-2 py-3">
-          <Text class="font-mono text-[13px] text-muted-foreground">
+          <Text class="font-mono text-body text-muted-foreground">
             {t("components.permission_rule_row.list.empty", {
               policy: policyLabel(),
             })}
           </Text>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.permission_rule_row.list.empty_hint")}
           </Text>
         </View>

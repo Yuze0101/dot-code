@@ -314,19 +314,19 @@ function SettingRow(props: {
   return (
     <View
       class={`flex w-full min-w-0 border-b border-border px-3 last:border-b-0 ${
-        terminal ? "flex-col items-stretch gap-1.5" : "flex-row items-start justify-between gap-4"
-      } ${compactUi() ? "py-1.5" : "py-2.5"}`}
+        terminal ? "flex-col items-stretch gap-2" : "flex-row items-start justify-between gap-4"
+      } ${compactUi() ? "py-2" : "py-3"}`}
     >
-      <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <Text class="font-mono text-[13px] font-bold text-foreground">{props.label}</Text>
+      <View class="flex min-w-0 flex-1 flex-col gap-1">
+        <Text class="font-mono text-body font-bold text-foreground">{props.label}</Text>
         <If when={(props.detail ?? "").length > 0}>
-          <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+          <Text class="font-mono text-body leading-relaxed text-muted-foreground">
             {props.detail ?? ""}
           </Text>
         </If>
       </View>
       <View
-        class={`flex min-w-0 flex-row flex-wrap gap-2 gap-y-1.5 ${
+        class={`flex min-w-0 flex-row flex-wrap gap-2 gap-y-2 ${
           terminal ? "w-full items-center justify-start" : "shrink-0 items-center justify-end"
         }`}
       >
@@ -347,10 +347,10 @@ function FieldRow(props: {
     <View
       class={`flex w-full min-w-0 ${terminal ? "flex-col items-stretch gap-1" : "flex-row items-center gap-2"}`}
     >
-      <View class={`flex shrink-0 flex-col gap-0.5 ${terminal ? "w-full" : props.labelWidth ?? "w-40"}`}>
-        <Text class="font-mono text-[13px] font-bold text-foreground">{props.label}</Text>
+      <View class={`flex shrink-0 flex-col gap-1 ${terminal ? "w-full" : props.labelWidth ?? "w-40"}`}>
+        <Text class="font-mono text-body font-bold text-foreground">{props.label}</Text>
         <If when={(props.detail ?? "").length > 0}>
-          <Text class="font-mono text-[11px] text-muted-foreground">{props.detail ?? ""}</Text>
+          <Text class="font-mono text-meta text-muted-foreground">{props.detail ?? ""}</Text>
         </If>
       </View>
       <View class={terminal ? "flex w-full min-w-0 flex-row flex-wrap items-center gap-2" : "flex min-w-0 flex-1 flex-row items-center gap-2"}>
@@ -362,11 +362,11 @@ function FieldRow(props: {
 
 function Section(props: { title: string; detail?: string | null; children?: JSX.Element }) {
   return (
-    <View class="flex w-full min-w-0 flex-col gap-1.5">
+    <View class="flex w-full min-w-0 flex-col gap-2">
       <View class="flex w-full min-w-0 flex-row items-baseline justify-between gap-2">
         <MenuHeading text={props.title.toUpperCase()} />
         <If when={(props.detail ?? "").length > 0}>
-          <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
             {props.detail ?? ""}
           </Text>
         </If>
@@ -662,9 +662,9 @@ function DraftModelListPanel(props: {
   const error = hint === null && probe && !probe.loading ? probe.error : null;
   const models = hint === null && probe && !probe.loading ? probe.models : [];
   return (
-    <View testID={props.testID} class="flex w-full min-w-0 flex-col gap-1.5 border-t border-border px-3 py-2.5">
+    <View testID={props.testID} class="flex w-full min-w-0 flex-col gap-2 border-t border-border p-3">
       <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="font-mono text-xs font-bold text-foreground">
+        <Text class="font-mono text-meta font-bold text-foreground">
           {t("settings.models.probe.heading")}
         </Text>
         <Button
@@ -683,7 +683,7 @@ function DraftModelListPanel(props: {
       </View>
       <If when={hint !== null}>
         <Text
-          class={`font-mono text-[11px] ${
+          class={`font-mono text-meta ${
             plan.hintTone === "error" ? "text-destructive" : "text-muted-foreground"
           }`}
         >
@@ -697,29 +697,29 @@ function DraftModelListPanel(props: {
             size="sm"
             accessibilityLabel={t("settings.models.probe.loading")}
           />
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("settings.models.probe.loading")}
           </Text>
         </View>
       </If>
       <If when={hint === null && !loading && (error ?? "").length > 0}>
-        <Text class="font-mono text-[11px] text-destructive">
+        <Text class="font-mono text-meta text-destructive">
           {localizeHostMessage(error)}
         </Text>
       </If>
       <If when={hint === null && !loading && !error && models.length > 0}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.models.probe.available", { count: models.length })}
         </Text>
-        <Scroll class="max-h-[160px] w-full">
+        <Scroll class="max-h-40 w-full">
           <View class="flex w-full flex-col border border-border bg-background">
             {models.map((entry) => (
               <View class="flex min-h-8 w-full flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                   {entry.display_name || entry.id}
                 </Text>
                 <If when={entry.context_window}>
-                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                     {formatTokens(entry.context_window ?? 0)}
                   </Text>
                 </If>
@@ -738,7 +738,7 @@ function DraftModelListPanel(props: {
         </Scroll>
       </If>
       <If when={hint === null && !loading && !error && models.length === 0}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.models.probe.empty")}
         </Text>
       </If>
@@ -3242,7 +3242,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </SettingRow>
         </Section>
         <If when={notifyError() !== null}>
-          <Text class="font-mono text-[11px] text-destructive">{notifyError() ?? ""}</Text>
+          <Text class="font-mono text-meta text-destructive">{notifyError() ?? ""}</Text>
         </If>
         <Section title={t("settings.general.section.vision")}>
           <SettingRow
@@ -3251,7 +3251,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           />
         </Section>
         <Section title={t("settings.general.section.commands_network")}>
-          <View class="flex w-full min-w-0 flex-col border-b border-border px-3 py-2.5">
+          <View class="flex w-full min-w-0 flex-col border-b border-border p-3">
             <View
               role="button"
               focusable
@@ -3266,11 +3266,11 @@ export function SettingsDialog(props: { model: AppModel }) {
               class="flex w-full cursor-pointer flex-row items-center gap-2"
             >
               <PixelIcon name={showLimits() ? "chevron-down" : "chevron-right"} size="xs" tone="muted" />
-              <Text class="font-mono text-xs font-bold text-foreground">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.general.section.commands_network")}
               </Text>
             </View>
-            <Text class="mt-1 font-mono text-[11px] leading-relaxed text-muted-foreground">
+            <Text class="mt-1 font-mono text-body leading-relaxed text-muted-foreground">
               {t("settings.general.commands_network.description")}
             </Text>
           </View>
@@ -3287,7 +3287,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-24 text-right"
                 onChange={(event) => advBash.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
+              <Text class="font-mono text-meta text-muted-foreground">s</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.general.request_max_retries.label")}
@@ -3324,7 +3324,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-32 text-right"
                 onChange={(event) => advIdle.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">ms</Text>
+              <Text class="font-mono text-meta text-muted-foreground">ms</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.general.retry_budget.label")}
@@ -3338,7 +3338,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-24 text-right"
                 onChange={(event) => advBudget.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
+              <Text class="font-mono text-meta text-muted-foreground">s</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.general.wait_network.label")}
@@ -3350,11 +3350,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                 onCheckedChange={(event) => advUnbounded.set(event.checked)}
               />
             </SettingRow>
-            <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5 last:border-b-0">
-              <Text class="font-mono text-xs font-bold text-foreground">
+            <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3 last:border-b-0">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.general.shell_policy.label")}
               </Text>
-              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t("settings.general.shell_policy.description")}
               </Text>
               <Textarea
@@ -3362,17 +3362,17 @@ export function SettingsDialog(props: { model: AppModel }) {
                 placeholder='{ "inherit": "all" }'
                 accessibilityLabel={t("settings.general.shell_policy.label")}
                 autoCorrect={false}
-                class="min-h-[120px] w-full"
+                class="min-h-30 w-full"
                 onChange={(event) => advShellPolicy.set(event.value)}
               />
             </View>
             <If when={advError() !== null}>
               <View class="w-full border-b border-border bg-background px-3 py-2">
-                <Text class="font-mono text-[11px] text-destructive">{advError() ?? ""}</Text>
+                <Text class="font-mono text-meta text-destructive">{advError() ?? ""}</Text>
               </View>
             </If>
-            <View class="flex w-full flex-row items-center justify-between gap-2 px-3 py-2.5">
-              <Text class="font-mono text-[11px] text-muted-foreground">
+            <View class="flex w-full flex-row items-center justify-between gap-2 p-3">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.general.commands_network.used_by_new")}
               </Text>
               <Button
@@ -3385,7 +3385,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </If>
         </Section>
         <If when={current !== null}>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("settings.general.configuration.line", {
               path: current?.configPath ?? t("settings.general.configuration.unavailable"),
             })}
@@ -3559,18 +3559,18 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
             </ToggleGroup>
           </SettingRow>
-          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border px-3 py-2.5">
-            <View class="flex w-full min-w-0 flex-col gap-0.5">
-              <Text class="font-mono text-xs font-bold text-foreground">
+          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3">
+            <View class="flex w-full min-w-0 flex-col gap-1">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.appearance.section.theme")}
               </Text>
-              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t("settings.appearance.theme_section.description")}
               </Text>
             </View>
             <Text
               testID="appearance-theme-status"
-              class="font-mono text-[11px] text-muted-foreground"
+              class="font-mono text-meta text-muted-foreground"
             >
               {previewedTheme()
                 ? `${t("settings.appearance.theme_status.preview")}: ${themeName(previewedTheme()!)}`
@@ -3642,7 +3642,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           >
             <Text
               testID="appearance-render-scale-value"
-              class="font-mono text-[11px] text-muted-foreground"
+              class="font-mono text-meta text-muted-foreground"
             >
               {t("settings.appearance.layout.render_scale_current", { percent: `${scalePercent}%` })}
             </Text>
@@ -3665,7 +3665,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={terminal || !scaleAvailable}>
           <Text
             testID="appearance-render-scale-note"
-            class="font-mono text-[11px] text-muted-foreground"
+            class="font-mono text-meta text-muted-foreground"
           >
             {terminal
               ? t("settings.appearance.layout.render_scale_terminal")
@@ -3703,10 +3703,10 @@ export function SettingsDialog(props: { model: AppModel }) {
               onPress={resetFont}
             />
           </SettingRow>
-          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3">
             <Text
               testID="appearance-font-current"
-              class="font-mono text-[11px] text-muted-foreground"
+              class="font-mono text-meta text-muted-foreground"
             >
               {t("settings.appearance.text.font_current", { font: fontLabel(current.fontFamily) })}
             </Text>
@@ -3740,7 +3740,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               </View>
             </If>
             <If when={fontError() !== null}>
-              <Text testID="appearance-font-error" class="font-mono text-[11px] text-destructive">
+              <Text testID="appearance-font-error" class="font-mono text-meta text-destructive">
                 {fontError() ?? ""}
               </Text>
             </If>
@@ -3748,7 +3748,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <If when={terminal}>
             <Text
               testID="appearance-font-terminal-note"
-              class="border-b border-border px-3 py-2.5 font-mono text-[11px] text-muted-foreground"
+              class="border-b border-border p-3 font-mono text-meta text-muted-foreground"
             >
               {t("settings.appearance.text.font_terminal")}
             </Text>
@@ -3788,7 +3788,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </SettingRow>
         </Section>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.appearance.saved_note")}
         </Text>
       </View>
@@ -3803,7 +3803,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           const recording = recordingId() === action.id && model.shortcutRecording();
           return (
             <SettingRow label={action.label} detail={action.detail}>
-              <Text class="font-mono text-[11px] text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {prettyShortcut(combo)}
               </Text>
               <If when={!recording}>
@@ -3835,9 +3835,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                   accessibilityHint={t("settings.shortcuts.recording_hint")}
                   onPress={() => recorderRef()?.focus()}
                   onKeyDown={(event) => handleShortcutKey(action.id, event)}
-                  class="flex min-h-8 min-w-[110px] cursor-pointer flex-row items-center justify-center border border-primary bg-secondary px-2 py-1"
+                  class="flex min-h-8 min-w-28 cursor-pointer flex-row items-center justify-center border border-primary bg-secondary px-2 py-1"
                 >
-                  <Text class="font-mono text-[11px] font-bold text-foreground">
+                  <Text class="font-mono text-meta font-bold text-foreground">
                     {t("settings.shortcuts.press_keys")}
                   </Text>
                 </View>
@@ -3848,11 +3848,11 @@ export function SettingsDialog(props: { model: AppModel }) {
       </Section>
       <If when={shortcutError() !== null}>
         <View class="w-full border border-destructive bg-background px-3 py-2">
-          <Text class="font-mono text-[11px] text-destructive">{shortcutError() ?? ""}</Text>
+          <Text class="font-mono text-meta text-destructive">{shortcutError() ?? ""}</Text>
         </View>
       </If>
       <View class="flex flex-row items-center justify-between gap-2">
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.shortcuts.footer_hint")}
         </Text>
         <Button
@@ -3883,7 +3883,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               icon="back"
               onPress={() => modelsAdvanced.set(null)}
             />
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.models.advanced.gone")}
             </Text>
           </View>
@@ -3905,7 +3905,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               icon="back"
               onPress={() => modelsAdvanced.set(null)}
             />
-            <Text class="font-mono text-xs font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-foreground">
               {t("settings.models.advanced.edit_title", { name: profile.label })}
             </Text>
           </View>
@@ -3998,7 +3998,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-32 text-right"
                 onChange={(event) => advContext.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.common.tokens")}
               </Text>
             </SettingRow>
@@ -4014,7 +4014,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-32 text-right"
                 onChange={(event) => advMaxOut.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.common.tokens")}
               </Text>
             </SettingRow>
@@ -4030,7 +4030,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-24 text-right"
                 onChange={(event) => advReqTimeout.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
+              <Text class="font-mono text-meta text-muted-foreground">s</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.models.field.stream_timeout_label")}
@@ -4044,7 +4044,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-24 text-right"
                 onChange={(event) => advStreamTimeout.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">s</Text>
+              <Text class="font-mono text-meta text-muted-foreground">s</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.models.field.stream_idle_timeout_label")}
@@ -4058,7 +4058,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 class="h-8 w-32 text-right"
                 onChange={(event) => advStreamIdle.set(event.value)}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">ms</Text>
+              <Text class="font-mono text-meta text-muted-foreground">ms</Text>
             </SettingRow>
             <SettingRow
               label={t("settings.general.request_max_retries.label")}
@@ -4088,11 +4088,11 @@ export function SettingsDialog(props: { model: AppModel }) {
             </SettingRow>
           </Section>
           <Section title={t("settings.models.advanced.section_json")}>
-            <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5">
-              <Text class="font-mono text-xs font-bold text-foreground">
+            <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.models.advanced.headers_title")}
               </Text>
-              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t("settings.models.advanced.headers_description")}
               </Text>
               <Textarea
@@ -4100,15 +4100,15 @@ export function SettingsDialog(props: { model: AppModel }) {
                 placeholder='{ "X-Header": "value" }'
                 accessibilityLabel={t("settings.models.advanced.headers_title")}
                 autoCorrect={false}
-                class="min-h-[100px] w-full"
+                class="min-h-25 w-full"
                 onChange={(event) => advHeaders.set(event.value)}
               />
             </View>
-            <View class="flex w-full min-w-0 flex-col gap-1.5 border-b border-border px-3 py-2.5 last:border-b-0">
-              <Text class="font-mono text-xs font-bold text-foreground">
+            <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border p-3 last:border-b-0">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {t("settings.models.advanced.request_extra_title")}
               </Text>
-              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t("settings.models.advanced.request_extra_description")}
               </Text>
               <Textarea
@@ -4116,7 +4116,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 placeholder='{ "temperature": 0.7 }'
                 accessibilityLabel={t("settings.models.advanced.request_extra_title")}
                 autoCorrect={false}
-                class="min-h-[100px] w-full"
+                class="min-h-25 w-full"
                 onChange={(event) => advRequestExtra.set(event.value)}
               />
             </View>
@@ -4163,7 +4163,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </Section>
           <If when={advConnError() !== null}>
             <View class="w-full border border-destructive bg-background px-3 py-2">
-              <Text class="font-mono text-[11px] text-destructive">{advConnError() ?? ""}</Text>
+              <Text class="font-mono text-meta text-destructive">{advConnError() ?? ""}</Text>
             </View>
           </If>
           <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
@@ -4210,12 +4210,12 @@ export function SettingsDialog(props: { model: AppModel }) {
 
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <View class="flex w-full min-w-0 flex-col gap-1.5 border border-border bg-background p-3">
-          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-background p-3">
+          <Text class="font-mono text-meta font-bold text-muted-foreground">
             {t("settings.models.hero.title")}
           </Text>
-          <Text class="font-mono text-sm font-bold text-foreground">{heroModel}</Text>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-body font-bold text-foreground">{heroModel}</Text>
+          <Text class="font-mono text-meta text-muted-foreground">
             {defaultProfile
               ? `${defaultProfile.label} · ${profileStateText(defaultProfile)}`
               : info()?.defaultConnection
@@ -4263,7 +4263,7 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={addingPick() || addingPreset() !== null}>
           <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3">
             <View class="flex w-full flex-row items-center justify-between gap-2">
-              <Text class="font-mono text-xs font-bold text-foreground">
+              <Text class="font-mono text-meta font-bold text-foreground">
                 {addingPick()
                   ? t("settings.models.connection.add_title")
                   : t("settings.models.connection.connect_title", {
@@ -4272,7 +4272,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         : t("settings.models.connection.compatible_service"),
                     })}
               </Text>
-              <View class="flex flex-row items-center gap-1.5">
+              <View class="flex flex-row items-center gap-2">
                 <If when={!addingPick()}>
                   <Button
                     label={t("settings.models.connection.other_services")}
@@ -4307,7 +4307,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               </View>
             </View>
             <If when={addingPick()}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.models.connection.choose_service")}
               </Text>
               <View class="flex w-full flex-row flex-wrap gap-2">
@@ -4320,18 +4320,18 @@ export function SettingsDialog(props: { model: AppModel }) {
                       name: presetLabel(preset),
                     })}
                     onPress={() => beginAddConnection(preset)}
-                    class="flex min-w-[190px] flex-1 cursor-pointer flex-col gap-1 border border-border bg-card p-2 hover:bg-secondary"
+                    class="flex min-w-48 flex-1 cursor-pointer flex-col gap-1 border border-border bg-card p-2 hover:bg-secondary"
                   >
-                    <Text class="font-mono text-xs font-bold text-foreground">
+                    <Text class="font-mono text-meta font-bold text-foreground">
                       {presetLabel(preset)}
                     </Text>
-                    <Text class="font-mono text-[11px] text-muted-foreground">{tileHint(preset)}</Text>
+                    <Text class="font-mono text-meta text-muted-foreground">{tileHint(preset)}</Text>
                   </View>
                 ))}
               </View>
             </If>
             <If when={!addingPick() && activePreset !== null}>
-              <View class="flex w-full min-w-0 flex-col gap-1.5">
+              <View class="flex w-full min-w-0 flex-col gap-2">
                 <FieldRow
                   label={t("settings.models.connection.field.name")}
                   labelWidth="w-32"
@@ -4419,7 +4419,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   onPick={(modelId) => addModel.set(modelId)}
                 />
                 <View class="flex w-full flex-row items-center justify-between gap-2">
-                  <Text class="font-mono text-xs font-bold text-foreground">
+                  <Text class="font-mono text-meta font-bold text-foreground">
                     {t("settings.models.connection.use_default_label")}
                   </Text>
                   <Switch
@@ -4429,7 +4429,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   />
                 </View>
                 <If when={addError() !== null}>
-                  <Text class="font-mono text-[11px] text-destructive">{addError() ?? ""}</Text>
+                  <Text class="font-mono text-meta text-destructive">{addError() ?? ""}</Text>
                 </If>
                 <View class="flex flex-row items-center gap-2">
                   <Button
@@ -4525,7 +4525,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               const listReason = modelListReason(profile);
               return (
                 <View class="flex w-full min-w-0 flex-col border-b border-border last:border-b-0">
-                  <View class="flex w-full min-w-0 flex-row items-center gap-2 px-2.5 py-2">
+                  <View class="flex w-full min-w-0 flex-row items-center gap-2 px-3 py-2">
                     <View
                       role="button"
                       focusable
@@ -4553,15 +4553,15 @@ export function SettingsDialog(props: { model: AppModel }) {
                         tone="muted"
                       />
                       <View class="flex min-w-0 flex-1 flex-col">
-                        <View class="flex flex-row items-center gap-1.5">
-                          <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+                        <View class="flex flex-row items-center gap-2">
+                          <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
                             {profile.label}
                           </Text>
                           <If when={profile.default}>
                             <Badge label={t("settings.models.profile.default_badge")} variant="accent" />
                           </If>
                         </View>
-                        <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                        <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                           {`${profile.model || profile.defaultModel || t("settings.models.state.no_model")} · ${profileStateText(profile)}`}
                         </Text>
                       </View>
@@ -4578,19 +4578,19 @@ export function SettingsDialog(props: { model: AppModel }) {
                   <If when={isOpen}>
                     <View class="flex w-full min-w-0 flex-col gap-3 border-t border-border bg-card p-3">
                       <View class="flex w-full flex-col gap-1">
-                        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                        <Text class="font-mono text-meta font-bold text-muted-foreground">
                           {t("settings.models.profile.credential_heading")}
                         </Text>
-                        <Text class="font-mono text-[11px] text-muted-foreground">
+                        <Text class="font-mono text-meta text-muted-foreground">
                           {credentialSummary(profile)}
                         </Text>
                         <If when={profile.credentialKind === "local"}>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {t("settings.models.profile.local_guidance")}
                           </Text>
                         </If>
                         <If when={(profile.oauthAccount ?? "").length > 0}>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {t("settings.models.profile.signed_in_as", {
                               account: profile.oauthAccount ?? "",
                             })}
@@ -4626,10 +4626,10 @@ export function SettingsDialog(props: { model: AppModel }) {
 
                       <If when={!profile.oauth && profile.credentialKind !== "local"}>
                         <View class="flex w-full flex-col gap-1">
-                          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                          <Text class="font-mono text-meta font-bold text-muted-foreground">
                             {t("settings.models.connection.field.api_key")}
                           </Text>
-                          <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                          <View class="flex w-full flex-row flex-wrap items-center gap-2">
                             <Input
                               value={apiKey()}
                               masked
@@ -4685,9 +4685,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                         </View>
                       </If>
 
-                      <View class="flex w-full flex-col gap-1.5">
+                      <View class="flex w-full flex-col gap-2">
                         <View class="flex w-full flex-row items-center justify-between gap-2">
-                          <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                          <Text class="font-mono text-meta font-bold text-muted-foreground">
                             {t("settings.models.connection.field.model")}
                           </Text>
                           <Button
@@ -4704,7 +4704,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             onPress={() => refreshProfileModels(profile)}
                           />
                         </View>
-                        <Text class="font-mono text-[11px] text-muted-foreground">
+                        <Text class="font-mono text-meta text-muted-foreground">
                           {t("settings.models.model.current_template", {
                             model:
                               profile.model ||
@@ -4739,33 +4739,33 @@ export function SettingsDialog(props: { model: AppModel }) {
                               size="sm"
                               accessibilityLabel={t("settings.models.model.loading_models")}
                             />
-                            <Text class="font-mono text-[11px] text-muted-foreground">
+                            <Text class="font-mono text-meta text-muted-foreground">
                               {t("settings.models.model.loading_models")}
                             </Text>
                           </View>
                         </If>
                         <If when={catalogMatches && !profileCatalog.loading && (profileCatalog.error ?? "").length > 0}>
-                          <Text class="font-mono text-[11px] text-destructive">
+                          <Text class="font-mono text-meta text-destructive">
                             {localizeHostMessage(profileCatalog.error)}
                           </Text>
                         </If>
                         <If when={catalogMatches && !profileCatalog.loading && !profileCatalog.error && profileCatalog.models.length > 0}>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {t("settings.models.probe.available", {
                               count: profileCatalog.models.length,
                             })}
                           </Text>
                         </If>
                         <If when={catalogMatches && profileCatalog.models.length > 0}>
-                          <Scroll class="max-h-[160px] w-full">
+                          <Scroll class="max-h-40 w-full">
                             <View class="flex w-full flex-col border border-border bg-background">
                               {profileCatalog.models.map((entry) => (
                                 <View class="flex min-h-8 w-full flex-row items-center gap-2 border-b border-border px-2 py-1 last:border-b-0">
-                                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                                  <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                                     {entry.display_name || entry.id}
                                   </Text>
                                   <If when={entry.context_window}>
-                                    <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                                    <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                                       {formatTokens(entry.context_window ?? 0)}
                                     </Text>
                                   </If>
@@ -4798,7 +4798,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             customModel()
                           }
                         >
-                          <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                          <View class="flex w-full flex-row flex-wrap items-center gap-2">
                             <Input
                               value={modelInput()}
                               placeholder={t("settings.models.model.custom_placeholder")}
@@ -4830,10 +4830,10 @@ export function SettingsDialog(props: { model: AppModel }) {
                       </View>
 
                       <View class="flex w-full flex-col gap-2 border-t border-border pt-3">
-                        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                        <Text class="font-mono text-meta font-bold text-muted-foreground">
                           {t("settings.models.model_list.heading")}
                         </Text>
-                        <Text class="font-mono text-[11px] text-muted-foreground">
+                        <Text class="font-mono text-meta text-muted-foreground">
                           {(profile.models ?? []).length > 0
                             ? t(
                                 (profile.models ?? []).length === 1
@@ -4843,13 +4843,13 @@ export function SettingsDialog(props: { model: AppModel }) {
                               )
                             : t("settings.models.model_list.not_saved")}
                         </Text>
-                        <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                        <View class="flex w-full flex-row flex-wrap items-center gap-2">
                           <Input
                             value={listFilter()}
                             placeholder={t("settings.models.model_list.filter_placeholder")}
                             accessibilityLabel={t("settings.models.model_list.filter_placeholder")}
                             autoCorrect={false}
-                            class="h-8 min-w-[120px] flex-1"
+                            class="h-8 min-w-30 flex-1"
                             onChange={(event) => listFilter.set(event.value)}
                           />
                           <Input
@@ -4857,7 +4857,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             placeholder={t("settings.models.model_list.add_placeholder")}
                             accessibilityLabel={t("settings.models.model_list.add_placeholder")}
                             autoCorrect={false}
-                            class="h-8 min-w-[120px] flex-1"
+                            class="h-8 min-w-30 flex-1"
                             onChange={(event) => listAdd.set(event.value)}
                             onSubmit={() => addModelToList(profile)}
                           />
@@ -4868,8 +4868,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                             onPress={() => addModelToList(profile)}
                           />
                         </View>
-                        <View class="flex max-h-[160px] w-full flex-col overflow-hidden border border-border bg-background">
-                          <Scroll class="max-h-[160px] w-full">
+                        <View class="flex max-h-40 w-full flex-col overflow-hidden border border-border bg-background">
+                          <Scroll class="max-h-40 w-full">
                             {visibleCandidates.map((name) => {
                               const isCurrent = name === profile.model;
                               const isSaved = (profile.models ?? []).includes(name);
@@ -4897,14 +4897,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                                       });
                                     }}
                                   />
-                                  <View class="flex min-w-0 flex-1 flex-row items-center gap-1.5">
+                                  <View class="flex min-w-0 flex-1 flex-row items-center gap-2">
                                     <If when={isSaved}>
-                                      <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                                         {t("settings.models.model_list.badge_saved")}
                                       </Text>
                                     </If>
                                     <If when={listed && !isListed && !typed}>
-                                      <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                                         {t("settings.models.model_list.badge_not_listed")}
                                       </Text>
                                     </If>
@@ -4915,11 +4915,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                           </Scroll>
                         </View>
                         <If when={listReason !== null}>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {listReason ?? ""}
                           </Text>
                         </If>
-                        <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                        <View class="flex w-full flex-row flex-wrap items-center gap-2">
                           <Button
                             label={t("settings.models.model_list.save_button")}
                             variant="outline"
@@ -4937,11 +4937,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                         </View>
                       </View>
 
-                      <View class="flex w-full flex-col gap-1.5 border-t border-border pt-3">
-                        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                      <View class="flex w-full flex-col gap-2 border-t border-border pt-3">
+                        <Text class="font-mono text-meta font-bold text-muted-foreground">
                           {t("settings.models.reasoning.label").toUpperCase()}
                         </Text>
-                        <Text class="font-mono text-[11px] text-muted-foreground">
+                        <Text class="font-mono text-meta text-muted-foreground">
                           {t("settings.models.reasoning.available", {
                             levels:
                               availableEfforts.length > 0
@@ -5023,7 +5023,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             })}
             <If when={profiles.length === 0}>
               <View class="flex w-full flex-col gap-1 p-3">
-                <Text class="font-mono text-xs text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("settings.models.empty_description")}
                 </Text>
               </View>
@@ -5055,20 +5055,20 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={details !== null}>
           <Section title={t("settings.context.section.current_conversation")}>
             <SettingRow label={t("settings.context.source.label")}>
-              <Text class="font-mono text-xs text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {details?.tokensSource === "provider_usage"
                   ? t("settings.context.source.provider_usage")
                   : t("settings.context.source.estimated")}
               </Text>
             </SettingRow>
             <SettingRow label={t("settings.context.estimated.label")}>
-              <Text class="font-mono text-xs text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {`${formatTokens(details?.estimatedTokens ?? snapshot().contextTokens)} ${t("settings.common.tokens")}`}
               </Text>
             </SettingRow>
             {contextRows(details).map((row) => (
               <SettingRow label={row.label}>
-                <Text class="font-mono text-xs text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {formatTokens(row.tokens)}
                 </Text>
               </SettingRow>
@@ -5098,8 +5098,8 @@ export function SettingsDialog(props: { model: AppModel }) {
       />
       <Section title={t("settings.mcp.section.servers")}>
         <If when={mcpError() !== null}>
-          <View class="flex w-full flex-col gap-1.5 px-3 py-2.5">
-            <Text class="font-mono text-[11px] text-destructive">{mcpError() ?? ""}</Text>
+          <View class="flex w-full flex-col gap-2 p-3">
+            <Text class="font-mono text-meta text-destructive">{mcpError() ?? ""}</Text>
             <Button
               label={t("settings.common.try_again")}
               variant="outline"
@@ -5109,32 +5109,32 @@ export function SettingsDialog(props: { model: AppModel }) {
           </View>
         </If>
         <If when={mcpLoading()}>
-          <View class="flex flex-row items-center gap-2 px-3 py-2.5">
+          <View class="flex flex-row items-center gap-2 p-3">
             <Spinner
               variant="matrix"
               size="sm"
               accessibilityLabel={t("settings.mcp.loading_accessibility")}
             />
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.mcp.loading")}
             </Text>
           </View>
         </If>
         <If when={!mcpLoading() && mcpError() === null && mcpItems().length === 0}>
-          <View class="px-3 py-2.5">
-            <Text class="font-mono text-xs text-muted-foreground">{t("settings.mcp.empty")}</Text>
+          <View class="p-3">
+            <Text class="font-mono text-meta text-muted-foreground">{t("settings.mcp.empty")}</Text>
           </View>
         </If>
         {mcpItems().map((server) => {
           const check = mcpChecks()[server.name];
           return (
             <View class="flex w-full min-w-0 flex-col border-b border-border last:border-b-0">
-              <View class="flex w-full min-w-0 flex-row items-center gap-2 px-3 py-2.5">
-                <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+              <View class="flex w-full min-w-0 flex-row items-center gap-2 p-3">
+                <View class="flex min-w-0 flex-1 flex-col gap-1">
+                  <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
                     {server.name}
                   </Text>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                     {server.target}
                   </Text>
                 </View>
@@ -5155,30 +5155,30 @@ export function SettingsDialog(props: { model: AppModel }) {
                 />
               </View>
               <If when={check !== undefined}>
-                <View class="flex w-full min-w-0 flex-col gap-0.5 border-t border-border bg-card px-3 py-2">
+                <View class="flex w-full min-w-0 flex-col gap-1 border-t border-border bg-card px-3 py-2">
                   <If when={check?.status === "asking"}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("settings.mcp.asking")}
                     </Text>
                   </If>
                   <If when={check?.status === "error"}>
-                    <Text class="font-mono text-[11px] text-destructive">
+                    <Text class="font-mono text-meta text-destructive">
                       {check?.error ?? t("settings.mcp.check_error")}
                     </Text>
                   </If>
                   <If when={check?.status === "ok"}>
                     <If when={(check?.tools ?? []).length === 0}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {t("settings.mcp.no_tools")}
                       </Text>
                     </If>
                     {(check?.tools ?? []).map((tool) => (
-                      <Text class="font-mono text-[11px] text-foreground">
+                      <Text class="font-mono text-meta text-foreground">
                         {`${tool.name}: ${firstLine(tool.description)}`}
                       </Text>
                     ))}
                     <If when={(check?.tools ?? []).length > 0}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {t("settings.mcp.not_callable_note")}
                       </Text>
                     </If>
@@ -5233,7 +5233,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             />
           </FieldRow>
           <If when={mcpFormError() !== null}>
-            <Text class="font-mono text-[11px] text-destructive">{mcpFormError() ?? ""}</Text>
+            <Text class="font-mono text-meta text-destructive">{mcpFormError() ?? ""}</Text>
           </If>
           <View class="flex w-full flex-row items-center gap-2">
             <Button
@@ -5242,7 +5242,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               size="sm"
               onPress={submitMcpServer}
             />
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.mcp.save_note")}
             </Text>
           </View>
@@ -5259,7 +5259,7 @@ export function SettingsDialog(props: { model: AppModel }) {
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full flex-row items-center justify-between gap-2">
           <MenuHeading text={t("settings.skills.heading")} />
-          <View class="flex flex-row items-center gap-1.5">
+          <View class="flex flex-row items-center gap-2">
             <Button
               label={t("settings.skills.import_button")}
               variant="outline"
@@ -5318,12 +5318,12 @@ export function SettingsDialog(props: { model: AppModel }) {
         </View>
         <If when={skillError() !== null && !skillEditorOpen()}>
           <View class="w-full border border-destructive bg-background px-3 py-2">
-            <Text class="font-mono text-[11px] text-destructive">{skillError() ?? ""}</Text>
+            <Text class="font-mono text-meta text-destructive">{skillError() ?? ""}</Text>
           </View>
         </If>
         <If when={skillEditorOpen()}>
           <View class="flex w-full min-w-0 flex-col gap-2 border border-border bg-card p-3">
-            <Text class="font-mono text-xs font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-foreground">
               {skillEditingPath()
                 ? t("settings.skills.editor.edit_title")
                 : t("settings.skills.editor.write_title")}
@@ -5347,17 +5347,17 @@ export function SettingsDialog(props: { model: AppModel }) {
               placeholder={"---\nname: release-notes\ndescription: Write release notes from the git log\n---"}
               accessibilityLabel="SKILL.md"
               autoCorrect={false}
-              class="min-h-[200px] w-full"
+              class="min-h-50 w-full"
               onChange={(event) => skillTextInput.set(event.value)}
             />
             <If when={skillError() !== null}>
-              <Text class="font-mono text-[11px] text-destructive">{skillError() ?? ""}</Text>
+              <Text class="font-mono text-meta text-destructive">{skillError() ?? ""}</Text>
             </If>
             <View class="flex w-full flex-row flex-wrap items-center justify-between gap-2">
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.skills.editor.review_note")}
               </Text>
-              <View class="flex flex-row items-center gap-1.5">
+              <View class="flex flex-row items-center gap-2">
                 <If when={skillEditingPath() !== null}>
                   <Button
                     label={t("settings.common.delete")}
@@ -5519,14 +5519,14 @@ export function SettingsDialog(props: { model: AppModel }) {
               size="sm"
               accessibilityLabel={t("settings.usage.loading_accessibility")}
             />
-            <Text class="font-mono text-xs text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.usage.loading")}
             </Text>
           </View>
         </If>
         <If when={error !== null}>
-          <View class="flex w-full flex-col gap-1.5 border border-destructive bg-background p-3">
-            <Text class="font-mono text-[11px] text-destructive">{error ?? ""}</Text>
+          <View class="flex w-full flex-col gap-2 border border-destructive bg-background p-3">
+            <Text class="font-mono text-meta text-destructive">{error ?? ""}</Text>
             <Button
               label={t("settings.common.try_again")}
               variant="outline"
@@ -5546,7 +5546,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <Section title={t("settings.usage.section.plan")}>
             <View class="flex w-full min-w-0 flex-col gap-2 p-3">
               <View class="flex w-full flex-row items-center justify-between gap-2">
-                <Text class="font-mono text-xs font-bold text-foreground">
+                <Text class="font-mono text-meta font-bold text-foreground">
                   {t("settings.usage.cost_limit.label")}
                 </Text>
                 <Button label={t("settings.usage.cost_limit.check_again")} variant="outline" size="xs" onPress={() => {
@@ -5558,7 +5558,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               <If when={effectiveLimitUsd !== null}>
                 <View class="flex w-full flex-col gap-1">
                   <View class="flex w-full flex-row items-center justify-between gap-2">
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("settings.usage.cost_limit.used_of", {
                         spent: limitCost === null ? usageMoney(0) : usageMoney(limitCost),
                         limit: usageMoney(effectiveLimitUsd ?? 0),
@@ -5590,12 +5590,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
               </If>
               <If when={effectiveLimitUsd === null}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {localizeHostMessage(limit.reason, t("settings.usage.cost_limit.no_limit"))}
                 </Text>
               </If>
               <If when={(limit.message ?? limit.remainingLabel ?? "").length > 0}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {[limit.message, limit.remainingLabel]
                     .map((value) => (value ? localizeHostMessage(value) : ""))
                     .filter(Boolean)
@@ -5611,12 +5611,12 @@ export function SettingsDialog(props: { model: AppModel }) {
               <View
                 class={`flex w-full min-w-0 ${
                   platform.idiom === "terminal"
-                    ? "flex-col items-stretch gap-1.5"
+                    ? "flex-col items-stretch gap-2"
                     : "flex-row flex-wrap items-center justify-between gap-2"
                 }`}
               >
                 <Text
-                  class={`min-w-0 font-mono text-xs font-bold text-foreground ${
+                  class={`min-w-0 font-mono text-meta font-bold text-foreground ${
                     platform.idiom === "terminal" ? "" : "flex-1"
                   }`}
                 >
@@ -5695,16 +5695,16 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
               </If>
               <View class="flex w-full flex-row flex-wrap items-end justify-between gap-2">
-                <View class="flex flex-col gap-0.5">
-                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <View class="flex flex-col gap-1">
+                  <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {periodCaption.toUpperCase()}
                   </Text>
-                  <Text class="font-mono text-xl font-bold text-foreground">
+                  <Text class="font-mono text-heading font-bold text-foreground">
                     {usageMoney(currentCost)}
                   </Text>
                 </View>
                 <If when={delta !== null}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("settings.usage.delta.line", {
                       arrow: (delta ?? 0) >= 0 ? "↑" : "↓",
                       percent: Math.abs(Math.round((delta ?? 0) * 100)),
@@ -5742,22 +5742,22 @@ export function SettingsDialog(props: { model: AppModel }) {
                     })}
                   </View>
                   <View class="flex w-full flex-row justify-between gap-1">
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {buckets[0]?.label ?? ""}
                     </Text>
                     <If when={buckets.length > 2}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {buckets[Math.floor((buckets.length - 1) / 2)]?.label ?? ""}
                       </Text>
                     </If>
                     <If when={buckets.length > 1}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {buckets[buckets.length - 1]?.label ?? ""}
                       </Text>
                     </If>
                   </View>
                   <If when={hasHover && hoveredBucket !== null}>
-                    <Text class="font-mono text-[11px] text-foreground">
+                    <Text class="font-mono text-meta text-foreground">
                       {t("settings.usage.chart.hover", {
                         date: hoveredBucket?.aria ?? "",
                         cost: usageMoney(hoveredBucket?.cost ?? 0),
@@ -5768,7 +5768,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                 </View>
               </If>
               <If when={currentCost <= 0}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("settings.usage.spending.nothing_spent")}
                 </Text>
               </If>
@@ -5785,9 +5785,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                   [t("settings.usage.stats.input_tokens"), formatTokens(inputTokens)],
                   [t("settings.usage.stats.output_tokens"), formatTokens(outputTokens)],
                 ].map(([label, value]) => (
-                  <View class="flex min-w-[100px] flex-1 flex-col gap-0.5 border border-border bg-card px-2 py-1.5">
-                    <Text class="font-mono text-[11px] text-muted-foreground">{label}</Text>
-                    <Text class="font-mono text-xs font-bold text-foreground">{value}</Text>
+                  <View class="flex min-w-25 flex-1 flex-col gap-1 border border-border bg-card p-2">
+                    <Text class="font-mono text-meta text-muted-foreground">{label}</Text>
+                    <Text class="font-mono text-meta font-bold text-foreground">{value}</Text>
                   </View>
                 ))}
               </View>
@@ -5804,12 +5804,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                         ? (row.count / found.length) * 100
                         : 0;
                   return (
-                    <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2.5 last:border-b-0">
+                    <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border p-3 last:border-b-0">
                       <View class="flex w-full flex-row items-center justify-between gap-2">
-                        <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                           {row.model}
                         </Text>
-                        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                           {t(
                             row.count === 1
                               ? "settings.usage.by_model.count_one"
@@ -5817,7 +5817,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                             { count: row.count, share: Math.round(share) },
                           )}
                         </Text>
-                        <Text class="shrink-0 font-mono text-xs text-foreground">
+                        <Text class="shrink-0 font-mono text-meta text-foreground">
                           {row.cost > 0
                             ? usageMoney(row.cost)
                             : row.unknown
@@ -5825,9 +5825,9 @@ export function SettingsDialog(props: { model: AppModel }) {
                               : usageMoney(0)}
                         </Text>
                       </View>
-                      <View class="flex h-1.5 w-full overflow-hidden bg-secondary">
+                      <View class="flex h-2 w-full overflow-hidden bg-secondary">
                         <View
-                          class="h-1.5 bg-primary"
+                          class="h-2 bg-primary"
                           style={{ width: `${Math.max(0, Math.min(100, share))}%` }}
                         />
                       </View>
@@ -5838,7 +5838,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </Section>
           </If>
           <If when={someUnknown}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.usage.by_model.unknown_note")}
             </Text>
           </If>
@@ -5846,17 +5846,17 @@ export function SettingsDialog(props: { model: AppModel }) {
         <If when={snapshot().usage.available}>
           <Section title={t("settings.usage.section.this_conversation")}>
             <SettingRow label={t("settings.usage.this_conversation.model")}>
-              <Text class="font-mono text-xs text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {snapshot().usage.model ?? t("settings.usage.this_conversation.unknown_model")}
               </Text>
             </SettingRow>
             <SettingRow label={t("settings.usage.stats.turns")}>
-              <Text class="font-mono text-xs text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {String(snapshot().usage.userTurns)}
               </Text>
             </SettingRow>
             <SettingRow label={t("settings.usage.this_conversation.cost")}>
-              <Text class="font-mono text-xs text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {snapshot().usage.costUsd === null
                   ? "$--"
                   : usageMoney(snapshot().usage.costUsd ?? 0)}
@@ -5864,7 +5864,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </SettingRow>
           </Section>
         </If>
-        <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+        <Text class="font-mono text-body leading-relaxed text-muted-foreground">
           {t("settings.usage.footer")}
         </Text>
       </View>
@@ -5905,11 +5905,11 @@ export function SettingsDialog(props: { model: AppModel }) {
     };
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
-        <View class="flex w-full min-w-0 flex-col gap-1.5">
+        <View class="flex w-full min-w-0 flex-col gap-2">
           <View class="flex w-full flex-row items-baseline justify-between gap-2">
             <MenuHeading text={t("settings.workspaces.no_project_heading")} />
             <If when={workspaceItems().length > 0}>
-              <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                 {t("settings.workspaces.total_size", {
                   size: formatBytes(workspaceTotalBytes()),
                 })}
@@ -5923,14 +5923,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                 size="sm"
                 accessibilityLabel={t("settings.workspaces.loading_accessibility")}
               />
-              <Text class="font-mono text-xs text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.workspaces.loading")}
               </Text>
             </View>
           </If>
           <If when={workspaceError() !== null}>
             <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {workspaceError() ?? ""}
               </Text>
               <Button
@@ -5969,8 +5969,8 @@ export function SettingsDialog(props: { model: AppModel }) {
                     testID={`workspace-row-${item.id}`}
                     class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0"
                   >
-                    <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5">
-                      <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+                    <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                         {labels.length > 0
                           ? labels.join(", ")
                           : t("settings.workspaces.unused")}
@@ -5987,11 +5987,11 @@ export function SettingsDialog(props: { model: AppModel }) {
                           variant="outline"
                         />
                       </If>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {formatBytes(item.bytes)}
                       </Text>
                     </View>
-                    <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                    <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                       {`${item.path} · ${t(
                         item.files === 1
                           ? "settings.workspaces.file_count_one"
@@ -5999,7 +5999,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         { count: item.files },
                       )}${item.partial ? "+" : ""}`}
                     </Text>
-                    <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                    <View class="flex w-full flex-row flex-wrap items-center gap-2">
                       <If when={liveOwner !== null}>
                         <Button
                           label={t("settings.common.open")}
@@ -6051,12 +6051,12 @@ export function SettingsDialog(props: { model: AppModel }) {
                       />
                     </View>
                     <If when={!item.canMove && (item.moveReason ?? "").length > 0}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {localizeHostMessage(item.moveReason)}
                       </Text>
                     </If>
                     <If when={!item.removable && item.owners.length > 0}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {t("settings.workspaces.cleanup.referenced", {
                           count: item.owners.length,
                         })}
@@ -6082,8 +6082,8 @@ export function SettingsDialog(props: { model: AppModel }) {
               <View class="flex w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
                 <PixelIcon name="folder" size="sm" tone="muted" />
                 <View class="flex min-w-0 flex-1 flex-col">
-                  <View class="flex flex-row items-center gap-1.5">
-                    <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+                  <View class="flex flex-row items-center gap-2">
+                    <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
                       {project.name || project.cwd}
                     </Text>
                     <If when={!project.exists}>
@@ -6093,7 +6093,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                       />
                     </If>
                   </View>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                     {`${project.cwd}${project.branch ? ` · ${project.branch}` : ""} · ${t(
                       project.sessions === 1
                         ? "settings.workspaces.session_count_one"
@@ -6117,11 +6117,11 @@ export function SettingsDialog(props: { model: AppModel }) {
             ))}
           </View>
         </If>
-        <View class="flex w-full flex-col gap-1.5">
+        <View class="flex w-full flex-col gap-2">
           <View class="flex w-full flex-row items-baseline justify-between gap-2">
             <MenuHeading text={t("settings.workspaces.worktrees_heading")} />
             <If when={owner.length > 0}>
-              <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                 {t("settings.workspaces.owner", { owner })}
               </Text>
             </If>
@@ -6139,8 +6139,8 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full min-w-0 flex-col border border-border bg-background">
             {list.map((worktree) => (
               <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2 last:border-b-0">
-                <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5">
-                  <Text class="min-w-0 flex-1 truncate font-mono text-xs font-bold text-foreground">
+                <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta font-bold text-foreground">
                     {worktree.branch ?? t("settings.workspaces.worktree.detached_head")}
                   </Text>
                   <If when={worktree.isCurrent}>
@@ -6159,10 +6159,10 @@ export function SettingsDialog(props: { model: AppModel }) {
                     <Badge label={t("settings.workspaces.worktree.clean")} variant="outline" />
                   </If>
                 </View>
-                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                   {worktree.path}
                 </Text>
-                <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 font-mono text-meta text-muted-foreground">
                   {[
                     owner ? t("settings.workspaces.worktree.repository", { owner }) : "",
                     worktree.head
@@ -6200,7 +6200,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                     .filter((value) => value.length > 0)
                     .join(" · ")}
                 </Text>
-                <View class="flex w-full flex-row flex-wrap items-center gap-1.5">
+                <View class="flex w-full flex-row flex-wrap items-center gap-2">
                   <Button
                     label={t("settings.common.open")}
                     variant="outline"
@@ -6219,7 +6219,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   />
                 </View>
                 <If when={!worktree.canRemove && (worktree.removeReason ?? "").length > 0}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {localizeHostMessage(worktree.removeReason)}
                   </Text>
                 </If>
@@ -6227,7 +6227,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             ))}
           </View>
         </View>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.workspaces.footer")}
         </Text>
       </View>
@@ -6238,7 +6238,7 @@ export function SettingsDialog(props: { model: AppModel }) {
     <View class="flex w-full min-w-0 flex-col gap-3">
       <If when={trashError() !== null}>
         <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-          <Text class="font-mono text-[11px] text-destructive">{trashError() ?? ""}</Text>
+          <Text class="font-mono text-meta text-destructive">{trashError() ?? ""}</Text>
           <Button
             label={t("settings.common.try_again")}
             variant="outline"
@@ -6254,7 +6254,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             size="sm"
             accessibilityLabel={t("settings.trash.loading_accessibility")}
           />
-          <Text class="font-mono text-xs text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("settings.trash.loading")}
           </Text>
         </View>
@@ -6271,10 +6271,10 @@ export function SettingsDialog(props: { model: AppModel }) {
           <View class="flex w-full min-w-0 flex-row items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
             <PixelIcon name="archive" size="sm" tone="muted" />
             <View class="flex min-w-0 flex-1 flex-col">
-              <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+              <Text class="min-w-0 truncate font-mono text-meta font-bold text-foreground">
                 {item.title || item.id}
               </Text>
-              <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+              <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                 {[item.cwd || t("settings.trash.no_project"), item.deletedAt]
                   .filter(Boolean)
                   .join(" · ")}
@@ -6295,7 +6295,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           </View>
         ))}
       </View>
-      <Text class="font-mono text-[11px] text-muted-foreground">
+      <Text class="font-mono text-meta text-muted-foreground">
         {t("settings.trash.footer")}
       </Text>
     </View>
@@ -6353,14 +6353,14 @@ export function SettingsDialog(props: { model: AppModel }) {
     return (
       <View class="flex w-full min-w-0 flex-col gap-4">
         <View class="flex w-full min-w-0 flex-row items-center gap-3 border border-border bg-background p-3">
-          <Text class="font-[family-name:Doto,monospace] text-2xl font-bold text-foreground">
+          <Text class="font-display text-display font-bold text-foreground">
             {t("settings.about.logo")}
           </Text>
           <View class="flex min-w-0 flex-1 flex-col">
-            <Text class="font-mono text-xs font-bold text-foreground">
+            <Text class="font-mono text-meta font-bold text-foreground">
               {`Dot Code ${app.version ?? "1.0.0"}`}
             </Text>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("settings.about.tagline")}
             </Text>
           </View>
@@ -6479,7 +6479,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <If when={recovery.issues.length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
               {recovery.issues.map((issue) => (
-                <Text class="font-mono text-[11px] text-destructive">
+                <Text class="font-mono text-meta text-destructive">
                   {`${localizeHostMessage(issue.summary)}${issue.path ? ` (${issue.path})` : ""}`}
                 </Text>
               ))}
@@ -6518,7 +6518,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           <If when={inbox.messages.length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1 border-b border-border px-3 py-2">
               {inbox.messages.slice(0, 5).map((message) => (
-                <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                   {`${message.sender}: ${localizeHostMessage(message.body)}`}
                 </Text>
               ))}
@@ -6531,14 +6531,14 @@ export function SettingsDialog(props: { model: AppModel }) {
                 size="sm"
                 accessibilityLabel={t("settings.about.health.loading_accessibility")}
               />
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("settings.about.health.loading")}
               </Text>
             </View>
           </If>
           <If when={healthError() !== null}>
             <View class="flex w-full flex-col gap-1 border-b border-border px-3 py-2">
-              <Text class="font-mono text-[11px] text-destructive">
+              <Text class="font-mono text-meta text-destructive">
                 {healthError() ?? ""}
               </Text>
               <Button
@@ -6634,7 +6634,7 @@ export function SettingsDialog(props: { model: AppModel }) {
             </SettingRow>
           </If>
         </Section>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("settings.about.footer")}
         </Text>
       </View>
@@ -6689,21 +6689,21 @@ export function SettingsDialog(props: { model: AppModel }) {
       <View
         testID="settings-window"
         style={platform.idiom === "terminal" ? { width: "100%", height: "100%" } : undefined}
-        class={`pointer-events-auto relative z-50 flex max-h-full min-w-0 flex-row overflow-hidden rounded-none border border-border bg-popover font-mono text-popover-foreground outline-none ${
+        class={`pointer-events-auto relative z-50 flex max-h-full min-w-0 flex-row overflow-hidden border border-border bg-background font-mono text-foreground outline-none ${
           platform.idiom === "terminal"
             ? "h-full w-full flex-1 self-stretch"
-            : "h-[560px] w-[900px] max-w-full"
+            : "h-140 w-225 max-w-full"
         }`}
       >
         <View
           testID="settings-nav"
-          class="flex w-[180px] shrink-0 flex-col gap-0.5 border-r border-border bg-card p-2"
+          class="flex w-45 shrink-0 flex-col gap-1 border-r border-border bg-card p-2"
         >
-          <Text class="px-2 pb-1 pt-1 font-mono text-[11px] font-bold tracking-widest text-muted-foreground">
+          <Text class="px-2 pb-1 pt-1 font-mono text-meta font-bold tracking-caps text-muted-foreground">
             {t("settings.nav.title")}
           </Text>
           <Scroll class="min-h-0 flex-1">
-            <View class="flex w-full min-w-0 flex-col gap-0.5 pb-2">
+            <View class="flex w-full min-w-0 flex-col gap-1 pb-2">
               {PAGES.map((entry) => (
                 <View class="flex w-full flex-col">
                   <If when={entry.groupKey !== undefined}>
@@ -6722,7 +6722,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         setPage(entry.id);
                       }
                     }}
-                    class={`flex w-full cursor-pointer flex-row items-center gap-2 border-l-2 px-2 py-1.5 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    class={`flex w-full cursor-pointer flex-row items-center gap-2 border-l-2 p-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       compactUi() ? "min-h-7" : "min-h-8"
                     } ${
                       page() === entry.id
@@ -6730,7 +6730,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                         : "border-l-transparent text-muted-foreground hover:bg-secondary hover:text-foreground"
                     }`}
                   >
-                    <Text class="font-mono text-xs">{t(entry.labelKey)}</Text>
+                    <Text class="font-mono text-meta">{t(entry.labelKey)}</Text>
                   </View>
                 </View>
               ))}
@@ -6738,13 +6738,13 @@ export function SettingsDialog(props: { model: AppModel }) {
           </Scroll>
         </View>
         <View class="flex min-h-0 min-w-0 flex-1 justify-center">
-          <View class="flex min-h-0 w-full min-w-0 max-w-[1120px] flex-col">
+          <View class="flex min-h-0 w-full min-w-0 max-w-settings flex-col">
           <View class="flex w-full shrink-0 flex-row items-start gap-2 border-b border-border px-4 py-3">
-            <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-              <Text testID="settings-page-title" class="font-mono text-sm font-bold text-foreground">
+            <View class="flex min-w-0 flex-1 flex-col gap-1">
+              <Text testID="settings-page-title" class="font-mono text-body font-bold text-foreground">
                 {t(HEADS[page()][0])}
               </Text>
-              <Text class="font-mono text-[11px] leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t(HEADS[page()][1])}
               </Text>
             </View>

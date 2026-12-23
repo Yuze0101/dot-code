@@ -342,8 +342,8 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
       </If>
       <If when={model.activeId() !== null && checkpoint() !== null}>
         <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-2">
-          <View class="flex w-full min-w-0 shrink-0 flex-col gap-1.5">
-            <Text class="min-w-0 font-mono text-xs text-foreground">
+          <View class="flex w-full min-w-0 shrink-0 flex-col gap-2">
+            <Text class="min-w-0 font-mono text-meta text-foreground">
               {t(
                 files().length === 1
                   ? "drawer.changes.summary.files_one"
@@ -383,8 +383,8 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           </View>
 
           <If when={stagedOverlap().length > 0}>
-            <View class="flex w-full min-w-0 shrink-0 flex-col gap-0.5 border border-primary bg-background px-2 py-1.5">
-              <Text class="font-mono text-[11px] text-foreground">
+            <View class="flex w-full min-w-0 shrink-0 flex-col gap-1 border border-primary bg-background p-2">
+              <Text class="font-mono text-meta text-foreground">
                 {t(
                   stagedOverlap().length === 1
                     ? "drawer.changes.staged_warning_one"
@@ -392,7 +392,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                   { count: stagedOverlap().length },
                 )}
               </Text>
-              <Text class="font-mono text-[11px] text-primary">
+              <Text class="font-mono text-meta text-accent-foreground">
                 {t("drawer.changes.staged_confirm")}
               </Text>
             </View>
@@ -401,7 +401,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           <If when={files().length > 0}>
             <Scroll
               testID="changes-file-list"
-              class="flex max-h-[40%] min-h-0 w-full min-w-0 flex-col border border-border bg-background"
+              class="flex max-h-2/5 min-h-0 w-full min-w-0 flex-col border border-border bg-background"
             >
               <View class="flex w-full min-w-0 flex-col">
                 {files().map((file) => {
@@ -409,7 +409,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                   const line = active ? currentLine() : null;
                   return (
                     <View
-                      class={`flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0 ${
+                      class={`flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border px-2 py-1 last:border-b-0 ${
                         active ? "border-l-2 border-l-primary bg-secondary" : ""
                       }`}
                     >
@@ -427,7 +427,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                             name: baseName(file.path),
                           });
                         }}
-                        class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                        class="flex min-w-53 flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
                       >
                         <Badge
                           label={
@@ -441,14 +441,14 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                                 : "secondary"
                           }
                         />
-                        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                           {file.path}
                         </Text>
                         <If when={active}>
                           <Badge label={t("drawer.changes.current_file")} variant="accent" />
                         </If>
-                        <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
-                        <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
+                        <Text class="shrink-0 font-mono text-meta text-accent-foreground">{`+${file.added}`}</Text>
+                        <Text class="shrink-0 font-mono text-meta text-destructive">{`−${file.removed}`}</Text>
                       </View>
                       <View class="flex shrink-0 flex-row items-center gap-1">
                         <Button
@@ -495,7 +495,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
 
           <If when={selection() !== null && selectedQuote() !== null}>
             <View class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
-              <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+              <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                 {quoteTarget(selectedQuote()!)}
               </Text>
               <Button
@@ -532,14 +532,14 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                 size="sm"
                 accessibilityLabel={t("drawer.changes.loading_accessibility")}
               />
-              <Text class="font-mono text-xs text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("drawer.changes.loading")}
               </Text>
             </View>
           </If>
           <If when={error() !== null}>
             <View class="flex w-full min-w-0 shrink-0 flex-col gap-1 border border-destructive bg-background p-2">
-              <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
+              <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
               <Button
                 label={t("drawer.changes.action.try_again")}
                 variant="outline"
@@ -573,7 +573,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
                 class="min-h-0 w-full flex-1"
               />
               <View class="flex w-full shrink-0 flex-row items-center gap-2">
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {truncated()
                     ? t("drawer.changes.diff.size_truncated", {
                         size: formatBytes(patchSize() || patchText().length),
@@ -587,7 +587,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           </If>
           <If when={patchText().length === 0 && !loading() && error() === null}>
             <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col">
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {(checkpoint()?.steps.length ?? 0) === 0 || files().length === 0
                   ? t("drawer.changes.empty_diff.no_tracked")
                   : t("drawer.changes.empty_diff.no_textual")}

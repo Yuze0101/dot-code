@@ -84,7 +84,7 @@ export function RewindButton(props: RewindButtonProps) {
   return (
     <View testID="rewind-button" class="flex w-full min-w-0 flex-col gap-1">
       <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+        <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
           {t("components.rewind_button.you_prefix", {
             text: previewMessageText(messageText()),
           })}
@@ -103,7 +103,7 @@ export function RewindButton(props: RewindButtonProps) {
         />
       </View>
       <If when={disabled()}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.rewind_button.unavailable_note", {
             reason:
               disabledReason() ??
@@ -112,7 +112,7 @@ export function RewindButton(props: RewindButtonProps) {
         </Text>
       </If>
       <If when={!disabled() && props.onOpenPreview === undefined && props.open === undefined}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.rewind_button.local_preview_hint")}
         </Text>
       </If>
@@ -140,7 +140,7 @@ export function RewindButton(props: RewindButtonProps) {
 
       <If when={open() && !previewAvailable()}>
         <AlertDialog open={open()} onOpenChange={(event) => setOpen(event.open)}>
-          <AlertDialogContent class="max-w-[560px]">
+          <AlertDialogContent class="max-w-reading">
             <AlertDialogHeader>
               <AlertDialogTitle
                 text={t("components.rewind_button.confirm_title")}
@@ -161,7 +161,7 @@ export function RewindButton(props: RewindButtonProps) {
                   title={t("components.rewind_button.whole_step_only_title")}
                   body={t("components.rewind_button.whole_step_only_body")}
                 />
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.rewind_button.you_prefix", {
                     text: previewMessageText(messageText()),
                   })}

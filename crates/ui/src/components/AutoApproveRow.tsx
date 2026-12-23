@@ -36,16 +36,16 @@ export function AutoApproveRow(props: AutoApproveRowProps) {
       class="flex w-full min-w-0 flex-col bg-background text-foreground"
     >
       <View class="flex w-full min-w-0 flex-row flex-wrap items-baseline justify-between gap-2 border-b border-border pb-2">
-        <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+        <Text class="font-mono text-meta font-bold text-muted-foreground">
           {t("components.auto_approve_row.header")}
         </Text>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.auto_approve_row.hint")}
         </Text>
       </View>
 
       <If when={items().length === 0}>
-        <Text class="px-1 py-3 font-mono text-[11px] text-muted-foreground">
+        <Text class="px-1 py-3 font-mono text-meta text-muted-foreground">
           {t("components.auto_approve_row.empty")}
         </Text>
       </If>
@@ -57,21 +57,21 @@ export function AutoApproveRow(props: AutoApproveRowProps) {
           return (
             <View
               testID={`auto-approve-${item.id}`}
-              class={`flex w-full min-w-0 flex-col gap-1 border-b border-l-2 px-2 py-2 last:border-b-0 ${
+              class={`flex w-full min-w-0 flex-col gap-1 border-b border-l-2 p-2 last:border-b-0 ${
                 item.dangerous === true
                   ? "border-l-destructive"
                   : "border-l-transparent"
               }`}
             >
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-3">
-                <View class="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <View class="flex min-w-0 flex-row flex-wrap items-center gap-1.5">
+                <View class="flex min-w-0 flex-1 flex-col gap-1">
+                  <View class="flex min-w-0 flex-row flex-wrap items-center gap-2">
                     <If when={item.dangerous === true}>
-                      <Text class="font-mono text-[11px] font-bold text-destructive">
+                      <Text class="font-mono text-meta font-bold text-destructive">
                         [!]
                       </Text>
                     </If>
-                    <Text class="min-w-0 font-mono text-[13px] font-bold text-foreground">
+                    <Text class="min-w-0 font-mono text-body font-bold text-foreground">
                       {item.label}
                     </Text>
                     <If when={item.dangerous === true}>
@@ -81,12 +81,12 @@ export function AutoApproveRow(props: AutoApproveRowProps) {
                       />
                     </If>
                     <If when={item.saving === true}>
-                      <Text class="font-mono text-[11px] text-muted-foreground">
+                      <Text class="font-mono text-meta text-muted-foreground">
                         {t("components.auto_approve_row.status.saving")}
                       </Text>
                     </If>
                   </View>
-                  <Text class="font-mono text-[13px] leading-snug text-muted-foreground">
+                  <Text class="font-mono text-body leading-snug text-muted-foreground">
                     {item.description}
                   </Text>
                 </View>
@@ -120,28 +120,28 @@ export function AutoApproveRow(props: AutoApproveRowProps) {
                 </View>
               </View>
               <If when={(item.disabledReason ?? "").length > 0}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.auto_approve_row.disabled_note", {
                     reason: item.disabledReason ?? "",
                   })}
                 </Text>
               </If>
               <If when={(item.conflict ?? "").length > 0}>
-                <Text class="font-mono text-[11px] text-primary">
+                <Text class="font-mono text-meta text-accent-foreground">
                   {t("components.auto_approve_row.conflict_note", {
                     conflict: item.conflict ?? "",
                   })}
                 </Text>
               </If>
               <If when={(item.error ?? "").length > 0}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("components.auto_approve_row.error_rolled_back", {
                     error: item.error ?? "",
                   })}
                 </Text>
               </If>
               <If when={showRejected}>
-                <Text class="font-mono text-[11px] font-bold text-destructive">
+                <Text class="font-mono text-meta font-bold text-destructive">
                   {t("components.auto_approve_row.rejected_note", {
                     reason: rejectionReason(),
                   })}
@@ -153,12 +153,12 @@ export function AutoApproveRow(props: AutoApproveRowProps) {
       </View>
 
       <If when={!canEdit()}>
-        <Text class="px-2 pt-2 font-mono text-[11px] text-muted-foreground">
+        <Text class="px-2 pt-2 font-mono text-meta text-muted-foreground">
           {t("components.auto_approve_row.readonly_note")}
         </Text>
       </If>
 
-      <Text class="border-t border-border px-2 pt-2 font-mono text-[11px] leading-relaxed text-muted-foreground">
+      <Text class="border-t border-border px-2 pt-2 font-mono text-body leading-relaxed text-muted-foreground">
         {t("components.auto_approve_row.dangerous_note")}
       </Text>
     </View>

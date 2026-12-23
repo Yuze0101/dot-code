@@ -209,14 +209,14 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
     >
       <View
         testID="session-info-panel"
-        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[720px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-dialog-wide flex-col gap-4 overflow-hidden border border-border bg-background p-6 font-mono text-foreground outline-none"
       >
         <View class="flex w-full min-w-0 flex-col gap-3">
           <DialogHeader>
-            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+            <Text class="font-display text-heading font-bold tracking-tight">
               {t("components.session_info_panel.title")}
             </Text>
-            <Text class="text-sm leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {description()}
             </Text>
           </DialogHeader>
@@ -238,10 +238,10 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
               </If>
               <KeyValueList groups={groups()} dense />
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
-                <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   {t("components.session_info_panel.session_id_label")}
                 </Text>
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                   {info().sessionId}
                 </Text>
                 <Button
@@ -267,16 +267,16 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
                 </If>
               </View>
               <If when={info().readOnly === true}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.session_info_panel.read_only_hint")}
                 </Text>
               </If>
               <If when={(info().contextFilePath ?? "").length > 0}>
                 <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border pt-2">
-                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                     {t("components.session_info_panel.context_file_label")}
                   </Text>
-                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                     {info().contextFilePath ?? ""}
                   </Text>
                   <Button
@@ -294,7 +294,7 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
                     onPress={props.onViewContext}
                   />
                   <If when={props.onViewContext === undefined}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("components.session_info_panel.view_unavailable")}
                     </Text>
                   </If>
@@ -327,7 +327,7 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
                 onPress={props.onRestore}
               />
               <If when={props.onRestore === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.session_info_panel.restore_unavailable")}
                 </Text>
               </If>
@@ -345,7 +345,7 @@ export function SessionInfoPanel(props: SessionInfoPanelProps) {
                 onPress={props.onArchive}
               />
               <If when={props.onArchive === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.session_info_panel.archive_unavailable")}
                 </Text>
               </If>

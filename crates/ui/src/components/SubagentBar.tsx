@@ -161,7 +161,7 @@ export function SubagentBar(props: SubagentBarProps) {
                   ))}
                 </TabsList>
               </View>
-              <View class="flex shrink-0 flex-row flex-wrap items-center gap-1.5">
+              <View class="flex shrink-0 flex-row flex-wrap items-center gap-2">
                 <Kbd label="↑↓" />
                 <Kbd label="←" />
                 <If when={activeId() !== "main" && props.onBack !== undefined}>
@@ -177,7 +177,7 @@ export function SubagentBar(props: SubagentBarProps) {
                   />
                 </If>
                 <If when={activeId() !== "main" && props.onBack === undefined}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.subagent_bar.back_unavailable")}
                   </Text>
                 </If>
@@ -185,13 +185,13 @@ export function SubagentBar(props: SubagentBarProps) {
             </View>
           </Tabs>
           <If when={failedReasons().length > 0}>
-            <View class="flex w-full min-w-0 flex-col gap-0.5 px-3 pb-1">
+            <View class="flex w-full min-w-0 flex-col gap-1 px-3 pb-1">
               {failedReasons().map((tab) => (
-                <View class="flex min-w-0 flex-row items-center gap-1.5">
-                  <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
+                <View class="flex min-w-0 flex-row items-center gap-2">
+                  <Text class="shrink-0 font-mono text-meta font-bold text-destructive">
                     [!]
                   </Text>
-                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-destructive">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta text-destructive">
                     {t("components.subagent_bar.failed_reason", {
                       label: tab.label,
                       reason: tab.reason ?? "",

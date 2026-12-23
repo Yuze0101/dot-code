@@ -583,7 +583,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
         }
       }}
     >
-      <DialogContent showCloseButton={false} class="max-w-[600px]">
+      <DialogContent showCloseButton={false} class="max-w-dialog">
         <DialogHeader>
           <DialogTitle text={t("palette.title")} />
         </DialogHeader>
@@ -603,13 +603,13 @@ export function QuickSwitcher(props: { model: AppModel }) {
           <DialogBody size="lg" gutter={false} accessibilityLabel={t("palette.results_accessibility")}>
               <View class="flex w-full min-w-0 flex-col">
               <If when={flatItems().length === 0}>
-                <Text class="px-2 py-3 font-mono text-xs text-muted-foreground">
+                <Text class="px-2 py-3 font-mono text-meta text-muted-foreground">
                   {searching() ? t("palette.searching") : t("palette.empty")}
                 </Text>
               </If>
               {grouped().map((group) => (
                 <View class="flex w-full min-w-0 flex-col">
-                  <Text class="px-2 pb-1 pt-2 font-mono text-[11px] font-bold text-muted-foreground">
+                  <Text class="px-2 pb-1 pt-2 font-mono text-meta font-bold text-muted-foreground">
                     {group.name.toUpperCase()}
                   </Text>
                   {group.items.map(({ item, index }) => (
@@ -618,7 +618,7 @@ export function QuickSwitcher(props: { model: AppModel }) {
                       accessibilityLabel={item.label}
                       accessibilityState={{ selected: index === selected() }}
                       onPress={() => runItem(item)}
-                      class={`flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 px-2 py-1.5 ${
+                      class={`flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 border-l-2 p-2 ${
                         index === selected()
                           ? "border-l-primary bg-secondary"
                           : "border-l-transparent hover:bg-secondary"
@@ -629,20 +629,20 @@ export function QuickSwitcher(props: { model: AppModel }) {
                       </If>
                       <View class="flex min-w-0 flex-1 flex-col">
                         <Text
-                          class={`min-w-0 truncate font-mono text-xs text-foreground ${
+                          class={`min-w-0 truncate font-mono text-meta text-foreground ${
                             index === selected() ? "font-bold" : ""
                           }`}
                         >
                           {item.label}
                         </Text>
                         <If when={(item.detail ?? "").length > 0}>
-                          <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                          <Text class="min-w-0 truncate font-mono text-meta text-muted-foreground">
                             {item.detail ?? ""}
                           </Text>
                         </If>
                       </View>
                       <If when={(item.hint ?? "").length > 0}>
-                        <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                           {item.hint ?? ""}
                         </Text>
                       </If>
@@ -653,11 +653,11 @@ export function QuickSwitcher(props: { model: AppModel }) {
               </View>
           </DialogBody>
           <View class="flex w-full flex-row items-center gap-2 px-1 pb-1">
-            <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+            <Text class="min-w-0 flex-1 font-mono text-meta text-muted-foreground">
               {t("palette.footer_hint")}
             </Text>
             <If when={searching()}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("palette.searching")}
               </Text>
             </If>

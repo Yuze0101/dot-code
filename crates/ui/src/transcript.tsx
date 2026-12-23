@@ -283,17 +283,17 @@ function MarkdownImage(props: { image: { src: string; alt?: string; title?: stri
           open();
         }
       }}
-      class="flex min-w-0 max-w-full cursor-pointer flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+      class="flex min-w-0 max-w-full cursor-pointer flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <If when={resolved() !== null}>
         <Image
           src={resolved() ?? ""}
           accessibilityLabel={title()}
-          class="max-h-[360px] max-w-full object-contain"
+          class="max-h-90 max-w-full object-contain"
         />
       </If>
       <If when={resolved() === null}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {props.image.alt || props.image.src}
         </Text>
       </If>
@@ -462,7 +462,7 @@ function MarkdownBlock(props: { text: string; streaming?: boolean; model: AppMod
       renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}
       streamingCaret={
         props.streaming ? (
-          <Text class="font-mono text-xs text-primary">▌</Text>
+          <Text class="font-mono text-meta text-accent-foreground">▌</Text>
         ) : undefined
       }
       renderImage={(value) => <MarkdownImage image={value} model={model} />}
@@ -579,7 +579,7 @@ function ToolStep(props: {
             expanded.update((value) => !value);
           }
         }}
-        class="flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 hover:bg-secondary"
+        class="flex min-h-8 w-full min-w-0 cursor-pointer flex-row items-center gap-2 p-2 hover:bg-secondary"
       >
         <PixelIcon
           name={expanded() ? "chevron-down" : "chevron-right"}
@@ -594,14 +594,14 @@ function ToolStep(props: {
           />
         </If>
         <Text
-          class={`min-w-0 flex-1 truncate font-mono text-xs ${
+          class={`min-w-0 flex-1 truncate font-mono text-meta ${
             failed() ? "text-destructive" : "text-foreground"
           }`}
         >
           {label()}
         </Text>
         <If when={props.event.files.length > 0}>
-          <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta text-muted-foreground">
             {props.event.files.length === 1
               ? t("transcript.tool.file_count_one", {
                   count: props.event.files.length,
@@ -612,11 +612,11 @@ function ToolStep(props: {
           </Text>
         </If>
         <Text
-          class={`shrink-0 font-mono text-[11px] ${
+          class={`shrink-0 font-mono text-meta ${
             failed()
               ? "text-destructive"
               : props.event.running
-                ? "text-primary"
+                ? "text-accent-foreground"
                 : "text-muted-foreground"
           }`}
         >
@@ -625,19 +625,19 @@ function ToolStep(props: {
       </View>
 
       <If when={expanded()}>
-        <View testID="tool-call-body" class="flex w-full min-w-0 flex-col gap-2 px-2 py-1.5">
+        <View testID="tool-call-body" class="flex w-full min-w-0 flex-col gap-2 p-2">
           <If when={props.event.description.trim().length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("transcript.tool.section.command")}
               </Text>
-              <Text class="font-mono text-[11px] text-foreground">
+              <Text class="font-mono text-meta text-foreground">
                 {`$ ${props.event.command || t("transcript.tool.command_unavailable")}`}
               </Text>
             </View>
           </If>
           <If when={props.event.command.trim().length === 0 && props.event.description.trim().length === 0}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               No command was recorded for this step.
             </Text>
           </If>
@@ -645,7 +645,7 @@ function ToolStep(props: {
           <If when={props.event.files.length > 0}>
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full flex-row items-center gap-2">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("transcript.tool.section.files")}
                 </Text>
                 <View class="flex-1" />
@@ -680,11 +680,11 @@ function ToolStep(props: {
               <View class="flex w-full min-w-0 flex-col">
                 <Each of={props.event.files} key={(file, index) => `${file.path}:${index}`}>
                   {(file) => (
-                    <View class="flex w-full min-w-0 flex-row items-center gap-2 py-0.5">
-                      <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                    <View class="flex w-full min-w-0 flex-row items-center gap-2 py-1">
+                      <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
                         {file().path}
                       </Text>
-                      <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                      <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                         {file().binary
                           ? t("transcript.tool.file_binary")
                           : `+${file().added} -${file().removed}`}
@@ -705,13 +705,13 @@ function ToolStep(props: {
                     size="sm"
                     accessibilityLabel={t("transcript.tool.diff.loading_accessibility")}
                   />
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("transcript.tool.diff.loading")}
                   </Text>
                 </View>
               </If>
               <If when={(diff().loadError ?? "").length > 0}>
-                <Text class="font-mono text-[11px] text-destructive">
+                <Text class="font-mono text-meta text-destructive">
                   {diff().loadError ?? ""}
                 </Text>
               </If>
@@ -727,7 +727,7 @@ function ToolStep(props: {
                 />
               </If>
               <If when={diff().loaded && diff().text.length === 0}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("transcript.tool.diff.no_text")}
                 </Text>
               </If>
@@ -741,7 +741,7 @@ function ToolStep(props: {
                   />
                 </If>
                 <If when={diff().loaded && diff().text.length > 0}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("transcript.tool.diff.size", {
                       size: formatBytes(diff().size),
                     })}
@@ -753,7 +753,7 @@ function ToolStep(props: {
 
           <View class="flex w-full min-w-0 flex-col gap-1">
             <View class="flex w-full flex-row items-center gap-2">
-              <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+              <Text class="font-mono text-meta font-bold text-muted-foreground">
                 {t("transcript.tool.section.output")}
               </Text>
               <View class="flex-1" />
@@ -786,7 +786,7 @@ function ToolStep(props: {
             </View>
             <If when={!outputOpen()}>
               <Scroll class="max-h-24 w-full">
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {props.event.outputPreview || t("transcript.tool.output.empty")}
                 </Text>
               </Scroll>
@@ -794,7 +794,7 @@ function ToolStep(props: {
             <If when={outputOpen()}>
               <If when={output().error !== null}>
                 <View class="flex flex-col gap-1">
-                  <Text class="font-mono text-[11px] text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {output().error ?? ""}
                   </Text>
                   <Button
@@ -806,9 +806,9 @@ function ToolStep(props: {
                 </View>
               </If>
               <If when={output().loaded}>
-                <Scroll class="max-h-[300px] w-full">
-                  <View testID="tool-call-output" class="flex w-full flex-col p-1.5">
-                    <Text class="font-mono text-[11px] text-foreground">
+                <Scroll class="max-h-75 w-full">
+                  <View testID="tool-call-output" class="flex w-full flex-col p-2">
+                    <Text class="font-mono text-meta text-foreground">
                       {output().text || t("transcript.tool.output.empty")}
                     </Text>
                   </View>
@@ -822,7 +822,7 @@ function ToolStep(props: {
                       onPress={() => props.onLoadOutput(props.event, true)}
                     />
                   </If>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("transcript.tool.output.offset", {
                       offset: formatBytes(output().nextOffset),
                       size: formatBytes(output().size),
@@ -837,7 +837,7 @@ function ToolStep(props: {
                     size="sm"
                     accessibilityLabel={t("transcript.tool.output.loading_accessibility")}
                   />
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("transcript.tool.output.loading")}
                   </Text>
                 </View>
@@ -845,14 +845,14 @@ function ToolStep(props: {
             </If>
           </View>
           <If when={shell()}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {isSharedShell(props.event)
                 ? t("transcript.shell.shared_note")
                 : t("transcript.shell.local_note")}
             </Text>
           </If>
           <If when={failed() || stopped()}>
-            <Text class="font-mono text-[11px] text-destructive">
+            <Text class="font-mono text-meta text-destructive">
               {failed()
                 ? props.event.exitCode !== null
                   ? t("transcript.command.failed_exit", {
@@ -991,7 +991,7 @@ function WorkFold(props: {
             props.onOpenChange(!open());
           }
         }}
-        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-1 py-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="flex min-h-7 w-full min-w-0 cursor-pointer flex-row items-center gap-2 p-1 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <PixelIcon
           name={open() ? "chevron-down" : "chevron-right"}
@@ -1006,7 +1006,7 @@ function WorkFold(props: {
           />
         </If>
         <Text
-          class={`min-w-0 flex-1 truncate font-mono text-xs ${
+          class={`min-w-0 flex-1 truncate font-mono text-meta ${
             props.live ? "text-foreground" : "text-muted-foreground"
           }`}
         >
@@ -1014,7 +1014,7 @@ function WorkFold(props: {
         </Text>
       </View>
       <If when={open()}>
-        <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-1.5 py-0.5">
+        <View testID="work-fold-body" class="flex w-full min-w-0 flex-col gap-2 py-1">
           <Each of={props.rows} key={(row) => row.key}>
             {(row) => (
               <>
@@ -1043,7 +1043,7 @@ function WorkFold(props: {
                 </If>
                 <If when={row().event.kind === "note"}>
                   <Text
-                    class={`px-1 py-0.5 font-mono text-[11px] ${
+                    class={`p-1 font-mono text-meta ${
                       row().event.error ? "text-destructive" : "text-muted-foreground"
                     }`}
                   >
@@ -1051,9 +1051,9 @@ function WorkFold(props: {
                   </Text>
                 </If>
                 <If when={row().event.kind === "cancelled"}>
-                  <View class="flex w-full flex-row items-center gap-2 px-1 py-1">
+                  <View class="flex w-full flex-row items-center gap-2 p-1">
                     <View class="h-px flex-1 bg-border" />
-                    <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                    <Text class="font-mono text-meta font-bold text-muted-foreground">
                       {t("transcript.cancelled")}
                     </Text>
                     <View class="h-px flex-1 bg-border" />
@@ -1098,9 +1098,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
       class="flex w-full min-w-0 flex-col items-end gap-1"
     >
       <If when={event.images.length > 0}>
-        <View class="flex max-w-[72%] min-w-0 flex-col items-end gap-1.5">
+        <View class="flex max-w-18/25 min-w-0 flex-col items-end gap-2">
           <If when={platform.idiom === "terminal"}>
-            <View class="flex flex-wrap flex-row justify-end gap-1.5">
+            <View class="flex flex-wrap flex-row justify-end gap-2">
               <Each of={event.images} key={(image, index) => imageKey(image, index)}>
                 {(image) => (
                   <>
@@ -1112,9 +1112,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                           name: image().name,
                         })}
                         onPress={() => openImagePreview(image())}
-                        class="min-w-0 max-w-[420px] cursor-pointer border border-border bg-background px-2 py-1"
+                        class="min-w-0 max-w-compact cursor-pointer border border-border bg-background px-2 py-1"
                       >
-                        <Text class="truncate font-mono text-[11px] text-foreground">
+                        <Text class="truncate font-mono text-meta text-foreground">
                           {`IMG ${image().name} · ${imageAttachmentMeta(image())}`}
                         </Text>
                       </View>
@@ -1125,9 +1125,9 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                         accessibilityLabel={t("transcript.image.attached_accessibility", {
                           name: image().name,
                         })}
-                        class="min-w-0 max-w-[420px] border border-border bg-background px-2 py-1"
+                        class="min-w-0 max-w-compact border border-border bg-background px-2 py-1"
                       >
-                        <Text class="truncate font-mono text-[11px] text-foreground">
+                        <Text class="truncate font-mono text-meta text-foreground">
                           {`IMG ${image().name} · ${imageAttachmentMeta(image())}`}
                         </Text>
                       </View>
@@ -1139,7 +1139,7 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
           </If>
           <If when={platform.idiom !== "terminal"}>
             <If when={event.images.some((image) => (image.dataUrl ?? "").length > 0)}>
-              <View class="flex flex-wrap flex-row justify-end gap-1.5">
+              <View class="flex flex-wrap flex-row justify-end gap-2">
                 <Each of={previewImages()} key={(image, index) => imageKey(image, index)}>
                   {(image) => (
                     <View
@@ -1153,14 +1153,14 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                     >
                       <Image
                         src={image().dataUrl ?? ""}
-                        class="max-h-[240px] max-w-[320px] object-contain"
+                        class="max-h-60 max-w-80 object-contain"
                       />
                     </View>
                   )}
                 </Each>
               </View>
             </If>
-            <View class="flex flex-wrap flex-row justify-end gap-1.5">
+            <View class="flex flex-wrap flex-row justify-end gap-2">
               <Each of={plainImages()} key={(image, index) => imageKey(image, index)}>
                 {(image) => (
                   <Attachment
@@ -1184,7 +1184,7 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
           testID="user-message-files"
           role="group"
           accessibilityLabel={t("transcript.file.attached_files")}
-          class="flex max-w-[72%] min-w-0 flex-wrap flex-row justify-end gap-1.5"
+          class="flex max-w-18/25 min-w-0 flex-wrap flex-row justify-end gap-2"
         >
           <Each of={message().files} key={(file, index) => `${file.path}:${index}`}>
             {(file) => (
@@ -1200,13 +1200,13 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
                     openLocalFile(model, file().path);
                   }
                 }}
-                class="flex min-w-0 max-w-[260px] cursor-pointer flex-row items-center gap-1.5 border border-border bg-card px-2 py-1 hover:border-primary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                class="flex min-w-0 max-w-65 cursor-pointer flex-row items-center gap-2 border border-border bg-card px-2 py-1 hover:border-primary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <FileTypeIcon path={file().path} size="xs" />
-                <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
+                <Text class="min-w-0 truncate font-mono text-meta text-foreground">
                   {file().name}
                 </Text>
-                <Text class="shrink-0 font-mono text-[10px] text-muted-foreground">
+                <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                   {fileTypeDescriptor(file().path).label}
                 </Text>
               </View>
@@ -1215,8 +1215,8 @@ function UserMessage(props: { event: EventRow; model: AppModel; active: boolean 
         </View>
       </If>
       <If when={message().text.trim().length > 0}>
-        <View class="flex max-w-[72%] min-w-0 flex-col border border-border bg-card px-3 py-2">
-          <Text class="font-mono text-sm leading-relaxed text-foreground">
+        <View class="flex max-w-18/25 min-w-0 flex-col border border-border bg-card px-3 py-2">
+          <Text class="font-mono text-body leading-relaxed text-foreground">
             {message().text}
           </Text>
         </View>
@@ -1266,10 +1266,10 @@ function ChangesChip(props: { model: AppModel; turn: number }) {
             count: checkpoint()?.fileCount ?? 0,
           })}
           onPress={() => props.model.openDrawer("changes")}
-          class="flex cursor-pointer flex-row items-center gap-1.5 border border-border bg-background px-2 py-1 hover:border-primary"
+          class="flex cursor-pointer flex-row items-center gap-2 border border-border bg-background px-2 py-1 hover:border-primary"
         >
           <PixelIcon name="pencil" size="xs" tone="muted" />
-          <Text class="font-mono text-[11px] text-foreground">
+          <Text class="font-mono text-meta text-foreground">
             {(checkpoint()?.fileCount ?? 0) === 1
               ? t("transcript.changes.label_one", {
                   count: checkpoint()?.fileCount ?? 0,
@@ -1278,8 +1278,8 @@ function ChangesChip(props: { model: AppModel; turn: number }) {
                   count: checkpoint()?.fileCount ?? 0,
                 })}
           </Text>
-          <Text class="font-mono text-[11px] text-primary">{`+${added()}`}</Text>
-          <Text class="font-mono text-[11px] text-destructive">{`-${removed()}`}</Text>
+          <Text class="font-mono text-meta text-accent-foreground">{`+${added()}`}</Text>
+          <Text class="font-mono text-meta text-destructive">{`-${removed()}`}</Text>
         </View>
       </View>
     </If>
@@ -1752,7 +1752,7 @@ export function TranscriptView(props: { model: AppModel }) {
               </If>
               <If when={row().event.kind === "note"}>
                 <Text
-                  class={`px-1 font-mono text-[11px] ${
+                  class={`px-1 font-mono text-meta ${
                     row().event.error ? "text-destructive" : "text-muted-foreground"
                   }`}
                 >
@@ -1762,7 +1762,7 @@ export function TranscriptView(props: { model: AppModel }) {
               <If when={row().event.kind === "cancelled"}>
                 <View class="flex w-full flex-row items-center gap-2 py-1">
                   <View class="h-px flex-1 bg-border" />
-                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {t("transcript.cancelled")}
                   </Text>
                   <View class="h-px flex-1 bg-border" />
@@ -2048,14 +2048,14 @@ export function TranscriptView(props: { model: AppModel }) {
               size="sm"
               accessibilityLabel={t("transcript.loading")}
             />
-            <Text class="font-mono text-xs text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("transcript.waiting_host_events")}
             </Text>
           </View>
         </If>
         <If when={events().length === 0 && !snapshot().loading}>
           <View class="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 p-6">
-            <Text class="font-mono text-xs text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("transcript.empty.no_messages")}
             </Text>
           </View>
@@ -2097,8 +2097,8 @@ export function TranscriptView(props: { model: AppModel }) {
               }}
             >
               <View
-                class={`mx-auto flex w-full max-w-[880px] flex-col ${
-                  compactUi() ? "gap-3 px-3 py-2" : "gap-5 px-5 py-4"
+                class={`mx-auto flex w-full max-w-content flex-col ${
+                  compactUi() ? "gap-3 px-3 py-2" : "gap-4 px-4 py-4"
                 }`}
               >
                 <If when={visibleStart() > 0}>
@@ -2277,7 +2277,7 @@ export function TranscriptView(props: { model: AppModel }) {
               <If when={hoverTurn() !== null && turns()[hoverTurn()!] !== undefined}>
                 <View
                   testID="timeline-preview"
-                  class="pointer-events-none absolute right-7 z-30 flex w-[280px] flex-col gap-1 border border-border bg-popover p-2 shadow-none"
+                  class="pointer-events-none absolute right-6 z-30 flex w-70 flex-col gap-1 border border-border bg-popover p-2"
                   onLayout={(event) => {
                     const height = event.bounds.size.height;
                     if (height !== previewHeight()) {
@@ -2286,15 +2286,15 @@ export function TranscriptView(props: { model: AppModel }) {
                   }}
                   style={{ top: previewTop() }}
                 >
-                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                  <Text class="font-mono text-meta font-bold text-muted-foreground">
                     {t("transcript.turn.preview_turn", {
                       turn: turns()[hoverTurn()!]?.user?.turn ?? (hoverTurn() ?? 0) + 1,
                     })}
                   </Text>
-                  <Text class="min-w-0 font-mono text-xs font-bold text-foreground">
+                  <Text class="min-w-0 font-mono text-meta font-bold text-foreground">
                     {turnTitle(turns()[hoverTurn()!]!)}
                   </Text>
-                  <Text class="min-w-0 font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 font-mono text-meta text-muted-foreground">
                     {turnPreview(turns()[hoverTurn()!]!)}
                   </Text>
                 </View>

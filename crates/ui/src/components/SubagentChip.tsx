@@ -44,7 +44,7 @@ function statusWord(status: SubagentChipStatus): string {
 function statusTone(status: SubagentChipStatus): string {
   switch (status) {
     case "running":
-      return "text-primary";
+      return "text-accent-foreground";
     case "completed":
       return "text-foreground";
     case "failed":
@@ -91,28 +91,28 @@ export function SubagentChip(props: SubagentChipProps) {
           props.onOpen?.();
         }
       }}
-      class={`inline-flex min-h-6 max-w-full shrink-0 cursor-default flex-row flex-wrap items-center gap-1.5 border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] ${
+      class={`inline-flex min-h-6 max-w-full shrink-0 cursor-default flex-row flex-wrap items-center gap-2 border border-border bg-card px-2 py-1 font-mono text-meta ${
         interactive()
           ? "cursor-pointer hover:border-foreground hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           : "opacity-80"
       }`}
     >
       <If when={!collapsed()}>
-        <Text class="shrink-0 text-muted-foreground">
+        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
           {t("components.subagent_chip.via_prefix")}
         </Text>
       </If>
-      <Text class="min-w-0 max-w-[180px] truncate font-bold text-foreground">
+      <Text class="min-w-0 max-w-45 truncate font-mono text-meta font-bold text-foreground">
         {name()}
       </Text>
-      <Text class={`shrink-0 font-bold ${statusTone(status())}`}>
+      <Text class={`shrink-0 font-mono text-meta font-bold ${statusTone(status())}`}>
         {`${statusSymbol(status())} ${statusWord(status())}`}
       </Text>
       <If when={interactive()}>
         <PixelIcon name="external-link" size="xs" tone="muted" />
       </If>
       <If when={interactive()}>
-        <Text class="shrink-0 text-[11px] text-muted-foreground">
+        <Text class="shrink-0 font-mono text-meta text-muted-foreground">
           {t("components.subagent_chip.open")}
         </Text>
       </If>
@@ -129,7 +129,7 @@ export function SubagentChip(props: SubagentChipProps) {
         />
       </If>
       <If when={(reason() ?? "").length > 0}>
-        <Text class="min-w-0 max-w-[220px] truncate text-[11px] text-destructive">
+        <Text class="min-w-0 max-w-menu truncate font-mono text-meta text-destructive">
           {localizeHostMessage(reason())}
         </Text>
       </If>

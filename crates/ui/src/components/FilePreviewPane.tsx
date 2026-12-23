@@ -194,7 +194,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         />
       </If>
       <If when={props.onOpenExternal === undefined && props.onDownload === undefined}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.file_preview_pane.external_unavailable")}
         </Text>
       </If>
@@ -259,7 +259,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
               options={{ streaming: false }}
               codeBlockActions={[{ id: "copy" }]}
               renderCodeBlock={(block) => <MarkdownCodeBlock block={block} />}
-              class="w-full text-[13px]"
+              class="w-full text-body"
             />
           </View>
         </TabsContent>
@@ -276,7 +276,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
     const columns = parsed.totalColumns;
     return (
       <View class="flex w-full min-w-0 flex-col gap-1">
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {parsed.truncatedRows || parsed.truncatedColumns
             ? t("components.file_preview_pane.csv_summary_truncated", {
                 rows: rows.length,
@@ -291,7 +291,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         </Text>
         <ScrollArea
           orientation="horizontal"
-          class="max-h-[320px] w-full min-w-0 border border-border bg-card"
+          class="max-h-80 w-full min-w-0 border border-border bg-card"
         >
           <View class="flex w-full min-w-0 flex-col">
             {rows.map((cells, rowIndex) => (
@@ -302,7 +302,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
               >
                 {cells.map((cell) => (
                   <Text
-                    class={`w-[140px] shrink-0 truncate px-2 py-1 font-mono text-[11px] ${
+                    class={`w-35 shrink-0 truncate px-2 py-1 font-mono text-meta ${
                       rowIndex === 0
                         ? "font-bold text-foreground"
                         : "text-muted-foreground"
@@ -343,7 +343,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
             "components.file_preview_pane.image_accessible",
             { name: current.name ?? current.path },
           )}
-          class="max-h-[360px] w-full object-contain"
+          class="max-h-90 w-full object-contain"
         />
         <Button
           label={t("components.file_preview_pane.fullscreen")}
@@ -379,7 +379,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
                 "components.file_preview_pane.pdf_page_accessible",
                 { name: current.name ?? current.path },
               )}
-              class="max-h-[360px] w-full object-contain"
+              class="max-h-90 w-full object-contain"
             />
             <Button
               label={t("components.file_preview_pane.fullscreen")}
@@ -426,7 +426,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
           <FileTypeIcon path={file()!.path} scope="pane" />
           <Text
             testID="file-preview-breadcrumb"
-            class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground"
+            class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground"
           >
             {breadcrumb().split("/").join(" / ")}
           </Text>
@@ -434,16 +434,16 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
             label={t("components.file_preview_pane.readonly_badge")}
             variant="outline"
           />
-          <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+          <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
             {formatBytes(file()!.bytes)}
           </Text>
           <If when={(file()!.dimensions ?? "").length > 0}>
-            <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
               {file()!.dimensions ?? ""}
             </Text>
           </If>
           <If when={loading() && hasContent()}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("components.file_preview_pane.refreshing")}
             </Text>
           </If>
@@ -473,7 +473,7 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
       </If>
 
       <If when={file() === null}>
-        <Text class="px-3 py-6 font-mono text-[11px] text-muted-foreground">
+        <Text class="px-3 py-6 font-mono text-meta text-muted-foreground">
           {t("components.file_preview_pane.no_file_selected")}
         </Text>
       </If>
@@ -594,12 +594,12 @@ export function FilePreviewPane(props: FilePreviewPaneProps) {
         </If>
 
         <If when={props.onOpenExternal !== undefined || props.onDownload !== undefined}>
-          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-1.5">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-t border-border px-3 py-2">
             {externalActions()}
           </View>
         </If>
 
-        <Text class="border-t border-border px-3 py-1.5 font-mono text-[11px] text-muted-foreground">
+        <Text class="border-t border-border px-3 py-2 font-mono text-meta text-muted-foreground">
           {t("components.file_preview_pane.footer", {
             size: formatBytes(file()!.bytes),
             status: tooLarge()

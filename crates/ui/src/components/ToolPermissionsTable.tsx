@@ -77,10 +77,10 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
     <View testID="tool-permissions-table" class="flex w-full min-w-0 flex-col gap-2">
       <If when={rows().length === 0}>
         <View class="flex w-full min-w-0 flex-col gap-1 border-t border-b border-border px-1 py-2">
-          <Text class="font-mono text-[11px] text-foreground">
+          <Text class="font-mono text-meta text-foreground">
             {t("components.tool_permissions_table.empty_title")}
           </Text>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.tool_permissions_table.empty_description")}
           </Text>
         </View>
@@ -88,7 +88,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
 
       <If when={rows().length > 0}>
         <View class="flex w-full min-w-0 flex-col gap-1">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.tool_permissions_table.table_hint")}
           </Text>
           <View class="w-full min-w-0">
@@ -109,7 +109,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_allow")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-meta text-muted-foreground">
                       [OK]
                     </Text>
                   </TableHead>
@@ -117,7 +117,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_ask")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-meta text-muted-foreground">
                       [?]
                     </Text>
                   </TableHead>
@@ -125,7 +125,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     text={t("components.tool_permissions_table.head_deny")}
                     style={{ borderRightWidth: 0 }}
                   >
-                    <Text class="ml-1 font-mono text-[11px] text-muted-foreground">
+                    <Text class="ml-1 font-mono text-meta text-muted-foreground">
                       [!]
                     </Text>
                   </TableHead>
@@ -133,14 +133,14 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
               </TableHeader>
               <TableBody>
                 {rows().map((row) => (
-                  <TableRow class={row.locked === true ? "flex-wrap opacity-40" : "flex-wrap"}>
+                  <TableRow class={row.locked === true ? "flex-wrap opacity-60" : "flex-wrap"}>
                     <TableCell style={{ borderRightWidth: 0 }}>
                       <View class="flex min-w-0 flex-col gap-1 py-1">
-                        <View class="flex min-w-0 flex-row flex-wrap items-center gap-1.5">
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                        <View class="flex min-w-0 flex-row flex-wrap items-center gap-2">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {row.tool}
                           </Text>
-                          <Text class="font-mono text-xs font-bold text-foreground">
+                          <Text class="font-mono text-meta font-bold text-foreground">
                             {row.label}
                           </Text>
                           <If when={row.dangerous === true}>
@@ -153,21 +153,21 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                           </If>
                         </View>
                         <If when={row.dangerous === true && row.effect === "allow"}>
-                          <Text class="font-mono text-[11px] text-destructive">
+                          <Text class="font-mono text-meta text-destructive">
                             {t(
                               "components.tool_permissions_table.dangerous_allowed_warning",
                             )}
                           </Text>
                         </If>
                         <If when={row.saving === true}>
-                          <Text class="font-mono text-[11px] text-primary">
+                          <Text class="font-mono text-meta text-accent-foreground">
                             {t(
                               "components.tool_permissions_table.saving_indicator",
                             )}
                           </Text>
                         </If>
                         <If when={(row.error ?? "").length > 0}>
-                          <Text class="font-mono text-[11px] text-destructive">
+                          <Text class="font-mono text-meta text-destructive">
                             {t(
                               "components.tool_permissions_table.error_rolled_back",
                               { error: localizeHostMessage(row.error) },
@@ -175,7 +175,7 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                           </Text>
                         </If>
                         <If when={disabledReason(row) !== null}>
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {t(
                               "components.tool_permissions_table.unavailable_with_reason",
                               { reason: disabledReason(row) ?? "" },
@@ -186,8 +186,8 @@ export function ToolPermissionsTable(props: ToolPermissionsTableProps) {
                     </TableCell>
                     {EFFECTS.map((effect) => (
                       <TableCell style={{ borderRightWidth: 0 }}>
-                        <View class="flex min-h-9 min-w-[88px] flex-row items-center gap-1.5">
-                          <Text class="font-mono text-[11px] text-muted-foreground">
+                        <View class="flex min-h-9 min-w-22 flex-row items-center gap-2">
+                          <Text class="font-mono text-meta text-muted-foreground">
                             {effectSymbol(effect)}
                           </Text>
                           <Checkbox

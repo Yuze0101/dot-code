@@ -82,14 +82,14 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
     >
       <View
         testID="session-fork-dialog"
-        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[620px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+        class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-dialog flex-col gap-4 overflow-hidden border border-border bg-background p-6 font-mono text-foreground outline-none"
       >
         <View class="flex w-full min-w-0 flex-col gap-3">
           <DialogHeader>
-            <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+            <Text class="font-display text-heading font-bold tracking-tight">
               {t("components.session_fork_dialog.title")}
             </Text>
-            <Text class="text-sm leading-relaxed text-muted-foreground">
+            <Text class="font-mono text-body leading-relaxed text-muted-foreground">
               {t("components.session_fork_dialog.description")}
             </Text>
           </DialogHeader>
@@ -102,7 +102,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
             <View class="flex w-full min-w-0 flex-col gap-3">
               <View class="flex w-full min-w-0 flex-col gap-1 border-l-2 border-l-border bg-secondary px-3 py-2">
                 <View class="flex w-full min-w-0 flex-row items-center gap-2">
-                  <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                  <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                     {message().replace(/\s+/g, " ")}
                   </Text>
                   <Button
@@ -126,14 +126,14 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                   />
                 </View>
                 <If when={showFull()}>
-                  <Text class="w-full font-mono text-[11px] leading-relaxed text-foreground">
+                  <Text class="w-full font-mono text-body leading-relaxed text-foreground">
                     {message()}
                   </Text>
                 </If>
               </View>
 
               <View class="flex w-full min-w-0 flex-col gap-1">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.session_fork_dialog.scope_heading")}
                 </Text>
                 <RadioGroup
@@ -150,7 +150,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                     label={t("components.session_fork_dialog.scope_all_label")}
                     disabled={submitting()}
                   >
-                    <Text class="font-mono text-[11px] font-normal text-muted-foreground">
+                    <Text class="font-mono text-meta font-normal text-muted-foreground">
                       {t(
                         "components.session_fork_dialog.scope_all_description",
                       )}
@@ -163,7 +163,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                     )}
                     disabled={submitting()}
                   >
-                    <Text class="font-mono text-[11px] font-normal text-muted-foreground">
+                    <Text class="font-mono text-meta font-normal text-muted-foreground">
                       {t(
                         "components.session_fork_dialog.scope_from_message_description",
                       )}
@@ -173,7 +173,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
               </View>
 
               <View class="flex w-full min-w-0 flex-col gap-1">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.session_fork_dialog.name_heading")}
                 </Text>
                 <Input
@@ -187,14 +187,14 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                   onChange={(event) => name.set(event.value)}
                 />
                 <If when={nameEmpty()}>
-                  <Text class="font-mono text-[11px] text-destructive">
+                  <Text class="font-mono text-meta text-destructive">
                     {t("components.session_fork_dialog.name_empty")}
                   </Text>
                 </If>
               </View>
 
               <View class="flex w-full min-w-0 flex-col gap-1">
-                <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                <Text class="font-mono text-meta font-bold text-muted-foreground">
                   {t("components.session_fork_dialog.destination_heading")}
                 </Text>
                 <RadioGroup
@@ -222,7 +222,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
                   />
                 </RadioGroup>
                 <If when={!isGitRepo()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.session_fork_dialog.worktree_unavailable", {
                       reason: worktreeReason(),
                     })}
@@ -231,7 +231,7 @@ export function SessionForkDialog(props: SessionForkDialogProps) {
               </View>
 
               <If when={(error() ?? "").length > 0}>
-                <Text class="w-full font-mono text-[11px] text-destructive">
+                <Text class="w-full font-mono text-meta text-destructive">
                   {`[!] ${error() ?? ""}`}
                 </Text>
               </If>

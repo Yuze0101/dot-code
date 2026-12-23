@@ -124,9 +124,9 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
       <If when={model.activeId() !== null}>
         <View class="flex w-full min-w-0 flex-col gap-3">
       <If when={info() !== null}>
-        <View class="flex w-full min-w-0 flex-col gap-1.5">
+        <View class="flex w-full min-w-0 flex-col gap-2">
           <MenuHeading text={t("drawer.context.heading")} />
-          <Text class="font-mono text-xs text-foreground">
+          <Text class="font-mono text-meta text-foreground">
             {snapshot().contextWindow
               ? t("drawer.context.tokens.summary_window", {
                   tokens: formatTokens(
@@ -144,7 +144,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
                   ),
                 })}
           </Text>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {info()?.tokensSource === "provider_usage"
               ? t("drawer.context.source.provider_usage")
               : t("drawer.context.source.estimated")}
@@ -163,45 +163,45 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
             {rows().map((row) => (
               <View class="flex w-full flex-row items-center gap-2">
                 <View class={`h-2 w-2 shrink-0 ${row.color}`} />
-                <Text class="w-28 shrink-0 font-mono text-[11px] text-muted-foreground">
+                <Text class="w-28 shrink-0 font-mono text-meta text-muted-foreground">
                   {row.label}
                 </Text>
-                <Text class="font-mono text-[11px] text-foreground">
+                <Text class="font-mono text-meta text-foreground">
                   {formatTokens(row.tokens)}
                 </Text>
                 <View class="flex-1" />
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {`${share(row.tokens)}%`}
                 </Text>
               </View>
             ))}
           </View>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("drawer.context.note")}
           </Text>
           <View class="flex w-full flex-wrap flex-row gap-x-4 gap-y-1">
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {t("drawer.context.cache_read", {
                 tokens: formatTokens(info()?.cacheReadTokens ?? 0),
               })}
             </Text>
             <If when={info()?.freeTokens !== null && info()?.freeTokens !== undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("drawer.context.free", {
                   tokens: formatTokens(info()?.freeTokens ?? 0),
                 })}
               </Text>
             </If>
             <If when={info()?.compactionThresholdTokens !== null && info()?.compactionThresholdTokens !== undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("drawer.context.compaction_threshold", {
                   tokens: formatTokens(info()?.compactionThresholdTokens ?? 0),
                 })}
               </Text>
             </If>
           </View>
-          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-background px-2 py-1.5">
-            <Text class="min-w-[160px] flex-1 font-mono text-[11px] text-muted-foreground">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-background p-2">
+            <Text class="min-w-40 flex-1 font-mono text-meta text-muted-foreground">
               {t("drawer.context.compaction_note")}
             </Text>
             <Button
@@ -215,7 +215,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
         </View>
       </If>
       <If when={info() === null}>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("drawer.context.no_readings")}
         </Text>
       </If>
@@ -230,7 +230,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
         />
         <View class="flex-1" />
         <If when={!eof()}>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("drawer.context.progress", {
               offset: formatBytes(nextOffset()),
               total: formatBytes(size()),
@@ -246,14 +246,14 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
             size="sm"
             accessibilityLabel={t("drawer.context.loading_accessibility")}
           />
-          <Text class="font-mono text-xs text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("drawer.context.loading")}
           </Text>
         </View>
       </If>
       <If when={error() !== null}>
         <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
-          <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
+          <Text class="font-mono text-meta text-destructive">{error() ?? ""}</Text>
           <Button
             label={t("drawer.context.action.try_again")}
             variant="outline"
@@ -291,7 +291,7 @@ export function ContextPanel(props: { model: AppModel; tick: () => number }) {
               }}
             />
           </If>
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {path().length > 0 ? path() : t("drawer.context.read_only")}
           </Text>
         </View>

@@ -112,7 +112,7 @@ export function JobRow(props: JobRowProps) {
         onKill={props.onKill}
         onViewOutput={props.onViewOutput}
       />
-      <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-3 py-1.5">
+      <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 px-3 py-2">
         <If when={job().status === "backgrounded"}>
           <Badge
             label={t("components.job_row.background_badge")}
@@ -120,11 +120,11 @@ export function JobRow(props: JobRowProps) {
           />
         </If>
         <If when={job().status === "timed_out"}>
-          <Text class="font-mono text-[11px] text-primary">
+          <Text class="font-mono text-meta text-accent-foreground">
             {job().timeoutHint ?? t("components.job_row.timeout_hint")}
           </Text>
         </If>
-        <Text class="font-mono text-[11px] text-muted-foreground">
+        <Text class="font-mono text-meta text-muted-foreground">
           {t("components.job_row.status_note", {
             status: statusText(job().status),
           })}
@@ -148,7 +148,7 @@ export function JobRow(props: JobRowProps) {
       </View>
       <If when={(job().status === "failed" || job().status === "cancelled") && tail().length > 0}>
         <View class="flex w-full min-w-0 flex-col gap-1 bg-secondary px-3 py-2">
-          <Text class="font-mono text-[11px] font-bold text-destructive">
+          <Text class="font-mono text-meta font-bold text-destructive">
             {job().status === "failed"
               ? t("components.job_row.tail_failed")
               : t("components.job_row.tail_cancelled")}

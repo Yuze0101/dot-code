@@ -99,7 +99,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
       >
         <View
           testID="highlights-dialog"
-          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-[640px] flex-col gap-4 overflow-hidden rounded-none border border-border bg-popover p-6 font-mono text-popover-foreground outline-none"
+          class="pointer-events-auto relative z-50 flex max-h-full min-h-0 w-full max-w-dialog flex-col gap-4 overflow-hidden border border-border bg-background p-6 font-mono text-foreground outline-none"
         >
           <View
             class="flex w-full min-w-0 flex-col gap-3"
@@ -121,7 +121,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
           >
             <DialogHeader>
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-                <Text class="font-[family-name:Doto,monospace] text-lg font-bold tracking-tight">
+                <Text class="font-display text-heading font-bold tracking-tight">
                   {t("components.highlights_dialog.title", {
                     version: version(),
                   })}
@@ -131,7 +131,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                   variant="outline"
                 />
               </View>
-              <Text class="text-sm leading-relaxed text-muted-foreground">
+              <Text class="font-mono text-body leading-relaxed text-muted-foreground">
                 {t("components.highlights_dialog.description")}
               </Text>
             </DialogHeader>
@@ -167,23 +167,23 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                             />
                           </If>
                           <If when={(entry.icon ?? "").length === 0}>
-                            <Text class="shrink-0 font-mono text-[13px] font-bold text-primary">
+                            <Text class="shrink-0 font-mono text-body font-bold text-accent-foreground">
                               [i]
                             </Text>
                           </If>
-                          <Text class="min-w-0 flex-1 font-mono text-[13px] font-bold text-foreground">
+                          <Text class="min-w-0 flex-1 font-mono text-body font-bold text-foreground">
                             {entry.title}
                           </Text>
                           <Badge label={`v${entry.version}`} variant="outline" />
                         </View>
-                        <Text class="w-full font-mono text-[13px] leading-relaxed text-foreground">
+                        <Text class="w-full font-mono text-body leading-relaxed text-foreground">
                           {entry.body}
                         </Text>
                         <If when={(entry.imageSrc ?? "").length > 0}>
                           <Image
                             src={entry.imageSrc ?? ""}
                             accessibilityLabel={entry.title}
-                            class="max-h-[180px] w-full object-contain"
+                            class="max-h-45 w-full object-contain"
                           />
                         </If>
                       </View>
@@ -227,7 +227,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                 </View>
                 <Text
                   testID="highlights-page-count"
-                  class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+                  class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground"
                 >
                   {`${index() + 1}/${pages().length}`}
                 </Text>
@@ -243,7 +243,7 @@ export function HighlightsDialog(props: HighlightsDialogProps) {
                 />
               </View>
               <If when={previousReason() !== null || nextReason() !== null}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {[previousReason(), nextReason()]
                     .filter((part) => part !== null)
                     .join(" · ")}

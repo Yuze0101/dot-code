@@ -134,7 +134,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
               </TabsList>
             </Tabs>
           </View>
-          <View class="flex shrink-0 flex-row flex-wrap items-center gap-1.5">
+          <View class="flex shrink-0 flex-row flex-wrap items-center gap-2">
             <Button
               label={t("components.terminal_tabs.new_terminal")}
               variant="ghost"
@@ -155,7 +155,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
               <Kbd label={props.newTabKey ?? ""} />
             </If>
             <If when={props.onNewTab === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.terminal_tabs.new_terminal_unavailable")}
               </Text>
             </If>
@@ -175,7 +175,7 @@ export function TerminalTabs(props: TerminalTabsProps) {
                 onPress={props.onReopen}
               />
               <If when={props.onReopen === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.terminal_tabs.reopen_unavailable")}
                 </Text>
               </If>
@@ -186,10 +186,10 @@ export function TerminalTabs(props: TerminalTabsProps) {
 
       <If when={pendingTab() !== null}>
         <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-l-2 border-l-destructive bg-card px-3 py-2">
-          <Text class="shrink-0 font-mono text-[11px] font-bold text-destructive">
+          <Text class="shrink-0 font-mono text-meta font-bold text-destructive">
             [!]
           </Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-foreground">
             {t("components.terminal_tabs.close_running_confirm", {
               title: pendingTab()?.title ?? "",
             })}
@@ -222,12 +222,12 @@ export function TerminalTabs(props: TerminalTabsProps) {
       </If>
 
       <If when={error() !== null}>
-        <Text class="px-3 py-1.5 font-mono text-[11px] font-bold text-destructive">
+        <Text class="px-3 py-2 font-mono text-meta font-bold text-destructive">
           {`[ERR] ${error()}`}
         </Text>
       </If>
 
-      <Text class="px-3 py-1 font-mono text-[11px] text-muted-foreground">
+      <Text class="px-3 py-1 font-mono text-meta text-muted-foreground">
         {t("components.terminal_tabs.footer_hint")}
       </Text>
     </View>

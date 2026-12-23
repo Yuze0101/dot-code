@@ -77,11 +77,11 @@ function statusMark(status: IntegrationStatus): string {
 function statusTone(status: IntegrationStatus): string {
   switch (status) {
     case "enabled":
-      return "text-primary";
+      return "text-accent-foreground";
     case "disabled":
       return "text-muted-foreground";
     case "pending_auth":
-      return "text-primary";
+      return "text-accent-foreground";
     case "error":
       return "text-destructive";
   }
@@ -143,7 +143,7 @@ export function IntegrationList(props: IntegrationListProps) {
     >
       <If when={items().length === 0}>
         <View class="flex w-full min-w-0 flex-col gap-1 px-2 py-3">
-          <Text class="font-mono text-[11px] text-muted-foreground">
+          <Text class="font-mono text-meta text-muted-foreground">
             {t("components.integration_list.empty")}
           </Text>
           <View class="flex flex-row flex-wrap items-center gap-2">
@@ -167,13 +167,13 @@ export function IntegrationList(props: IntegrationListProps) {
               onPress={props.onAdd}
             />
             <If when={!canAdd()}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {props.addReason ??
                   t("components.integration_list.add_unavailable_capability")}
               </Text>
             </If>
             <If when={canAdd() && props.onAdd === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.integration_list.add_unavailable_entry")}
               </Text>
             </If>
@@ -193,15 +193,15 @@ export function IntegrationList(props: IntegrationListProps) {
               testID={`integration-${item.id}`}
               class="flex w-full min-w-0 flex-col border-b border-border last:border-b-0"
             >
-              <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-2 px-2 py-1.5">
+              <View class="flex min-h-9 w-full min-w-0 flex-row flex-wrap items-center gap-2 p-2">
                 <Text
-                  class={`shrink-0 font-mono text-[11px] font-bold ${statusTone(
+                  class={`shrink-0 font-mono text-meta font-bold ${statusTone(
                     status,
                   )}`}
                 >
                   {statusMark(status)}
                 </Text>
-                <Text class="min-w-0 shrink truncate font-mono text-[13px] font-bold text-foreground">
+                <Text class="min-w-0 shrink truncate font-mono text-body font-bold text-foreground">
                   {item.name}
                 </Text>
                 <If when={item.kind === "skill"}>
@@ -211,7 +211,7 @@ export function IntegrationList(props: IntegrationListProps) {
                   />
                 </If>
                 <If when={item.toolCount !== null && item.toolCount !== undefined}>
-                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                     {item.toolCount === 1
                       ? t("components.integration_list.tool_count_one")
                       : t("components.integration_list.tool_count_many", {
@@ -219,7 +219,7 @@ export function IntegrationList(props: IntegrationListProps) {
                         })}
                   </Text>
                 </If>
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                   {status === "pending_auth"
                     ? item.authLabel ??
                       t("components.integration_list.status_pending_auth")
@@ -234,7 +234,7 @@ export function IntegrationList(props: IntegrationListProps) {
                           t("components.integration_list.status_disabled")}
                 </Text>
                 <If when={isSaving}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.integration_list.saving")}
                   </Text>
                 </If>
@@ -325,22 +325,22 @@ export function IntegrationList(props: IntegrationListProps) {
                 </If>
               </View>
               <If when={typeof error === "string" && error.length > 0}>
-                <Text class="px-3 pb-1.5 font-mono text-[11px] font-bold text-destructive">
+                <Text class="px-3 pb-2 font-mono text-meta font-bold text-destructive">
                   {`[!] ${error}`}
                 </Text>
               </If>
               <If when={isSaving && rollbackError() !== null}>
-                <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
+                <Text class="px-3 pb-2 font-mono text-meta text-muted-foreground">
                   {`[~] ${rollbackError() ?? ""}`}
                 </Text>
               </If>
               <If when={status === "pending_auth" && props.onConnect === undefined}>
-                <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
+                <Text class="px-3 pb-2 font-mono text-meta text-muted-foreground">
                   {t("components.integration_list.auth_unavailable_text")}
                 </Text>
               </If>
               <If when={status === "error" && props.onRetry === undefined}>
-                <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
+                <Text class="px-3 pb-2 font-mono text-meta text-muted-foreground">
                   {t("components.integration_list.retry_unavailable_text")}
                 </Text>
               </If>
@@ -350,14 +350,14 @@ export function IntegrationList(props: IntegrationListProps) {
                   (!canEdit() || props.onToggle === undefined)
                 }
               >
-                <Text class="px-3 pb-1.5 font-mono text-[11px] text-muted-foreground">
+                <Text class="px-3 pb-2 font-mono text-meta text-muted-foreground">
                   {!canEdit()
                     ? t("components.integration_list.toggle_readonly")
                     : t("components.integration_list.toggle_unavailable")}
                 </Text>
               </If>
               <If when={isOpen && tools.length > 0}>
-                <View class="flex w-full min-w-0 flex-col border-t border-border bg-secondary px-3 py-1.5">
+                <View class="flex w-full min-w-0 flex-col border-t border-border bg-secondary px-3 py-2">
                   {tools.map((tool) => (
                     <View
                       role={props.onToolPress !== undefined ? "button" : "group"}
@@ -376,14 +376,14 @@ export function IntegrationList(props: IntegrationListProps) {
                           props.onToolPress?.(item.id, tool);
                         }
                       }}
-                      class={`flex min-h-7 w-full min-w-0 flex-row items-center gap-1.5 font-mono text-[11px] text-foreground ${
+                      class={`flex min-h-7 w-full min-w-0 flex-row items-center gap-2 font-mono text-meta text-foreground ${
                         props.onToolPress !== undefined
                           ? "cursor-pointer hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           : ""
                       }`}
                     >
-                      <Text class="text-muted-foreground">›</Text>
-                      <Text class="min-w-0 flex-1 truncate">{tool}</Text>
+                      <Text class="font-mono text-meta text-muted-foreground">›</Text>
+                      <Text class="min-w-0 flex-1 truncate font-mono text-meta">{tool}</Text>
                     </View>
                   ))}
                 </View>

@@ -141,17 +141,17 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
   return (
     <View testID="checkpoint-timeline" class="w-full min-w-0">
       <If when={checkpoints().length === 0 && props.hideWhenEmpty !== true}>
-        <Text class="py-2 font-mono text-[11px] text-muted-foreground">
+        <Text class="py-2 font-mono text-meta text-muted-foreground">
           {t("components.checkpoint_timeline.empty")}
         </Text>
       </If>
       <If when={checkpoints().length > 0}>
         <View class="flex w-full min-w-0 flex-col">
-          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-1.5">
-            <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+          <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border-b border-border pb-2">
+            <Text class="font-mono text-meta font-bold text-muted-foreground">
               {t("components.checkpoint_timeline.header")}
             </Text>
-            <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+            <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
               {t("components.checkpoint_timeline.header_hint")}
             </Text>
             <If when={previewAvailable() === false}>
@@ -194,20 +194,20 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                       selectRelative(1);
                     }
                   }}
-                  class={`flex min-h-9 w-full min-w-0 cursor-pointer flex-row flex-wrap items-center gap-2 border-b border-border px-2 py-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                  class={`flex min-h-9 w-full min-w-0 cursor-pointer flex-row flex-wrap items-center gap-2 border-b border-border p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                     active
                       ? "border-l-2 border-l-primary bg-secondary"
                       : "border-l-2 border-l-transparent hover:bg-secondary"
                   } ${item.reverted ? "opacity-60" : ""}`}
                 >
-                  <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-meta text-muted-foreground">
                     {active ? "▸" : " "}
                   </Text>
-                  <Text class="w-16 shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <Text class="w-16 shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                     {item.time}
                   </Text>
                   <Text
-                    class={`min-w-0 flex-1 truncate font-mono text-[13px] ${
+                    class={`min-w-0 flex-1 truncate font-mono text-body ${
                       item.reverted
                         ? "text-muted-foreground line-through"
                         : "text-foreground"
@@ -218,7 +218,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                       title: item.title,
                     })}
                   </Text>
-                  <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
                     {t("components.checkpoint_timeline.file_count", {
                       count: item.fileCount,
                     })}
@@ -243,7 +243,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
           <If when={selected() !== null}>
             <View class="flex w-full min-w-0 flex-col gap-2 bg-card px-3 py-2">
               <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
-                <Text class="font-mono text-[11px] font-bold text-foreground">
+                <Text class="font-mono text-meta font-bold text-foreground">
                   {t("components.checkpoint_timeline.item_label", {
                     turn: selected()!.turn,
                     title: selected()!.title,
@@ -283,14 +283,14 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
               </View>
 
               <If when={props.onRevert === undefined}>
-                <Text class="font-mono text-[11px] text-muted-foreground">
+                <Text class="font-mono text-meta text-muted-foreground">
                   {t("components.checkpoint_timeline.revert_unavailable")}
                 </Text>
               </If>
 
               <If when={confirming() === selected()!.id}>
                 <View class="flex w-full min-w-0 flex-col gap-2 border-l-2 border-l-destructive bg-background px-3 py-2">
-                  <Text class="font-mono text-[13px] leading-relaxed text-foreground">
+                  <Text class="font-mono text-body leading-relaxed text-foreground">
                     {chainCount() > 0
                       ? t("components.checkpoint_timeline.confirm_chain", {
                           turn: selected()!.turn,
@@ -301,14 +301,14 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                         })}
                   </Text>
                   <If when={chainCount() > 0}>
-                    <Text class="font-mono text-[11px] text-primary">
+                    <Text class="font-mono text-meta text-accent-foreground">
                       {t("components.checkpoint_timeline.chain_warning", {
                         count: chainCount(),
                       })}
                     </Text>
                   </If>
                   <If when={previewAvailable() === false}>
-                    <Text class="font-mono text-[11px] text-muted-foreground">
+                    <Text class="font-mono text-meta text-muted-foreground">
                       {t("components.checkpoint_timeline.preview_unavailable_note")}
                     </Text>
                   </If>
@@ -345,7 +345,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                   />
                 </If>
                 <If when={previewLoading()}>
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.checkpoint_timeline.preview_loading")}
                   </Text>
                 </If>
@@ -370,7 +370,7 @@ export function CheckpointTimeline(props: CheckpointTimelineProps) {
                     (selected()!.patch ?? "").length === 0
                   }
                 >
-                  <Text class="font-mono text-[11px] text-muted-foreground">
+                  <Text class="font-mono text-meta text-muted-foreground">
                     {t("components.checkpoint_timeline.preview_empty")}
                   </Text>
                 </If>

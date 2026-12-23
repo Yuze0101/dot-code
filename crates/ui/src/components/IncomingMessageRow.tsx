@@ -83,7 +83,7 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
               setExpanded(false);
             }
           }}
-          class="flex min-h-9 w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2 py-1.5 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class="flex min-h-9 w-full min-w-0 cursor-pointer flex-row items-center gap-2 p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <PixelIcon
             name={expanded() ? "mail-open" : "mail"}
@@ -96,30 +96,30 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
             }
           />
           <If when={unread()}>
-            <Text class="shrink-0 font-mono text-[11px] font-bold text-primary">
+            <Text class="shrink-0 font-mono text-meta font-bold text-accent-foreground">
               [i]
             </Text>
           </If>
-          <Text class="shrink-0 font-mono text-[11px] font-bold text-foreground">
+          <Text class="shrink-0 font-mono text-meta font-bold text-foreground">
             {t("components.incoming_message_row.header", {
               sender: message()?.sender ?? "",
             })}
           </Text>
-          <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+          <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
             {oneLine(message()?.body ?? "")}
           </Text>
           <If when={(message()?.time ?? "").length > 0}>
-            <Text class="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+            <Text class="shrink-0 font-mono text-meta tabular-nums text-muted-foreground">
               {message()?.time ?? ""}
             </Text>
           </If>
-          <View class="flex shrink-0 flex-row items-center gap-1 font-mono text-[11px] text-muted-foreground">
+          <View class="flex shrink-0 flex-row items-center gap-1 font-mono text-meta text-muted-foreground">
             <PixelIcon
               name={expanded() ? "chevron-down" : "chevron-right"}
               size="xs"
               tone="muted"
             />
-            <Text class="font-mono text-[11px] text-muted-foreground">
+            <Text class="font-mono text-meta text-muted-foreground">
               {expanded()
                 ? t("components.incoming_message_row.collapse")
                 : t("components.incoming_message_row.expand")}
@@ -128,7 +128,7 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
         </View>
         <If when={expanded()}>
           <View class="flex w-full min-w-0 flex-col gap-2 bg-secondary px-3 py-2">
-            <Text class="w-full font-mono text-[13px] leading-relaxed text-foreground">
+            <Text class="w-full font-mono text-body leading-relaxed text-foreground">
               {message()?.body ?? ""}
             </Text>
             <If when={props.onOpen !== undefined}>
@@ -144,13 +144,13 @@ export function IncomingMessageRow(props: IncomingMessageRowProps) {
                   )}
                   onPress={props.onOpen}
                 />
-                <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                <Text class="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                   {t("components.incoming_message_row.display_note")}
                 </Text>
               </View>
             </If>
             <If when={props.onOpen === undefined}>
-              <Text class="font-mono text-[11px] text-muted-foreground">
+              <Text class="font-mono text-meta text-muted-foreground">
                 {t("components.incoming_message_row.passive_note")}
               </Text>
             </If>
