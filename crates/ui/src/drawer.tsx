@@ -17,6 +17,7 @@ const TABS: { kind: DrawerKind; labelKey: TranslationKey }[] = [
   { kind: "files", labelKey: "drawer.common.tab_files" },
   { kind: "git", labelKey: "drawer.common.tab_git" },
   { kind: "preview", labelKey: "drawer.common.tab_preview" },
+  { kind: "activity", labelKey: "drawer.common.title_activity" },
 ];
 
 export function SideDrawer(props: { model: AppModel }) {
@@ -25,11 +26,8 @@ export function SideDrawer(props: { model: AppModel }) {
   const kind = () => model.drawer();
   const previewMode = () => kind() === "files" && model.filePreview() !== null;
   const tabbedKind = () => {
-    const current = kind();
-    if (current === "changes" || current === "files" || current === "git" || current === "preview") {
-      return current;
-    }
-    return null;
+    const found = TABS.find((tab) => tab.kind === kind());
+    return found ? found.kind : null;
   };
   const showTabs = () => tabbedKind() !== null && !previewMode();
   const title = () => {
@@ -52,7 +50,25 @@ export function SideDrawer(props: { model: AppModel }) {
     model.refresh();
   };
   const tabRefs: Record<string, { focus(): void }> = {};
+  const panelTabRefs: Record<string, { focus(): void }> = {};
   const tabKey = (tab: FilePreviewTarget) => `${tab.root}:${tab.path}`;
+  const selectPanelTab = (index: number, key: string) => {
+    const next =
+      key === "ArrowRight"
+        ? (index + 1) % TABS.length
+        : key === "ArrowLeft"
+          ? (index - 1 + TABS.length) % TABS.length
+          : key === "Home"
+            ? 0
+            : key === "End"
+              ? TABS.length - 1
+              : -1;
+    if (next >= 0) {
+      const target = TABS[next];
+      model.openDrawer(target.kind, null);
+      setTimeout(() => panelTabRefs[target.kind]?.focus(), 0);
+    }
+  };
   const selectAdjacentTab = (index: number, key: string) => {
     const tabs = model.fileTabs();
     if (tabs.length === 0) {
@@ -80,7 +96,11 @@ export function SideDrawer(props: { model: AppModel }) {
       testID="side-drawer"
       class="flex h-full min-w-0 w-full flex-col bg-card"
     >
-      <View class="flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card px-2 py-1.5">
+      <View
+        class={`flex w-full shrink-0 flex-row items-center gap-1 border-b border-border bg-card py-1.5 ${
+          platform.idiom === "terminal" ? "px-1" : "px-2"
+        }`}
+      >
         <If when={previewMode()}>
           <Button
             label={t("drawer.common.tab_files")}
@@ -140,49 +160,55 @@ export function SideDrawer(props: { model: AppModel }) {
           </Scroll>
         </If>
         <If when={showTabs()}>
-          <View
-            role="tablist"
-            accessibilityLabel={t("drawer.common.side_panel")}
-            class="flex min-w-0 flex-row items-center"
+          <Scroll
+            horizontal
+            scrollbar={false}
+            class="h-8 min-w-0 flex-1"
+            contentClass="flex flex-row items-center"
           >
-            {TABS.map((tab, index) => (
-              <View
-                role="tab"
-                focusable
-                accessibilityLabel={t("drawer.common.tab_panel_a11y", { panel: t(tab.labelKey) })}
-                accessibilityState={{ selected: tabbedKind() === tab.kind }}
-                onPress={() => model.openDrawer(tab.kind, null)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
+            <View
+              role="tablist"
+              accessibilityLabel={t("drawer.common.side_panel")}
+              class="flex min-w-0 flex-row items-center"
+            >
+              {TABS.map((tab, index) => (
+                <View
+                  role="tab"
+                  focusable
+                  ref={(node) => {
+                    panelTabRefs[tab.kind] = node;
+                  }}
+                  accessibilityLabel={t("drawer.common.tab_panel_a11y", { panel: t(tab.labelKey) })}
+                  accessibilityState={{ selected: tabbedKind() === tab.kind }}
+                  onPress={() => {
                     model.openDrawer(tab.kind, null);
-                  } else if (event.key === "ArrowRight") {
-                    model.openDrawer(TABS[(index + 1) % TABS.length].kind, null);
-                  } else if (event.key === "ArrowLeft") {
-                    model.openDrawer(
-                      TABS[(index - 1 + TABS.length) % TABS.length].kind,
-                      null,
-                    );
-                  }
-                }}
-                class={`flex h-8 cursor-pointer items-center border-b-2 font-mono text-xs focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                  platform.idiom === "terminal" ? "px-1" : "px-2.5"
-                } ${
-                  tabbedKind() === tab.kind
-                    ? "border-b-primary font-bold text-foreground"
-                    : "border-b-transparent text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                <Text class="font-mono text-xs">{t(tab.labelKey)}</Text>
-              </View>
-            ))}
-          </View>
+                    setTimeout(() => panelTabRefs[tab.kind]?.focus(), 0);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      model.openDrawer(tab.kind, null);
+                    } else {
+                      selectPanelTab(index, event.key);
+                    }
+                  }}
+                  class={`flex h-8 shrink-0 cursor-pointer items-center border-b-2 font-mono text-xs focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    platform.idiom === "terminal" ? "px-0" : "px-2.5"
+                  } ${
+                    tabbedKind() === tab.kind
+                      ? "border-b-primary font-bold text-foreground"
+                      : "border-b-transparent text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Text class="font-mono text-xs">{t(tab.labelKey)}</Text>
+                </View>
+              ))}
+            </View>
+          </Scroll>
         </If>
         <If when={!previewMode() && !showTabs()}>
           <Text class="min-w-0 max-w-[240px] truncate px-1.5 font-mono text-xs font-bold text-foreground">
             {title()}
           </Text>
-        </If>
-        <If when={!previewMode()}>
           <View class="flex-1" />
         </If>
         <IconButton
