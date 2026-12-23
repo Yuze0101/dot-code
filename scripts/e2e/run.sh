@@ -166,7 +166,7 @@ PY
     args+=(--target tui)
   fi
 
-  if DOT_CODE_HOME="$HOME_DIR" nsh test "${args[@]}" >"$test_log" 2>&1; then
+  if DOT_CODE_HOME="$HOME_DIR" DOT_CODE_DEV_RELOAD=0 nsh test "${args[@]}" >"$test_log" 2>&1; then
     cat "$test_log"
   else
     local code=$?

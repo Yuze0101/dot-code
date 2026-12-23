@@ -1,3 +1,4 @@
+mod dev_reload;
 mod terminal;
 
 use base64::Engine as _;
@@ -151,6 +152,7 @@ async fn pump_subscription(
 impl Workbench {
     pub fn new() -> Self {
         let root = data_root();
+        dev_reload::maybe_start(root.clone());
         let client_id = unique_client();
         Self::with_client(Client::new(root.clone(), client_id))
     }
