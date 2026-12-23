@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(default)]
     pub recent_dirs: Vec<String>,
     #[serde(default)]
+    pub ignored_projects: Vec<String>,
+    #[serde(default)]
     pub max_cost_usd: Option<f64>,
     #[serde(default)]
     pub progress_updates: Option<bool>,
@@ -65,6 +67,7 @@ impl Default for Config {
             connections: BTreeMap::new(),
             projects: BTreeMap::new(),
             recent_dirs: Vec::new(),
+            ignored_projects: Vec::new(),
             max_cost_usd: None,
             progress_updates: None,
             approval_policy: ApprovalPolicy::AllowAll,
@@ -234,6 +237,21 @@ impl Config {
 
     pub fn forget_dir(&mut self, dir: &str) {
         self.recent_dirs.retain(|existing| existing != dir);
+        self.projects.remove(dir);
+    }
+
+    pub fn ignore_dir(&mut self, dir: &str) {
+        let dir = dir.trim();
+        if dir.is_empty() {
+            return;
+        }
+        if !self.ignored_projects.iter().any(|existing| existing == dir) {
+            self.ignored_projects.push(dir.to_string());
+        }
+    }
+
+    pub fn unignore_dir(&mut self, dir: &str) {
+        self.ignored_projects.retain(|existing| existing != dir);
     }
 }
 

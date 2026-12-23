@@ -529,6 +529,7 @@ pub(crate) struct State {
     pub(crate) query: String,
     pub(crate) profiles: Vec<ProfileInfo>,
     pub(crate) recent_dirs: Vec<String>,
+    pub(crate) ignored_projects: Vec<String>,
     pub(crate) project_meta: BTreeMap<String, ProjectInfo>,
     pub(crate) cwd: String,
     pub(crate) project_root: String,
@@ -662,10 +663,12 @@ impl State {
             })
             .map(&session_row)
             .collect::<Vec<_>>();
+        let ignored_dir = |cwd: &str| self.ignored_projects.iter().any(|ignored| ignored == cwd);
         let mut scope_cwds = Vec::new();
         let mut push_cwd = |value: &str| {
             if !value.is_empty()
                 && !is_conversation_cwd(value)
+                && !ignored_dir(value)
                 && !scope_cwds.iter().any(|existing| existing == value)
             {
                 scope_cwds.push(value.to_string());
@@ -705,21 +708,24 @@ impl State {
             .flat_map(|project| project.sessions.iter().cloned())
             .collect::<Vec<_>>();
         sessions.extend(conversations.iter().cloned());
-        let current_project =
-            if self.current_project.is_empty() || is_conversation_cwd(&self.current_project) {
-                ProjectRow::empty()
-            } else {
-                let mut row = self.project_row(&self.current_project, Vec::new());
-                if !self.project_meta.contains_key(&self.current_project) {
-                    row.root = self.project_root.clone();
-                    row.trusted = self.trusted;
-                }
-                row
-            };
+        let current_project = if self.current_project.is_empty()
+            || is_conversation_cwd(&self.current_project)
+            || ignored_dir(&self.current_project)
+        {
+            ProjectRow::empty()
+        } else {
+            let mut row = self.project_row(&self.current_project, Vec::new());
+            if !self.project_meta.contains_key(&self.current_project) {
+                row.root = self.project_root.clone();
+                row.trusted = self.trusted;
+            }
+            row
+        };
         let mut catalog_cwds = Vec::new();
         let mut push_catalog = |value: &str| {
             if !value.is_empty()
                 && !is_conversation_cwd(value)
+                && !ignored_dir(value)
                 && !catalog_cwds.iter().any(|existing| existing == value)
             {
                 catalog_cwds.push(value.to_string());

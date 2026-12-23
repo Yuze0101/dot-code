@@ -461,6 +461,40 @@ function activeFixture(values: Partial<Snapshot> = {}, fixture: Partial<Fixture>
   };
 }
 
+function missingProjectFixture(values: Partial<Fixture> = {}): Fixture {
+  return {
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      title: "NEW CHAT",
+      cwd: "/work/gone",
+      projectRoot: "/work/gone",
+      trusted: false,
+      currentProject: {
+        cwd: "/work/gone",
+        name: "gone",
+        root: "/work/gone",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    directories: {
+      "/work/gone": { exists: false },
+    },
+    ...values,
+  };
+}
+
 test("shell lays out sidebar, header, transcript and composer across the window", async () => {
   const app = await openHarness(
     activeFixture(
@@ -1277,11 +1311,103 @@ test("empty project offers a visible new conversation entry", async () => {
   }
 });
 
-test("missing project hides new conversation actions", async () => {
+test("missing project explains the cause and exposes removal in English and Chinese", async () => {
+  for (const locale of [
+    {
+      uiPreferences: { language: "en" },
+      badge: "Missing directory",
+      empty: "Directory does not exist. Remove it from the sidebar.",
+      hint:
+        "This directory no longer exists. Removing it from the sidebar does not delete files on disk.",
+      remove: "Remove from the sidebar",
+    },
+    {
+      uiPreferences: { language: "zh-CN" },
+      badge: "目录不存在",
+      empty: "目录不存在，可从侧栏移除。",
+      hint: "该目录不存在。从侧栏移除不会删除磁盘上的文件。",
+      remove: "从侧栏移除",
+    },
+  ]) {
+    const app = await openHarness(
+      missingProjectFixture({ uiPreferences: locale.uiPreferences }),
+    );
+    await app.waitFor("id:project-row-/work/gone");
+    await app.waitUntil(() => app.texts().includes(locale.empty));
+    expect(app.texts()).toContain(locale.badge);
+    expect(app.texts()).toContain(locale.empty);
+    expect(app.texts()).not.toContain("No sessions yet");
+    expect(app.shows("id:project-new-chat-/work/gone")).toBe(false);
+    expect(app.shows("id:project-empty-new-chat-/work/gone")).toBe(false);
+    expect(app.shows("label:New conversation in gone")).toBe(false);
+    if (app.shows("id:terminal-shell")) {
+      expect(app.shows("id:project-remove-/work/gone")).toBe(true);
+      expect(app.shows(`label:${locale.remove}`)).toBe(true);
+      continue;
+    }
+    expect(app.shows("id:project-remove-/work/gone")).toBe(false);
+    await app.hover("id:project-missing-badge-/work/gone");
+    await app.waitFor(`text:${locale.hint}`);
+    await app.hover("id:project-row-/work/gone");
+    await app.waitFor("id:project-remove-/work/gone");
+    await app.waitFor(`label:${locale.remove}`);
+    await app.hover("id:composer-input");
+    await app.waitUntil(() => app.shows("id:project-remove-/work/gone") === false);
+    let tabs = 0;
+    while (!app.shows("id:project-remove-/work/gone") && tabs < 40) {
+      await app.keyboard.press("tab");
+      tabs += 1;
+    }
+    expect(app.shows("id:project-remove-/work/gone")).toBe(true);
+  }
+});
+
+test("missing project removal works from the visible button and context menu", async () => {
+  const app = await openHarness(missingProjectFixture());
+  await app.waitFor("id:project-row-/work/gone");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.shows("id:project-remove-/work/gone")).toBe(true);
+    await app.press("id:project-remove-/work/gone");
+  } else {
+    await app.hover("id:project-row-/work/gone");
+    await app.waitFor("id:project-remove-/work/gone");
+    await app.hover("id:project-remove-/work/gone");
+    await app.waitFor("text:Remove from the sidebar");
+    await app.press("id:project-remove-/work/gone");
+  }
+  await app.waitUntil(() => app.shows("id:project-row-/work/gone") === false);
+  await app.waitUntil(() =>
+    app
+      .texts()
+      .some((text) => text.includes("Removed from the sidebar; its sessions are kept.")),
+  );
+
+  if (terminal) {
+    return;
+  }
+  const menu = await openHarness(missingProjectFixture());
+  await menu.waitFor("id:project-row-/work/gone");
+  await menu.rightClick("id:project-row-/work/gone");
+  await menu.waitFor("label:Copy its path");
+  expect(menu.shows("label:Refresh path")).toBe(true);
+  expect(menu.shows("label:Remove from the sidebar")).toBe(true);
+  expect(menu.shows("label:New conversation here")).toBe(false);
+  await menu.press("label:Remove from the sidebar");
+  await menu.waitUntil(() => menu.shows("id:project-row-/work/gone") === false);
+});
+
+test("removing a missing project keeps working when old sessions remain in all sessions view", async () => {
+  const gone = session("gone-1", "Gone task", false, "gpt-test", undefined, {
+    cwd: "/work/gone",
+    branch: "",
+  });
   const app = await openHarness({
+    ...missingProjectFixture(),
     snapshot: snapshot({
-      sessions: [],
+      sessions: [gone],
       conversations: [],
+      allSessions: true,
       activeId: null,
       title: "NEW CHAT",
       cwd: "/work/gone",
@@ -1304,25 +1430,52 @@ test("missing project hides new conversation actions", async () => {
         error: null,
       },
     }),
-    directories: {
-      "/work/gone": { exists: false },
-    },
   });
   await app.waitFor("id:project-row-/work/gone");
-  expect(app.texts()).toContain("missing");
-  expect(app.texts()).toContain("No sessions yet");
-  expect(app.shows("id:project-new-chat-/work/gone")).toBe(false);
-  expect(app.shows("id:project-empty-new-chat-/work/gone")).toBe(false);
-  expect(app.shows("label:New conversation in gone")).toBe(false);
-
+  await app.waitFor("id:session-row-gone-1");
   if (app.shows("id:terminal-shell")) {
+    await app.press("id:project-remove-/work/gone");
+  } else {
+    await app.hover("id:project-row-/work/gone");
+    await app.waitFor("id:project-remove-/work/gone");
+    await app.press("id:project-remove-/work/gone");
+  }
+  await app.waitUntil(() => app.shows("id:project-row-/work/gone") === false);
+  expect(app.shows("id:session-row-gone-1")).toBe(false);
+  await app.waitUntil(() =>
+    app
+      .texts()
+      .some((text) => text.includes("Removed from the sidebar; its sessions are kept.")),
+  );
+});
+
+test("missing project actions remain reachable in an 80x24 terminal", async () => {
+  const app = await openHarness(missingProjectFixture(), { width: 640, height: 384 });
+  await app.waitFor("id:composer-dock");
+  if (!app.shows("id:terminal-shell")) {
     return;
   }
-  await app.hover("id:project-row-/work/gone");
-  expect(app.shows("id:project-new-chat-/work/gone")).toBe(false);
-  await app.rightClick("id:project-row-/work/gone");
-  await app.waitFor("label:Copy its path");
-  expect(app.shows("label:New conversation here")).toBe(false);
+  if (!app.shows("id:sidebar")) {
+    await app.press("label:Open navigation");
+    await app.waitFor("text:Go anywhere");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => app.texts().includes("Go anywhere") === false);
+    return;
+  }
+  await app.waitFor("id:project-row-/work/gone");
+  expect(app.texts()).toContain("Missing directory");
+  expect(app.texts()).toContain("Directory does not exist. Remove it from the sidebar.");
+  expect(app.shows("id:project-remove-/work/gone")).toBe(true);
+  const row = app.layout("id:project-row-/work/gone");
+  const remove = app.layout("id:project-remove-/work/gone");
+  expect(row).not.toBeNull();
+  expect(remove).not.toBeNull();
+  if (row && remove) {
+    expect(remove.x + remove.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
+    expect(row.x + row.width).toBeLessThanOrEqual(640);
+  }
+  await app.press("id:project-remove-/work/gone");
+  await app.waitUntil(() => app.shows("id:project-row-/work/gone") === false);
 });
 
 test("archived view exposes a hover or focus quick unarchive action", async () => {

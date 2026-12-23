@@ -134,7 +134,10 @@ impl Host {
                 "workspace directories cannot be added as projects",
             ));
         }
+        let raw = cwd.display().to_string();
         let mut config = Config::load(&self.home)?;
+        config.unignore_dir(&raw);
+        config.unignore_dir(&project.cwd);
         config.remember_dir(&project.cwd);
         config.save(&self.home)?;
         Ok(project)
@@ -146,6 +149,10 @@ impl Host {
             .into_iter()
             .filter(|dir| !self.is_workspace_dir(Path::new(dir)))
             .collect())
+    }
+
+    pub fn ignored_projects(&self) -> Result<Vec<String>, HostError> {
+        Ok(Config::load(&self.home)?.ignored_projects)
     }
 
     pub fn project_scripts(&self, cwd: &Path) -> Result<ProjectScripts, HostError> {
@@ -223,15 +230,22 @@ impl Host {
     }
 
     pub fn forget_dir(&self, cwd: &Path) -> Result<(), HostError> {
+        let exists = cwd.is_dir();
         let raw = cwd.display().to_string();
         let resolved = cwd
             .canonicalize()
             .unwrap_or_else(|_| cwd.to_path_buf())
             .display()
             .to_string();
+        let root = project_root(cwd).display().to_string();
         let mut config = Config::load(&self.home)?;
         config.forget_dir(&raw);
         config.forget_dir(&resolved);
+        config.projects.remove(&root);
+        if !exists {
+            config.ignore_dir(&raw);
+            config.ignore_dir(&resolved);
+        }
         config.save(&self.home)
     }
 }

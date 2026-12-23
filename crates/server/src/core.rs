@@ -1449,9 +1449,10 @@ impl Core {
             .unwrap_or_else(|| path.to_string());
         let recents = host.recent_dirs().unwrap_or_default();
         let (default_connection, default_model, profiles) = host_metadata(&host);
+        let missing = project.as_ref().is_none_or(|project| !project.exists);
         let mut state = lock_state(&self.state);
         let has_sessions = state.sessions.iter().any(|session| session.cwd == key);
-        if state.current_project == key && !has_sessions {
+        if state.current_project == key && (!has_sessions || missing) {
             let active_cwd = state.active.as_deref().and_then(|id| {
                 state
                     .sessions
@@ -4535,6 +4536,97 @@ mod tests {
         assert_eq!(after_delete["currentProject"]["cwd"], "");
         assert_eq!(after_delete["cwd"], "");
         assert!(after_delete["conversations"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_missing_project_clears_sources_and_allows_readding_after_restore() {
+        let home = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let project = base.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let session = host.create_session(&project).unwrap();
+        host.set_trust(&project, true).unwrap();
+        let cwd = session.cwd.clone();
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+                .unwrap();
+        assert!(stored["projects"].as_object().unwrap().contains_key(&cwd));
+        fs::remove_dir_all(&project).unwrap();
+
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        let before = read_snapshot(&workbench);
+        assert_eq!(before["currentProject"]["cwd"], cwd);
+        assert_eq!(before["currentProject"]["exists"], false);
+        assert!(
+            before["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|project| project["cwd"] == cwd && project["exists"] == false)
+        );
+
+        let forgotten: Value =
+            serde_json::from_str(&workbench.forget_project(cwd.clone())).unwrap();
+        assert_eq!(forgotten["ok"], true);
+        let after = read_snapshot(&workbench);
+        assert_ne!(after["currentProject"]["cwd"], cwd);
+        assert!(after["projects"].as_array().unwrap().is_empty());
+        assert!(after["projectCatalog"].as_array().unwrap().is_empty());
+        assert_eq!(after["totalSessions"], 1);
+        assert_eq!(
+            workbench.host.as_ref().unwrap().sessions().unwrap().len(),
+            1
+        );
+
+        assert!(workbench.set_all_sessions(true));
+        let all_sessions = read_snapshot(&workbench);
+        assert_eq!(all_sessions["totalSessions"], 1);
+        assert!(all_sessions["projects"].as_array().unwrap().is_empty());
+        assert!(
+            all_sessions["projectCatalog"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        let stored: Value =
+            serde_json::from_str(&fs::read_to_string(home.path().join("config.json")).unwrap())
+                .unwrap();
+        assert!(stored["projects"].as_object().unwrap().is_empty());
+        assert!(
+            stored["ignored_projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|dir| dir == &cwd)
+        );
+
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut restarted = Core::with_host(Ok(host));
+        restarted.refresh();
+        let reloaded = read_snapshot(&restarted);
+        assert!(reloaded["projects"].as_array().unwrap().is_empty());
+        assert!(reloaded["projectCatalog"].as_array().unwrap().is_empty());
+
+        fs::create_dir_all(Path::new(&cwd)).unwrap();
+        let added: Value = serde_json::from_str(&restarted.add_project(cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        let restored = read_snapshot(&restarted);
+        assert_eq!(restored["currentProject"]["cwd"], cwd);
+        assert_eq!(restored["currentProject"]["exists"], true);
+        assert_eq!(restored["projects"][0]["cwd"], cwd);
+        assert_eq!(restored["projects"][0]["exists"], true);
+        assert!(
+            restarted
+                .host
+                .as_ref()
+                .unwrap()
+                .ignored_projects()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
