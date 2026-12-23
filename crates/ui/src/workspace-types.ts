@@ -70,6 +70,7 @@ export interface ProjectRow {
   trusted: boolean;
   exists: boolean;
   sessions: SessionRow[];
+  archivedCount?: number;
 }
 
 export interface ProfileInfo {
@@ -816,6 +817,8 @@ export interface RewindResultRow {
 
 export interface ActionResult {
   ok: boolean;
+  id?: string;
+  title?: string;
   cancelled?: boolean;
   error?: string;
   code?: string;
@@ -1133,6 +1136,7 @@ export interface WorkbenchClient {
   ): string | Promise<string>;
   retry(): boolean;
   cancel(): boolean;
+  cancelSession?(sessionId: string): boolean;
   shutdown(): boolean;
   setQuery(query: string): boolean;
   renameSession(id: string, title: string): boolean;

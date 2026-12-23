@@ -4,6 +4,7 @@ import type {
   AttachmentKindRow,
   ContextView,
   EventRow,
+  ImageAttachmentRow,
   PreparedImage,
   RewindPreviewRow,
   SettingsInfoRow,
@@ -83,6 +84,7 @@ export interface RewindRequest {
   checkpointId: string;
   turn: number;
   messageText: string;
+  images: ImageAttachmentRow[];
   title: string;
 }
 
@@ -231,7 +233,7 @@ export interface AppModel {
   queueCurrent: () => boolean;
   runShell: (command: string, share: boolean) => boolean;
   takeBackQueued: (id: number) => void;
-  cancelRun: () => void;
+  cancelRun: (sessionId?: string) => void;
   retryRun: () => void;
   appendDraft: (text: string) => void;
   copyLastReply: (index?: number, codeOnly?: boolean) => void;

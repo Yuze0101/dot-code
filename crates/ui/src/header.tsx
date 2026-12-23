@@ -23,6 +23,7 @@ import { prettyShortcut } from "./shortcuts";
 import { compactUi } from "./i18n";
 import { baseName, Divider, IconButton, MenuPanel, MenuRow, WithTooltip } from "./ui-kit";
 import { parseJson } from "./workspace-state";
+import { findMatches } from "./transcript";
 import type { GitFileRow, ProjectScriptRow } from "./workspace-types";
 
 export async function exportSessionFile(
@@ -1119,16 +1120,8 @@ export function MainHeader(props: { model: AppModel }) {
 
 export function FindBar(props: { model: AppModel }) {
   const model = props.model;
-  const matches = () => {
-    const query = model.findQuery().trim().toLowerCase();
-    if (!query) {
-      return [];
-    }
-    return model
-      .state()
-      .events.map((event, index) => ({ event, index }))
-      .filter(({ event }) => event.text.toLowerCase().includes(query));
-  };
+  const matches = () =>
+    findMatches(model.state(), model.outputs(), model.findQuery());
   const count = () => matches().length;
   const currentIndex = () =>
     count() === 0 ? 0 : Math.min(Math.max(model.findIndex(), 0), count() - 1);
@@ -1139,6 +1132,32 @@ export function FindBar(props: { model: AppModel }) {
     }
     model.findIndex.set((currentIndex() + delta + total) % total);
   };
+  effect(() => {
+    if (!model.findOpen()) {
+      return;
+    }
+    const unbinds = [
+      keymap.bind(
+        "mod+g",
+        () => {
+          step(1);
+        },
+        { when: "always" },
+      ),
+      keymap.bind(
+        "mod+shift+g",
+        () => {
+          step(-1);
+        },
+        { when: "always" },
+      ),
+    ];
+    cleanup(() => {
+      for (const unbind of unbinds) {
+        unbind();
+      }
+    });
+  });
   return (
     <View testID="find-bar" class="flex w-full shrink-0 flex-row items-center gap-2 border-b border-border bg-card px-3 py-1.5">
       <Input

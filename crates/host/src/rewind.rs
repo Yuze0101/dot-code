@@ -119,7 +119,7 @@ pub(crate) fn preview(
         return Err(HostError::SessionBusy(meta.id));
     }
     let meta = try_load_session(&dir)?.unwrap_or(meta);
-    let root = git_root(&meta)?;
+    let root = session_root(&meta)?;
     let timeline = timeline(&dir)?;
     let target = resolve_target(&timeline, checkpoint_id)?;
     let checkpoint = &timeline.checkpoints[target];
@@ -170,9 +170,6 @@ pub(crate) fn rewind_to_checkpoint_mode(
     let _lock = SessionLock::acquire(&dir, &meta.id)?;
     let mut meta = try_load_session(&dir)?.unwrap_or(meta);
     ensure_writable(&meta)?;
-    if revert_files {
-        git_root(&meta)?;
-    }
     let timeline = timeline(&dir)?;
     let target = resolve_target(&timeline, checkpoint_id)?;
     rewind_resolved(
@@ -196,9 +193,6 @@ pub(crate) fn rewind_to_turn_mode(
     let _lock = SessionLock::acquire(&dir, &meta.id)?;
     let mut meta = try_load_session(&dir)?.unwrap_or(meta);
     ensure_writable(&meta)?;
-    if revert_files {
-        git_root(&meta)?;
-    }
     let timeline = timeline(&dir)?;
     let target = resolve_turn(&timeline, turn)?;
     rewind_resolved(
@@ -250,7 +244,7 @@ fn rewind_resolved(
             overwrite_applied: false,
         });
     }
-    let root = git_root(meta)?;
+    let root = session_root(meta)?;
     let (checkpoint_ids, chain) = load_chain(dir, timeline, target)?;
     let summaries = simulate(&root, &chain)?;
     let conflicts: Vec<String> = summaries
@@ -363,11 +357,11 @@ fn ensure_writable(meta: &SessionMeta) -> Result<(), HostError> {
     Ok(())
 }
 
-fn git_root(meta: &SessionMeta) -> Result<PathBuf, HostError> {
-    changes::repository_root(Path::new(&meta.cwd)).ok_or_else(|| {
+fn session_root(meta: &SessionMeta) -> Result<PathBuf, HostError> {
+    changes::apply_root(Path::new(&meta.cwd)).ok_or_else(|| {
         RewindError::new(
-            "not_git_repository",
-            "This session is not in a Git repository.",
+            "workspace_unavailable",
+            "The session working directory is unavailable.",
         )
         .into()
     })
@@ -1386,7 +1380,7 @@ pub(crate) fn put_back(host: &Host, session_id: &str) -> Result<PutBackOutcome, 
             message: Some("No overwritten files to restore.".to_string()),
         });
     }
-    let root = git_root(&meta)?;
+    let root = session_root(&meta)?;
     let backup_root = backup_dir
         .canonicalize()
         .map_err(|error| HostError::message(format!("rewind backup is unavailable: {error}")))?;
@@ -1474,7 +1468,7 @@ pub(crate) fn revert_files(
     let _lock = SessionLock::acquire(&dir, &meta.id)?;
     let mut meta = try_load_session(&dir)?.unwrap_or(meta);
     ensure_writable(&meta)?;
-    let root = git_root(&meta)?;
+    let root = session_root(&meta)?;
     let timeline = timeline(&dir)?;
     let chain = pending_chain(&dir, &timeline)?;
     if chain.is_empty() {

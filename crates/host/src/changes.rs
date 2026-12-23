@@ -6,6 +6,19 @@ use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
 const MAX_DIFF_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_PRIVATE_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_PRIVATE_FILES: usize = 4000;
+const PRIVATE_SKIP_DIRS: [&str; 9] = [
+    ".git",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".turbo",
+    "target",
+    "dist",
+];
 
 #[derive(Clone, Debug)]
 enum Source {
@@ -29,11 +42,18 @@ pub struct ChangeTracker {
     excluded: Option<String>,
     entries: HashMap<String, Entry>,
     step: u32,
+    private: bool,
 }
 
 impl ChangeTracker {
     pub fn start(cwd: &Path, session_dir: &Path, home: &Path) -> Option<Self> {
-        let root = repository_root(cwd)?;
+        let cwd = fs::canonicalize(cwd).ok()?;
+        let repository = repository_root(&cwd);
+        let private = repository.is_none();
+        if private && fs::canonicalize(home).ok().as_deref() == Some(cwd.as_path()) {
+            return None;
+        }
+        let root = repository.unwrap_or_else(|| cwd.clone());
         let dir = session_dir.join("changes");
         let store = dir.join("base");
         let scratch = dir.join("tmp");
@@ -47,17 +67,27 @@ impl ChangeTracker {
             .filter(|relative| !relative.is_empty());
         let mut tracker = ChangeTracker {
             root,
-            cwd: cwd.to_path_buf(),
+            cwd,
             step: next_step(&dir),
             dir,
             store,
             scratch,
             excluded,
             entries: HashMap::new(),
+            private,
         };
-        let blobs = index_blobs(&tracker.root);
-        let dirty = dirty_paths(&tracker.root);
-        for path in list_paths(&tracker.root, tracker.excluded.as_deref())? {
+        let paths = tracker.current_paths()?;
+        let blobs = if tracker.private {
+            HashMap::new()
+        } else {
+            index_blobs(&tracker.root)
+        };
+        let dirty = if tracker.private {
+            HashSet::new()
+        } else {
+            dirty_paths(&tracker.root)
+        };
+        for path in paths {
             let current = tracker.root.join(&path);
             let Some((len, modified)) = stat(&current) else {
                 continue;
@@ -85,8 +115,16 @@ impl ChangeTracker {
         Some(tracker)
     }
 
+    fn current_paths(&self) -> Option<Vec<String>> {
+        if self.private {
+            private_paths(&self.root, self.excluded.as_deref())
+        } else {
+            list_paths(&self.root, self.excluded.as_deref())
+        }
+    }
+
     pub fn observe(&mut self, session_id: &str, call_id: &str) -> Option<Event> {
-        let paths = list_paths(&self.root, self.excluded.as_deref())?;
+        let paths = self.current_paths()?;
         let mut entries = HashMap::with_capacity(paths.len());
         let mut files = Vec::new();
         let mut patch = Vec::new();
@@ -260,6 +298,14 @@ pub fn patch_file(dir: &Path, step: u32) -> PathBuf {
     dir.join(format!("{step:04}.patch"))
 }
 
+pub fn apply_root(cwd: &Path) -> Option<PathBuf> {
+    if let Some(root) = repository_root(cwd) {
+        return Some(root);
+    }
+    let canonical = fs::canonicalize(cwd).ok()?;
+    canonical.is_dir().then_some(canonical)
+}
+
 pub fn repository_root(cwd: &Path) -> Option<PathBuf> {
     let output = git(cwd, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(String::from_utf8(output).ok()?.trim());
@@ -324,6 +370,58 @@ fn git_output(dir: &Path, args: &[&str]) -> Option<Output> {
         .stdin(Stdio::null())
         .output()
         .ok()
+}
+
+fn private_paths(root: &Path, excluded: Option<&str>) -> Option<Vec<String>> {
+    fn visit(root: &Path, dir: &Path, excluded: Option<&str>, out: &mut Vec<String>) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if excluded.is_some_and(|prefix| name == prefix) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(relative) = path.strip_prefix(root) else {
+                continue;
+            };
+            let text = relative.to_string_lossy().replace('\\', "/");
+            if excluded
+                .is_some_and(|prefix| text == prefix || text.starts_with(&format!("{prefix}/")))
+            {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if PRIVATE_SKIP_DIRS.contains(&name.as_str()) {
+                    continue;
+                }
+                if !visit(root, &path, excluded, out) {
+                    return false;
+                }
+                continue;
+            }
+            if !meta.is_file() || meta.len() > MAX_PRIVATE_FILE_BYTES || !trackable(&text) {
+                continue;
+            }
+            if out.len() >= MAX_PRIVATE_FILES {
+                return false;
+            }
+            out.push(text);
+        }
+        true
+    }
+    let mut out = Vec::new();
+    if !visit(root, root, excluded, &mut out) {
+        return None;
+    }
+    Some(out)
 }
 
 fn list_paths(root: &Path, excluded: Option<&str>) -> Option<Vec<String>> {

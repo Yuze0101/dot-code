@@ -1,7 +1,7 @@
 use crate::attachment;
 use crate::auth::AuthStore;
 use crate::catalog::{context_window as catalog_context_window, preset, reasoning_efforts_for};
-use crate::changes::{self, ChangeTracker};
+use crate::changes::ChangeTracker;
 use crate::config::{preset_connection, Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
@@ -18,7 +18,8 @@ use crate::session_store::{
     EventLog, SessionLock, SessionMeta, StoredEvent,
 };
 use crate::trace::FileTraceSink;
-use dot_code_core::agent::{Agent, AgentOptions};
+use base64::Engine as _;
+use dot_code_core::agent::{Agent, AgentOptions, SteerInput};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
     developer_message, function_calls, repair_open_calls, user_message, user_message_with_images,
@@ -41,6 +42,7 @@ use dot_code_core::provider::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -69,7 +71,7 @@ pub struct RunOptions {
     pub max_turns: Option<u32>,
     pub interactive: bool,
     pub cancel: CancelToken,
-    pub steer: Option<Arc<Mutex<Vec<String>>>>,
+    pub steer: Option<Arc<Mutex<Vec<SteerInput>>>>,
     pub environment: Option<Vec<(String, String)>>,
 }
 
@@ -528,6 +530,50 @@ impl Host {
         config.save(&self.home)
     }
 
+    pub fn stage_retry_image(&self, name: &str, data_url: &str) -> Result<PathBuf, HostError> {
+        let encoded = data_url
+            .split_once(',')
+            .map(|(_, data)| data)
+            .filter(|_| data_url.starts_with("data:"))
+            .ok_or_else(|| HostError::message("retry image is missing its data URL"))?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|error| HostError::message(format!("retry image is invalid: {error}")))?;
+        let extension = if data_url.starts_with("data:image/jpeg") {
+            "jpg"
+        } else if data_url.starts_with("data:image/gif") {
+            "gif"
+        } else if data_url.starts_with("data:image/webp") {
+            "webp"
+        } else {
+            "png"
+        };
+        let dir = self.home.root().join("tmp").join("retry");
+        crate::home::ensure_dir(&dir, true)?;
+        let digest = Sha256::digest(&bytes);
+        let key: String = digest
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let stem: String = name
+            .chars()
+            .map(|value| {
+                if value.is_ascii_alphanumeric() || matches!(value, '.' | '_' | '-') {
+                    value
+                } else {
+                    '_'
+                }
+            })
+            .take(40)
+            .collect();
+        let path = dir.join(format!("{key}-{stem}.{extension}"));
+        if !path.is_file() {
+            crate::home::write_atomic(&path, &bytes, true)?;
+        }
+        Ok(path)
+    }
+
     pub fn run(
         &self,
         options: RunOptions,
@@ -648,18 +694,15 @@ impl Host {
             .collect();
         let checkpoint_id = format!("checkpoint-{}", Uuid::new_v4().simple());
         let checkpoint_title = clean_title(title_source);
-        let git_backed = changes::repository_root(&cwd).is_some();
-        let mut context_snapshot = None;
+        let context_snapshot;
         if fresh_context {
             let trusted = config.project_trusted(&project_root(&cwd));
             let snapshot = ContextFile::empty();
-            if git_backed {
-                context_snapshot = Some(rewind::save_context_snapshot(
-                    &session_dir,
-                    &checkpoint_id,
-                    &snapshot,
-                )?);
-            }
+            context_snapshot = Some(rewind::save_context_snapshot(
+                &session_dir,
+                &checkpoint_id,
+                &snapshot,
+            )?);
             let mut context = snapshot;
             context.items.push(user_message_with_images(
                 &initial_message(&self.home, &cwd, &task, trusted),
@@ -684,13 +727,11 @@ impl Host {
                     "[harness] {repaired} tool call(s) had no result because the turn stopped before they returned; each got an interrupted result."
                 )));
             }
-            if git_backed {
-                context_snapshot = Some(rewind::save_context_snapshot(
-                    &session_dir,
-                    &checkpoint_id,
-                    &context,
-                )?);
-            }
+            context_snapshot = Some(rewind::save_context_snapshot(
+                &session_dir,
+                &checkpoint_id,
+                &context,
+            )?);
             context
                 .items
                 .push(user_message_with_images(&task, &image_urls));
@@ -791,7 +832,6 @@ impl Host {
         };
         let mut agent = Agent::new(agent_options)?;
         let mut tracker = ChangeTracker::start(&cwd, &session_dir, self.home.root());
-        let checkpoint_tracking = tracker.is_some();
         let mut checkpoint_steps = Vec::new();
         let mut checkpoint_files = Vec::new();
         let result = {
@@ -843,7 +883,7 @@ impl Host {
             agent.run_turn(&options.cancel, &mut callback, &mut input)
         };
         let mut checkpoint_written = false;
-        if checkpoint_tracking && (result.is_ok() || !checkpoint_steps.is_empty()) {
+        if result.is_ok() || !checkpoint_steps.is_empty() || context_snapshot.is_some() {
             let file_count = checkpoint_files
                 .iter()
                 .map(|file| file.path.as_str())

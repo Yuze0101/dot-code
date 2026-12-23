@@ -4,13 +4,14 @@ use crate::compaction;
 use crate::context::{
     classify_item_tokens, developer_message, estimate_text_tokens, estimate_tokens, function_call,
     function_call_output, function_calls, image_count, remove_image_parts, repair_open_calls,
-    replace_image_parts, user_message, ContextFile, ContextStore, ToolCall,
-    INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
+    replace_image_parts, user_message, user_message_with_images, ContextFile, ContextStore,
+    ToolCall, INTERRUPTED_TOOL_OUTPUT, REJECTED_IMAGE_NOTE,
 };
 use crate::event::{
     ApprovalOutcome, ContextBreakdown, ContextDetails, Event, QuestionOutcome, ReconnectPhase,
     ReconnectStage, ReconnectStatus, Usage,
 };
+use crate::images::ImageSummary;
 use crate::interaction::{
     approval_is_allowed, build_approval_request, extract_question_request,
     question_response_message, ApprovalPolicy, UserInput,
@@ -34,6 +35,12 @@ use thiserror::Error;
 const MAX_EMPTY_REPLIES: u32 = 3;
 const EMPTY_REPLY_DELAY: Duration = Duration::from_millis(250);
 const BASH_TOOL_DESCRIPTION: &str = "Run a shell command with bash -lc.";
+
+#[derive(Clone, Debug, Default)]
+pub struct SteerInput {
+    pub text: String,
+    pub images: Vec<ImageSummary>,
+}
 
 pub struct AgentOptions {
     pub session_id: String,
@@ -60,7 +67,7 @@ pub struct AgentOptions {
     pub environment: Option<Vec<(String, String)>>,
     pub price: Option<Price>,
     pub trace: Option<Arc<dyn TraceSink>>,
-    pub steer: Option<Arc<Mutex<Vec<String>>>>,
+    pub steer: Option<Arc<Mutex<Vec<SteerInput>>>>,
     pub retry_budget_s: Option<u64>,
     pub unbounded_connection_retries: bool,
 }
@@ -869,26 +876,50 @@ impl Agent {
         let Some(queue) = &self.options.steer else {
             return Ok(false);
         };
-        let items: Vec<String> = {
+        let items: Vec<SteerInput> = {
             let mut queue = queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             std::mem::take(&mut *queue)
         };
-        let items: Vec<String> = items
+        let items: Vec<SteerInput> = items
             .into_iter()
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty())
+            .filter_map(|item| {
+                let text = item.text.trim().to_string();
+                if text.is_empty() && item.images.is_empty() {
+                    return None;
+                }
+                let text = if text.is_empty() {
+                    if item.images.len() == 1 {
+                        "(see the image)".to_string()
+                    } else {
+                        "(see the images)".to_string()
+                    }
+                } else {
+                    text
+                };
+                Some(SteerInput {
+                    text,
+                    images: item.images,
+                })
+            })
             .collect();
         if items.is_empty() {
             return Ok(false);
         }
-        for text in items {
-            self.current.items.push(user_message(&text));
+        for item in items {
+            let urls: Vec<String> = item
+                .images
+                .iter()
+                .filter_map(|image| image.data_url.clone())
+                .collect();
+            self.current
+                .items
+                .push(user_message_with_images(&item.text, &urls));
             emit(Event::UserMessage {
                 session_id: session_id.to_string(),
-                text,
-                images: Vec::new(),
+                text: item.text,
+                images: item.images,
                 turn: Some(self.options.turn_number),
             });
         }

@@ -1,6 +1,6 @@
 use crate::model::State;
 use crate::sync::{lock_run, lock_state, refresh_capabilities};
-use dot_code_host::{CancelToken, Host, RunOptions, RunSelection};
+use dot_code_host::{CancelToken, Host, RunOptions, RunSelection, SteerInput};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,7 @@ pub(crate) struct ActiveRun {
     pub owner: Option<String>,
     pub run_id: u64,
     pub cancel: CancelToken,
-    pub steer: Arc<Mutex<Vec<String>>>,
+    pub steer: Arc<Mutex<Vec<SteerInput>>>,
 }
 
 pub(crate) struct RunJob {
@@ -21,7 +21,7 @@ pub(crate) struct RunJob {
     pub text: String,
     pub images: Vec<PathBuf>,
     pub cancel: CancelToken,
-    pub steer: Arc<Mutex<Vec<String>>>,
+    pub steer: Arc<Mutex<Vec<SteerInput>>>,
     pub run_id: u64,
 }
 

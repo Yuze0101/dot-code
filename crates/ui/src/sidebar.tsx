@@ -1,4 +1,4 @@
-import { appInfo, Clipboard, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { appInfo, Clipboard, effect, platform, Scroll, signal, Storage, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Badge,
@@ -26,6 +26,7 @@ import {
   MenuRow,
 } from "./ui-kit";
 import type {
+  SearchHitRow,
   SearchResultsRow,
   SessionRow,
   Snapshot,
@@ -58,6 +59,14 @@ function flattenProjectSessions(projects: Snapshot["projects"]): SessionRow[] {
   return rows;
 }
 
+const SIDEBAR_FOLDS_KEY = "dotcode.sidebar.folds";
+
+interface SidebarFolds {
+  sections?: Record<string, boolean>;
+  projects?: Record<string, boolean>;
+  expanded?: Record<string, boolean>;
+}
+
 export function SidebarView(props: { model: AppModel }) {
   const model = props.model;
   const snapshot = () => model.state();
@@ -66,6 +75,40 @@ export function SidebarView(props: { model: AppModel }) {
   const foldedSections = signal<Record<string, boolean>>({});
   const searchResults = signal<SearchResultsRow | null>(null);
   const searchPending = signal(false);
+
+  Promise.resolve(Storage.getItem(SIDEBAR_FOLDS_KEY))
+    .then((raw) => {
+      if (!raw) {
+        return;
+      }
+      const parsed = parseJson<SidebarFolds | null>(raw, null);
+      if (!parsed) {
+        return;
+      }
+      if (parsed.sections && typeof parsed.sections === "object") {
+        foldedSections.set(parsed.sections);
+      }
+      if (parsed.projects && typeof parsed.projects === "object") {
+        foldedProjects.set(parsed.projects);
+      }
+      if (parsed.expanded && typeof parsed.expanded === "object") {
+        expandedProjects.set(parsed.expanded);
+      }
+    })
+    .catch(() => {});
+
+  const persistFolds = () => {
+    Promise.resolve(
+      Storage.setItem(
+        SIDEBAR_FOLDS_KEY,
+        JSON.stringify({
+          sections: foldedSections(),
+          projects: foldedProjects(),
+          expanded: expandedProjects(),
+        }),
+      ),
+    ).catch(() => {});
+  };
 
   effect(() => {
     const query = model.sidebarFilter().trim();
@@ -167,6 +210,7 @@ export function SidebarView(props: { model: AppModel }) {
       ...current,
       [name]: !current[name],
     }));
+    persistFolds();
   };
   const projectFolded = (cwd: string) =>
     foldedProjects()[cwd] === true;
@@ -175,6 +219,7 @@ export function SidebarView(props: { model: AppModel }) {
       ...current,
       [cwd]: !current[cwd],
     }));
+    persistFolds();
   };
   const projectExpanded = (cwd: string) =>
     expandedProjects()[cwd] === true;
@@ -183,6 +228,7 @@ export function SidebarView(props: { model: AppModel }) {
       ...current,
       [cwd]: !current[cwd],
     }));
+    persistFolds();
   };
 
   const renameWithPrompt = (session: SessionRow) => {
@@ -196,10 +242,6 @@ export function SidebarView(props: { model: AppModel }) {
         model.renameSession(session.id, value);
       },
     });
-  };
-
-  const startFilter = () => {
-    model.sidebarFilterOpen.set(true);
   };
 
   const projects = () => snapshot().projects;
@@ -311,7 +353,9 @@ export function SidebarView(props: { model: AppModel }) {
       {
         label: snapshot().archivedView
           ? t("sidebar.hide_archived")
-          : t("sidebar.show_archived"),
+          : (project.archivedCount ?? 0) > 0
+            ? t("sidebar.show_archived_count", { count: project.archivedCount ?? 0 })
+            : t("sidebar.show_archived"),
         icon: "archive",
         onPress: () => {
           if (model.client.setArchivedView(!snapshot().archivedView)) {
@@ -512,20 +556,75 @@ export function SidebarView(props: { model: AppModel }) {
     );
   };
 
-  const renderFilter = () => {
+  const selectSearchHit = (hit: SearchHitRow) => {
+    const targetArchived = hit.archived === true;
+    if (targetArchived !== snapshot().archivedView) {
+      if (model.client.setArchivedView(targetArchived)) {
+        model.refresh();
+      }
+    }
+    markSeen(hit.id);
+    model.selectSession(hit.id);
+  };
+
+  const filterMatches = (resultOverride?: SearchResultsRow | null) => {
     const query = model.sidebarFilter().trim().toLowerCase();
-    const result = searchResults();
+    const result = resultOverride ?? searchResults();
     const matchedProjects = searchMatchProjects(snapshot(), query);
     const hitRows = result?.hits ?? [];
-    const localSessions = [...flattenProjectSessions(projects()), ...conversations()].filter(
-      (session, index, rows) => rows.findIndex((row) => row.id === session.id) === index,
-    ).filter((session) =>
-      `${session.title} ${session.model} ${session.cwd} ${session.branch}`
-        .toLowerCase()
-        .includes(query),
-    );
+    const localSessions = [
+      ...flattenProjectSessions(projects()),
+      ...conversations(),
+    ]
+      .filter((session, index, rows) => rows.findIndex((row) => row.id === session.id) === index)
+      .filter((session) =>
+        `${session.title} ${session.model} ${session.cwd} ${session.branch}`
+          .toLowerCase()
+          .includes(query),
+      );
     const hitIds = new Set(hitRows.map((hit) => hit.id));
     const localOnly = localSessions.filter((session) => !hitIds.has(session.id));
+    return { matchedProjects, hitRows, localOnly };
+  };
+
+  const closeFilter = () => {
+    model.sidebarFilterOpen.set(false);
+    model.sidebarFilter.set("");
+  };
+
+  const chooseFirstFilterResult = () => {
+    const query = model.sidebarFilter().trim();
+    if (!query) {
+      closeFilter();
+      return;
+    }
+    const raw = model.client.searchSessions?.(query) ?? "";
+    const live = raw ? parseJson<SearchResultsRow | null>(raw, null) : null;
+    if (live) {
+      searchResults.set(live);
+    }
+    const { matchedProjects, hitRows, localOnly } = filterMatches(live);
+    if (matchedProjects.length > 0) {
+      const project = matchedProjects[0];
+      closeFilter();
+      model.newChat(project.cwd);
+      return;
+    }
+    if (hitRows.length > 0) {
+      closeFilter();
+      selectSearchHit(hitRows[0]);
+      return;
+    }
+    if (localOnly.length > 0) {
+      const session = localOnly[0];
+      closeFilter();
+      openSession(session);
+    }
+  };
+
+  const renderFilter = () => {
+    const result = searchResults();
+    const { matchedProjects, hitRows, localOnly } = filterMatches();
     return (
       <View class="flex w-full min-w-0 flex-col gap-2 py-1">
         <MenuHeading text={t("sidebar.filter_projects_heading")} />
@@ -562,10 +661,7 @@ export function SidebarView(props: { model: AppModel }) {
             role="button"
             focusable
             accessibilityLabel={hit.title || t("sidebar.untitled_session")}
-            onPress={() => {
-              markSeen(hit.id);
-              model.selectSession(hit.id);
-            }}
+            onPress={() => selectSearchHit(hit)}
             class="flex w-full min-w-0 cursor-pointer flex-row items-center gap-2 px-2.5 py-1.5 hover:bg-secondary"
           >
             <View class="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -746,15 +842,9 @@ export function SidebarView(props: { model: AppModel }) {
             onChange={(event) => model.sidebarFilter.set(event.value)}
             onKeyPress={(event) => {
               if (event.key === "Escape") {
-                model.sidebarFilterOpen.set(false);
-                model.sidebarFilter.set("");
+                closeFilter();
               } else if (event.key === "Enter") {
-                const first = snapshot().sessions.find((session) =>
-                  session.title.toLowerCase().includes(model.sidebarFilter().trim().toLowerCase()),
-                );
-                if (first) {
-                  model.selectSession(first.id);
-                }
+                chooseFirstFilterResult();
               }
             }}
           />
@@ -764,10 +854,7 @@ export function SidebarView(props: { model: AppModel }) {
             label={t("sidebar.close_search")}
             tooltipPlacement="bottom"
             tooltipAlign="end"
-            onPress={() => {
-              model.sidebarFilterOpen.set(false);
-              model.sidebarFilter.set("");
-            }}
+            onPress={closeFilter}
           />
         </View>
       </If>

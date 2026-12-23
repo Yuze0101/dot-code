@@ -165,7 +165,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
 
   const progressText = (session: SessionRow) => {
     if (session.id !== snapshot().activeId) {
-      return t("drawer.activity.progress.other_window");
+      return t("drawer.activity.progress.running_background");
     }
     const events = snapshot().events;
     for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -376,17 +376,12 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                 <View class="flex w-full flex-row items-center justify-end gap-1.5 pl-6">
                   <If when={running}>
                     <Button
-                      label={
-                        session.id === snapshot().activeId
-                          ? t("drawer.activity.action.stop")
-                          : t("drawer.activity.action.running_elsewhere")
-                      }
+                      testID={`activity-stop-${session.id}`}
+                      label={t("drawer.activity.action.stop")}
                       variant="outline"
                       size="xs"
-                      disabled={
-                        session.id !== snapshot().activeId || snapshot().cancelling
-                      }
-                      onPress={() => model.cancelRun()}
+                      disabled={snapshot().cancelling}
+                      onPress={() => model.cancelRun(session.id)}
                     />
                   </If>
                   <If when={!running && unread}>

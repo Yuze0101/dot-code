@@ -249,6 +249,10 @@ impl Workbench {
         self.call_bool("cancel", json!([]))
     }
 
+    pub fn cancel_session(&mut self, session_id: String) -> bool {
+        self.call_bool("cancel", json!([session_id]))
+    }
+
     pub fn rename_session(&mut self, id: String, title: String) -> bool {
         self.call_bool("rename_session", json!([id, title]))
     }

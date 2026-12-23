@@ -40,6 +40,7 @@ pub use attachment::ImageInfo;
 pub use catalog::{preset, presets, reasoning_efforts_for, Preset};
 pub use commands::UserCommand;
 pub use config::{Connection, McpServerConfig, ProjectScript, ProjectScripts};
+pub use dot_code_core::agent::SteerInput;
 pub use dot_code_core::cancel::CancelToken;
 pub use dot_code_core::event::{
     ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome, ApprovalRequest,
