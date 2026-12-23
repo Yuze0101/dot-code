@@ -1106,6 +1106,8 @@ export interface WorkbenchClient {
   browseFiles?(root: "work" | "session", path: string): string;
   readFile?(root: "work" | "session", path: string): string;
   inspectAttachment?(path: string): string;
+  stageAttachment?(name: string, dataBase64: string): string;
+  discardAttachment?(path: string): string;
   fileAction?(root: "work" | "session", path: string, action: string, editor: string | null): string;
   listTrash?(): string;
   restoreTrash?(id: string): string;

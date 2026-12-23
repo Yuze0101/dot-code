@@ -35,6 +35,11 @@ import type {
   TerminalCommandRequest,
 } from "./app-model";
 import { ComposerDock } from "./composer";
+import {
+  discardStagedAttachment,
+  isStagedAttachmentPath,
+  normalizeAttachmentPath,
+} from "./attachment-staging";
 import { GlobalDialogs, GlobalHelp, ImageLightbox } from "./dialogs";
 import { SideDrawer } from "./drawer";
 import { exportSessionFile, FindBar, MainHeader } from "./header";
@@ -219,10 +224,62 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
 
   const draftStore = new Map<string, string>();
   const attachmentStore = new Map<string, AttachmentDraft[]>();
+  const ownedTempKinds = new Map<string, AttachmentDraft["kind"]>();
   let attachmentSeq = 0;
   let queueSeq = 0;
   let terminalSeq = 0;
   let composerPanelSeq = 0;
+
+  const attachmentDraftKey = () =>
+    draftKeyFor(state().activeId, state().cwd);
+
+  const rememberTempPath = (path: string, kind: AttachmentDraft["kind"]) => {
+    if (!path || !isStagedAttachmentPath(path)) {
+      return;
+    }
+    ownedTempKinds.set(normalizeAttachmentPath(path), kind);
+  };
+
+  const syncAttachmentStore = () => {
+    attachmentStore.set(attachmentDraftKey(), attachments());
+  };
+
+  const attachmentsInUse = () => {
+    const paths = new Set<string>();
+    const addList = (list: AttachmentDraft[]) => {
+      for (const item of list) {
+        paths.add(normalizeAttachmentPath(item.path));
+        if (item.image?.path) {
+          paths.add(normalizeAttachmentPath(item.image.path));
+        }
+      }
+    };
+    addList(attachments());
+    for (const list of attachmentStore.values()) {
+      addList(list);
+    }
+    for (const entry of queued()) {
+      addList(entry.attachments);
+    }
+    return paths;
+  };
+
+  const pruneOwnedTempFiles = (keepFiles: boolean) => {
+    if (ownedTempKinds.size === 0) {
+      return;
+    }
+    const inUse = attachmentsInUse();
+    for (const [path, kind] of [...ownedTempKinds]) {
+      if (keepFiles && kind === "file") {
+        continue;
+      }
+      if (inUse.has(path)) {
+        continue;
+      }
+      ownedTempKinds.delete(path);
+      discardStagedAttachment(props.client, path);
+    }
+  };
 
   const applyAppearance = (prefs: AppearancePrefs) => {
     const next: AppearancePrefs = { ...prefs, themeId: normalizeThemeId(prefs.themeId) };
@@ -594,6 +651,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const outgoing = composeOutgoing(entry.text, entry.attachments);
     if (outgoing.trim().length === 0 && attachmentImagePaths(entry.attachments).length === 0) {
       queued.update((items) => items.filter((item) => item.id !== entry.id));
+      pruneOwnedTempFiles(true);
       return;
     }
     if (
@@ -601,6 +659,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     ) {
       queued.update((items) => items.filter((item) => item.id !== entry.id));
       notice.set(null);
+      pruneOwnedTempFiles(true);
     }
   };
 
@@ -718,6 +777,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   });
   cleanup(() => {
     clearTimeout(queueFlushTimer);
+    for (const [path, kind] of [...ownedTempKinds]) {
+      if (kind !== "file") {
+        discardStagedAttachment(props.client, path);
+      }
+    }
+    ownedTempKinds.clear();
     props.client.shutdown();
   });
 
@@ -1050,6 +1115,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return null;
     }
     const image = result.image;
+    rememberTempPath(image.path, "image");
     return {
       key: `image:${image.path}:${++attachmentSeq}`,
       kind: "image",
@@ -1082,6 +1148,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     attachments.update((items) => [...items, attachment]);
+    syncAttachmentStore();
     notice.set(null);
   };
 
@@ -1130,6 +1197,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       if (!target) {
         continue;
       }
+      const stagedTarget = isStagedAttachmentPath(target) ? target : "";
       const inspected = parseJson<AttachmentInspectRow | null>(
         props.client.inspectAttachment?.(target) ?? "",
         null,
@@ -1138,6 +1206,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         const info = inspected.attachment;
         if (info.kind === "image") {
           attachImagePath(info.path || target);
+          if (
+            stagedTarget &&
+            !attachmentsInUse().has(normalizeAttachmentPath(stagedTarget))
+          ) {
+            discardStagedAttachment(props.client, stagedTarget);
+          }
           continue;
         }
         if (attachments().some((item) => item.path === info.path)) {
@@ -1145,6 +1219,10 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             t("workspace.notice.file_already_attached", { name: info.name }),
           );
           continue;
+        }
+        rememberTempPath(info.path, info.kind);
+        if (stagedTarget) {
+          rememberTempPath(stagedTarget, info.kind);
         }
         addAttachment({
           key: `${info.kind}:${info.path}:${++attachmentSeq}`,
@@ -1156,6 +1234,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           text: info.text ?? null,
           truncated: info.truncated,
         });
+        syncAttachmentStore();
         notice.set(null);
         continue;
       }
@@ -1165,18 +1244,34 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           notice.set(t("workspace.coordinator.error.image_already_attached"));
         } else {
           attachments.update((items) => [...items, image]);
+          syncAttachmentStore();
           notice.set(null);
         }
       } else if (inspected?.error) {
         notice.set(localizeHostMessage(inspected.error));
+        if (stagedTarget) {
+          discardStagedAttachment(props.client, stagedTarget);
+        }
       } else {
         notice.set(t("workspace.notice.attach_file_failed"));
+        if (stagedTarget) {
+          discardStagedAttachment(props.client, stagedTarget);
+        }
+      }
+      if (
+        stagedTarget &&
+        !attachmentsInUse().has(normalizeAttachmentPath(stagedTarget))
+      ) {
+        discardStagedAttachment(props.client, stagedTarget);
       }
     }
+    pruneOwnedTempFiles(true);
   };
 
   const removeAttachment = (key: string) => {
     attachments.update((items) => items.filter((item) => item.key !== key));
+    syncAttachmentStore();
+    pruneOwnedTempFiles(false);
   };
 
   const clearComposer = () => {
@@ -1186,6 +1281,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     draftStore.set(key, "");
     attachmentStore.set(key, []);
     notice.set(null);
+    pruneOwnedTempFiles(true);
   };
 
   const appendDraft = (text: string) => {
@@ -1344,6 +1440,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
           return [...entry.attachments.filter((item) => !known.has(item.key)), ...items];
         });
       }
+      draftStore.set(attachmentDraftKey(), draft());
+      syncAttachmentStore();
       focusComposer();
     } else {
       toast(t("workspace.toast.queued_removed_other_session"));
@@ -1543,6 +1641,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
         draftStore.set(draftKeyFor(state().activeId, state().cwd), draft());
       }
       attachments.set([]);
+      syncAttachmentStore();
+      pruneOwnedTempFiles(true);
       refresh();
       const conflicts = current.preview?.overwriteCount ?? 0;
       if (revertFiles && conflicts > 0) {

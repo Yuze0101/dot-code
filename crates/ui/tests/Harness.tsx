@@ -29,6 +29,16 @@ import {
 } from "../src/workspace";
 import { EMPTY_SNAPSHOT } from "../src/workspace-state";
 import { clampEffort } from "../src/reasoning";
+import {
+  normalizeAttachmentPath,
+  stagedNameFor,
+} from "../src/attachment-staging";
+
+const TINY_PNG_DATA_URL =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=";
+const IMAGE_FILE_EXTENSION = /\.(png|jpe?g|gif|webp)$/i;
+const TEXT_FILE_EXTENSION =
+  /\.(txt|md|markdown|json|jsonc|toml|yaml|yml|ts|tsx|js|jsx|rs|go|py|css|scss|html|sh|sql|csv|log|xml|ini|cfg|conf)$/i;
 
 interface StreamChunk {
   afterPolls: number;
@@ -375,6 +385,10 @@ class FakeWorkbench implements WorkbenchClient {
   pickedFolder?: string;
   pickedImages?: string[];
   imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
+  stagedFiles = new Map<
+    string,
+    { name: string; mime: string; bytes: Uint8Array; dataBase64: string }
+  >();
   reverts: Record<string, unknown>;
   rewinds: Record<string, RewindFixture>;
   pendingRewind: {
@@ -1201,13 +1215,28 @@ class FakeWorkbench implements WorkbenchClient {
     if (!trimmed) {
       return JSON.stringify({ ok: false, error: "Image path is required." });
     }
-    const override = this.imageFiles[trimmed];
+    const name = trimmed.split("/").filter(Boolean).pop() ?? "image";
+    const staged = this.stagedFiles.get(normalizeAttachmentPath(trimmed));
+    if (staged && staged.mime.startsWith("image/")) {
+      const image: PreparedImage = {
+        name: staged.name,
+        path: trimmed,
+        mime: staged.mime,
+        bytes: staged.bytes.byteLength,
+        originalBytes: staged.bytes.byteLength,
+        width: 64,
+        height: 48,
+        resized: false,
+        dataUrl: `data:${staged.mime};base64,${staged.dataBase64}`,
+      };
+      return JSON.stringify({ ok: true, image });
+    }
+    const override = this.imageFiles[trimmed] ?? this.imageFiles[name];
     if (override?.error) {
       return JSON.stringify({ ok: false, error: override.error });
     }
-    const name = trimmed.split("/").filter(Boolean).pop() ?? "image";
     const lower = name.toLowerCase();
-    const extension = /\.(png|jpe?g|gif|webp)$/.exec(lower)?.[1];
+    const extension = IMAGE_FILE_EXTENSION.exec(lower)?.[1];
     if (!extension && !override) {
       return JSON.stringify({
         ok: false,
@@ -1224,6 +1253,12 @@ class FakeWorkbench implements WorkbenchClient {
             ? "image/webp"
             : "image/png");
     const bytes = override?.bytes ?? 2048;
+    const dataUrl =
+      override && "dataUrl" in override
+        ? override.dataUrl ?? null
+        : extension
+          ? TINY_PNG_DATA_URL
+          : null;
     const image: PreparedImage = {
       name: override?.name ?? name,
       path: override?.path ?? (trimmed.startsWith("/") ? trimmed : `/work/current/${trimmed}`),
@@ -1233,6 +1268,7 @@ class FakeWorkbench implements WorkbenchClient {
       width: override?.width ?? 64,
       height: override?.height ?? 48,
       resized: override?.resized ?? false,
+      dataUrl,
     };
     return JSON.stringify({ ok: true, image });
   }
@@ -3308,21 +3344,142 @@ class FakeWorkbench implements WorkbenchClient {
     return JSON.stringify({ ok: false, error: "file not available" });
   }
 
-  inspectAttachment(path: string): string {
-    const attachment = this.attachments[path];
-    if (attachment) {
-      return JSON.stringify(attachment);
+  stageAttachment(name: string, dataBase64: string): string {
+    const safeName = stagedNameFor(name);
+    let hash = 2166136261;
+    for (let index = 0; index < dataBase64.length; index += 1) {
+      hash = Math.imul(hash ^ dataBase64.charCodeAt(index), 0x01000193);
     }
-    const image = this.imageFiles[path];
+    const key = `${(hash >>> 0).toString(16).padStart(8, "0")}-${dataBase64.length.toString(36)}`;
+    const path = `/tmp/dot-code/data/attachments/${key}/${safeName}`;
+    const lower = safeName.toLowerCase();
+    const extension = IMAGE_FILE_EXTENSION.exec(lower)?.[1];
+    const mime = extension
+      ? extension === "jpg" || extension === "jpeg"
+        ? "image/jpeg"
+        : extension === "gif"
+          ? "image/gif"
+          : extension === "webp"
+            ? "image/webp"
+            : "image/png"
+      : TEXT_FILE_EXTENSION.test(lower)
+        ? "text/plain"
+        : "application/octet-stream";
+    const bytes = new Uint8Array(Buffer.from(dataBase64, "base64"));
+    this.stagedFiles.set(normalizeAttachmentPath(path), {
+      name: safeName,
+      mime,
+      bytes,
+      dataBase64,
+    });
+    return JSON.stringify({ ok: true, path });
+  }
+
+  discardAttachment(path: string): string {
+    this.stagedFiles.delete(normalizeAttachmentPath(path));
+    return JSON.stringify({ ok: true });
+  }
+
+  inspectAttachment(path: string): string {
+    const trimmed = path.trim();
+    const name = trimmed.split("/").filter(Boolean).pop() ?? trimmed;
+    const staged = this.stagedFiles.get(normalizeAttachmentPath(trimmed));
+    if (staged) {
+      if (staged.mime.startsWith("image/")) {
+        return JSON.stringify({
+          ok: true,
+          attachment: {
+            name: staged.name,
+            path: trimmed,
+            mime: staged.mime,
+            kind: "image",
+            size: staged.bytes.byteLength,
+          },
+        });
+      }
+      if (TEXT_FILE_EXTENSION.test(staged.name.toLowerCase())) {
+        const text = Buffer.from(staged.bytes).toString("utf8");
+        return JSON.stringify({
+          ok: true,
+          attachment: {
+            name: staged.name,
+            path: trimmed,
+            mime: "text/plain",
+            kind: "text",
+            size: staged.bytes.byteLength,
+            text,
+            truncated: false,
+          },
+        });
+      }
+      return JSON.stringify({
+        ok: true,
+        attachment: {
+          name: staged.name,
+          path: trimmed,
+          mime: staged.mime,
+          kind: "file",
+          size: staged.bytes.byteLength,
+        },
+      });
+    }
+    const attachment = this.attachments[trimmed] ?? this.attachments[name];
+    if (attachment) {
+      const copy = JSON.parse(JSON.stringify(attachment)) as {
+        ok: boolean;
+        attachment?: { path: string; [key: string]: unknown };
+        error?: string;
+      };
+      if (copy.ok && copy.attachment) {
+        copy.attachment.path = trimmed;
+      }
+      return JSON.stringify(copy);
+    }
+    const image = this.imageFiles[trimmed] ?? this.imageFiles[name];
     if (image && !("error" in image && image.error)) {
       return JSON.stringify({
         ok: true,
         attachment: {
-          name: image.name || path.split("/").pop() || path,
-          path,
+          name: image.name || name,
+          path: trimmed,
           mime: image.mime || "image/png",
           kind: "image",
           size: image.bytes || 0,
+        },
+      });
+    }
+    if (IMAGE_FILE_EXTENSION.test(name)) {
+      const extension = IMAGE_FILE_EXTENSION.exec(name)?.[1]?.toLowerCase();
+      const mime =
+        extension === "jpg" || extension === "jpeg"
+          ? "image/jpeg"
+          : extension === "gif"
+            ? "image/gif"
+            : extension === "webp"
+              ? "image/webp"
+              : "image/png";
+      return JSON.stringify({
+        ok: true,
+        attachment: {
+          name,
+          path: trimmed,
+          mime,
+          kind: "image",
+          size: 2048,
+        },
+      });
+    }
+    if (TEXT_FILE_EXTENSION.test(name)) {
+      return JSON.stringify({
+        ok: true,
+        attachment: {
+          name,
+          path: trimmed,
+          mime: "text/plain",
+          kind: "text",
+          size: `pasted ${name}`.length,
+          text: `pasted ${name}`,
+          truncated: false,
         },
       });
     }

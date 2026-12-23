@@ -10,10 +10,8 @@ import {
   Text,
   View,
 } from "nsh";
-import { writeFile } from "fs/promises";
 import { t } from "nsh/i18n";
 import {
-  Attachment,
   Badge,
   Button,
   Composer,
@@ -24,9 +22,15 @@ import {
   PopoverContent,
   PopoverTrigger,
   Spinner,
+  TooltipContent,
   type ComposerRef,
 } from "nsh-glyph";
-import type { AppModel, AttachmentDraft } from "./app-model";
+import type { AppModel, AttachmentDraft, ImageLightboxItem } from "./app-model";
+import {
+  MAX_STAGE_BYTES,
+  stageAttachmentBytes,
+} from "./attachment-staging";
+import { FileTypeIcon } from "./file-type-icon";
 import { ApprovalQueue } from "./components/ApprovalQueue";
 import { EffortSlider } from "./components/EffortSlider";
 import { QuestionCard, type QuestionCardResponse } from "./components/QuestionCard";
@@ -78,6 +82,147 @@ function attachmentMeta(attachment: AttachmentDraft): string {
   return attachment.truncated
     ? t("composer.attachment_meta_truncated", { type, size })
     : t("composer.attachment_meta", { type, size });
+}
+
+function fileUrisToPaths(uris: string[]): string[] {
+  const paths: string[] = [];
+  for (const uri of uris) {
+    if (!uri.startsWith("file://")) {
+      continue;
+    }
+    try {
+      const raw = decodeURIComponent(uri.replace(/^file:\/\/(localhost)?/, ""));
+      if (!raw) {
+        continue;
+      }
+      paths.push(/^\/[A-Za-z]:\//.test(raw) ? raw.slice(1) : raw);
+    } catch {
+      void 0;
+    }
+  }
+  return paths;
+}
+
+function clipboardImageFormat(bytes: Uint8Array): { name: string; mime: string } {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return { name: "image.jpg", mime: "image/jpeg" };
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return { name: "image.png", mime: "image/png" };
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46
+  ) {
+    return { name: "image.gif", mime: "image/gif" };
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return { name: "image.webp", mime: "image/webp" };
+  }
+  return { name: "image.png", mime: "image/png" };
+}
+
+async function attachClipboardImage(model: AppModel, quiet = false): Promise<boolean> {
+  if (platform.idiom === "terminal") {
+    if (!quiet) {
+      model.toast(t("composer.paste_unavailable_terminal"));
+    }
+    return false;
+  }
+  try {
+    const clipboard = await Clipboard.readImage();
+    if (!clipboard) {
+      if (!quiet) {
+        model.toast(t("composer.clipboard_no_image"));
+      }
+      return false;
+    }
+    const response = await fetch(clipboard.url);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const format = clipboardImageFormat(bytes);
+    const staged = stageAttachmentBytes(
+      model.client,
+      format.name,
+      bytes,
+      format.mime,
+      format.name,
+    );
+    if (!staged.ok || !staged.path) {
+      model.toast(
+        staged.error === "attachment_too_large"
+          ? t("composer.attachment_too_large", { name: format.name })
+          : t("composer.paste_image_failed"),
+        undefined,
+        "danger",
+      );
+      return false;
+    }
+    await model.attachPaths([staged.path]);
+    return true;
+  } catch {
+    if (!quiet) {
+      model.toast(t("composer.paste_image_failed"), undefined, "danger");
+    }
+    return false;
+  }
+}
+
+async function stageClipboardFile(model: AppModel, file: File): Promise<string | null> {
+  const name = file.name || "file";
+  if (file.size > MAX_STAGE_BYTES) {
+    model.toast(
+      t("composer.attachment_too_large", { name }),
+      undefined,
+      "danger",
+    );
+    return null;
+  }
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const staged = stageAttachmentBytes(
+      model.client,
+      name,
+      bytes,
+      file.type || "",
+      "file",
+    );
+    if (!staged.ok || !staged.path) {
+      model.toast(
+        staged.error === "attachment_too_large"
+          ? t("composer.attachment_too_large", { name })
+          : t("composer.attachment_read_failed", { name }),
+        undefined,
+        "danger",
+      );
+      return null;
+    }
+    return staged.path;
+  } catch {
+    model.toast(
+      t("composer.attachment_read_failed", { name }),
+      undefined,
+      "danger",
+    );
+    return null;
+  }
 }
 
 function modelLabel(id: string): string {
@@ -507,6 +652,164 @@ function ModelChip(props: { model: AppModel }) {
   );
 }
 
+function ComposerImageTile(props: {
+  model: AppModel;
+  attachment: AttachmentDraft;
+  dataUrl: string;
+  index: number;
+  previewItems: () => ImageLightboxItem[];
+}) {
+  const model = props.model;
+  const attachment = props.attachment;
+  const removeLabel = () =>
+    t("composer.remove_attachment_accessibility", { name: attachment.name });
+  const open = () => {
+    const items = props.previewItems();
+    const index = items.findIndex((item) => item.path === attachment.path);
+    model.openLightbox(items, index < 0 ? 0 : index);
+  };
+  return (
+    <View
+      testID={`composer-attachment-${props.index}`}
+      class="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden border border-border bg-muted hover:border-primary focus-within:border-primary"
+    >
+      <View
+        role="button"
+        focusable
+        accessibilityLabel={t("composer.attached_image_accessibility", {
+          name: attachment.name,
+        })}
+        tooltip={
+          <TooltipContent
+            text={t("composer.preview_attachment", { name: attachment.name })}
+          />
+        }
+        onPress={open}
+        class="flex h-full w-full cursor-pointer items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Image
+          testID={`composer-attachment-image-${props.index}`}
+          src={props.dataUrl}
+          class="h-full w-full object-cover"
+        />
+      </View>
+      <Button
+        label="×"
+        variant="ghost"
+        size="icon-xs"
+        class="absolute right-0 top-0 border-0 bg-background hover:border-0 hover:bg-secondary"
+        accessibilityLabel={removeLabel()}
+        tooltip={<TooltipContent text={removeLabel()} />}
+        onPress={() => model.removeAttachment(attachment.key)}
+      />
+    </View>
+  );
+}
+
+function ComposerFileChip(props: {
+  model: AppModel;
+  attachment: AttachmentDraft;
+  index: number;
+}) {
+  const model = props.model;
+  const attachment = props.attachment;
+  const removeLabel = () =>
+    t("composer.remove_attachment_accessibility", { name: attachment.name });
+  return (
+    <View
+      testID={`composer-attachment-${props.index}`}
+      role="group"
+      accessibilityLabel={t("composer.attached_accessibility", {
+        kind: attachment.kind,
+        name: attachment.name,
+      })}
+      class="flex h-14 min-w-0 max-w-[240px] shrink-0 flex-row items-center gap-2 bg-secondary px-2 hover:bg-accent focus-within:bg-accent"
+    >
+      <View class="flex h-9 w-9 shrink-0 items-center justify-center bg-background">
+        <FileTypeIcon path={attachment.path} size="sm" tone="muted" />
+      </View>
+      <View class="flex min-w-0 flex-1 flex-col gap-0.5">
+        <Text class="min-w-0 truncate font-mono text-xs font-bold text-foreground">
+          {attachment.name}
+        </Text>
+        <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+          {attachmentMeta(attachment)}
+        </Text>
+      </View>
+      <Button
+        label="×"
+        variant="ghost"
+        size="icon-xs"
+        class="border-0 bg-transparent hover:border-0 hover:bg-background"
+        accessibilityLabel={removeLabel()}
+        tooltip={<TooltipContent text={removeLabel()} />}
+        onPress={() => model.removeAttachment(attachment.key)}
+      />
+    </View>
+  );
+}
+
+function ComposerTerminalChip(props: {
+  model: AppModel;
+  attachment: AttachmentDraft;
+  dataUrl: string | null;
+  index: number;
+  previewItems: () => ImageLightboxItem[];
+}) {
+  const model = props.model;
+  const attachment = props.attachment;
+  const interactive = () =>
+    attachment.kind === "image" && (props.dataUrl ?? "").length > 0;
+  const removeLabel = () =>
+    t("composer.remove_attachment_accessibility", { name: attachment.name });
+  const open = () => {
+    if (!interactive()) {
+      return;
+    }
+    const items = props.previewItems();
+    const index = items.findIndex((item) => item.path === attachment.path);
+    model.openLightbox(items, index < 0 ? 0 : index);
+  };
+  return (
+    <View
+      testID={`composer-attachment-${props.index}`}
+      class="flex min-w-0 max-w-full shrink-0 flex-row items-center gap-1 bg-secondary px-1.5 py-0.5"
+    >
+      <View
+        role={interactive() ? "button" : "group"}
+        focusable={interactive()}
+        accessibilityLabel={
+          interactive()
+            ? t("composer.attached_image_accessibility", { name: attachment.name })
+            : t("composer.attached_accessibility", {
+                kind: attachment.kind,
+                name: attachment.name,
+              })
+        }
+        onPress={interactive() ? open : undefined}
+        class="flex min-w-0 flex-row items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
+          {attachmentGlyph(attachment)}
+        </Text>
+        <Text class="min-w-0 max-w-[160px] truncate font-mono text-[11px] font-bold text-foreground">
+          {attachment.name}
+        </Text>
+        <Text class="min-w-0 max-w-[120px] truncate font-mono text-[11px] text-muted-foreground">
+          {attachmentMeta(attachment)}
+        </Text>
+      </View>
+      <Button
+        label="×"
+        variant="ghost"
+        size="xs"
+        accessibilityLabel={removeLabel()}
+        onPress={() => model.removeAttachment(attachment.key)}
+      />
+    </View>
+  );
+}
+
 function AttachButton(props: { model: AppModel }) {
   const model = props.model;
   const open = signal(false);
@@ -514,22 +817,7 @@ function AttachButton(props: { model: AppModel }) {
   const close = () => open.set(false);
   const imageCount = () =>
     model.attachments().filter((item) => item.kind === "image").length;
-  const pasteImage = async () => {
-    try {
-      const clipboard = await Clipboard.readImage();
-      if (!clipboard) {
-        model.toast(t("composer.clipboard_no_image"));
-        return;
-      }
-      const response = await fetch(clipboard.url);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const target = `/tmp/dotcode-paste-${Date.now()}.png`;
-      await writeFile(target, bytes);
-      await model.attachPaths([target]);
-    } catch {
-      model.toast(t("composer.paste_image_failed"), undefined, "danger");
-    }
-  };
+  const pasteImage = () => attachClipboardImage(model);
   return (
     <Popover
       placement="top"
@@ -1425,66 +1713,84 @@ export function ComposerDock(props: { model: AppModel }) {
     }
   };
 
-  const pasteImage = async () => {
-    try {
-      const clipboard = await Clipboard.readImage();
-      if (!clipboard) {
-        model.toast(t("composer.clipboard_no_image"));
-        return;
-      }
-      const response = await fetch(clipboard.url);
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const target = `/tmp/dotcode-paste-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
-      await writeFile(target, bytes);
-      await model.attachPaths([target]);
-    } catch {
-      model.toast(t("composer.paste_image_failed"), undefined, "danger");
-    }
-  };
-
   const handleDrop = async (event: {
     uris: string[];
     files: { file: File | null; name: string; type: string; size: number; status: string }[];
   }) => {
-    const paths: string[] = [];
-    if (event.uris.length > 0) {
-      for (const uri of event.uris) {
-        if (uri.startsWith("file://")) {
-          try {
-            paths.push(decodeURIComponent(uri.replace(/^file:\/\/(localhost)?/, "")));
-          } catch {
-            // Ignore malformed file URI.
-          }
-        }
+    const paths: string[] = fileUrisToPaths(event.uris ?? []);
+    for (const item of event.files ?? []) {
+      const file = item.file;
+      if (!file || item.size > MAX_STAGE_BYTES) {
+        model.toast(
+          t("composer.attachment_too_large", { name: item.name }),
+          undefined,
+          "danger",
+        );
+        continue;
       }
-    } else {
-      for (const item of event.files) {
-        const file = item.file;
-        if (!file) {
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const staged = stageAttachmentBytes(
+          model.client,
+          item.name || file.name || "file",
+          bytes,
+          item.type || file.type || "",
+          "file",
+        );
+        if (!staged.ok || !staged.path) {
           model.toast(
-            t("composer.attachment_too_large", { name: item.name }),
+            staged.error === "attachment_too_large"
+              ? t("composer.attachment_too_large", { name: item.name })
+              : t("composer.attachment_read_failed", { name: item.name }),
             undefined,
             "danger",
           );
           continue;
         }
-        try {
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          const safe = item.name.replace(/[^A-Za-z0-9._-]/g, "_") || "file";
-          const target = `/tmp/dotcode-drop-${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${safe}`;
-          await writeFile(target, bytes);
-          paths.push(target);
-        } catch {
-          model.toast(
-            t("composer.attachment_read_failed", { name: item.name }),
-            undefined,
-            "danger",
-          );
-        }
+        paths.push(staged.path);
+      } catch {
+        model.toast(
+          t("composer.attachment_read_failed", { name: item.name }),
+          undefined,
+          "danger",
+        );
       }
     }
     if (paths.length > 0) {
       await model.attachPaths(paths);
+    }
+  };
+
+  const handlePaste = async (event: {
+    text?: string | null;
+    files?: File[] | null;
+    tooLarge?: { name: string; type?: string | null; size?: number }[] | null;
+    uris?: string[] | null;
+  }) => {
+    const files = event.files ?? [];
+    const uris = event.uris ?? [];
+    const tooLarge = event.tooLarge ?? [];
+    for (const item of tooLarge) {
+      model.toast(
+        t("composer.attachment_too_large", { name: item.name }),
+        undefined,
+        "danger",
+      );
+    }
+    const paths: string[] = fileUrisToPaths(uris);
+    for (const file of files) {
+      const staged = await stageClipboardFile(model, file);
+      if (staged) {
+        paths.push(staged);
+      }
+    }
+    if (paths.length > 0) {
+      await model.attachPaths(paths);
+    }
+    if (files.length === 0 && uris.length === 0 && tooLarge.length === 0) {
+      if (!(event.text ?? "").trim()) {
+        await attachClipboardImage(model, platform.idiom !== "terminal");
+      }
     }
   };
 
@@ -1520,7 +1826,7 @@ export function ComposerDock(props: { model: AppModel }) {
 
   const attachmentsHeader = () => {
     const list = model.attachments();
-    if (list.length === 0) {
+    if (list.length === 0 && !dragActive()) {
       return undefined;
     }
     const previewItems = () =>
@@ -1534,104 +1840,49 @@ export function ComposerDock(props: { model: AppModel }) {
     return (
       <View
         testID="composer-attachments"
-        class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 pb-1"
+        class="flex w-full min-w-0 flex-row flex-wrap items-center gap-1.5 pb-0.5"
       >
-        {list.map((attachment) => {
-          if (platform.idiom === "terminal") {
-            return (
-              <View class="flex min-w-0 max-w-full flex-row items-center gap-2 border border-border bg-background px-2 py-1">
-                <View
-                  role="group"
-                  accessibilityLabel={t("composer.attached_accessibility", {
-                    kind: attachment.kind,
-                    name: attachment.name,
-                  })}
-                  class="flex min-w-0 flex-1 flex-row items-center gap-1.5"
-                >
-                  <Text class="shrink-0 font-mono text-[11px] font-bold text-muted-foreground">
-                    {attachmentGlyph(attachment)}
-                  </Text>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-foreground">
-                    {attachment.name}
-                  </Text>
-                  <Text class="min-w-0 truncate font-mono text-[11px] text-muted-foreground">
-                    {attachmentMeta(attachment)}
-                  </Text>
-                </View>
-                <Button
-                  label={t("composer.remove_label")}
-                  variant="ghost"
-                  size="xs"
-                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
-                    name: attachment.name,
-                  })}
-                  onPress={() => model.removeAttachment(attachment.key)}
-                />
-              </View>
-            );
-          }
+        <If when={dragActive()}>
+          <View
+            testID="composer-drop-hint"
+            class="flex min-w-0 flex-1 items-center justify-center border border-dashed border-primary bg-card px-2 py-1.5"
+          >
+            <Text class="min-w-0 truncate font-mono text-[11px] font-bold text-foreground">
+              {t("composer.drop_hint")}
+            </Text>
+          </View>
+        </If>
+        {list.map((attachment, index) => {
           const dataUrl =
             attachment.kind === "image" ? attachment.image?.dataUrl ?? null : null;
-          if (dataUrl) {
+          if (platform.idiom === "terminal") {
             return (
-              <View class="flex min-w-0 flex-row items-center gap-2 border border-border bg-background p-1.5">
-                <View
-                  role="button"
-                  focusable
-                  accessibilityLabel={t("composer.attached_image_accessibility", {
-                    name: attachment.name,
-                  })}
-                  onPress={() => {
-                    const items = previewItems();
-                    const index = items.findIndex((item) => item.src === dataUrl);
-                    model.openLightbox(items, index < 0 ? 0 : index);
-                  }}
-                  class="cursor-pointer"
-                >
-                  <Image src={dataUrl} class="h-10 w-10 object-cover" />
-                </View>
-                <View class="flex min-w-0 flex-col gap-0.5">
-                  <Text class="max-w-[180px] truncate font-mono text-xs font-bold text-foreground">
-                    {attachment.name}
-                  </Text>
-                  <Text class="max-w-[180px] truncate font-mono text-[11px] text-muted-foreground">
-                    {attachmentMeta(attachment)}
-                  </Text>
-                </View>
-                <Button
-                  label={t("composer.remove_label")}
-                  variant="ghost"
-                  size="xs"
-                  accessibilityLabel={t("composer.remove_attachment_accessibility", {
-                    name: attachment.name,
-                  })}
-                  onPress={() => model.removeAttachment(attachment.key)}
-                />
-              </View>
+              <ComposerTerminalChip
+                model={model}
+                attachment={attachment}
+                dataUrl={dataUrl}
+                index={index}
+                previewItems={previewItems}
+              />
+            );
+          }
+          if (attachment.kind === "image" && dataUrl) {
+            return (
+              <ComposerImageTile
+                model={model}
+                attachment={attachment}
+                dataUrl={dataUrl}
+                index={index}
+                previewItems={previewItems}
+              />
             );
           }
           return (
-            <Attachment
-              name={attachment.name}
-              meta={attachmentMeta(attachment)}
-              glyph={attachmentGlyph(attachment)}
-              status="ready"
-              size="xs"
-              accessibilityLabel={t("composer.attached_accessibility", {
-                kind: attachment.kind,
-                name: attachment.name,
-              })}
-            >
-              <Button
-                label={t("composer.remove_label")}
-                variant="ghost"
-                size="xs"
-                accessibilityLabel={t("composer.remove_attachment_accessibility", {
-                  name: attachment.name,
-                })}
-                onPress={() => model.removeAttachment(attachment.key)}
-              />
-            </Attachment>
+            <ComposerFileChip
+              model={model}
+              attachment={attachment}
+              index={index}
+            />
           );
         })}
       </View>
@@ -1888,6 +2139,11 @@ export function ComposerDock(props: { model: AppModel }) {
           cancelling={snapshot().cancelling}
           disabled={waiting()}
           accessibilityLabel={t("composer.message_accessibility")}
+          pasteMaxSize={MAX_STAGE_BYTES}
+          allowEmptySubmit={model.attachments().length > 0}
+          onPaste={(event) => {
+            void handlePaste(event);
+          }}
           ghostSuggestion={ghostSuggestion()}
           history={historyList()}
           historySearch

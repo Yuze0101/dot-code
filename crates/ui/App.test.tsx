@@ -286,6 +286,28 @@ function openHarness(
   });
 }
 
+async function attachImageViaMenu(app: App, path: string) {
+  await app.waitFor("label:Attach images or files");
+  await app.press("label:Attach images or files");
+  if (app.shows("id:terminal-shell")) {
+    await app.press("Attach file by path…");
+    await app.waitFor("text:Attach file");
+    await app.type("label:Attach file", path);
+    await app.press("Attach");
+  } else {
+    await app.press("Choose images…");
+  }
+}
+
+async function attachFileViaPath(app: App, path: string) {
+  await app.waitFor("label:Attach images or files");
+  await app.press("label:Attach images or files");
+  await app.press("Attach file by path…");
+  await app.waitFor("text:Attach file");
+  await app.type("label:Attach file", path);
+  await app.press("Attach");
+}
+
 function layoutWidthFor(app: App, width: number) {
   return app.shows("id:terminal-shell") ? Math.floor(width / 8) * 8 : width;
 }
@@ -1954,12 +1976,16 @@ test("composer attaches an image chosen from the host", async () => {
   } else {
     await app.press("Choose images…");
   }
-  await app.waitFor("text:shot.png");
-  expect(app.texts()).toContain("shot.png");
-  expect(app.shows("label:Attached image shot.png")).toBe(true);
+  await app.waitFor("label:Attached image shot.png");
   expect(app.shows("label:Remove shot.png")).toBe(true);
+  expect(app.shows("id:composer-attachments")).toBe(true);
+  expect(app.shows("id:composer-attachment-0")).toBe(true);
+  if (!terminal) {
+    expect(app.shows("id:composer-attachment-image-0")).toBe(true);
+  }
   await app.press("label:Remove shot.png");
-  await app.waitUntil(() => app.texts().includes("shot.png") === false);
+  await app.waitUntil(() => app.shows("label:Attached image shot.png") === false);
+  expect(app.shows("id:composer-attachments")).toBe(false);
 });
 
 test("composer slash menu, file mentions and shell commands execute", async () => {
@@ -2179,8 +2205,10 @@ test("dropping a local image attaches it to the composer", async () => {
     return;
   }
   await app.dropFiles("id:composer-dock", ["file:///tmp/drop.png"]);
-  await app.waitFor("text:drop.png");
+  await app.waitFor("label:Attached image drop.png");
   expect(app.shows("label:Remove drop.png")).toBe(true);
+  expect(app.shows("id:composer-attachment-image-0")).toBe(true);
+  expect(app.shows("id:composer-attachments")).toBe(true);
 });
 
 test("next-question suggestion appears when enabled and Tab accepts it", async () => {
@@ -3060,4 +3088,464 @@ test("workspace unsubscribes once before shutdown on unmount and ignores late pu
   await app.waitUntil(() => app.texts().some((text) => text.includes(finalStatus)));
   await app.wait(500);
   expect(app.texts().some((text) => text.includes(finalStatus))).toBe(true);
+});
+
+
+test("composer attachments render compact tiles, open the lightbox and remove cleanly", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 1024,
+            resized: true,
+            width: 64,
+            height: 64,
+          },
+        },
+        attachments: {
+          "/work/dot-code/src/app.ts": {
+            ok: true,
+            attachment: {
+              name: "app.ts",
+              path: "/work/dot-code/src/app.ts",
+              mime: "text/plain",
+              kind: "text",
+              size: 48,
+              text: "export const app = 1;\n",
+              truncated: false,
+            },
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await attachFileViaPath(app, "/work/dot-code/src/app.ts");
+  await app.waitFor("label:Attached text app.ts");
+  await app.waitFor("text:app.ts");
+  expect(app.texts()).toContain("app.ts");
+  expect(app.texts().some((text) => text.includes("48 B") || text.includes("text/plain"))).toBe(true);
+  expect(app.shows("label:Remove shot.png")).toBe(true);
+  expect(app.shows("label:Remove app.ts")).toBe(true);
+
+  const attachments = app.layout("id:composer-attachments");
+  const dock = app.layout("id:composer-dock");
+  expect(attachments).not.toBeNull();
+  expect(dock).not.toBeNull();
+  expect(attachments!.width).toBeLessThanOrEqual(dock!.width + 1);
+
+  if (terminal) {
+    expect(app.texts()).toContain("IMG");
+    expect(app.texts()).toContain("TXT");
+    expect(app.shows("id:composer-attachment-image-0")).toBe(false);
+  } else {
+    expect(app.shows("id:composer-attachment-image-0")).toBe(true);
+    expect(app.shows("id:file-type-ts")).toBe(true);
+    await app.hover("label:Attached image shot.png");
+  }
+
+  await app.press("label:Attached image shot.png");
+  await app.waitFor("id:image-lightbox");
+  expect(app.texts()).toContain("shot.png");
+  if (terminal) {
+    expect(app.texts().some((text) => text.includes("unavailable in the terminal"))).toBe(true);
+  }
+  await app.press("Close image preview");
+  await app.waitUntil(() => app.shows("id:image-lightbox") === false);
+
+  await app.press("label:Remove shot.png");
+  await app.waitUntil(() => app.shows("label:Attached image shot.png") === false);
+  expect(app.shows("label:Attached text app.ts")).toBe(true);
+  await app.press("label:Remove app.ts");
+  await app.waitUntil(() => app.shows("id:composer-attachments") === false);
+});
+
+test("dropping image and file URIs attaches them without opening a file", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        images: {
+          "/tmp/drop.png": {
+            name: "drop.png",
+            mime: "image/png",
+            path: "/tmp/drop.png",
+            bytes: 256,
+            originalBytes: 256,
+            resized: false,
+            width: 32,
+            height: 32,
+          },
+        },
+        attachments: {
+          "/work/dot-code/notes.txt": {
+            ok: true,
+            attachment: {
+              name: "notes.txt",
+              path: "/work/dot-code/notes.txt",
+              mime: "text/plain",
+              kind: "text",
+              size: 12,
+              text: "hello notes",
+              truncated: false,
+            },
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
+  await app.dropFiles("id:composer-dock", [
+    "file:///tmp/drop.png",
+    "file:///work/dot-code/notes.txt",
+  ]);
+  await app.waitFor("label:Attached image drop.png");
+  await app.waitFor("label:Attached text notes.txt");
+  expect(app.shows("id:composer-attachment-image-0")).toBe(true);
+  expect(app.shows("label:Remove drop.png")).toBe(true);
+  expect(app.shows("label:Remove notes.txt")).toBe(true);
+  expect(app.shows("id:side-drawer")).toBe(false);
+  expect(app.shows("id:composer-drop-hint")).toBe(false);
+});
+
+test("sending an image keeps the transcript image and clears the composer", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await app.type("id:composer-input", "Describe the image");
+  await app.press("Send");
+  await app.waitUntil(() => app.shows("id:composer-attachments") === false);
+  await app.waitFor("text:Describe the image");
+  await app.waitFor("text:ECHO Describe the image");
+  await app.waitFor("label:Attached image shot.png");
+  expect(app.value("id:composer-input")).toBe("");
+  expect(app.count("label:Attached image shot.png")).toBeGreaterThan(0);
+});
+
+test("queued attachments survive take back and stop", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        holdRun: true,
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "first task");
+  await app.press("Send");
+  await app.waitFor("text:Stop");
+
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await app.type("id:composer-input", "queued with image");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("text:Waiting to be sent · 1 attachment");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+
+  await app.press("Take back");
+  await app.waitFor("label:Attached image shot.png");
+  expect(app.value("id:composer-input")).toContain("queued with image");
+  expect(app.texts().some((text) => text.includes("Waiting to be sent"))).toBe(false);
+
+  await app.keyboard.press("escape");
+  await app.waitFor("text:STOPPED");
+  expect(app.shows("label:Attached image shot.png")).toBe(true);
+  await app.press("label:Remove shot.png");
+  await app.waitUntil(() => app.shows("label:Attached image shot.png") === false);
+}, 60000);
+
+test("draft attachments follow each session and removals persist", async () => {
+  const eventsBySession = {
+    s1: [event("assistant", { text: "First session" })],
+    s2: [event("assistant", { text: "Session B selected" })],
+  };
+  const app = await openHarness(
+    activeFixture(
+      { events: eventsBySession.s1 },
+      {
+        eventsBySession,
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await app.type("id:composer-input", "draft in s1");
+
+  await app.press("label:Session B");
+  await app.waitFor("text:Session B selected");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+  expect(app.value("id:composer-input")).toBe("");
+  await app.type("id:composer-input", "draft in s2");
+
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.value("id:composer-input") === "draft in s1");
+  await app.waitFor("label:Attached image shot.png");
+  await app.press("label:Remove shot.png");
+  await app.waitUntil(() => app.shows("label:Attached image shot.png") === false);
+
+  await app.press("label:Session B");
+  await app.waitUntil(() => app.value("id:composer-input") === "draft in s2");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+  await app.press("label:Fix login");
+  await app.waitUntil(() => app.value("id:composer-input") === "draft in s1");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+});
+
+test("external pushes keep staged draft attachments", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+        externalPush: {
+          delayMs: 220,
+          sessions: [...sessions, session("s3", "External session")],
+          settings: { configPath: "/tmp/external-config.json" },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  await app.type("id:composer-input", "keep attachment");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:General settings");
+  await app.waitFor("text:Configuration: /tmp/external-config.json");
+  await app.press("label:Close settings");
+  await app.waitFor("id:composer-input");
+  expect(app.value("id:composer-input")).toBe("keep attachment");
+  expect(app.shows("label:Attached image shot.png")).toBe(true);
+  expect(app.texts()).toContain("External session");
+});
+
+test("pasting text leaves the composer text unchanged", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-input");
+  await app.paste("id:composer-input", { text: "plain paste" });
+  expect(app.value("id:composer-input")).toBe("plain paste");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+});
+
+test("composer paste attaches images, files and local file URLs without path text", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        attachments: {
+          "/work/dot-code/notes.txt": {
+            ok: true,
+            attachment: {
+              name: "notes.txt",
+              path: "/work/dot-code/notes.txt",
+              mime: "text/plain",
+              kind: "text",
+              size: 12,
+              text: "hello notes",
+              truncated: false,
+            },
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-input");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    await app.paste("id:composer-input", {
+      files: ["crates/ui/tests/fixtures/shot.png"],
+    });
+    await app.waitFor(
+      "text:Attachments cannot be pasted in the terminal. Use Attach file by path instead.",
+    );
+    expect(app.shows("id:composer-attachments")).toBe(false);
+    await app.paste("id:composer-input", { text: "terminal paste" });
+    expect(app.value("id:composer-input")).toBe("terminal paste");
+    return;
+  }
+
+  await app.paste("id:composer-input", {
+    files: ["crates/ui/tests/fixtures/shot.png"],
+  });
+  await app.waitFor("label:Attached image shot.png");
+  expect(app.value("id:composer-input")).toBe("");
+  expect(app.shows("id:composer-attachment-image-0")).toBe(true);
+
+  await app.paste("id:composer-input", {
+    files: ["crates/ui/tests/fixtures/shot.png"],
+  });
+  await app.waitFor("text:This image is already attached.");
+  expect(app.count("label:Attached image shot.png")).toBe(1);
+
+  await app.paste("id:composer-input", { text: "plain text" });
+  expect(app.value("id:composer-input")).toBe("plain text");
+  expect(app.count("label:Attached image shot.png")).toBe(1);
+  await app.clear("id:composer-input");
+
+  await app.paste("id:composer-input", {
+    files: ["crates/ui/tests/fixtures/notes.txt"],
+  });
+  await app.waitFor("label:Attached text notes.txt");
+  expect(app.value("id:composer-input")).toBe("");
+  expect(app.texts().some((text) => text.includes("24 B"))).toBe(true);
+  await app.press("label:Remove notes.txt");
+  await app.waitUntil(() => app.shows("label:Attached text notes.txt") === false);
+
+  await app.paste("id:composer-input", {
+    uris: ["file:///work/dot-code/notes.txt"],
+  });
+  await app.waitFor("label:Attached text notes.txt");
+  expect(app.value("id:composer-input")).toBe("");
+
+  await app.paste("id:composer-input", {
+    text: "look at this",
+    uris: ["file:///work/dot-code/extra.png"],
+  });
+  await app.waitFor("label:Attached image extra.png");
+  expect(app.value("id:composer-input")).toBe("look at this");
+  expect(app.shows("id:composer-attachment-image-2")).toBe(true);
+});
+
+test("composer paste enforces the eight image limit", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-input");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
+  const uris = Array.from({ length: 9 }, (_, index) => `file:///work/dot-code/img-${index + 1}.png`);
+  await app.paste("id:composer-input", { uris });
+  await app.waitFor("text:Eight images at most.");
+  await app.waitFor("label:Attached image img-8.png");
+  expect(app.shows("label:Attached image img-9.png")).toBe(false);
+  expect(app.count("id:composer-attachments")).toBe(1);
+});
+
+test("attachment-only messages send with image paths", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedImages: ["/tmp/shot.png"],
+        images: {
+          "/tmp/shot.png": {
+            name: "shot.png",
+            mime: "image/png",
+            path: "/tmp/shot.png",
+            bytes: 512,
+            originalBytes: 512,
+            resized: false,
+            width: 64,
+            height: 64,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await attachImageViaMenu(app, "/tmp/shot.png");
+  await app.waitFor("label:Attached image shot.png");
+  expect(app.value("id:composer-input")).toBe("");
+  await app.press("Send");
+  await app.waitUntil(() => app.shows("id:composer-attachments") === false);
+  await app.waitFor("text:(see the image)");
+  await app.waitFor("label:Attached image shot.png");
+  expect(app.shows("id:composer-attachments")).toBe(false);
+});
+
+test("attach menu keeps the clipboard paste entry as a discoverable fallback", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  await app.waitFor("label:Attach images or files");
+  await app.press("label:Attach images or files");
+  if (terminal) {
+    expect(app.shows("label:Attach file by path…")).toBe(true);
+    expect(app.shows("label:Paste image from clipboard")).toBe(false);
+    expect(app.shows("label:Choose images…")).toBe(false);
+    await app.press("Attach file by path…");
+    await app.waitFor("text:Attach file");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => app.shows("text:Attach file") === false);
+    return;
+  }
+  expect(app.shows("label:Choose images…")).toBe(true);
+  expect(app.shows("label:Paste image from clipboard")).toBe(true);
+  expect(app.shows("label:Attach file by path…")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => app.shows("label:Paste image from clipboard") === false);
 });
