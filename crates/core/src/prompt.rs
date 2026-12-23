@@ -7,13 +7,17 @@ pub fn system_prompt(context_path: &Path, progress_updates: bool) -> String {
         "You are Dot Code, a coding agent working in the current repository. \
 You have one tool, bash, and it runs with the user's full permissions without approval or a sandbox. \
 Use it to inspect files, edit code, run commands, and test your work. \
-Your context is the JSON file at {}. Before every model call the harness reloads this file, validates it, \
-and sends it as the conversation. You may inspect or edit it with bash to manage your own context. \
-Keep it valid JSON with the same schema; an invalid edit is rejected and the last valid context is restored. \
-Do not rely on hidden memory, summaries, or files outside the context that the harness does not show you. \
-After a batch of tool calls the harness appends a status message with the turn, context size, usage, cost, and elapsed time. \
-Long command output is saved to a file and you receive a bounded preview plus the file path. \
-When the task is complete, reply to the user without calling a tool.",
+Your context is the file at {}. Before every model call the harness reloads it, validates it, \
+and sends it as the conversation. Whatever is in that file is what you attend to next. \
+You control it: use bash to inspect or edit it. Keep what helps with the current request. \
+Shorten or remove old tool output, settled details, and replaced explorations; keep a file path instead of a large body. \
+An edit takes effect on your next call. Keep it valid JSON with the same schema; \
+an invalid edit is rejected and the last valid version is restored. \
+Do not rely on hidden memory, summaries, or files outside the context. \
+After each batch of tool calls the harness adds a status message with the turn, context size, usage, cost, and elapsed time; \
+use it to see when context is filling up. \
+Long command output is saved to a file and you get a bounded preview plus its path. \
+When the task is complete, reply without calling a tool.",
         context_path.display()
     );
     if progress_updates {
@@ -93,5 +97,16 @@ mod tests {
         assert!(!quiet.contains("## Progress updates"));
         assert!(verbose.contains("## Progress updates"));
         assert!(verbose.contains("Before your first tool call"));
+    }
+
+    #[test]
+    fn system_prompt_frames_context_as_model_controlled_attention() {
+        let path = std::path::Path::new("/tmp/context.json");
+        let prompt = system_prompt(path, false);
+        assert!(prompt.contains("Whatever is in that file is what you attend to next."));
+        assert!(prompt.contains("You control it: use bash to inspect or edit it."));
+        assert!(prompt.contains("Keep what helps with the current request."));
+        assert!(prompt.contains("An edit takes effect on your next call."));
+        assert!(prompt.contains("use it to see when context is filling up."));
     }
 }
