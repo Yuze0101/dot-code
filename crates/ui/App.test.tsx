@@ -14,12 +14,14 @@ import type {
   ProfileInfo,
   ProjectRow,
   ProjectScriptRow,
+  ServiceHealthRow,
   SessionRow,
   Snapshot,
   TerminalReadRow,
   TrashEntryRow,
   UsageHistoryItemRow,
   UserCommandRow,
+  WorkspaceRow,
 } from "./src/workspace";
 import { EMPTY_SNAPSHOT } from "./src/workspace-state";
 
@@ -72,6 +74,8 @@ interface Fixture {
   fileContents?: Record<string, FileContentRow>;
   settings?: Record<string, unknown>;
   trash?: TrashEntryRow[];
+  workspaces?: WorkspaceRow[];
+  serviceHealth?: Partial<ServiceHealthRow>;
   git?: {
     files?: GitFileRow[];
     diff?: Record<string, string>;
@@ -1561,12 +1565,14 @@ test("settings pages, progress toggle and trash restore work", async () => {
   expect(app.texts()).toContain("Old task");
   await app.press("Restore");
   await app.waitFor("text:Conversation restored.");
-  await app.waitUntil(() => app.texts().includes("Old task") === false);
+  await app.waitUntil(() => app.texts().includes("Trash is empty"));
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Old task")));
   expect(app.texts()).toContain("Trash is empty");
 
   await app.press("label:Close settings");
   await app.waitUntil(() => app.shows("id:settings-window") === false);
   expect(app.shows("id:active-title")).toBe(true);
+  expect(app.texts().some((text) => text.includes("Old task"))).toBe(true);
 });
 
 test("command palette switches sessions and shortcuts toggle chrome", async () => {
@@ -2355,8 +2361,16 @@ test("settings edits skills, checks and removes MCP servers, and shows usage his
 
   await app.press("label:MCP servers settings");
   await app.waitFor("text:fs");
+  expect(
+    app.texts().some((text) => text.includes("MCP tools are not callable by the agent")),
+  ).toBe(true);
   await app.press("id:mcp-check-fs");
   await app.waitUntil(() => app.texts().some((text) => text.includes("read_file: Read files from disk")));
+  expect(
+    app.texts().some((text) =>
+      text.includes("Listed by the server only; the agent cannot call these tools."),
+    ),
+  ).toBe(true);
   await app.press("id:mcp-remove-fs");
   await app.waitFor("text:Remove fs?");
   await app.press("Remove");
@@ -2372,6 +2386,203 @@ test("settings edits skills, checks and removes MCP servers, and shows usage his
   await app.waitFor("text:FOLDERS");
   await app.waitUntil(() => app.texts().includes("dot-code"));
 
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.shows("id:settings-window") === false);
+});
+
+test("about page reports service health and recovery with masked diagnostics", async () => {
+  const homePath = "/home/alice/.dot-code";
+  const recovery = {
+    available: true,
+    reason: null,
+    needsRecovery: true,
+    state: "idle" as const,
+    tone: "danger" as const,
+    title: "Configuration file is damaged",
+    detail: "config.json could not be parsed; a valid backup is available to restore.",
+    summary: [{ label: "config.json", value: "bad json" }],
+    backupAvailable: true,
+    backupReason: null,
+    backupPath: `${homePath}/config.json.bak`,
+    configBackupAvailable: true,
+    configBackupPath: `${homePath}/config.json.bak`,
+    dataDirAvailable: true,
+    diagnosticsAvailable: true,
+    recoveredLabel: null,
+    error: null,
+    issues: [
+      {
+        kind: "config_damaged",
+        sessionId: null,
+        path: `${homePath}/config.json`,
+        summary: "config.json could not be parsed",
+        backupAvailable: true,
+        backupReason: null,
+      },
+    ],
+  };
+  const app = await openHarness(
+    activeFixture(
+      { recovery },
+      {
+        settings: {
+          home: homePath,
+          dataDir: homePath,
+          configPath: `${homePath}/config.json`,
+          sessionsPath: `${homePath}/sessions`,
+          trashPath: `${homePath}/trash`,
+        },
+        serviceHealth: { storageBytes: 4096, storageFiles: 7, terminals: 1 },
+      },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:About settings");
+  await app.waitFor("id:recovery-card");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Configuration file is damaged")),
+  );
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("version 0.1.0")),
+  );
+  expect(app.texts().some((text) => text.includes("1 terminals"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("Healthy · idle"))).toBe(true);
+  await app.press("Recover from backup");
+  await app.waitUntil(() =>
+    app.texts().some((text) =>
+      text.includes("Restored 1 file(s) from backup: config.json"),
+    ),
+  );
+  await app.press("Copy diagnostics");
+  await app.waitUntil(() => (app.clipboard() ?? "").includes("$DOT_CODE_HOME"));
+  const payload = JSON.parse(app.clipboard() ?? "{}");
+  expect(payload.settings.home).toBe("$DOT_CODE_HOME");
+  expect(payload.health.storageBytes).toBe(4096);
+  expect(payload.recovery.issues[0].path).toBe("$DOT_CODE_HOME/config.json");
+  expect(JSON.stringify(payload)).not.toContain("/home/alice");
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.shows("id:settings-window") === false);
+});
+
+test("healthy backup button is disabled while config backup exists", async () => {
+  const homePath = "/home/alice/.dot-code";
+  const app = await openHarness(
+    activeFixture(
+      {
+        recovery: {
+          available: true,
+          reason: "No recovery is needed; a config backup is available.",
+          needsRecovery: false,
+          state: "idle",
+          tone: null,
+          title: "",
+          detail: "",
+          summary: [],
+          backupAvailable: false,
+          backupReason: "No recovery is needed; a config backup is available.",
+          backupPath: null,
+          configBackupAvailable: true,
+          configBackupPath: `${homePath}/config.json.bak`,
+          dataDirAvailable: true,
+          diagnosticsAvailable: true,
+          recoveredLabel: null,
+          error: null,
+          issues: [],
+        },
+      },
+      { settings: { home: homePath, dataDir: homePath } },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:About settings");
+  await app.waitUntil(() =>
+    app.texts().some((text) =>
+      text.includes("No recovery is needed; a config backup is available."),
+    ),
+  );
+  expect(app.shows("id:recovery-card")).toBe(false);
+  await expect(app.press("Recover from backup…")).rejects.toMatchObject({
+    code: "ERR_NSH_TEST_DISABLED",
+  });
+  await app.press("label:Close settings");
+  await app.waitUntil(() => app.shows("id:settings-window") === false);
+});
+
+test("workspaces inventory shows owners, protects referenced rows, and cleans or copies safely", async () => {
+  const row = (
+    id: string,
+    bytes: number,
+    files: number,
+    owners: Array<{ id: string; title: string; trashed: boolean }>,
+    removable: boolean,
+    canMove: boolean,
+  ) => ({
+    id,
+    path: `/tmp/dot-code/data/workspaces/${id}`,
+    bytes,
+    files,
+    partial: false,
+    owners: owners.map((owner) => ({
+      ...owner,
+      archived: false,
+      noProject: true,
+    })),
+    removable,
+    removeReason: removable
+      ? null
+      : "This workspace is still owned by sessions (including Trash). Restore or remove them first.",
+    canMove,
+    moveReason: canMove
+      ? null
+      : "This workspace is shared with another conversation or Trash entry. Copy it instead, so the other conversation keeps its files.",
+  });
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedFolder: "/work/new-project",
+        workspaces: [
+          row("ws-owned", 2048, 2, [{ id: "conv-1", title: "No project task", trashed: false }], false, true),
+          row("ws-shared", 1024, 1, [{ id: "conv-2", title: "Shared task", trashed: true }], false, false),
+          row("ws-orphan", 512, 3, [], true, false),
+        ],
+      },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Workspaces settings");
+  await app.waitFor("text:NO-PROJECT WORKSPACES");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("No project task")));
+  expect(app.texts().some((text) => text.includes("Not used by a conversation"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("3 files"))).toBe(true);
+  await expect(
+    app.press("label:Move workspace ws-shared files to a project"),
+  ).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+
+  await app.press("label:Copy workspace ws-owned files to a project");
+  await app.waitFor("text:Copy workspace files to project?");
+  await app.press("id:confirm-dialog-action");
+  await app.waitUntil(() =>
+    app.texts().some((text) =>
+      text.includes("Copied workspace files to /work/new-project."),
+    ),
+  );
+
+  await app.press("label:Clean up workspace ws-orphan");
+  await app.waitFor("text:Permanently remove workspace");
+  await app.type("label:Permanently remove workspace", "ws-orphan");
+  await app.press("id:prompt-confirm");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Removed workspace ws-orphan.")),
+  );
+  await app.waitUntil(() => app.shows("id:workspace-row-ws-orphan") === false);
+  expect(app.shows("id:workspace-row-ws-owned")).toBe(true);
   await app.press("label:Close settings");
   await app.waitUntil(() => app.shows("id:settings-window") === false);
 });

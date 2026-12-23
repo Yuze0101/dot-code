@@ -33,6 +33,7 @@ mod trace;
 mod trash;
 mod usage;
 pub mod workspace_files;
+mod workspaces;
 mod worktrees;
 
 pub use attachment::ImageInfo;
@@ -65,7 +66,7 @@ pub use host::{
 pub use inbox::{InboxMessage, InboxStatus};
 pub use mcp::{McpServerInfo, McpToolInfo};
 pub use permissions::{PermissionEffect, ToolPermission, ToolPermissionMatrix};
-pub use recovery::{RecoveryIssue, RecoveryStatus, RecoverySummaryItem};
+pub use recovery::{RecoveryIssue, RecoveryStatus, RecoverySummaryItem, ServiceHealth};
 pub use revert::{RevertFilePreview, RevertPreview};
 pub use review::{ReviewChecks, ReviewInfo, ReviewStatus};
 pub use rewind::{PutBackOutcome, RewindError, RewindOutcome, RewindPreview};
@@ -80,4 +81,5 @@ pub use usage::{
     UsageSummary,
 };
 pub use workspace_files::{AttachmentInfo, BrowseItem, BrowseResult, ReadFileResult};
+pub use workspaces::{WorkspaceInventory, WorkspaceItem, WorkspaceOwner, WorkspaceTransfer};
 pub use worktrees::{WorktreeInfo, WorktreeList};

@@ -1780,6 +1780,57 @@ impl Core {
         }
     }
 
+    pub fn workspace_inventory(&self) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.workspace_inventory() {
+            Ok(inventory) => {
+                let mut value = serde_json::to_value(inventory).unwrap_or_else(|_| json!({}));
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("ok".to_string(), json!(true));
+                }
+                value.to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn remove_workspace(&self, id: String, confirm: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.remove_workspace(&id, &confirm) {
+            Ok(message) => json!({"ok": true, "message": message}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
+    pub fn transfer_workspace(
+        &mut self,
+        id: String,
+        destination: String,
+        mode: String,
+        confirm_move: bool,
+    ) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        match host.transfer_workspace(&id, &destination, &mode, confirm_move) {
+            Ok(transfer) => {
+                let mut value = serde_json::to_value(transfer).unwrap_or_else(|_| json!({}));
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("ok".to_string(), json!(true));
+                }
+                value.to_string()
+            }
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn get_settings(&self) -> String {
         let host = match self.host_or_error() {
             Ok(host) => host,

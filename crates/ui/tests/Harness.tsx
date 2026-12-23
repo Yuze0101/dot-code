@@ -17,6 +17,7 @@ import {
   type ProfileInfo,
   type ProjectRow,
   type ProjectScriptRow,
+  type ServiceHealthRow,
   type SessionRow,
   type SettingsInfoRow,
   type Snapshot,
@@ -25,6 +26,7 @@ import {
   type UsageHistoryItemRow,
   type UserCommandRow,
   type WorkbenchClient,
+  type WorkspaceRow,
   WorkspaceView,
 } from "../src/workspace";
 import { EMPTY_SNAPSHOT } from "../src/workspace-state";
@@ -119,6 +121,8 @@ interface Fixture {
   fileContents?: Record<string, FileContentRow>;
   settings?: Partial<SettingsInfoRow>;
   trash?: TrashEntryRow[];
+  workspaces?: WorkspaceRow[];
+  serviceHealth?: Partial<ServiceHealthRow>;
   git?: {
     files?: GitFileRow[];
     diff?: Record<string, string>;
@@ -402,6 +406,15 @@ class FakeWorkbench implements WorkbenchClient {
   fileContents: Record<string, FileContentRow>;
   settingsInfo: SettingsInfoRow;
   trashItems: TrashEntryRow[];
+  workspaceRows: WorkspaceRow[];
+  serviceHealthInfo?: Partial<ServiceHealthRow>;
+  lastWorkspaceCleanup: string | null = null;
+  lastWorkspaceTransfer: {
+    id: string;
+    destination: string;
+    mode: string;
+    confirmMove: boolean;
+  } | null = null;
   gitFixture: NonNullable<Fixture["git"]>;
   attachments: Record<string, AttachmentInspectRow>;
   terminals: TerminalReadRow[];
@@ -666,6 +679,11 @@ class FakeWorkbench implements WorkbenchClient {
       ...fixture.settings,
     };
     this.trashItems = fixture.trash ?? [];
+    this.workspaceRows = (fixture.workspaces ?? []).map((item) => ({
+      ...item,
+      owners: item.owners.map((owner) => ({ ...owner })),
+    }));
+    this.serviceHealthInfo = fixture.serviceHealth;
     this.gitFixture = fixture.git ?? {};
     this.attachments = fixture.attachments ?? {};
     this.terminals = (fixture.terminals ?? []).map((item) => ({ ...item }));
@@ -3505,12 +3523,148 @@ class FakeWorkbench implements WorkbenchClient {
       return JSON.stringify({ ok: false, error: "trash entry not found" });
     }
     this.trashItems = this.trashItems.filter((item) => item.id !== id);
-    return JSON.stringify({ ok: true, message: `restored ${entry.title}` });
+    const row: SessionRow = {
+      id: entry.id,
+      title: entry.title,
+      model: this.current.model,
+      status: "idle",
+      updatedAt: entry.deletedAt ?? "2026-12-20T09:00:00Z",
+      running: false,
+      cwd: entry.cwd,
+      branch: "",
+      archived: false,
+      pinned: false,
+      noProject: entry.cwd.length === 0,
+    };
+    if (!this.allSessions.some((session) => session.id === row.id)) {
+      this.allSessions = [row, ...this.allSessions];
+      this.eventsBySession[entry.id] = [];
+      this.sessionMeta[entry.id] = { cwd: entry.cwd };
+    }
+    return JSON.stringify({ ok: true, id: entry.id, message: `restored ${entry.title}` });
   }
 
   purgeTrash(id: string): string {
     this.trashItems = this.trashItems.filter((item) => item.id !== id);
     return JSON.stringify({ ok: true, message: "permanently deleted" });
+  }
+
+  workspaceInventory(): string {
+    const items = this.workspaceRows.map((item) => ({
+      ...item,
+      owners: item.owners.map((owner) => ({ ...owner })),
+    }));
+    return JSON.stringify({
+      ok: true,
+      items,
+      totalBytes: items.reduce((sum, item) => sum + item.bytes, 0),
+    });
+  }
+
+  removeWorkspace(id: string, confirm: string): string {
+    const item = this.workspaceRows.find((row) => row.id === id);
+    if (!item) {
+      return JSON.stringify({ ok: false, error: "That workspace no longer exists." });
+    }
+    if (confirm !== id) {
+      return JSON.stringify({
+        ok: false,
+        error: "Type the workspace ID to confirm removal.",
+      });
+    }
+    if (!item.removable) {
+      return JSON.stringify({
+        ok: false,
+        error:
+          "This workspace is still owned by sessions (including Trash). Restore or remove them first.",
+      });
+    }
+    this.workspaceRows = this.workspaceRows.filter((row) => row.id !== id);
+    this.lastWorkspaceCleanup = id;
+    return JSON.stringify({ ok: true, message: `Removed workspace ${id}.` });
+  }
+
+  transferWorkspace(
+    id: string,
+    destination: string,
+    mode: "copy" | "move",
+    confirmMove: boolean,
+  ): string {
+    const item = this.workspaceRows.find((row) => row.id === id);
+    if (!item) {
+      return JSON.stringify({ ok: false, error: "That workspace no longer exists." });
+    }
+    if (mode === "move" && !item.canMove) {
+      return JSON.stringify({
+        ok: false,
+        error:
+          "This workspace is shared with another conversation or Trash entry. Copy it instead, so the other conversation keeps its files.",
+      });
+    }
+    if (mode === "move" && !confirmMove) {
+      return JSON.stringify({
+        ok: false,
+        error: "Confirm moving the files; the old conversation stays in place.",
+      });
+    }
+    this.lastWorkspaceTransfer = { id, destination, mode, confirmMove };
+    return JSON.stringify({
+      ok: true,
+      id,
+      path: destination,
+      originalKept: mode === "copy",
+      moved: mode === "move",
+    });
+  }
+
+  serviceHealth(): string {
+    const workspaceBytes = this.workspaceRows.reduce((sum, item) => sum + item.bytes, 0);
+    const workspaceFiles = this.workspaceRows.reduce((sum, item) => sum + item.files, 0);
+    const busy = this.runningSession !== null;
+    const defaults: ServiceHealthRow = {
+      ok: true,
+      version: "0.1.0",
+      dataDir: this.settingsInfo.dataDir,
+      configPath: this.settingsInfo.configPath,
+      configValid: true,
+      configError: null,
+      sessionCount: this.allSessions.length,
+      trashedCount: this.trashItems.length,
+      workspaceCount: this.workspaceRows.length,
+      workspaceBytes,
+      workspaceFiles,
+      storageBytes: 2048 + workspaceBytes,
+      storageFiles: 12 + workspaceFiles,
+      storagePartial: false,
+      diskFreeBytes: 500_000_000,
+      diskTotalBytes: 1_000_000_000,
+      gitAvailable: true,
+      gitRepo: this.current.projectRoot || "/work/dot-code",
+      gitBranch: "main",
+      gitDirty: false,
+      mcpServerCount: this.mcpServers.length,
+      recoveryNeeded: this.current.recovery.needsRecovery,
+      terminals: this.terminals.length,
+      server: {
+        version: "0.1.0",
+        started: 1766400000,
+        status: busy ? "busy" : "idle",
+        busy,
+        runningSession: this.runningSession,
+        shellRunning: false,
+        connections: 2,
+        subscribers: 1,
+        clients: 2,
+      },
+    };
+    return JSON.stringify({
+      ...defaults,
+      ...this.serviceHealthInfo,
+      server: {
+        ...defaults.server,
+        ...(this.serviceHealthInfo?.server ?? {}),
+      },
+    });
   }
 
   getSettings(): string {

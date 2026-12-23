@@ -1539,6 +1539,15 @@ const RULES: MessageRule[] = [
     render: () => t("host.recovery.no_valid_backup"),
   },
   {
+    pattern: /^Restored (\d+) file\(s\) from backup: ([\s\S]+); damaged config kept at ([\s\S]+)$/,
+    render: (m) =>
+      t("host.messages.restored_from_backup_with_copy", {
+        count: m[1],
+        files: m[2],
+        path: m[3],
+      }),
+  },
+  {
     pattern: /^Restored (\d+) file\(s\) from backup: ([\s\S]+)$/,
     render: (m) =>
       t("host.messages.restored_from_backup", {
@@ -1549,6 +1558,80 @@ const RULES: MessageRule[] = [
   {
     pattern: /^Reset config\.json to defaults\.$/,
     render: () => t("host.messages.reset_config_defaults"),
+  },
+  {
+    pattern: /^Reset config\.json to defaults; previous configuration kept at ([\s\S]+)\.$/,
+    render: (m) =>
+      t("host.messages.reset_config_defaults_with_backup", { path: m[1] }),
+  },
+  {
+    pattern: /^No recovery is needed\.$/,
+    render: () => t("host.messages.no_recovery_needed"),
+  },
+  {
+    pattern: /^Removed workspace ([\s\S]+)\.$/,
+    render: (m) => t("host.messages.removed_workspace", { id: m[1] }),
+  },
+  {
+    pattern: /^Select a workspace\.$/,
+    render: () => t("host.messages.select_workspace"),
+  },
+  {
+    pattern: /^That workspace no longer exists\.$/,
+    render: () => t("host.messages.workspace_missing"),
+  },
+  {
+    pattern: /^Type the workspace ID to confirm removal\.$/,
+    render: () => t("host.messages.workspace_confirm_id"),
+  },
+  {
+    pattern: /^This workspace is still owned by sessions \(including Trash\)\. Restore or remove them first\.$/,
+    render: () => t("host.messages.workspace_referenced"),
+  },
+  {
+    pattern: /^The destination already contains ([\s\S]+); nothing was overwritten\.$/,
+    render: (m) =>
+      t("host.messages.workspace_destination_conflict", { path: m[1] }),
+  },
+  {
+    pattern: /^This workspace is shared with another conversation or Trash entry\. Copy it instead, so the other conversation keeps its files\.$/,
+    render: () => t("host.messages.workspace_shared"),
+  },
+  {
+    pattern: /^No conversation owns this workspace; copy or clean it up instead\.$/,
+    render: () => t("host.messages.workspace_unowned"),
+  },
+  {
+    pattern: /^Confirm moving the files; the old conversation stays in place\.$/,
+    render: () => t("host.messages.workspace_move_confirm"),
+  },
+  {
+    pattern: /^Choose a destination outside the workspace\.$/,
+    render: () => t("host.messages.workspace_destination_inside"),
+  },
+  {
+    pattern: /^Choose a project folder outside Dot Code's workspaces\.$/,
+    render: () => t("host.messages.workspace_destination_workspaces"),
+  },
+  {
+    pattern: /^The destination is not a project folder\.$/,
+    render: () => t("host.messages.workspace_destination_not_folder"),
+  },
+  {
+    pattern: /^The destination's parent folder does not exist\.$/,
+    render: () => t("host.messages.workspace_destination_parent"),
+  },
+  {
+    pattern: /^Choose an absolute destination path\.$/,
+    render: () => t("host.messages.workspace_destination_absolute"),
+  },
+  {
+    pattern: /^Choose a destination folder\.$/,
+    render: () => t("host.messages.workspace_destination_required"),
+  },
+  {
+    pattern: /^Choose copy or move\.$/,
+    render: () => t("host.messages.workspace_mode"),
   },
   {
     pattern: /^could not read file: ([\s\S]+)$/,

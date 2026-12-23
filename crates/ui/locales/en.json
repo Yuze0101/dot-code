@@ -1,5 +1,13 @@
 {
   "_version": 1,
+  "app": {
+    "menu": {
+      "file": "File",
+      "edit": "Edit",
+      "window": "Window",
+      "new_conversation": "New conversation"
+    }
+  },
   "settings": {
     "pages": {
       "general": "General",
@@ -212,6 +220,33 @@
         "needed": "Recovery is needed.",
         "healthy": "Healthy",
         "badge_needed": "Needs recovery"
+      },
+      "health": {
+        "loading_accessibility": "Loading service health",
+        "loading": "Loading service health…",
+        "read_error": "Could not read service health.",
+        "unavailable": "Service health is not available in this host build.",
+        "status_label": "Local service",
+        "sessions_label": "Sessions and workspaces",
+        "storage_label": "Storage",
+        "git_label": "Git",
+        "mcp_label": "MCP servers",
+        "busy": "Working",
+        "idle": "Healthy · idle",
+        "busy_badge": "Busy",
+        "idle_badge": "Idle",
+        "refresh_button": "Refresh",
+        "version": "version %{version}",
+        "clients": "%{clients} clients · %{terminals} terminals",
+        "files": "%{count} files",
+        "disk_free": "%{size} free on disk",
+        "partial": "file count capped",
+        "sessions_detail": "%{sessions} sessions · %{trash} in Trash · %{workspaces} workspaces (%{workspaceSize}, %{workspaceFiles} files)",
+        "git_dirty": "uncommitted changes",
+        "git_clean": "clean",
+        "git_available": "Git is available",
+        "git_missing": "Git was not found",
+        "mcp_not_callable": "%{count} configured · not callable by the agent"
       },
       "inbox": {
         "label": "Inbox",
@@ -911,7 +946,7 @@
         "description": "What happens when a long conversation outgrows the model's context window."
       },
       "mcp": {
-        "description": "Tools from MCP servers. The model reaches them from bash."
+        "description": "Configure and check MCP servers. The agent cannot call MCP tools in this version."
       },
       "skills": {
         "description": "Instructions you keep for particular kinds of tasks, read by the model when one matches."
@@ -945,6 +980,11 @@
         "servers": "Servers",
         "add": "Add a server"
       },
+      "unavailable_notice": {
+        "title": "MCP tools are not callable by the agent",
+        "body": "You can configure and check MCP servers here. This host does not expose MCP tools to the model, so the agent cannot call them."
+      },
+      "not_callable_note": "Listed by the server only; the agent cannot call these tools.",
       "loading_accessibility": "Loading MCP servers",
       "loading": "Loading MCP servers…",
       "empty": "No MCP servers yet.",
@@ -968,7 +1008,7 @@
       "replace_confirm_title": "Replace server %{name}?",
       "replace_confirm_body": "There is a server named %{name} already. Replace it?",
       "remove_confirm_title": "Remove %{name}?",
-      "remove_confirm_body": "Remove MCP server %{name}? Its tools will no longer be offered.",
+      "remove_confirm_body": "Remove MCP server %{name} from the configuration?",
       "remove_unavailable": "Removing MCP servers is not available in this host build.",
       "remove_error": "Could not remove this MCP server.",
       "removed": "%{name} removed.",
@@ -1089,13 +1129,56 @@
       "read_error": "Could not read usage history."
     },
     "workspaces": {
+      "no_project_heading": "NO-PROJECT WORKSPACES",
+      "total_size": "%{size} used",
+      "loading_accessibility": "Loading workspaces",
+      "loading": "Loading workspaces…",
+      "unavailable": "Workspace management is not available in this host build.",
+      "read_error": "Could not read workspaces.",
+      "unused": "Not used by a conversation",
+      "file_count_one": "%{count} file",
+      "file_count_many": "%{count} files",
+      "no_project_empty": {
+        "title": "No No-project workspaces",
+        "description": "Each No project conversation gets a persistent workspace here."
+      },
+      "open_accessibility": "Open workspace owner %{id}",
+      "cleanup": {
+        "accessibility": "Clean up workspace %{id}",
+        "button": "Clean up…",
+        "title": "Permanently remove workspace",
+        "body": "Type %{id} to delete these files. This cannot be undone; copy or export anything important first.",
+        "confirm_label": "Delete files",
+        "mismatch": "Type the workspace ID exactly to confirm removal.",
+        "error": "Could not remove this workspace.",
+        "done": "Workspace removed.",
+        "referenced": "%{count} owner(s), including Trash; remove them first."
+      },
+      "transfer": {
+        "copy_button": "Copy to project…",
+        "copy_accessibility": "Copy workspace %{id} files to a project",
+        "move_button": "Move files…",
+        "move_accessibility": "Move workspace %{id} files to a project",
+        "copy_title": "Copy workspace files to project?",
+        "copy_body": "Copy the files from %{path} into %{destination}? The original files and the original conversation stay unchanged.",
+        "copy_confirm": "Copy files",
+        "move_title": "Move workspace files to project?",
+        "move_body": "Move the files from %{path} into %{destination}? The old conversation stays in place but its workspace will be empty.",
+        "move_confirm": "Move files",
+        "choose_error": "Could not choose a destination folder.",
+        "error": "Could not transfer the workspace files.",
+        "copied": "Copied workspace files to %{destination}.",
+        "moved": "Moved workspace files to %{destination}."
+      },
       "folders_heading": "FOLDERS",
       "empty": {
         "title": "No project folders yet",
         "description": "Add a project folder from the sidebar or the start page."
       },
       "badge": {
-        "missing": "Missing"
+        "missing": "Missing",
+        "trash": "Trash",
+        "archived": "Archived"
       },
       "session_count_one": "%{count} session",
       "session_count_many": "%{count} sessions",
@@ -1130,7 +1213,7 @@
         "error": "Could not remove this worktree.",
         "removed": "Removed worktree %{name}."
       },
-      "footer": "Project folders are yours. Cleaning up a workspace here never deletes project files."
+      "footer": "No-project workspaces keep their files until no session or Trash entry references them. Project folders are yours and are never cleaned up here. Moving files empties the workspace but leaves the old conversation and its context unchanged."
     },
     "trash": {
       "loading_accessibility": "Loading trash",
@@ -3340,7 +3423,26 @@
       "reasoning_effort_set_session": "Reasoning effort set to %{value} for this session.",
       "removed_skill": "Removed skill %{slug}.",
       "reset_config_defaults": "Reset config.json to defaults.",
+      "reset_config_defaults_with_backup": "Reset config.json to defaults; previous configuration kept at %{path}.",
       "restored_from_backup": "Restored %{count} file(s) from backup: %{files}",
+      "restored_from_backup_with_copy": "Restored %{count} file(s) from backup: %{files}; damaged config kept at %{path}",
+      "no_recovery_needed": "No recovery is needed.",
+      "removed_workspace": "Removed workspace %{id}.",
+      "select_workspace": "Select a workspace.",
+      "workspace_missing": "That workspace no longer exists.",
+      "workspace_confirm_id": "Type the workspace ID to confirm removal.",
+      "workspace_referenced": "This workspace is still owned by sessions (including Trash). Restore or remove them first.",
+      "workspace_destination_conflict": "The destination already contains %{path}; nothing was overwritten.",
+      "workspace_shared": "This workspace is shared with another conversation or Trash entry. Copy it instead, so the other conversation keeps its files.",
+      "workspace_unowned": "No conversation owns this workspace; copy or clean it up instead.",
+      "workspace_move_confirm": "Confirm moving the files; the old conversation stays in place.",
+      "workspace_destination_inside": "Choose a destination outside the workspace.",
+      "workspace_destination_workspaces": "Choose a project folder outside Dot Code's workspaces.",
+      "workspace_destination_not_folder": "The destination is not a project folder.",
+      "workspace_destination_parent": "The destination's parent folder does not exist.",
+      "workspace_destination_absolute": "Choose an absolute destination path.",
+      "workspace_destination_required": "Choose a destination folder.",
+      "workspace_mode": "Choose copy or move.",
       "restored_rewind_files": "Restored %{count} file(s) from the rewind.",
       "reverted_files": "Reverted %{count} file(s).",
       "saved_connection_default": "Saved connection %{name} and made it the default.",

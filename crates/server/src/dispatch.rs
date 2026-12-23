@@ -170,6 +170,16 @@ pub(crate) fn dispatch_core(
         "list_trash" => Ok(json!(core.list_trash())),
         "restore_trash" => Ok(json!(core.restore_trash(arg::<String>(params, 0)?))),
         "purge_trash" => Ok(json!(core.purge_trash(arg::<String>(params, 0)?))),
+        "workspace_inventory" => Ok(json!(core.workspace_inventory())),
+        "remove_workspace" => Ok(json!(
+            core.remove_workspace(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
+        )),
+        "transfer_workspace" => Ok(json!(core.transfer_workspace(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<String>(params, 2)?,
+            arg::<bool>(params, 3)?
+        ))),
         "get_settings" => Ok(json!(core.get_settings())),
         "set_progress_updates" => Ok(json!(core.set_progress_updates(arg::<bool>(params, 0)?))),
         "set_max_cost_usd" => Ok(json!(core.set_max_cost_usd(arg::<Option<f64>>(params, 0)?))),

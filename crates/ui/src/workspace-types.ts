@@ -915,6 +915,82 @@ export interface TrashEntryRow {
   deletedAt: string | null;
 }
 
+export interface WorkspaceOwnerRow {
+  id: string;
+  title: string;
+  trashed: boolean;
+  archived: boolean;
+  noProject: boolean;
+}
+
+export interface WorkspaceRow {
+  id: string;
+  path: string;
+  bytes: number;
+  files: number;
+  partial: boolean;
+  owners: WorkspaceOwnerRow[];
+  removable: boolean;
+  removeReason: string | null;
+  canMove: boolean;
+  moveReason: string | null;
+}
+
+export interface WorkspaceInventoryResult {
+  ok?: boolean;
+  items?: WorkspaceRow[];
+  totalBytes?: number;
+  error?: string;
+}
+
+export interface WorkspaceTransferResult {
+  ok: boolean;
+  id?: string;
+  path?: string;
+  originalKept?: boolean;
+  moved?: boolean;
+  message?: string;
+  error?: string;
+}
+
+export interface ServiceHealthRow {
+  ok: boolean;
+  version?: string;
+  dataDir?: string;
+  configPath?: string;
+  configValid?: boolean;
+  configError?: string | null;
+  sessionCount?: number;
+  trashedCount?: number;
+  workspaceCount?: number;
+  workspaceBytes?: number;
+  workspaceFiles?: number;
+  storageBytes?: number;
+  storageFiles?: number;
+  storagePartial?: boolean;
+  diskFreeBytes?: number | null;
+  diskTotalBytes?: number | null;
+  gitAvailable?: boolean;
+  gitRepo?: string | null;
+  gitBranch?: string | null;
+  gitDirty?: boolean | null;
+  mcpServerCount?: number;
+  recoveryNeeded?: boolean;
+  terminals?: number;
+  server?: {
+    version?: string;
+    started?: number;
+    status?: string;
+    busy?: boolean;
+    runningSession?: string | null;
+    shellRunning?: boolean;
+    connections?: number;
+    subscribers?: number;
+    clients?: number;
+  };
+  error?: string;
+}
+
 export interface SettingsInfoRow {
   ok: boolean;
   approvalPolicy: string;
@@ -1112,6 +1188,15 @@ export interface WorkbenchClient {
   listTrash?(): string;
   restoreTrash?(id: string): string;
   purgeTrash?(id: string): string;
+  workspaceInventory?(): string;
+  removeWorkspace?(id: string, confirm: string): string;
+  transferWorkspace?(
+    id: string,
+    destination: string,
+    mode: "copy" | "move",
+    confirmMove: boolean,
+  ): string;
+  serviceHealth?(): string;
   getSettings?(): string;
   setProgressUpdates?(enabled: boolean): string;
   setMaxCostUsd?(value: number | null): string;

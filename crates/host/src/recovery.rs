@@ -1,13 +1,15 @@
 use crate::config::Config;
 use crate::error::HostError;
 use crate::files;
-use crate::home::{ensure_dir, write_atomic};
+use crate::home::{ensure_dir, scan_tree, write_atomic, SCAN_FILE_LIMIT};
 use crate::host::Host;
 use crate::session_store::{list_sessions, now_string};
 use dot_code_core::context::ContextFile;
 use serde::Serialize;
+use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,7 +52,108 @@ pub struct RecoveryStatus {
     pub issues: Vec<RecoveryIssue>,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceHealth {
+    pub version: String,
+    pub data_dir: String,
+    pub config_path: String,
+    pub config_valid: bool,
+    pub config_error: Option<String>,
+    pub session_count: usize,
+    pub trashed_count: usize,
+    pub workspace_count: usize,
+    pub workspace_bytes: u64,
+    pub workspace_files: u64,
+    pub storage_bytes: u64,
+    pub storage_files: u64,
+    pub storage_partial: bool,
+    pub disk_free_bytes: Option<u64>,
+    pub disk_total_bytes: Option<u64>,
+    pub git_available: bool,
+    pub git_repo: Option<String>,
+    pub git_branch: Option<String>,
+    pub git_dirty: Option<bool>,
+    pub mcp_server_count: usize,
+    pub recovery_needed: bool,
+}
+
 impl Host {
+    pub fn service_health(&self, active_cwd: Option<&Path>) -> ServiceHealth {
+        let config_error = match Config::load(&self.home) {
+            Ok(_) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        let sessions = list_sessions(&self.home).unwrap_or_default();
+        let trashed_count = fs::read_dir(self.home.trash_dir())
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .count()
+            })
+            .unwrap_or(0);
+        let inventory = self.workspace_inventory().ok();
+        let workspace_count = inventory.as_ref().map(|list| list.items.len()).unwrap_or(0);
+        let workspace_bytes = inventory
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.bytes).sum())
+            .unwrap_or(0);
+        let workspace_files = inventory
+            .as_ref()
+            .map(|list| list.items.iter().map(|item| item.files).sum())
+            .unwrap_or(0);
+        let (storage_bytes, storage_files, storage_partial) =
+            scan_tree(self.home.root(), SCAN_FILE_LIMIT);
+        let disk_probe = if self.home.root().exists() {
+            self.home.root().to_path_buf()
+        } else {
+            PathBuf::from(".")
+        };
+        let disk_free_bytes = fs2::available_space(&disk_probe).ok();
+        let disk_total_bytes = fs2::total_space(&disk_probe).ok();
+        let git_status = active_cwd
+            .filter(|cwd| cwd.is_dir())
+            .map(|cwd| self.git_status(cwd));
+        let git_available =
+            git_binary_available() || git_status.as_ref().is_some_and(|status| status.available);
+        let mcp_server_count = Config::load(&self.home)
+            .map(|config| config.mcp_servers.len())
+            .unwrap_or_default();
+        ServiceHealth {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            data_dir: self.home.root().display().to_string(),
+            config_path: self.home.config_path().display().to_string(),
+            config_valid: config_error.is_none(),
+            config_error,
+            session_count: sessions.len(),
+            trashed_count,
+            workspace_count,
+            workspace_bytes,
+            workspace_files,
+            storage_bytes,
+            storage_files,
+            storage_partial,
+            disk_free_bytes,
+            disk_total_bytes,
+            git_available,
+            git_repo: git_status
+                .as_ref()
+                .filter(|status| status.is_repo)
+                .and_then(|status| status.root.clone()),
+            git_branch: git_status
+                .as_ref()
+                .filter(|status| status.is_repo)
+                .and_then(|status| status.branch.clone()),
+            git_dirty: git_status
+                .as_ref()
+                .filter(|status| status.is_repo)
+                .map(|status| status.dirty),
+            mcp_server_count,
+            recovery_needed: self.recovery_status().needs_recovery,
+        }
+    }
+
     pub fn recovery_status(&self) -> RecoveryStatus {
         if fs::read_dir(self.home.root()).is_err() {
             let reason = format!(
@@ -252,11 +355,15 @@ impl Host {
 
     pub fn recover_from_backup(&self) -> Result<String, HostError> {
         let mut restored = Vec::new();
+        let mut preserved_config: Option<PathBuf> = None;
+        let config_path = self.home.config_path();
         if Config::load(&self.home).is_err() {
             let backup_path = self.home.config_backup_path();
             if read_config(&backup_path).is_some() {
+                preserved_config =
+                    self.preserve_config_copy(&config_path, "config.json.damaged.bak")?;
                 let bytes = fs::read(&backup_path)?;
-                write_atomic(&self.home.config_path(), &bytes, true)?;
+                write_atomic(&config_path, &bytes, true)?;
                 restored.push("config.json".to_string());
             }
         }
@@ -271,20 +378,66 @@ impl Host {
             }
         }
         if restored.is_empty() {
-            return Err(HostError::message(
-                "No valid backup is available to restore.",
-            ));
+            let healthy = Config::load(&self.home).is_ok()
+                && list_sessions(&self.home)
+                    .unwrap_or_default()
+                    .iter()
+                    .all(|meta| {
+                        context_valid(&self.home.session_dir(&meta.id).join("context.json")).is_ok()
+                    });
+            return Err(HostError::message(if healthy {
+                "No recovery is needed.".to_string()
+            } else {
+                "No valid backup is available to restore.".to_string()
+            }));
         }
-        Ok(format!(
+        let mut message = format!(
             "Restored {} file(s) from backup: {}",
             restored.len(),
             restored.join(", ")
-        ))
+        );
+        if let Some(path) = preserved_config {
+            message.push_str(&format!("; damaged config kept at {}", path.display()));
+        }
+        Ok(message)
     }
 
     pub fn reset_config(&self) -> Result<String, HostError> {
+        let config_path = self.home.config_path();
+        let previous = fs::read(&config_path).ok();
+        let mut preserved: Option<PathBuf> = None;
+        if let Some(bytes) = previous.as_ref() {
+            if serde_json::from_slice::<Config>(bytes).is_err() {
+                preserved = self.preserve_config_copy(&config_path, "config.json.invalid.bak")?;
+            }
+        }
         Config::default().save(&self.home)?;
+        if let Some(path) = preserved {
+            return Ok(format!(
+                "Reset config.json to defaults; previous configuration kept at {}.",
+                path.display()
+            ));
+        }
+        if previous.is_some() {
+            return Ok(format!(
+                "Reset config.json to defaults; previous configuration kept at {}.",
+                self.home.config_backup_path().display()
+            ));
+        }
         Ok("Reset config.json to defaults.".to_string())
+    }
+
+    fn preserve_config_copy(
+        &self,
+        source: &Path,
+        name: &str,
+    ) -> Result<Option<PathBuf>, HostError> {
+        let Ok(bytes) = fs::read(source) else {
+            return Ok(None);
+        };
+        let target = self.home.root().join(name);
+        write_atomic(&target, &bytes, true)?;
+        Ok(Some(target))
     }
 
     pub fn export_diagnostics(&self) -> Result<String, HostError> {
@@ -295,14 +448,17 @@ impl Host {
             chrono::Utc::now().format("%Y%m%d-%H%M%S"),
             &uuid::Uuid::new_v4().simple().to_string()[..8]
         ));
-        let report = serde_json::json!({
+        let health = self.service_health(None);
+        let mut report = serde_json::json!({
             "generatedAt": now_string(),
             "hostVersion": env!("CARGO_PKG_VERSION"),
             "dataDir": self.home.root().display().to_string(),
             "configPath": self.home.config_path().display().to_string(),
             "recovery": self.recovery_status(),
+            "health": health,
             "sessionCount": self.sessions().map(|sessions| sessions.len()).unwrap_or(0),
         });
+        mask_home_paths(&mut report, self.home.root());
         let mut bytes = serde_json::to_vec_pretty(&report)?;
         bytes.push(b'\n');
         write_atomic(&path, &bytes, true)?;
@@ -340,6 +496,50 @@ fn truncate(value: &str, limit: usize) -> String {
     value.chars().take(limit).collect::<String>() + "…"
 }
 
+fn git_binary_available() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub fn mask_home_paths(value: &mut Value, root: &Path) {
+    let mut roots = vec![root.display().to_string()];
+    if let Ok(canonical) = root.canonicalize() {
+        let canonical = canonical.display().to_string();
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    mask_value(value, &roots);
+}
+
+fn mask_value(value: &mut Value, roots: &[String]) {
+    match value {
+        Value::String(text) => {
+            for root in roots {
+                if !root.is_empty() {
+                    *text = text.replace(root, "$DOT_CODE_HOME");
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                mask_value(item, roots);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                mask_value(item, roots);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,11 +562,96 @@ mod tests {
             .issues
             .iter()
             .any(|issue| issue.kind == "config_damaged"));
-        host.recover_from_backup().unwrap();
+        let message = host.recover_from_backup().unwrap();
+        assert!(message.contains("damaged config kept at"));
+        assert_eq!(
+            fs::read_to_string(home.path().join("config.json.damaged.bak")).unwrap(),
+            "{not json"
+        );
         assert_eq!(
             Config::load(&host.home).unwrap().progress_updates,
             Some(true)
         );
         assert!(!host.recovery_status().needs_recovery);
+        assert_eq!(
+            host.recover_from_backup().unwrap_err().to_string(),
+            "No recovery is needed."
+        );
+    }
+
+    #[test]
+    fn healthy_backup_is_informational_and_reset_keeps_invalid_config() {
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut first = Config::load(&host.home).unwrap();
+        first.progress_updates = Some(true);
+        first.save(&host.home).unwrap();
+        let mut second = Config::load(&host.home).unwrap();
+        second.progress_updates = Some(false);
+        second.save(&host.home).unwrap();
+        let healthy = host.recovery_status();
+        assert!(!healthy.needs_recovery);
+        assert!(!healthy.backup_available);
+        assert!(healthy.config_backup_available);
+
+        fs::write(host.home.config_path(), b"broken").unwrap();
+        let message = host.reset_config().unwrap();
+        assert!(message.contains("previous configuration kept at"));
+        assert!(message.contains("config.json.invalid.bak"));
+        assert_eq!(
+            fs::read_to_string(home.path().join("config.json.invalid.bak")).unwrap(),
+            "broken"
+        );
+        assert_eq!(Config::load(&host.home).unwrap().progress_updates, None);
+        assert!(!host.recovery_status().needs_recovery);
+    }
+
+    #[test]
+    fn diagnostics_mask_home_paths_and_include_health() {
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.create_session_without_project().unwrap();
+        let path = host.export_diagnostics().unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let root = home.path().canonicalize().unwrap();
+        assert!(!text.contains(&root.display().to_string()));
+        assert!(!text.contains(&home.path().display().to_string()));
+        assert!(text.contains("$DOT_CODE_HOME"));
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["health"]["sessionCount"], 1);
+        assert_eq!(parsed["health"]["workspaceCount"], 1);
+        assert_eq!(parsed["health"]["configValid"], true);
+    }
+
+    #[test]
+    fn service_health_reports_real_storage_and_git_state() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(project.path())
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        fs::write(project.path().join("file.txt"), "abc").unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.create_session(project.path()).unwrap();
+        let workspace = host.create_session_without_project().unwrap();
+        fs::write(Path::new(&workspace.cwd).join("w.txt"), "w").unwrap();
+        let health = host.service_health(Some(project.path()));
+        assert_eq!(health.session_count, 2);
+        assert_eq!(health.workspace_count, 1);
+        assert!(health.workspace_bytes > 0);
+        assert!(health.storage_bytes > 0);
+        assert!(health.storage_files > 0);
+        assert!(health.disk_free_bytes.is_some());
+        assert!(health.git_available);
+        assert!(health
+            .git_repo
+            .as_deref()
+            .is_some_and(|value| !value.is_empty()));
+        assert_eq!(health.git_dirty, Some(true));
+        assert!(health.config_valid);
     }
 }

@@ -1,5 +1,13 @@
 {
   "_version": 1,
+  "app": {
+    "menu": {
+      "file": "文件",
+      "edit": "编辑",
+      "window": "窗口",
+      "new_conversation": "新建对话"
+    }
+  },
   "settings": {
     "pages": {
       "general": "通用",
@@ -212,6 +220,33 @@
         "needed": "需要恢复。",
         "healthy": "健康",
         "badge_needed": "需要恢复"
+      },
+      "health": {
+        "loading_accessibility": "正在加载服务健康状态",
+        "loading": "正在加载服务健康状态…",
+        "read_error": "无法读取服务健康状态。",
+        "unavailable": "此宿主构建不支持服务健康状态。",
+        "status_label": "本机服务",
+        "sessions_label": "会话与工作区",
+        "storage_label": "存储",
+        "git_label": "Git",
+        "mcp_label": "MCP 服务器",
+        "busy": "运行中",
+        "idle": "正常 · 空闲",
+        "busy_badge": "忙碌",
+        "idle_badge": "空闲",
+        "refresh_button": "刷新",
+        "version": "版本 %{version}",
+        "clients": "%{clients} 个客户端 · %{terminals} 个终端",
+        "files": "%{count} 个文件",
+        "disk_free": "磁盘剩余 %{size}",
+        "partial": "文件数已达上限",
+        "sessions_detail": "%{sessions} 个会话 · %{trash} 个在回收站 · %{workspaces} 个工作区（%{workspaceSize}，%{workspaceFiles} 个文件）",
+        "git_dirty": "有未提交更改",
+        "git_clean": "干净",
+        "git_available": "Git 可用",
+        "git_missing": "未找到 Git",
+        "mcp_not_callable": "已配置 %{count} 个 · 代理无法调用"
       },
       "inbox": {
         "label": "收件箱",
@@ -911,7 +946,7 @@
         "description": "长对话超出模型上下文窗口时会发生什么。"
       },
       "mcp": {
-        "description": "来自 MCP 服务器的工具。模型可通过 bash 访问它们。"
+        "description": "配置并检查 MCP 服务器。此版本中代理无法调用 MCP 工具。"
       },
       "skills": {
         "description": "为特定类型任务保留的指令，匹配时由模型读取。"
@@ -945,6 +980,11 @@
         "servers": "服务器",
         "add": "添加服务器"
       },
+      "unavailable_notice": {
+        "title": "代理无法调用 MCP 工具",
+        "body": "你可以在此配置并检查 MCP 服务器。此宿主不会向模型暴露 MCP 工具，因此代理无法调用它们。"
+      },
+      "not_callable_note": "仅由服务器列出；代理无法调用这些工具。",
       "loading_accessibility": "正在加载 MCP 服务器",
       "loading": "正在加载 MCP 服务器…",
       "empty": "尚无 MCP 服务器。",
@@ -968,7 +1008,7 @@
       "replace_confirm_title": "替换服务器 %{name}？",
       "replace_confirm_body": "已存在名为 %{name} 的服务器。要替换它吗？",
       "remove_confirm_title": "移除 %{name}？",
-      "remove_confirm_body": "移除此 MCP 服务器 %{name}？其工具将不再提供。",
+      "remove_confirm_body": "从配置中移除 MCP 服务器 %{name}？",
       "remove_unavailable": "此宿主构建不支持移除 MCP 服务器。",
       "remove_error": "无法移除此 MCP 服务器。",
       "removed": "已移除 %{name}。",
@@ -1089,13 +1129,56 @@
       "read_error": "无法读取用量历史。"
     },
     "workspaces": {
+      "no_project_heading": "无项目工作区",
+      "total_size": "已用 %{size}",
+      "loading_accessibility": "正在加载工作区",
+      "loading": "正在加载工作区…",
+      "unavailable": "此宿主构建不支持工作区管理。",
+      "read_error": "无法读取工作区。",
+      "unused": "未被会话使用",
+      "file_count_one": "%{count} 个文件",
+      "file_count_many": "%{count} 个文件",
+      "no_project_empty": {
+        "title": "没有无项目工作区",
+        "description": "每个无项目对话都会在这里获得一个持久工作区。"
+      },
+      "open_accessibility": "打开工作区所有者 %{id}",
+      "cleanup": {
+        "accessibility": "清理工作区 %{id}",
+        "button": "清理…",
+        "title": "永久删除工作区",
+        "body": "输入 %{id} 以删除这些文件。此操作无法撤销，请先复制或导出重要内容。",
+        "confirm_label": "删除文件",
+        "mismatch": "请准确输入工作区 ID 以确认移除。",
+        "error": "无法移除此工作区。",
+        "done": "工作区已移除。",
+        "referenced": "有 %{count} 个所有者（含回收站）；请先移除它们。"
+      },
+      "transfer": {
+        "copy_button": "复制到项目…",
+        "copy_accessibility": "将工作区 %{id} 的文件复制到项目",
+        "move_button": "移动文件…",
+        "move_accessibility": "将工作区 %{id} 的文件移动到项目",
+        "copy_title": "将工作区文件复制到项目？",
+        "copy_body": "将 %{path} 中的文件复制到 %{destination}？原文件和原对话保持不变。",
+        "copy_confirm": "复制文件",
+        "move_title": "将工作区文件移动到项目？",
+        "move_body": "将 %{path} 中的文件移动到 %{destination}？旧对话保留在原处，但其工作区将被清空。",
+        "move_confirm": "移动文件",
+        "choose_error": "无法选择目标文件夹。",
+        "error": "无法传输工作区文件。",
+        "copied": "已将工作区文件复制到 %{destination}。",
+        "moved": "已将工作区文件移动到 %{destination}。"
+      },
       "folders_heading": "文件夹",
       "empty": {
         "title": "尚无项目文件夹",
         "description": "从侧边栏或开始页添加项目文件夹。"
       },
       "badge": {
-        "missing": "缺失"
+        "missing": "缺失",
+        "trash": "回收站",
+        "archived": "已归档"
       },
       "session_count_one": "%{count} 个会话",
       "session_count_many": "%{count} 个会话",
@@ -1130,7 +1213,7 @@
         "error": "无法移除此工作树。",
         "removed": "已移除工作树 %{name}。"
       },
-      "footer": "项目文件夹归你所有。在此清理工作区绝不会删除项目文件。"
+      "footer": "无项目工作区会保留其文件，直到没有会话或回收站条目引用它。项目文件夹归你所有，绝不会在此清理。移动文件会清空工作区，但保留旧对话及其上下文。"
     },
     "trash": {
       "loading_accessibility": "正在加载回收站",
@@ -3340,7 +3423,26 @@
       "reasoning_effort_set_session": "已将会话的推理强度设为 %{value}。",
       "removed_skill": "已移除技能 %{slug}。",
       "reset_config_defaults": "已将 config.json 重置为默认值。",
+      "reset_config_defaults_with_backup": "已将 config.json 重置为默认值；原配置保留在 %{path}。",
       "restored_from_backup": "已从备份恢复 %{count} 个文件：%{files}",
+      "restored_from_backup_with_copy": "已从备份恢复 %{count} 个文件：%{files}；损坏的配置保留在 %{path}",
+      "no_recovery_needed": "无需恢复。",
+      "removed_workspace": "已移除工作区 %{id}。",
+      "select_workspace": "请选择工作区。",
+      "workspace_missing": "该工作区已不存在。",
+      "workspace_confirm_id": "请输入工作区 ID 以确认移除。",
+      "workspace_referenced": "此工作区仍被会话（包括回收站）引用。请先恢复或移除它们。",
+      "workspace_destination_conflict": "目标位置已包含 %{path}；未覆盖任何内容。",
+      "workspace_shared": "此工作区与其他对话或回收站条目共享。请改用复制，以便其它对话保留其文件。",
+      "workspace_unowned": "没有对话拥有此工作区；请复制或清理它。",
+      "workspace_move_confirm": "请确认移动文件；旧对话保留在原处。",
+      "workspace_destination_inside": "请选择工作区之外的目标位置。",
+      "workspace_destination_workspaces": "请选择 Dot Code 工作区之外的项目文件夹。",
+      "workspace_destination_not_folder": "目标位置不是项目文件夹。",
+      "workspace_destination_parent": "目标位置的上级文件夹不存在。",
+      "workspace_destination_absolute": "请选择绝对目标路径。",
+      "workspace_destination_required": "请选择目标文件夹。",
+      "workspace_mode": "请选择复制或移动。",
       "restored_rewind_files": "已从回退备份恢复 %{count} 个文件。",
       "reverted_files": "已还原 %{count} 个文件。",
       "saved_connection_default": "已保存连接 %{name}，并将其设为默认连接。",

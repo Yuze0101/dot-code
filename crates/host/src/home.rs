@@ -93,6 +93,40 @@ pub fn ensure_dir(path: &Path, private: bool) -> io::Result<()> {
     Ok(())
 }
 
+pub const SCAN_FILE_LIMIT: usize = 200_000;
+
+pub fn scan_tree(root: &Path, limit: usize) -> (u64, u64, bool) {
+    let mut bytes = 0_u64;
+    let mut files = 0_u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            let file_type = metadata.file_type();
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(entry.path());
+                continue;
+            }
+            if file_type.is_file() {
+                bytes += metadata.len();
+                files += 1;
+                if files >= limit as u64 {
+                    return (bytes, files, true);
+                }
+            }
+        }
+    }
+    (bytes, files, false)
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         ensure_dir(parent, private)?;
