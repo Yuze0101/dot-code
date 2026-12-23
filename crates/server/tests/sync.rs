@@ -43,34 +43,90 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
     String::from_utf8_lossy(&data).into_owned()
 }
 
+fn sse_text_body(text: &str) -> String {
+    let delta = json!({"type": "response.output_text.delta", "delta": text});
+    let completed = json!({
+        "type": "response.completed",
+        "response": {
+            "output": [],
+            "usage": {"input_tokens": 5, "output_tokens": 2}
+        }
+    });
+    format!(
+        "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
+    )
+}
+
+fn sse_empty_body() -> String {
+    let completed = json!({
+        "type": "response.completed",
+        "response": {
+            "output": [],
+            "usage": {"input_tokens": 5, "output_tokens": 0}
+        }
+    });
+    format!("event: response.completed\ndata: {completed}\n\n")
+}
+
+fn write_sse(stream: &mut std::net::TcpStream, body: &str) {
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+}
+
 fn start_text_server(text: &str) -> (String, thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let text = text.to_string();
     let handle = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            read_request(&mut stream);
-            let delta = json!({"type": "response.output_text.delta", "delta": text});
-            let completed = json!({
-                "type": "response.completed",
-                "response": {
-                    "output": [],
-                    "usage": {"input_tokens": 5, "output_tokens": 2}
-                }
-            });
-            let body = format!(
-                "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let request = read_request(&mut stream);
+            let body = if request.contains("You name conversations") {
+                sse_empty_body()
+            } else {
+                sse_text_body(&text)
+            };
+            write_sse(&mut stream, &body);
         }
     });
     (format!("http://{address}/v1"), handle)
+}
+
+fn start_gated_title_server(
+    title: &str,
+) -> (
+    String,
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let title = title.to_string();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        write_sse(&mut stream, &sse_text_body("Main reply"));
+        let (mut stream, _) = listener.accept().unwrap();
+        read_request(&mut stream);
+        started_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        write_sse(&mut stream, &sse_text_body(&title));
+    });
+    (
+        format!("http://{address}/v1"),
+        started_rx,
+        release_tx,
+        handle,
+    )
 }
 
 struct Waiter {
@@ -273,6 +329,56 @@ fn two_clients_share_sessions_settings_and_live_events() {
         value["settings"]["maxCostUsd"] == 1.5
     });
 
+    server.stop();
+}
+
+#[test]
+fn auto_title_pushes_snapshot_updates_to_subscribers() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+    let (api_base, started, release, model) = start_gated_title_server("Model title");
+    let client = Client::new(home.path().to_path_buf(), "title-client");
+    client.call("refresh", json!([])).unwrap();
+    login_local(&client, &api_base);
+    client
+        .call("new_chat", json!([work.path().display().to_string()]))
+        .unwrap();
+    let mut waiter = Waiter::subscribe(home.path().to_path_buf(), "title-client");
+    waiter.wait_for(Duration::from_secs(3), |value| {
+        value["type"] == "snapshot" && value["settings"]["ok"] == true
+    });
+    assert!(
+        client
+            .call("send", json!(["First question", []]))
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
+    let fallback = waiter.wait_for(Duration::from_secs(5), |value| {
+        value["type"] == "snapshot"
+            && value["snapshot"]["title"] == "First question"
+            && value["snapshot"]["busy"] == false
+    });
+    let revision = fallback["revision"].as_u64().unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    release.send(()).unwrap();
+    let updated = waiter.wait_for(Duration::from_secs(5), |value| {
+        value["type"] == "snapshot"
+            && value["snapshot"]["title"] == "Model title"
+            && value["snapshot"]["sessions"]
+                .as_array()
+                .is_some_and(|sessions| {
+                    sessions
+                        .iter()
+                        .any(|session| session["title"] == "Model title")
+                })
+            && value["revision"]
+                .as_u64()
+                .is_some_and(|current| current > revision)
+    });
+    assert_eq!(updated["snapshot"]["title"], "Model title");
+    model.join().unwrap();
     server.stop();
 }
 

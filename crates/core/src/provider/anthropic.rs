@@ -53,13 +53,15 @@ impl Provider for AnthropicProvider {
             "max_tokens": self.config.max_output_tokens.unwrap_or(8192),
             "system": request.instructions,
             "messages": messages,
-            "tools": [{
-                "name": request.tool.name,
-                "description": request.tool.description,
-                "input_schema": request.tool.parameters
-            }],
             "stream": true
         });
+        if let Some(tool) = request.tool {
+            body["tools"] = json!([{
+                "name": tool.name,
+                "description": tool.description,
+                "input_schema": tool.parameters
+            }]);
+        }
         if let Some(effort) = self
             .config
             .reasoning_effort

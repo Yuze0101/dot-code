@@ -42,14 +42,16 @@ impl Provider for ResponsesProvider {
             "model": self.config.model,
             "instructions": request.instructions,
             "input": to_responses_input(request.items),
-            "tools": [{
-                "type": "function",
-                "name": request.tool.name,
-                "description": request.tool.description,
-                "parameters": request.tool.parameters
-            }],
             "stream": true
         });
+        if let Some(tool) = request.tool {
+            body["tools"] = json!([{
+                "type": "function",
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters
+            }]);
+        }
         if let Some(max_tokens) = self.config.max_output_tokens {
             body["max_output_tokens"] = json!(max_tokens);
         }

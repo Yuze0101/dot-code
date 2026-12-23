@@ -19,6 +19,12 @@ pub struct SessionMeta {
     pub version: u32,
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub title_user_set: bool,
+    #[serde(default)]
+    pub title_auto_attempted: bool,
+    #[serde(default)]
+    pub title_auto_enabled: bool,
     pub cwd: String,
     pub created_at: String,
     pub updated_at: String,
@@ -71,6 +77,9 @@ impl SessionMeta {
             version: SESSION_VERSION,
             id,
             title: "New chat".to_string(),
+            title_user_set: false,
+            title_auto_attempted: false,
+            title_auto_enabled: true,
             cwd,
             created_at: now.clone(),
             updated_at: now,
@@ -117,6 +126,54 @@ pub fn clean_title(text: &str) -> String {
     } else {
         title
     }
+}
+
+fn is_title_wrapping(character: char) -> bool {
+    matches!(
+        character,
+        '*' | '_' | '`' | '"' | '\'' | '“' | '”' | '‘' | '’' | '「' | '」' | '『' | '』'
+    )
+}
+
+fn trim_title_punctuation(line: &str) -> &str {
+    line.trim().trim_end_matches(['.', '。', '!', '！']).trim()
+}
+
+fn strip_title_label(line: &str) -> &str {
+    let trimmed = line.trim();
+    let rest = if trimmed
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("title"))
+    {
+        &trimmed[5..]
+    } else if let Some(rest) = trimmed.strip_prefix("标题") {
+        rest
+    } else {
+        return trimmed;
+    };
+    let rest = rest.trim_start();
+    if let Some(rest) = rest.strip_prefix(':').or_else(|| rest.strip_prefix('：')) {
+        rest.trim_start()
+    } else {
+        trimmed
+    }
+}
+
+pub fn clean_model_title(reply: &str) -> Option<String> {
+    let mut line = reply.lines().map(str::trim).find(|line| !line.is_empty())?;
+    for _ in 0..2 {
+        line = trim_title_punctuation(line);
+        line = line
+            .trim_start_matches('#')
+            .trim()
+            .trim_matches(is_title_wrapping)
+            .trim();
+        line = strip_title_label(line).trim();
+    }
+    let title = trim_title_punctuation(line);
+    let title: String = title.chars().take(80).collect();
+    let title = title.trim().to_string();
+    (!title.is_empty()).then_some(title)
 }
 
 pub fn new_session_dir(home: &Home) -> Result<(String, PathBuf), HostError> {
@@ -235,6 +292,8 @@ pub fn fork_session(
     let mut meta = try_load_session(&target_dir)?.unwrap_or_else(|| source.clone());
     meta.id = id;
     meta.title = format!("{} (fork)", source.title);
+    meta.title_auto_enabled = false;
+    meta.title_auto_attempted = true;
     meta.created_at = now_string();
     meta.updated_at = meta.created_at.clone();
     meta.status = "idle".to_string();
@@ -336,6 +395,7 @@ pub fn rename_session(home: &Home, id: &str, title: &str) -> Result<SessionMeta,
     let mut meta =
         try_load_session(&dir)?.ok_or_else(|| HostError::SessionNotFound(id.to_string()))?;
     meta.title = title.chars().take(120).collect();
+    meta.title_user_set = true;
     meta.updated_at = now_string();
     save_session(&dir, &meta)?;
     Ok(meta)
@@ -425,6 +485,25 @@ impl SessionLock {
             .read(true)
             .write(true)
             .open(dir.join(".lock"))?;
+        FileExt::try_lock_exclusive(&file)
+            .map_err(|_| HostError::SessionBusy(session_id.to_string()))?;
+        Ok(Self { file })
+    }
+
+    pub fn acquire_existing(dir: &Path, session_id: &str) -> Result<Self, HostError> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join(".lock"))
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    HostError::SessionNotFound(session_id.to_string())
+                } else {
+                    error.into()
+                }
+            })?;
         FileExt::try_lock_exclusive(&file)
             .map_err(|_| HostError::SessionBusy(session_id.to_string()))?;
         Ok(Self { file })
@@ -700,6 +779,67 @@ mod tests {
             remove_session(&home, &id),
             Err(HostError::SessionBusy(_))
         ));
+    }
+
+    #[test]
+    fn clean_model_title_strips_wrapping_labels_and_trailing_punctuation() {
+        assert_eq!(
+            clean_model_title("  **Title: \"Weekly plan\"**  "),
+            Some("Weekly plan".to_string())
+        );
+        assert_eq!(
+            clean_model_title("### 标题：项目进度！\nignored"),
+            Some("项目进度".to_string())
+        );
+        assert_eq!(
+            clean_model_title("「读书笔记」"),
+            Some("读书笔记".to_string())
+        );
+        assert_eq!(
+            clean_model_title("`Rust migration.`"),
+            Some("Rust migration".to_string())
+        );
+        assert_eq!(clean_model_title("\n\n  \n"), None);
+        assert_eq!(clean_model_title("Title:"), None);
+        let long = "a".repeat(100);
+        assert_eq!(clean_model_title(&long).unwrap().chars().count(), 80);
+    }
+
+    #[test]
+    fn new_sessions_enable_auto_titles_and_legacy_sessions_do_not() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().to_path_buf());
+        let (id, dir) = new_session_dir(&home).unwrap();
+        let meta = SessionMeta::new(id, "/work".to_string());
+        assert!(meta.title_auto_enabled);
+        assert!(!meta.title_auto_attempted);
+        assert!(!meta.title_user_set);
+        fs::write(
+            dir.join("session.json"),
+            r#"{"id":"legacy","title":"Old","cwd":"/work","created_at":"","updated_at":""}"#,
+        )
+        .unwrap();
+        let legacy = try_load_session(&dir).unwrap().unwrap();
+        assert!(!legacy.title_auto_enabled);
+        assert!(!legacy.title_auto_attempted);
+        assert!(!legacy.title_user_set);
+    }
+
+    #[test]
+    fn manual_rename_locks_title_and_fork_disables_auto_titles() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::at(root.path().to_path_buf());
+        let (id, dir) = new_session_dir(&home).unwrap();
+        let meta = SessionMeta::new(id.clone(), "/work".to_string());
+        save_session(&dir, &meta).unwrap();
+        let renamed = rename_session(&home, &id, "Mine").unwrap();
+        assert_eq!(renamed.title, "Mine");
+        assert!(renamed.title_user_set);
+        let (forked, _) = fork_session(&home, &renamed).unwrap();
+        assert_eq!(forked.title, "Mine (fork)");
+        assert!(!forked.title_auto_enabled);
+        assert!(forked.title_auto_attempted);
+        assert!(forked.title_user_set);
     }
 
     #[test]

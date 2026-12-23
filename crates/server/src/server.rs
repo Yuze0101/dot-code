@@ -1,6 +1,7 @@
 use crate::core::Core;
 use crate::dispatch::dispatch_core;
 use crate::model::{OAuthState, ReviewState, State, snapshot_json};
+use crate::run::spawn_auto_title;
 use crate::sync::{lock_state, refresh_capabilities, refresh_metadata};
 use dot_code_host::{
     ApiLogin, ApprovalPolicy, CancelToken, CommitSummary, GitStatus, Host, OAuthOptions,
@@ -934,6 +935,7 @@ impl Server {
         });
         {
             let mut current = lock_state(&state);
+            let mut auto_title = None;
             if let Some(session_id) = run_session.as_deref() {
                 if let Ok(sessions) = host.sessions() {
                     let cost = sessions
@@ -952,6 +954,14 @@ impl Server {
                         Err(_) => {}
                     }
                 }
+                if matches!(&result, Ok(outcome) if outcome.status == "completed")
+                    && let Some(meta) = current.sessions.iter().find(|meta| meta.id == session_id)
+                    && meta.title_auto_enabled
+                    && !meta.title_auto_attempted
+                    && !meta.title_user_set
+                {
+                    auto_title = Some((session_id.to_string(), meta.title.clone()));
+                }
             }
             if claimed_running && current.running.as_deref() == run_session.as_deref() {
                 current.running = None;
@@ -959,6 +969,9 @@ impl Server {
                 current.loading = false;
             }
             refresh_capabilities(&host, &mut current);
+            if let Some((session_id, previous_title)) = auto_title {
+                spawn_auto_title(host.clone(), Arc::clone(&state), session_id, previous_title);
+            }
             current.bump();
         }
         self.cli_cancels

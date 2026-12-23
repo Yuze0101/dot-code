@@ -1166,7 +1166,7 @@ impl Agent {
                 let request = ProviderRequest {
                     instructions,
                     items,
-                    tool,
+                    tool: Some(tool),
                     trace: self.options.trace.as_deref(),
                     cancel,
                 };

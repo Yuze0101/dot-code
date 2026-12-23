@@ -1,9 +1,8 @@
 use crate::auth::AuthStore;
-use crate::catalog::preset;
-use crate::config::{preset_connection, Config, Connection};
+use crate::config::Config;
 use crate::error::HostError;
-use crate::host::Host;
-use crate::session_store::{find_session, read_events, SessionMeta};
+use crate::host::{session_connection, Host};
+use crate::session_store::{find_session, read_events};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{assistant_message, user_message};
 use dot_code_core::event::Event;
@@ -34,7 +33,7 @@ impl Host {
         let events = read_events(&dir)?;
         let texts = conversation_texts(&events, turn)?;
         let config = Config::load(&self.home)?;
-        let mut connection = suggestion_connection(&config, &meta)?;
+        let mut connection = session_connection(&config, &meta)?;
         connection.reasoning_effort = self.clamp_reasoning_effort(
             meta.connection.as_deref(),
             &connection.model,
@@ -78,7 +77,7 @@ impl Host {
         let request = ProviderRequest {
             instructions,
             items: &items,
-            tool: &tool,
+            tool: Some(&tool),
             trace: None,
             cancel,
         };
@@ -96,57 +95,6 @@ impl Host {
         let suggestion = clean_suggestion(&output.text)?;
         Ok(suggestion)
     }
-}
-
-fn suggestion_connection(config: &Config, meta: &SessionMeta) -> Result<Connection, HostError> {
-    let mut connection = if let Some(name) = meta.connection.as_deref() {
-        if let Some(connection) = config.connections.get(name) {
-            connection.clone()
-        } else if let Some(profile) = preset(name) {
-            preset_connection(
-                profile,
-                (!meta.model.is_empty()).then_some(meta.model.as_str()),
-            )
-        } else {
-            Connection::new(
-                meta.provider,
-                if meta.api_base.is_empty() {
-                    meta.provider.default_api_base().to_string()
-                } else {
-                    meta.api_base.clone()
-                },
-                meta.model.clone(),
-            )
-        }
-    } else if let Some((_, connection)) = config.select_default() {
-        connection
-    } else {
-        Connection::new(
-            meta.provider,
-            if meta.api_base.is_empty() {
-                meta.provider.default_api_base().to_string()
-            } else {
-                meta.api_base.clone()
-            },
-            meta.model.clone(),
-        )
-    };
-    if !meta.api_base.is_empty() {
-        connection.api_base = meta.api_base.clone();
-    }
-    if !meta.model.is_empty() {
-        connection.model = meta.model.clone();
-    }
-    connection.provider = meta.provider;
-    connection.api_key_env = meta.api_key_env.clone();
-    connection.reasoning_effort = meta.reasoning_effort.clone();
-    if connection.api_base.trim().is_empty() {
-        connection.api_base = connection.provider.default_api_base().to_string();
-    }
-    if connection.model.trim().is_empty() {
-        return Err(HostError::message("no model selected for this session"));
-    }
-    Ok(connection)
 }
 
 fn conversation_texts(

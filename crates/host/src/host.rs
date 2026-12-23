@@ -1,8 +1,8 @@
 use crate::attachment;
 use crate::auth::AuthStore;
-use crate::catalog::{context_window as catalog_context_window, reasoning_efforts_for};
+use crate::catalog::{context_window as catalog_context_window, preset, reasoning_efforts_for};
 use crate::changes::{self, ChangeTracker};
-use crate::config::{Config, Connection};
+use crate::config::{preset_connection, Config, Connection};
 use crate::error::HostError;
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
@@ -13,16 +13,16 @@ use crate::project::{initial_message, project_root};
 use crate::rewind;
 use crate::session_store::DiskContextStore;
 use crate::session_store::{
-    canonical_string, clean_title, find_session, fork_session, latest_for_cwd, new_session_dir,
-    now_string, outputs_dir, save_session, try_load_session, EventLog, SessionLock, SessionMeta,
-    StoredEvent,
+    canonical_string, clean_model_title, clean_title, find_session, fork_session, latest_for_cwd,
+    new_session_dir, now_string, outputs_dir, read_events, save_session, try_load_session,
+    EventLog, SessionLock, SessionMeta, StoredEvent,
 };
 use crate::trace::FileTraceSink;
 use dot_code_core::agent::{Agent, AgentOptions};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::context::{
-    developer_message, repair_open_calls, user_message_with_images, ContextFile, ContextStore,
-    INTERRUPTED_TOOL_OUTPUT,
+    developer_message, function_calls, repair_open_calls, user_message, user_message_with_images,
+    ContextFile, ContextStore, INTERRUPTED_TOOL_OUTPUT,
 };
 use dot_code_core::event::{
     ApprovalAction, ApprovalOutcome, ApprovalRequest, ApprovalResolution, Checkpoint,
@@ -33,7 +33,9 @@ use dot_code_core::images;
 use dot_code_core::interaction::{ApprovalPolicy, UserInput};
 use dot_code_core::pricing::price_for;
 use dot_code_core::prompt::interactive_system_prompt;
-use dot_code_core::provider::{build_provider, Provider, ProviderConfig, ProviderKind};
+use dot_code_core::provider::{
+    build_provider, Provider, ProviderConfig, ProviderKind, ProviderRequest,
+};
 use dot_code_core::provider::{
     clamp_reasoning_effort, normalize_reasoning_effort, normalize_reasoning_efforts,
 };
@@ -228,6 +230,104 @@ pub struct Host {
     magpie_mode: MagpieMode,
     magpie_cache: Arc<Mutex<MagpieCache>>,
     model_efforts: ModelEffortCache,
+}
+
+const AUTO_TITLE_PROMPT: &str = "You name conversations. Given the start of one, reply with a title for it and nothing else: at most six words, in the language the person writes in, without quotes, Markdown or a full stop. Do not call a tool.";
+
+fn auto_title_input(events: &[StoredEvent]) -> Option<String> {
+    let mut asked = None;
+    let mut said = None;
+    let mut seen_user = false;
+    for stored in events {
+        match &stored.event {
+            Event::UserMessage { text, images, .. } if !seen_user => {
+                seen_user = true;
+                let trimmed = text.trim();
+                if !trimmed.is_empty() && !matches!(trimmed, "(see the image)" | "(see the images)")
+                {
+                    asked = Some(trimmed.to_string());
+                } else if !images.is_empty() {
+                    asked = Some(if images.len() == 1 {
+                        "Image attachment".to_string()
+                    } else {
+                        "Image attachments".to_string()
+                    });
+                } else if !trimmed.is_empty() {
+                    asked = Some(trimmed.to_string());
+                }
+            }
+            Event::AssistantMessage { text, .. } if said.is_none() => {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    said = Some(trimmed.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    let asked = asked?;
+    let asked: String = asked.chars().take(2000).collect();
+    let mut input = format!("The person wrote:\n{asked}");
+    if let Some(said) = said {
+        let said: String = said.chars().take(1000).collect();
+        input.push_str("\n\nThe reply began:\n");
+        input.push_str(&said);
+    }
+    Some(input)
+}
+
+pub(crate) fn session_connection(
+    config: &Config,
+    meta: &SessionMeta,
+) -> Result<Connection, HostError> {
+    let mut connection = if let Some(name) = meta.connection.as_deref() {
+        if let Some(connection) = config.connections.get(name) {
+            connection.clone()
+        } else if let Some(profile) = preset(name) {
+            preset_connection(
+                profile,
+                (!meta.model.is_empty()).then_some(meta.model.as_str()),
+            )
+        } else {
+            Connection::new(
+                meta.provider,
+                if meta.api_base.is_empty() {
+                    meta.provider.default_api_base().to_string()
+                } else {
+                    meta.api_base.clone()
+                },
+                meta.model.clone(),
+            )
+        }
+    } else if let Some((_, connection)) = config.select_default() {
+        connection
+    } else {
+        Connection::new(
+            meta.provider,
+            if meta.api_base.is_empty() {
+                meta.provider.default_api_base().to_string()
+            } else {
+                meta.api_base.clone()
+            },
+            meta.model.clone(),
+        )
+    };
+    if !meta.api_base.is_empty() {
+        connection.api_base = meta.api_base.clone();
+    }
+    if !meta.model.is_empty() {
+        connection.model = meta.model.clone();
+    }
+    connection.provider = meta.provider;
+    connection.api_key_env = meta.api_key_env.clone();
+    connection.reasoning_effort = meta.reasoning_effort.clone();
+    if connection.api_base.trim().is_empty() {
+        connection.api_base = connection.provider.default_api_base().to_string();
+    }
+    if connection.model.trim().is_empty() {
+        return Err(HostError::message("no model selected for this session"));
+    }
+    Ok(connection)
 }
 
 struct RuntimeResolved {
@@ -533,7 +633,9 @@ impl Host {
             .context_window
             .or_else(|| catalog_context_window(&resolved.connection.model));
         meta.context_window = context_window;
-        if fresh_context || (meta.user_turns == 0 && meta.title == "New chat") {
+        if !meta.title_user_set
+            && (fresh_context || (meta.user_turns == 0 && meta.title == "New chat"))
+        {
             meta.title = clean_title(title_source);
         }
         meta.status = "running".to_string();
@@ -814,6 +916,86 @@ impl Host {
         }
     }
 
+    pub fn auto_title_session(&self, session_id: &str) -> Result<Option<String>, HostError> {
+        let (_, dir) = find_session(&self.home, session_id)?;
+        let Ok(claim_lock) = SessionLock::acquire_existing(&dir, session_id) else {
+            return Ok(None);
+        };
+        let mut meta = match try_load_session(&dir) {
+            Ok(Some(meta)) => meta,
+            _ => return Ok(None),
+        };
+        if !meta.title_auto_enabled || meta.title_auto_attempted || meta.title_user_set {
+            return Ok(None);
+        }
+        let events = read_events(&dir)?;
+        let input = auto_title_input(&events);
+        meta.title_auto_attempted = true;
+        save_session(&dir, &meta)?;
+        drop(claim_lock);
+        let Some(input) = input else {
+            return Ok(None);
+        };
+        let config = Config::load(&self.home)?;
+        let mut connection = match session_connection(&config, &meta) {
+            Ok(connection) => connection,
+            Err(_) => return Ok(None),
+        };
+        let supported = self.model_reasoning_efforts(meta.connection.as_deref(), &connection.model);
+        connection.reasoning_effort = if supported.iter().any(|level| level == "low") {
+            Some("low".to_string())
+        } else {
+            None
+        };
+        let mut auth = AuthStore::load(&self.home)?;
+        let provider_config = match self.provider_config(&connection, &mut auth) {
+            Ok(config) => config,
+            Err(_) => return Ok(None),
+        };
+        let provider = match build_provider(&provider_config) {
+            Ok(provider) => provider,
+            Err(_) => return Ok(None),
+        };
+        let items = vec![user_message(&input)];
+        let cancel = CancelToken::new();
+        let request = ProviderRequest {
+            instructions: AUTO_TITLE_PROMPT,
+            items: &items,
+            tool: None,
+            trace: None,
+            cancel: &cancel,
+        };
+        let output = match provider.complete(&request, &mut |_| {}) {
+            Ok(output) => output,
+            Err(_) => return Ok(None),
+        };
+        if output.refused.is_some()
+            || output.truncated.is_some()
+            || !function_calls(&output.items).is_empty()
+        {
+            return Ok(None);
+        }
+        let Some(title) = clean_model_title(&output.text) else {
+            return Ok(None);
+        };
+        let Ok(lock) = SessionLock::acquire_existing(&dir, &meta.id) else {
+            return Ok(None);
+        };
+        let mut meta = match try_load_session(&dir) {
+            Ok(Some(meta)) => meta,
+            _ => return Ok(None),
+        };
+        if meta.title_user_set || !meta.title_auto_enabled || !meta.title_auto_attempted {
+            return Ok(None);
+        }
+        meta.title = title.clone();
+        if save_session(&dir, &meta).is_err() {
+            return Ok(None);
+        }
+        drop(lock);
+        Ok(Some(title))
+    }
+
     pub(crate) fn provider_config(
         &self,
         connection: &Connection,
@@ -1066,5 +1248,532 @@ impl UserInput for HostInput {
         self.interactions
             .finish_question(&self.session_id, response.clone());
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session_store::clean_title;
+    use dot_code_core::images::ImageSummary;
+    use serde_json::json;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    enum FakeReply {
+        Sse(String),
+        Error,
+    }
+
+    struct FakeServer {
+        api_base: String,
+        requests: Arc<Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl FakeServer {
+        fn start(responder: impl Fn(&str, usize) -> FakeReply + Send + Sync + 'static) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread_requests = Arc::clone(&requests);
+            let thread_accepted = Arc::clone(&accepted);
+            let thread_stop = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let body = read_request(&mut stream);
+                            let index = thread_accepted.fetch_add(1, Ordering::Relaxed);
+                            thread_requests.lock().unwrap().push(body.clone());
+                            let reply = responder(&body, index);
+                            let response = match reply {
+                                FakeReply::Sse(body) => format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                ),
+                                FakeReply::Error => {
+                                    let body =
+                                        json!({"error": {"message": "server failed"}}).to_string();
+                                    format!(
+                                        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    )
+                                }
+                            };
+                            let _ = stream.write_all(response.as_bytes());
+                            let _ = stream.flush();
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                api_base: format!("http://{address}/v1"),
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn request_bodies(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn finish(mut self) -> Vec<String> {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                handle.join().unwrap();
+            }
+            self.request_bodies()
+        }
+    }
+
+    impl Drop for FakeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn read_request(stream: &mut TcpStream) -> String {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut data = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        let mut body_start = None;
+        let mut content_length = 0;
+        loop {
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..read]);
+            if let (None, Some(position)) = (
+                body_start,
+                data.windows(4).position(|window| window == b"\r\n\r\n"),
+            ) {
+                body_start = Some(position + 4);
+                let headers = String::from_utf8_lossy(&data[..position]);
+                content_length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+            }
+            if body_start.is_some_and(|start| data.len() >= start + content_length) {
+                break;
+            }
+        }
+        body_start
+            .map(|start| {
+                let end = (start + content_length).min(data.len());
+                String::from_utf8_lossy(&data[start..end]).into_owned()
+            })
+            .unwrap_or_default()
+    }
+
+    fn sse_text(text: &str) -> FakeReply {
+        let delta = json!({"type": "response.output_text.delta", "delta": text});
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "output": [],
+                "usage": {"input_tokens": 5, "output_tokens": 2}
+            }
+        });
+        FakeReply::Sse(format!(
+            "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
+        ))
+    }
+
+    fn sse_empty() -> FakeReply {
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "output": [],
+                "usage": {"input_tokens": 5, "output_tokens": 0}
+            }
+        });
+        FakeReply::Sse(format!("event: response.completed\ndata: {completed}\n\n"))
+    }
+
+    fn sse_refusal() -> FakeReply {
+        let refusal = json!({"type": "response.refusal.delta", "delta": "No"});
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "output": [],
+                "refusal": "No",
+                "usage": {"input_tokens": 5, "output_tokens": 2}
+            }
+        });
+        FakeReply::Sse(format!(
+            "event: response.refusal.delta\ndata: {refusal}\n\nevent: response.completed\ndata: {completed}\n\n"
+        ))
+    }
+
+    fn sse_truncated() -> FakeReply {
+        let incomplete = json!({
+            "type": "response.incomplete",
+            "response": {
+                "output": [],
+                "incomplete_details": {"reason": "max_output_tokens"},
+                "usage": {"input_tokens": 5, "output_tokens": 2}
+            }
+        });
+        FakeReply::Sse(format!(
+            "event: response.incomplete\ndata: {incomplete}\n\n"
+        ))
+    }
+
+    fn sse_tool_call() -> FakeReply {
+        let delta = json!({"type": "response.output_text.delta", "delta": "Title"});
+        let item = json!({
+            "type": "function_call",
+            "call_id": "call_title",
+            "name": "bash",
+            "arguments": "{\"command\":\"ls\"}"
+        });
+        let done = json!({"type": "response.output_item.done", "item": item});
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "output": [item],
+                "usage": {"input_tokens": 5, "output_tokens": 2}
+            }
+        });
+        FakeReply::Sse(format!(
+            "event: response.output_text.delta\ndata: {delta}\n\nevent: response.output_item.done\ndata: {done}\n\nevent: response.completed\ndata: {completed}\n\n"
+        ))
+    }
+
+    fn login_title_host(home: &Path, api_base: &str) -> Host {
+        let host = Host::at(home.to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "title-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base.to_string()),
+            model: Some("default-model".to_string()),
+            api_key_env: Some("DOT_CODE_TITLE_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        host
+    }
+
+    fn create_title_session(
+        host: &Host,
+        asked: &str,
+        said: &str,
+        images: Vec<ImageSummary>,
+        configure: impl FnOnce(&mut SessionMeta),
+    ) -> (SessionMeta, PathBuf) {
+        let (id, dir) = new_session_dir(host.home()).unwrap();
+        let mut meta = SessionMeta::new(id.clone(), "/work".to_string());
+        meta.title = clean_title(asked);
+        meta.connection = Some("local".to_string());
+        meta.provider = ProviderKind::Responses;
+        meta.model = "session-model".to_string();
+        meta.api_key_env = Some("DOT_CODE_TITLE_TEST_KEY".to_string());
+        meta.reasoning_effort = Some("high".to_string());
+        configure(&mut meta);
+        DiskContextStore::initialize(&dir, &ContextFile::empty()).unwrap();
+        save_session(&dir, &meta).unwrap();
+        let mut log = EventLog::open(&dir).unwrap();
+        log.append(Event::UserMessage {
+            session_id: id.clone(),
+            text: asked.to_string(),
+            images,
+            turn: Some(1),
+        });
+        log.append(Event::AssistantMessage {
+            session_id: id.clone(),
+            text: said.to_string(),
+        });
+        let loaded = try_load_session(&dir).unwrap().unwrap();
+        (loaded, dir)
+    }
+
+    #[test]
+    fn auto_title_input_uses_first_exchange_and_clips_lengths() {
+        let events = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: now_string(),
+                event: Event::UserMessage {
+                    session_id: "s".to_string(),
+                    text: "first question".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: now_string(),
+                event: Event::UserMessage {
+                    session_id: "s".to_string(),
+                    text: "queued follow-up".to_string(),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 3,
+                timestamp: now_string(),
+                event: Event::AssistantMessage {
+                    session_id: "s".to_string(),
+                    text: "first reply".to_string(),
+                },
+            },
+        ];
+        let input = auto_title_input(&events).unwrap();
+        assert_eq!(
+            input,
+            "The person wrote:\nfirst question\n\nThe reply began:\nfirst reply"
+        );
+        assert!(!input.contains("queued follow-up"));
+
+        let long = vec![
+            StoredEvent {
+                seq: 1,
+                timestamp: now_string(),
+                event: Event::UserMessage {
+                    session_id: "s".to_string(),
+                    text: "a".repeat(2500),
+                    images: Vec::new(),
+                    turn: Some(1),
+                },
+            },
+            StoredEvent {
+                seq: 2,
+                timestamp: now_string(),
+                event: Event::AssistantMessage {
+                    session_id: "s".to_string(),
+                    text: "b".repeat(1500),
+                },
+            },
+        ];
+        let input = auto_title_input(&long).unwrap();
+        assert_eq!(
+            input,
+            format!(
+                "The person wrote:\n{}\n\nThe reply began:\n{}",
+                "a".repeat(2000),
+                "b".repeat(1000)
+            )
+        );
+        assert!(auto_title_input(&[]).is_none());
+    }
+
+    #[test]
+    fn auto_title_success_replaces_fallback_and_keeps_session_state_isolated() {
+        let server = FakeServer::start(|_, _| sse_text("**Title: \"Weekly plan\"**."));
+        let home = tempfile::tempdir().unwrap();
+        let host = login_title_host(home.path(), &server.api_base);
+        let (meta, dir) = create_title_session(
+            &host,
+            "Plan the migration",
+            "Here is the plan",
+            Vec::new(),
+            |meta| {
+                meta.title = "Plan the migration".to_string();
+                meta.user_turns = 1;
+                meta.usage = Usage {
+                    input_tokens: 10,
+                    output_tokens: 5,
+                    cached_tokens: 1,
+                };
+                meta.cost_usd = Some(0.25);
+                meta.updated_at = "2020-01-01T00:00:00Z".to_string();
+            },
+        );
+        let before = try_load_session(&dir).unwrap().unwrap();
+        let before_context = fs::read(dir.join("context.json")).unwrap();
+        let before_events = fs::read(dir.join("events.jsonl")).unwrap();
+        let title = host.auto_title_session(&meta.id).unwrap();
+        assert_eq!(title.as_deref(), Some("Weekly plan"));
+        let after = try_load_session(&dir).unwrap().unwrap();
+        assert_eq!(after.title, "Weekly plan");
+        assert!(after.title_auto_attempted);
+        assert!(!after.title_user_set);
+        assert_eq!(after.usage, before.usage);
+        assert_eq!(after.cost_usd, before.cost_usd);
+        assert_eq!(after.user_turns, before.user_turns);
+        assert_eq!(after.updated_at, before.updated_at);
+        assert_eq!(fs::read(dir.join("context.json")).unwrap(), before_context);
+        assert_eq!(fs::read(dir.join("events.jsonl")).unwrap(), before_events);
+        assert!(!host.home().trace_dir().join(&meta.id).exists());
+        let bodies = server.finish();
+        assert_eq!(bodies.len(), 1);
+        let body = &bodies[0];
+        assert!(body.contains(AUTO_TITLE_PROMPT));
+        assert!(body.contains("The person wrote:\\nPlan the migration"));
+        assert!(body.contains("The reply began:\\nHere is the plan"));
+        assert!(!body.contains("\"tools\""));
+        assert!(body.contains("\"model\":\"session-model\""));
+        assert!(body.contains("\"effort\":\"low\""));
+    }
+
+    #[test]
+    fn auto_title_uses_the_sessions_own_connection_and_model() {
+        let default_server = FakeServer::start(|_, _| sse_text("Default title"));
+        let other_server = FakeServer::start(|_, _| sse_text("Other title"));
+        let home = tempfile::tempdir().unwrap();
+        let host = login_title_host(home.path(), &default_server.api_base);
+        let mut connection = Connection::new(
+            ProviderKind::Responses,
+            other_server.api_base.clone(),
+            "connection-model".to_string(),
+        );
+        connection.api_key_env = Some("DOT_CODE_TITLE_TEST_KEY".to_string());
+        host.save_connection("other", connection, None, false, false)
+            .unwrap();
+        let (meta, _) =
+            create_title_session(&host, "Use the other model", "Done", Vec::new(), |meta| {
+                meta.connection = Some("other".to_string());
+                meta.model = "session-model".to_string();
+            });
+        let title = host.auto_title_session(&meta.id).unwrap();
+        assert_eq!(title.as_deref(), Some("Other title"));
+        assert!(default_server.finish().is_empty());
+        let bodies = other_server.finish();
+        assert_eq!(bodies.len(), 1);
+        assert!(bodies[0].contains("\"model\":\"session-model\""));
+    }
+
+    #[test]
+    fn auto_title_failures_keep_fallback_and_only_try_once() {
+        for kind in ["empty", "refusal", "truncated", "tool", "error"] {
+            let server = FakeServer::start(move |_, _| match kind {
+                "empty" => sse_empty(),
+                "refusal" => sse_refusal(),
+                "truncated" => sse_truncated(),
+                "tool" => sse_tool_call(),
+                _ => FakeReply::Error,
+            });
+            let home = tempfile::tempdir().unwrap();
+            let host = login_title_host(home.path(), &server.api_base);
+            let (meta, dir) = create_title_session(
+                &host,
+                "Original question",
+                "Original reply",
+                Vec::new(),
+                |meta| {
+                    meta.title = "Original question".to_string();
+                },
+            );
+            assert_eq!(host.auto_title_session(&meta.id).unwrap(), None, "{kind}");
+            assert_eq!(host.auto_title_session(&meta.id).unwrap(), None, "{kind}");
+            let after = try_load_session(&dir).unwrap().unwrap();
+            assert_eq!(after.title, "Original question", "{kind}");
+            assert!(after.title_auto_attempted, "{kind}");
+            let bodies = server.finish();
+            assert_eq!(bodies.len(), 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn auto_title_result_does_not_overwrite_a_manual_rename() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let server = FakeServer::start(move |_, _| {
+            started_tx.send(()).unwrap();
+            release_rx.lock().unwrap().recv().unwrap();
+            sse_text("Model title")
+        });
+        let home = tempfile::tempdir().unwrap();
+        let host = login_title_host(home.path(), &server.api_base);
+        let (meta, dir) = create_title_session(&host, "Rename race", "Reply", Vec::new(), |meta| {
+            meta.title = "Rename race".to_string();
+        });
+        let worker_host = host.clone();
+        let worker_id = meta.id.clone();
+        let worker = thread::spawn(move || worker_host.auto_title_session(&worker_id).unwrap());
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let renamed = host.rename_session(&meta.id, "Manual title").unwrap();
+        assert!(renamed.title_user_set);
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap(), None);
+        let after = try_load_session(&dir).unwrap().unwrap();
+        assert_eq!(after.title, "Manual title");
+        assert!(after.title_user_set);
+        server.finish();
+    }
+
+    #[test]
+    fn auto_title_skips_old_locked_and_forked_sessions() {
+        let server = FakeServer::start(|_, _| sse_text("Should not happen"));
+        let home = tempfile::tempdir().unwrap();
+        let host = login_title_host(home.path(), &server.api_base);
+
+        let (old, _) = create_title_session(&host, "old", "reply", Vec::new(), |meta| {
+            meta.title_auto_enabled = false;
+        });
+        assert_eq!(host.auto_title_session(&old.id).unwrap(), None);
+
+        let (locked, _) = create_title_session(&host, "locked", "reply", Vec::new(), |_| {});
+        host.rename_session(&locked.id, "Locked title").unwrap();
+        assert_eq!(host.auto_title_session(&locked.id).unwrap(), None);
+
+        let (source, _) = create_title_session(&host, "forked", "reply", Vec::new(), |_| {});
+        let forked = host.fork_session(&source.id).unwrap();
+        assert_eq!(host.auto_title_session(&forked.id).unwrap(), None);
+        assert!(server.finish().is_empty());
+    }
+
+    #[test]
+    fn auto_title_uses_placeholder_for_image_only_messages() {
+        let server = FakeServer::start(|_, _| sse_text("Screenshot review"));
+        let home = tempfile::tempdir().unwrap();
+        let host = login_title_host(home.path(), &server.api_base);
+        let image = ImageSummary {
+            name: "shot.png".to_string(),
+            mime: "image/png".to_string(),
+            bytes: 68,
+            original_bytes: 68,
+            resized: false,
+            data_url: None,
+        };
+        let (meta, _) = create_title_session(
+            &host,
+            "(see the images)",
+            "It shows a chart",
+            vec![image],
+            |_| {},
+        );
+        let title = host.auto_title_session(&meta.id).unwrap();
+        assert_eq!(title.as_deref(), Some("Screenshot review"));
+        let bodies = server.finish();
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].contains("The person wrote:\\nImage attachment"),
+            "{}",
+            bodies[0]
+        );
+        assert!(!bodies[0].contains("(see the images)"));
     }
 }
