@@ -112,6 +112,7 @@ interface Fixture {
   testUnmount?: boolean;
   pickedFolder?: string;
   pickedImages?: string[];
+  pickedSavePath?: string | null;
   images?: Record<
     string,
     Partial<PreparedImage> & { error?: string }
@@ -404,6 +405,7 @@ class FakeWorkbench implements WorkbenchClient {
   oauthStartError?: string;
   pickedFolder?: string;
   pickedImages?: string[];
+  pickedSavePath?: string | null;
   imageFiles: Record<string, Partial<PreparedImage> & { error?: string }>;
   stagedFiles = new Map<
     string,
@@ -678,6 +680,7 @@ class FakeWorkbench implements WorkbenchClient {
     this.oauthStartError = fixture.oauthStartError;
     this.pickedFolder = fixture.pickedFolder;
     this.pickedImages = fixture.pickedImages;
+    this.pickedSavePath = fixture.pickedSavePath ?? null;
     this.imageFiles = fixture.images ?? {};
     this.reverts = fixture.reverts ?? {};
     this.rewinds = fixture.rewinds ?? {};
@@ -1250,6 +1253,65 @@ class FakeWorkbench implements WorkbenchClient {
       return JSON.stringify({ ok: true, cancelled: true });
     }
     return JSON.stringify({ ok: true, paths: [...this.pickedImages] });
+  }
+
+  chooseSavePath(
+    _fileName: string,
+    _title: string,
+    _buttonLabel: string,
+    _initial: string,
+  ): string {
+    if (!this.pickedSavePath) {
+      return JSON.stringify({ ok: true, cancelled: true });
+    }
+    return JSON.stringify({ ok: true, path: this.pickedSavePath });
+  }
+
+  saveFileAs(root: "work" | "session", path: string, destination: string): string {
+    const source = this.fileContents[`${root}:${path}`];
+    if (!source) {
+      return JSON.stringify({ ok: false, error: "file not available" });
+    }
+    return JSON.stringify({
+      ok: true,
+      message: `Saved a copy to ${destination}`,
+      path: destination,
+    });
+  }
+
+  promoteWorkspace(
+    _sessionId: string,
+    destination: string,
+    moveFiles: boolean,
+  ): string {
+    this.rememberDir(destination);
+    this.current = {
+      ...this.current,
+      recentDirs: [
+        destination,
+        ...this.current.recentDirs.filter((dir) => dir !== destination),
+      ].slice(0, 8),
+      projectCatalog: [
+        ...this.current.projectCatalog.filter(
+          (project) => project.cwd !== destination,
+        ),
+        {
+          cwd: destination,
+          name: destination.split("/").filter(Boolean).pop() ?? destination,
+          root: destination,
+          branch: "",
+          trusted: false,
+          exists: true,
+          sessions: [],
+        },
+      ],
+    };
+    this.publish();
+    return JSON.stringify({
+      ok: true,
+      path: destination,
+      originalKept: !moveFiles,
+    });
   }
 
   inspectImage(path: string): string {

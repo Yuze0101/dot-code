@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type LayoutTreeNode } from "nsh/test";
 import type {
   CheckpointRow,
   EventRow,
@@ -58,6 +58,7 @@ interface Fixture {
   draftProbeByBase?: Record<string, ModelCatalogEntry>;
   pickedFolder?: string;
   pickedImages?: string[];
+  pickedSavePath?: string | null;
   images?: Record<string, Partial<PreparedImage> & { error?: string }>;
   rewinds?: Record<
     string,
@@ -291,12 +292,15 @@ function snapshot(values: Partial<Snapshot>): Snapshot {
 function openHarness(
   fixture: Fixture,
   size: { width: number; height: number } = { width: 1280, height: 800 },
-  options: { reducedMotion?: boolean } = {},
+  options: {
+    reducedMotion?: boolean;
+    platform?: "macos" | "linux" | "windows" | "web";
+  } = {},
 ) {
   return open("./tests/Harness.tsx", {
     width: size.width,
     height: size.height,
-    platform: "macos",
+    platform: options.platform ?? "macos",
     reducedMotion: options.reducedMotion ?? null,
     host: {
       params: { fixture: JSON.stringify(fixture) },
@@ -1753,6 +1757,15 @@ test("context panel shows readings and file, preview validates its address", asy
   await app.keyboard.press("enter");
   await app.waitFor("text:Use an address on this computer: localhost or 127.0.0.1.");
   expect(app.texts()).toContain("Use an address on this computer: localhost or 127.0.0.1.");
+  await app.clear("label:Development server URL");
+  await app.type("label:Development server URL", "http://user:pw@localhost:3000");
+  await app.keyboard.press("enter");
+  await app.waitFor(
+    "text:Credentials are not allowed in the preview address.",
+  );
+  expect(app.texts()).toContain(
+    "Credentials are not allowed in the preview address.",
+  );
 });
 
 test("model picker switches model and effort, and attach file prompt adds a file", async () => {
@@ -3111,6 +3124,13 @@ function normalizedTexts(app: App): string[] {
   return app.texts().map((text) => text.replace(/\u00a0/g, " "));
 }
 
+function hasLayoutType(nodes: LayoutTreeNode[], type: string): boolean {
+  return nodes.some(
+    (node) =>
+      node.type === type || hasLayoutType(node.children, type),
+  );
+}
+
 test("files tree and preview render distinct file icons and highlighted code", async () => {
   const app = await openHarness(filesPreviewFixture());
   await app.waitFor("id:composer-dock");
@@ -3257,6 +3277,408 @@ test("wide files drawer splits tree and preview without resizing", async () => {
   expect(app.layout("id:side-drawer")!.width).toBe(wideDrawer);
   const fullTree = app.layout("id:files-tree-pane")!;
   expect(fullTree.width).toBeGreaterThan(320);
+});
+
+test("file actions limit browser previews, save copies and preview tables safely", async () => {
+  const listing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: ".",
+    relative: ".",
+    cut: true,
+    items: [
+      {
+        name: "notes.txt",
+        path: "notes.txt",
+        relative: "notes.txt",
+        directory: false,
+        size: 10,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "index.html",
+        path: "index.html",
+        relative: "index.html",
+        directory: false,
+        size: 80,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "data.tsv",
+        path: "data.tsv",
+        relative: "data.tsv",
+        directory: false,
+        size: 30,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "host.csv",
+        path: "host.csv",
+        relative: "host.csv",
+        directory: false,
+        size: 20,
+        modified: "2026-12-20T09:00:00Z",
+      },
+      {
+        name: "icon.svg",
+        path: "icon.svg",
+        relative: "icon.svg",
+        directory: false,
+        size: 70,
+        modified: "2026-12-20T09:00:00Z",
+      },
+    ],
+  };
+  const contents: Record<string, FileContentRow> = {
+    "work:notes.txt": {
+      ok: true,
+      root: "work",
+      path: "notes.txt",
+      absPath: "/work/dot-code/notes.txt",
+      name: "notes.txt",
+      kind: "text",
+      size: 10,
+      mime: "text/plain",
+      content: "notes body",
+      truncated: false,
+    },
+    "work:index.html": {
+      ok: true,
+      root: "work",
+      path: "index.html",
+      absPath: "/work/dot-code/index.html",
+      name: "index.html",
+      kind: "html",
+      size: 80,
+      mime: "text/html",
+      content: "<html><body><script>window.pwned = 1;</script>hello</body></html>",
+      truncated: false,
+    },
+    "work:data.tsv": {
+      ok: true,
+      root: "work",
+      path: "data.tsv",
+      absPath: "/work/dot-code/data.tsv",
+      name: "data.tsv",
+      kind: "text",
+      size: 30,
+      mime: "text/plain",
+      content: "name\tvalue\nalpha\t1\n",
+      truncated: false,
+    },
+    "work:host.csv": {
+      ok: true,
+      root: "work",
+      path: "host.csv",
+      absPath: "/work/dot-code/host.csv",
+      name: "host.csv",
+      kind: "csv",
+      size: 20,
+      mime: "text/csv",
+      rows: [
+        ["h1", "h2"],
+        ["a", "b"],
+      ],
+      cut: true,
+      truncated: false,
+    },
+    "work:icon.svg": {
+      ok: true,
+      root: "work",
+      path: "icon.svg",
+      absPath: "/work/dot-code/icon.svg",
+      name: "icon.svg",
+      kind: "text",
+      size: 70,
+      mime: "image/svg+xml",
+      content:
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>window.svgPwned = 1;</script></svg>",
+      truncated: false,
+    },
+  };
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        pickedSavePath: "/tmp/notes-copy.txt",
+        fileListings: { "work:.": listing },
+        fileContents: contents,
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("This folder is too large")),
+  );
+
+  await app.press("label:File actions: notes.txt");
+  await app.waitFor("label:Preview in sidebar");
+  expect(app.shows("label:Open in browser")).toBe(false);
+  await app.press("label:Save a copy…");
+  if (app.shows("id:terminal-shell")) {
+    await app.waitUntil(() =>
+      app
+        .texts()
+        .some((text) => text.includes("Choose an absolute destination path.")),
+    );
+    await app.type("label:Save a copy", "/tmp/notes-copy.txt");
+    await app.press("id:prompt-confirm");
+  }
+  await app.waitFor("text:Saved a copy to /tmp/notes-copy.txt");
+
+  await app.press("label:File actions: index.html");
+  await app.waitFor("label:Open in browser");
+  await app.press("label:Preview in sidebar");
+  await app.waitFor("id:file-preview");
+  await app.waitFor("text:Rendered HTML preview is disabled");
+  expect(app.texts().join("\n")).toContain("window.pwned = 1;");
+  if (!app.shows("id:terminal-shell")) {
+    expect(hasLayoutType(app.layoutTree(), "webView")).toBe(false);
+  }
+  expect(app.shows("label:Show HTML source")).toBe(false);
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.press("icon.svg");
+  await app.waitFor("id:file-preview");
+  expect(app.texts().join("\n")).toContain("window.svgPwned = 1;");
+  if (!app.shows("id:terminal-shell")) {
+    expect(hasLayoutType(app.layoutTree(), "webView")).toBe(false);
+  }
+  expect(app.shows("label:Open in browser")).toBe(false);
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.press("data.tsv");
+  await app.waitFor("id:file-preview");
+  for (const cell of ["name", "value", "alpha", "1"]) {
+    expect(app.texts()).toContain(cell);
+  }
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.press("host.csv");
+  await app.waitFor("id:file-preview");
+  for (const cell of ["h1", "h2", "a", "b"]) {
+    expect(app.texts()).toContain(cell);
+  }
+  expect(app.texts()).toContain("More rows available in the downloaded file.");
+});
+
+test("code preview wraps lines and refresh keeps the reading position", async () => {
+  const longLine = `const long = "${"x".repeat(600)}";\n`;
+  const markdown = [
+    "# Scrollable",
+    ...Array.from(
+      { length: 180 },
+      (_, index) => `Paragraph ${index}\n\n${"Content ".repeat(18)}`,
+    ),
+    "END MARKER",
+  ].join("\n\n");
+  const listing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: "/work/dot-code",
+    folder: ".",
+    relative: ".",
+    items: [
+      {
+        name: "wrap.ts",
+        path: "wrap.ts",
+        relative: "wrap.ts",
+        directory: false,
+        size: longLine.length,
+        modified: null,
+      },
+      {
+        name: "scroll.md",
+        path: "scroll.md",
+        relative: "scroll.md",
+        directory: false,
+        size: markdown.length,
+        modified: null,
+      },
+    ],
+  };
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        fileListings: { "work:.": listing },
+        fileContents: {
+          "work:wrap.ts": {
+            ok: true,
+            root: "work",
+            path: "wrap.ts",
+            absPath: "/work/dot-code/wrap.ts",
+            name: "wrap.ts",
+            kind: "text",
+            size: longLine.length,
+            mime: "text/plain",
+            content: longLine,
+            truncated: false,
+          },
+          "work:scroll.md": {
+            ok: true,
+            root: "work",
+            path: "scroll.md",
+            absPath: "/work/dot-code/scroll.md",
+            name: "scroll.md",
+            kind: "markdown",
+            size: markdown.length,
+            mime: "text/markdown",
+            content: markdown,
+            truncated: false,
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  await app.press("wrap.ts");
+  await app.waitFor("id:file-code-block");
+  const unwrappedHeight = app.layout("id:file-code-block")!.height;
+  await app.press("id:file-code-wrap");
+  await app.waitUntil(
+    () => app.layout("id:file-code-block")!.height > unwrappedHeight + 20,
+  );
+  expect(app.accessibility("id:file-code-wrap")?.pressed).toBe("true");
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.press("scroll.md");
+  await app.waitFor("text:Scrollable");
+  await app.scroll("id:file-preview-scroll", 5000);
+  await app.waitFor("text:END MARKER");
+  const before = app.layout("text:END MARKER")!.y;
+  await app.press("label:Refresh panel");
+  await app.wait(50);
+  const after = app.layout("text:END MARKER")!.y;
+  expect(Math.abs(after - before)).toBeLessThan(5);
+  expect(app.texts()).toContain("END MARKER");
+});
+
+test("file preview tabs switch with arrow, home and end keys", async () => {
+  const app = await openHarness(
+    filesPreviewFixture(),
+    { width: 1280, height: 800 },
+    { platform: "linux" },
+  );
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  await app.press("main.rs");
+  await app.waitFor("id:file-type-header-rust");
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  await app.press("App.tsx");
+  await app.waitFor("id:file-type-header-tsx");
+  await app.press("role:tab[main.rs]");
+  await app.waitFor("id:file-type-header-rust");
+  await app.keyboard.press("right");
+  await app.waitFor("id:file-type-header-tsx");
+  await app.keyboard.press("left");
+  await app.waitFor("id:file-type-header-rust");
+  await app.keyboard.press("end");
+  await app.waitFor("id:file-type-header-tsx");
+  await app.keyboard.press("home");
+  await app.waitFor("id:file-type-header-rust");
+});
+
+test("projectless files can be copied or moved into a new project", async () => {
+  const projectless = session("c1", "Private chat", false, "gpt-test", undefined, {
+    cwd: "/tmp/dot-code/workspaces/c1",
+    noProject: true,
+  });
+  const listing: FileBrowseRow = {
+    ok: true,
+    root: "work",
+    rootPath: projectless.cwd,
+    folder: ".",
+    relative: ".",
+    items: [
+      {
+        name: "notes.txt",
+        path: "notes.txt",
+        relative: "notes.txt",
+        directory: false,
+        size: 4,
+        modified: null,
+      },
+    ],
+  };
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [projectless],
+      activeId: "c1",
+      title: "Private chat",
+      cwd: projectless.cwd,
+      currentProject: {
+        cwd: "",
+        name: "",
+        root: "",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    fileListings: { "work:.": listing },
+    fileContents: {
+      "work:notes.txt": {
+        ok: true,
+        root: "work",
+        path: "notes.txt",
+        absPath: `${projectless.cwd}/notes.txt`,
+        name: "notes.txt",
+        kind: "text",
+        size: 4,
+        mime: "text/plain",
+        content: "note",
+        truncated: false,
+      },
+    },
+  });
+  await app.waitFor("id:sidebar");
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:files-panel");
+  await app.press("label:Folder actions");
+  await app.waitFor("label:Copy workspace to project…");
+  expect(app.shows("label:Move workspace to project…")).toBe(true);
+  await app.press("label:Copy workspace to project…");
+  await app.waitFor("text:Copy workspace to project");
+  await app.type("label:Copy workspace to project", "/tmp/copied-project");
+  await app.press("id:prompt-confirm");
+  await app.waitFor(
+    "text:Project ready at /tmp/copied-project. The original conversation is preserved.",
+  );
+
+  await app.press("label:Folder actions");
+  await app.press("label:Move workspace to project…");
+  await app.type("label:Move workspace to project", "/tmp/moved-project");
+  await app.press("id:prompt-confirm");
+  await app.waitFor("text:Move working files?");
+  await app.press("label:Move files");
+  await app.waitFor(
+    "text:Project ready at /tmp/moved-project. The original conversation is preserved.",
+  );
+  expect(app.texts()).toContain("Private chat");
 });
 
 test("subscription applies the initial push and a later external push to settings and snapshot", async () => {

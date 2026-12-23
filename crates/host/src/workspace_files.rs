@@ -2,15 +2,19 @@ use crate::error::HostError;
 use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_PDF_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_PDF_BYTES: u64 = 30_000_000;
+const MAX_TABLE_ROWS: usize = 1000;
+const MAX_TABLE_COLUMNS: usize = 100;
+const MAX_BROWSE_ENTRIES: usize = 2000;
+const MAX_BROWSE_SCAN: usize = 10_000;
 const MAX_ATTACHMENT_CHARS: usize = 200_000;
 const MAX_ATTACHMENT_BYTES: u64 = 800_000;
 
@@ -34,6 +38,7 @@ pub struct BrowseResult {
     pub folder: String,
     pub relative: String,
     pub items: Vec<BrowseItem>,
+    pub cut: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -50,6 +55,10 @@ pub struct ReadFileResult {
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Vec<String>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<bool>,
     pub truncated: bool,
 }
 
@@ -186,6 +195,7 @@ fn guess_mime(name: &str) -> &'static str {
         "html" | "htm" => "text/html",
         "css" => "text/css",
         "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
         "md" | "markdown" | "mdx" => "text/markdown",
         "ts" | "tsx" | "jsx" => "text/plain",
         other if is_known_text_extension(other) => "text/plain",
@@ -205,7 +215,114 @@ fn is_text_mime(mime: &str) -> bool {
                 | "application/toml"
                 | "application/yaml"
                 | "application/x-yaml"
+                | "text/tab-separated-values"
         )
+}
+
+fn is_table_extension(extension: &str) -> bool {
+    matches!(extension, "csv" | "tsv")
+}
+
+fn is_browser_page(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    path.is_file() && matches!(extension(name).as_str(), "html" | "htm")
+}
+
+fn is_repo_internal(name: &str) -> bool {
+    matches!(name, ".git" | ".hg" | ".svn" | ".jj")
+}
+
+fn path_has_repo_internal(path: &str) -> bool {
+    path.split(['/', '\\']).any(is_repo_internal)
+}
+
+fn table_end_field(
+    row: &mut Vec<String>,
+    field: &mut String,
+    field_started: &mut bool,
+    cut: &mut bool,
+) {
+    if row.len() < MAX_TABLE_COLUMNS {
+        row.push(std::mem::take(field));
+    } else {
+        field.clear();
+        *cut = true;
+    }
+    *field_started = false;
+}
+
+fn parse_table(text: &str, delimiter: char) -> (Vec<Vec<String>>, bool) {
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut field_started = false;
+    let mut in_quotes = false;
+    let mut cut = false;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    field.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' && !field_started && field.is_empty() {
+            in_quotes = true;
+            field_started = true;
+        } else if ch == '"' {
+            field.push(ch);
+        } else if ch == delimiter {
+            table_end_field(&mut row, &mut field, &mut field_started, &mut cut);
+        } else if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            table_end_field(&mut row, &mut field, &mut field_started, &mut cut);
+            if rows.len() < MAX_TABLE_ROWS {
+                rows.push(std::mem::take(&mut row));
+            } else {
+                cut = true;
+                break;
+            }
+        } else {
+            field.push(ch);
+            field_started = true;
+        }
+    }
+    if (field_started || !field.is_empty() || !row.is_empty()) && rows.len() < MAX_TABLE_ROWS {
+        table_end_field(&mut row, &mut field, &mut field_started, &mut cut);
+        rows.push(row);
+    } else if rows.len() >= MAX_TABLE_ROWS
+        && (field_started || !field.is_empty() || !row.is_empty())
+    {
+        cut = true;
+    }
+    let _ = in_quotes;
+    (rows, cut)
+}
+
+fn is_known_text(name: &str, extension: &str, mime: &str) -> bool {
+    is_known_text_name(name) || is_known_text_extension(extension) || is_text_mime(mime)
+}
+
+fn binary_or_encoding_error() -> HostError {
+    HostError::message("This is a binary file or not UTF-8 text.")
+}
+
+fn table_too_large_error() -> HostError {
+    HostError::message(
+        "This file is too large to preview (limit 2 MB). Save a copy or open it with an app instead.",
+    )
 }
 
 fn resolve_root(root: &Path) -> Result<PathBuf, HostError> {
@@ -258,6 +375,9 @@ fn modified_string(time: SystemTime) -> Option<String> {
 
 pub fn browse(root_label: &str, root: &Path, path: &str) -> Result<BrowseResult, HostError> {
     let root = resolve_root(root)?;
+    if path_has_repo_internal(path) {
+        return Err(HostError::message("folder is not browsable"));
+    }
     let folder = resolve_under(&root, path)?;
     if !fs::metadata(&folder).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(HostError::message("folder path is not a directory"));
@@ -270,17 +390,35 @@ pub fn browse(root_label: &str, root: &Path, path: &str) -> Result<BrowseResult,
         ))
     })?;
     let mut items = Vec::new();
+    let mut cut = false;
+    let mut scanned = 0usize;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name == "." || name == ".." {
+        if name == "." || name == ".." || is_repo_internal(&name) {
             continue;
         }
+        scanned += 1;
+        if scanned > MAX_BROWSE_SCAN {
+            cut = true;
+            break;
+        }
         let entry_path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            let Ok(real) = fs::canonicalize(&entry_path) else {
+                continue;
+            };
+            if !real.starts_with(&root) {
+                continue;
+            }
+        }
         let Ok(metadata) = fs::symlink_metadata(&entry_path) else {
             continue;
         };
-        let directory = metadata.is_dir();
+        let directory = file_type.is_dir();
         let item_path = if relative == "." {
             name.clone()
         } else {
@@ -301,12 +439,17 @@ pub fn browse(root_label: &str, root: &Path, path: &str) -> Result<BrowseResult,
             .cmp(&right.name.to_lowercase())
             .then_with(|| left.name.cmp(&right.name))
     });
+    if items.len() > MAX_BROWSE_ENTRIES {
+        items.truncate(MAX_BROWSE_ENTRIES);
+        cut = true;
+    }
     Ok(BrowseResult {
         root: root_label.to_string(),
         root_path: root.display().to_string(),
         folder: folder.display().to_string(),
         relative,
         items,
+        cut,
     })
 }
 
@@ -334,6 +477,8 @@ pub fn read_file(root_label: &str, root: &Path, path: &str) -> Result<ReadFileRe
         mime: guess_mime(&name).to_string(),
         content: None,
         data_url: None,
+        rows: None,
+        cut: None,
         truncated: false,
     };
     if is_raster_image(&extension) {
@@ -358,13 +503,39 @@ pub fn read_file(root_label: &str, root: &Path, path: &str) -> Result<ReadFileRe
         }
         return Ok(result);
     }
+    if is_table_extension(&extension) {
+        if size > MAX_TEXT_BYTES {
+            return Err(table_too_large_error());
+        }
+        let bytes = fs::read(&target)?;
+        if bytes.contains(&0) {
+            return Err(binary_or_encoding_error());
+        }
+        let text = std::str::from_utf8(&bytes).map_err(|_| binary_or_encoding_error())?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let delimiter = if extension == "tsv" { '\t' } else { ',' };
+        let (rows, cut) = parse_table(text, delimiter);
+        result.kind = "csv".to_string();
+        result.mime = if extension == "tsv" {
+            "text/tab-separated-values".to_string()
+        } else {
+            "text/csv".to_string()
+        };
+        result.rows = Some(rows);
+        result.cut = Some(cut);
+        return Ok(result);
+    }
     let mut bytes = Vec::new();
     File::open(&target)?
         .take(MAX_TEXT_BYTES)
         .read_to_end(&mut bytes)?;
     let truncated = size > MAX_TEXT_BYTES;
     result.truncated = truncated;
+    let known_text = is_known_text(&name, &extension, &result.mime);
     if bytes.contains(&0) {
+        if known_text {
+            return Err(binary_or_encoding_error());
+        }
         return Ok(result);
     }
     let text = match std::str::from_utf8(&bytes) {
@@ -388,6 +559,8 @@ pub fn read_file(root_label: &str, root: &Path, path: &str) -> Result<ReadFileRe
             }
         }
         result.content = Some(text.to_string());
+    } else if known_text {
+        return Err(binary_or_encoding_error());
     }
     Ok(result)
 }
@@ -480,6 +653,11 @@ pub fn file_action(
             Ok(format!("Opened {}", target.display()))
         }
         "browser" => {
+            if !is_browser_page(&target) {
+                return Err(HostError::message(
+                    "Open in browser is available for HTML pages.",
+                ));
+            }
             let mut command = browser_target(&target);
             run_command(&mut command, "open in browser", &target)?;
             Ok(format!("Opened {} in browser", target.display()))
@@ -515,6 +693,80 @@ pub fn file_action(
             "unsupported file action: {other}"
         ))),
     }
+}
+
+pub fn save_file(root: &Path, path: &str, destination: &str) -> Result<String, HostError> {
+    let root = resolve_root(root)?;
+    let source = resolve_under(&root, path)?;
+    let metadata = fs::metadata(&source)?;
+    if !metadata.is_file() {
+        return Err(HostError::message("path is not a file"));
+    }
+    let raw = destination.trim();
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return Err(HostError::message("Choose an absolute destination path."));
+    }
+    let destination = PathBuf::from(raw);
+    if !destination.is_absolute() {
+        return Err(HostError::message("Choose an absolute destination path."));
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| HostError::message("The destination's parent folder does not exist."))?;
+    if !parent.is_dir() {
+        return Err(HostError::message(
+            "The destination's parent folder does not exist.",
+        ));
+    }
+    if fs::symlink_metadata(&destination).is_ok() {
+        return Err(HostError::message(
+            "The destination already exists. Choose a new name; nothing was overwritten.",
+        ));
+    }
+    let canonical_parent = parent
+        .canonicalize()
+        .map_err(|_| HostError::message("The destination's parent folder does not exist."))?;
+    let file_name = destination
+        .file_name()
+        .ok_or_else(|| HostError::message("Choose an absolute destination path."))?;
+    let destination = canonical_parent.join(file_name);
+    if destination == source {
+        return Err(HostError::message(
+            "Choose a destination other than the file itself.",
+        ));
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&destination)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                HostError::message(
+                    "The destination already exists. Choose a new name; nothing was overwritten.",
+                )
+            } else {
+                HostError::message(format!(
+                    "failed to save a copy to {}: {error}",
+                    destination.display()
+                ))
+            }
+        })?;
+    let result = (|| -> Result<(), HostError> {
+        let mut input = File::open(&source)?;
+        io::copy(&mut input, &mut output).map_err(|error| {
+            HostError::message(format!(
+                "failed to save a copy to {}: {error}",
+                destination.display()
+            ))
+        })?;
+        let _ = fs::set_permissions(&destination, metadata.permissions());
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&destination);
+        return Err(error);
+    }
+    Ok(format!("Saved a copy to {}", destination.display()))
 }
 
 fn run_command(command: &mut Command, verb: &str, target: &Path) -> Result<(), HostError> {
@@ -806,6 +1058,168 @@ mod tests {
         std::os::unix::fs::symlink(&secret, root.join("link.txt")).unwrap();
         assert!(read_file("work", root, "link.txt").is_err());
         assert!(browse("work", root, "link.txt").is_err());
+        let listing = browse("work", root, ".").unwrap();
+        assert!(!listing.items.iter().any(|item| item.name == "link.txt"));
+    }
+
+    #[test]
+    fn browse_skips_repo_internals_and_caps_large_folders() {
+        let temp = fixture();
+        let root = temp.path();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git").join("config"), "[core]\n").unwrap();
+        fs::write(root.join(".gitignore"), "target\n").unwrap();
+        fs::create_dir_all(root.join(".hg")).unwrap();
+        let listing = browse("work", root, ".").unwrap();
+        assert!(!listing.cut);
+        let names: Vec<&str> = listing
+            .items
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
+        assert!(names.contains(&".gitignore"));
+        assert!(!names.contains(&".git"));
+        assert!(!names.contains(&".hg"));
+        assert!(browse("work", root, ".git").is_err());
+
+        let large = tempfile::tempdir().unwrap();
+        for index in 0..MAX_BROWSE_ENTRIES + 5 {
+            fs::write(large.path().join(format!("file-{index:04}.txt")), "x").unwrap();
+        }
+        let capped = browse("work", large.path(), ".").unwrap();
+        assert_eq!(capped.items.len(), MAX_BROWSE_ENTRIES);
+        assert!(capped.cut);
+        assert_eq!(capped.items[0].name, "file-0000.txt");
+    }
+
+    #[test]
+    fn read_file_parses_tsv_and_csv_tables_without_midrow_truncation() {
+        let temp = fixture();
+        let root = temp.path();
+        fs::write(root.join("data.tsv"), "name\tvalue\nalpha\t1\nbeta\t2\n").unwrap();
+        let tsv = read_file("work", root, "data.tsv").unwrap();
+        assert_eq!(tsv.kind, "csv");
+        assert_eq!(tsv.mime, "text/tab-separated-values");
+        assert_eq!(
+            tsv.rows.as_ref().unwrap(),
+            &vec![
+                vec!["name".to_string(), "value".to_string()],
+                vec!["alpha".to_string(), "1".to_string()],
+                vec!["beta".to_string(), "2".to_string()],
+            ]
+        );
+        assert_eq!(tsv.cut, Some(false));
+        assert!(tsv.content.is_none());
+
+        let quoted = "label,note\r\n\"a,b\",\"line \"\"one\"\"\"\r\n";
+        fs::write(root.join("data.csv"), quoted).unwrap();
+        let csv = read_file("work", root, "data.csv").unwrap();
+        assert_eq!(csv.kind, "csv");
+        assert_eq!(
+            csv.rows.as_ref().unwrap()[1],
+            vec!["a,b".to_string(), "line \"one\"".to_string()]
+        );
+
+        let mut wide = String::from("h");
+        for index in 0..MAX_TABLE_COLUMNS + 5 {
+            wide.push(',');
+            wide.push_str(&format!("c{index}"));
+        }
+        wide.push('\n');
+        fs::write(root.join("wide.csv"), wide).unwrap();
+        let wide = read_file("work", root, "wide.csv").unwrap();
+        assert_eq!(wide.rows.as_ref().unwrap()[0].len(), MAX_TABLE_COLUMNS);
+        assert_eq!(wide.cut, Some(true));
+
+        let mut many = String::from("id\n");
+        for index in 0..MAX_TABLE_ROWS + 2 {
+            many.push_str(&format!("{index}\n"));
+        }
+        fs::write(root.join("many.csv"), many).unwrap();
+        let many = read_file("work", root, "many.csv").unwrap();
+        assert_eq!(many.rows.as_ref().unwrap().len(), MAX_TABLE_ROWS);
+        assert_eq!(many.cut, Some(true));
+
+        fs::write(root.join("bad.tsv"), [0xffu8, 0xfe, b'a', b'\t', b'b']).unwrap();
+        assert!(read_file("work", root, "bad.tsv").is_err());
+        fs::write(
+            root.join("huge.csv"),
+            vec![b'a'; MAX_TEXT_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert!(read_file("work", root, "huge.csv").is_err());
+    }
+
+    #[test]
+    fn read_file_honors_the_pdf_preview_limit() {
+        let temp = fixture();
+        let root = temp.path();
+        let over = File::create(root.join("over.pdf")).unwrap();
+        over.set_len(MAX_PDF_BYTES + 1).unwrap();
+        let over = read_file("work", root, "over.pdf").unwrap();
+        assert_eq!(over.kind, "pdf");
+        assert!(over.truncated);
+        assert!(over.data_url.is_none());
+        assert_eq!(MAX_PDF_BYTES, 30_000_000);
+
+        let twenty_mb = File::create(root.join("twenty.pdf")).unwrap();
+        twenty_mb.set_len(20_000_001).unwrap();
+        let twenty_mb = read_file("work", root, "twenty.pdf").unwrap();
+        assert_eq!(twenty_mb.kind, "pdf");
+        assert!(!twenty_mb.truncated);
+        assert!(twenty_mb.data_url.is_some());
+    }
+
+    #[test]
+    fn save_file_copies_without_overwriting_or_escaping() {
+        let temp = fixture();
+        let root = temp.path();
+        let outside = tempfile::tempdir().unwrap();
+        let destination = outside.path().join("notes-copy.txt");
+        let message = save_file(root, "notes.txt", &destination.display().to_string()).unwrap();
+        assert!(message.starts_with("Saved a copy to "));
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            "hello world\nsecond line\n"
+        );
+        let overwrite =
+            save_file(root, "notes.txt", &destination.display().to_string()).unwrap_err();
+        assert!(overwrite.to_string().contains("already exists"));
+        assert_eq!(
+            fs::read_to_string(&destination).unwrap(),
+            "hello world\nsecond line\n"
+        );
+        assert!(save_file(
+            root,
+            "missing.txt",
+            &outside.path().join("x").display().to_string()
+        )
+        .is_err());
+        assert!(save_file(root, "notes.txt", "relative.txt").is_err());
+        assert!(save_file(
+            root,
+            "notes.txt",
+            &outside.path().join("no").join("x").display().to_string()
+        )
+        .is_err());
+        assert!(save_file(
+            root,
+            "notes.txt",
+            &root.join("notes.txt").display().to_string()
+        )
+        .is_err());
+        assert!(save_file(root, "../escape.txt", &destination.display().to_string()).is_err());
+    }
+
+    #[test]
+    fn browser_action_is_limited_to_html_pages() {
+        let temp = fixture();
+        let root = temp.path();
+        fs::write(root.join("index.html"), "<p>hi</p>").unwrap();
+        let rejected = file_action(root, "notes.txt", "browser", None, None).unwrap_err();
+        assert!(rejected.to_string().contains("HTML pages"));
+        assert!(file_action(root, "src", "browser", None, None).is_err());
+        assert!(is_browser_page(&root.join("index.html")));
     }
 
     #[test]

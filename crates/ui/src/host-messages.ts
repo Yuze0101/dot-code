@@ -2327,6 +2327,77 @@ const RULES: MessageRule[] = [
     render: () => t("host.workspace_files.folder_path_not_dir"),
   },
   {
+    pattern: /^folder is not browsable$/,
+    render: () => t("host.workspace_files.folder_not_browsable"),
+  },
+  {
+    pattern: /^Only No project workspaces can be moved to a project\.$/,
+    render: () => t("host.workspace_files.promote_projectless_only"),
+  },
+  {
+    pattern: /^Choose a destination outside the source\.$/,
+    render: () => t("host.workspace_files.promote_outside_source"),
+  },
+  {
+    pattern: /^This workspace is shared with another conversation or Trash entry\. Copy it instead, so the other conversation keeps its files\.$/,
+    render: () => t("host.workspace_files.promote_shared_workspace"),
+  },
+  {
+    pattern: /^This is a linked worktree\. Manage its location in Git instead\.$/,
+    render: () => t("host.workspace_files.promote_linked_worktree"),
+  },
+  {
+    pattern: /^Stop the current turn before changing workspace files\.$/,
+    render: () => t("host.workspace_files.promote_stop_turn"),
+  },
+  {
+    pattern: /^failed to move the workspace to ([\s\S]+)$/,
+    render: (m) =>
+      t("host.workspace_files.promote_move_failed", { path: m[1] }),
+  },
+  {
+    pattern: /^Open in browser is available for HTML pages\.$/,
+    render: () => t("host.workspace_files.browser_html_only"),
+  },
+  {
+    pattern: /^This is a binary file or not UTF-8 text\.$/,
+    render: () => t("host.workspace_files.invalid_text"),
+  },
+  {
+    pattern: /^This file is too large to preview \(limit 2 MB\)\. Save a copy or open it with an app instead\.$/,
+    render: () => t("host.workspace_files.file_too_large_preview"),
+  },
+  {
+    pattern: /^Choose an absolute destination path\.$/,
+    render: () => t("host.workspace_files.destination_absolute"),
+  },
+  {
+    pattern: /^The destination already exists\. Choose a new name; nothing was overwritten\.$/,
+    render: () => t("host.workspace_files.destination_exists"),
+  },
+  {
+    pattern: /^The destination's parent folder does not exist\.$/,
+    render: () => t("host.workspace_files.destination_parent_missing"),
+  },
+  {
+    pattern: /^Choose a destination other than the file itself\.$/,
+    render: () => t("host.workspace_files.destination_same"),
+  },
+  {
+    pattern: /^failed to save a copy to ([\s\S]+?): ([\s\S]+)$/,
+    render: (m) =>
+      t("host.workspace_files.save_failed", { path: m[1], error: m[2] }),
+  },
+  {
+    pattern: /^failed to save a copy to ([\s\S]+)$/,
+    render: (m) =>
+      t("host.workspace_files.save_failed_plain", { path: m[1] }),
+  },
+  {
+    pattern: /^Saved a copy to ([\s\S]+)$/,
+    render: (m) => t("host.messages.file_saved", { path: m[1] }),
+  },
+  {
     pattern: /^([\s\S]+) is not a directory$/,
     render: (m) =>
       t("host.workspace_files.not_directory", { path: m[1] }),

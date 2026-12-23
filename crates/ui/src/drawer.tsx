@@ -51,6 +51,29 @@ export function SideDrawer(props: { model: AppModel }) {
     refreshTick.update((value) => value + 1);
     model.refresh();
   };
+  const tabRefs: Record<string, { focus(): void }> = {};
+  const tabKey = (tab: FilePreviewTarget) => `${tab.root}:${tab.path}`;
+  const selectAdjacentTab = (index: number, key: string) => {
+    const tabs = model.fileTabs();
+    if (tabs.length === 0) {
+      return;
+    }
+    const next =
+      key === "ArrowLeft"
+        ? (index - 1 + tabs.length) % tabs.length
+        : key === "ArrowRight"
+          ? (index + 1) % tabs.length
+          : key === "Home"
+            ? 0
+            : key === "End"
+              ? tabs.length - 1
+              : -1;
+    if (next >= 0) {
+      const target = tabs[next];
+      model.selectFileTab(target);
+      setTimeout(() => tabRefs[tabKey(target)]?.focus(), 0);
+    }
+  };
 
   return (
     <View
@@ -72,7 +95,7 @@ export function SideDrawer(props: { model: AppModel }) {
             class="h-8 min-w-0 flex-1"
             contentClass="flex flex-row items-center gap-0.5"
           >
-            {model.fileTabs().map((tab) => (
+            {model.fileTabs().map((tab, index) => (
               <View
                 class={`flex shrink-0 flex-row items-center border-b-2 ${
                   isActiveTab(tab)
@@ -83,12 +106,20 @@ export function SideDrawer(props: { model: AppModel }) {
                 <View
                   role="tab"
                   focusable
+                  ref={(node) => {
+                    tabRefs[tabKey(tab)] = node;
+                  }}
                   accessibilityLabel={baseName(tab.path)}
                   accessibilityState={{ selected: isActiveTab(tab) }}
-                  onPress={() => model.selectFileTab(tab)}
+                  onPress={() => {
+                    model.selectFileTab(tab);
+                    tabRefs[tabKey(tab)]?.focus();
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       model.selectFileTab(tab);
+                    } else {
+                      selectAdjacentTab(index, event.key);
                     }
                   }}
                   class="flex h-8 max-w-[180px] cursor-pointer flex-row items-center gap-1.5 px-2 focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"

@@ -2,31 +2,15 @@ import { effect, openUrl, signal, Storage, Text, untracked, View, WebView } from
 import { t } from "nsh/i18n";
 import { Button, Input, Spinner } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import {
+  normalizePreviewUrl,
+  previewHostOf,
+  previewNavigationAllowed,
+} from "./preview-url";
 import { EmptyState, IconButton, NoticeBanner } from "./ui-kit";
 import { parseJson } from "./workspace-state";
 
 const PREVIEW_KEY = "dotcode.previewURLs";
-
-function normalizePreviewUrl(raw: string): string {
-  const typed = raw.trim() || "localhost:3000";
-  const withScheme = /^[a-z]+:\/\//i.test(typed) ? typed : `http://${typed}`;
-  let url: URL;
-  try {
-    url = new URL(withScheme);
-  } catch {
-    throw new Error(t("drawer.preview.error.invalid_address"));
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(t("drawer.preview.error.scheme"));
-  }
-  if (url.hostname !== "localhost" && url.hostname !== "127.0.0.1") {
-    throw new Error(t("drawer.preview.error.host"));
-  }
-  if (url.username || url.password) {
-    throw new Error(t("drawer.preview.error.credentials"));
-  }
-  return url.href;
-}
 
 export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
   const model = props.model;
@@ -36,8 +20,9 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
   const error = signal<string | null>(null);
   const hint = signal(false);
   const loading = signal(false);
+  const loadError = signal<string | null>(null);
   const available = signal<boolean | null>(null);
-  const webRef = signal<{ reload(): void } | undefined>(undefined);
+  const webRef = signal<{ reload(): void; stopLoading(): void } | undefined>(undefined);
   let loadedSession: string | null = null;
 
   effect(() => {
@@ -46,6 +31,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
     if (sessionId !== loadedSession) {
       loadedSession = sessionId;
       error.set(null);
+      loadError.set(null);
       hint.set(false);
       loading.set(false);
       currentUrl.set("");
@@ -67,8 +53,11 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
           try {
             currentUrl.set(normalizePreviewUrl(stored));
             hint.set(true);
-          } catch {
+          } catch (failure) {
             currentUrl.set("");
+            error.set(
+              failure instanceof Error ? failure.message : String(failure),
+            );
           }
         })
         .catch(() => {});
@@ -90,6 +79,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       const typed = address().trim() || "localhost:3000";
       const url = normalizePreviewUrl(typed);
       error.set(null);
+      loadError.set(null);
       currentUrl.set(url);
       hint.set(true);
       loading.set(false);
@@ -108,6 +98,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
       currentUrl.set("");
       hint.set(false);
       loading.set(false);
+      loadError.set(null);
       error.set(failure instanceof Error ? failure.message : String(failure));
     }
   };
@@ -118,6 +109,7 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
     if (currentUrl().length > 0 && currentUrl() === previous) {
       loading.set(true);
       error.set(null);
+      loadError.set(null);
       webRef()?.reload();
     }
   };
@@ -212,6 +204,13 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               body={error() ?? ""}
             />
           </If>
+          <If when={(loadError() ?? "").length > 0}>
+            <NoticeBanner
+              tone="warning"
+              title={t("drawer.preview.notice.load_title")}
+              body={loadError() ?? ""}
+            />
+          </If>
           <If when={available() === false}>
             <NoticeBanner
               tone="warning"
@@ -236,7 +235,13 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
               </View>
             </EmptyState>
           </If>
-          <If when={currentUrl().length > 0 && available() !== false}>
+          <If
+            when={
+              currentUrl().length > 0 &&
+              available() !== false &&
+              previewHostOf(currentUrl()) !== null
+            }
+          >
             <View class="flex w-full min-w-0 flex-col gap-1">
               <View class="flex w-full min-w-0 flex-row justify-center">
                 <View class={phone() ? "w-[380px] max-w-full" : "w-full min-w-0"}>
@@ -244,17 +249,37 @@ export function PreviewPanel(props: { model: AppModel; tick: () => number }) {
                     ref={(node) => webRef.set(node)}
                     src={currentUrl()}
                     javaScriptEnabled={true}
+                    incognito={true}
+                    allowNavigation={[previewHostOf(currentUrl()) ?? "localhost"]}
                     accessibilityLabel={t("drawer.preview.webview_accessibility")}
                     class="h-[420px] w-full border border-border bg-background"
-                    onLoadStart={() => loading.set(true)}
+                    onLoadStart={() => {
+                      loading.set(true);
+                      loadError.set(null);
+                    }}
                     onLoad={() => {
                       loading.set(false);
                       error.set(null);
+                      loadError.set(null);
                       hint.set(true);
+                    }}
+                    onNavigationStateChange={(event) => {
+                      if (!event.url || previewNavigationAllowed(event.url)) {
+                        return;
+                      }
+                      webRef()?.stopLoading();
+                      loading.set(false);
+                      loadError.set(
+                        t("drawer.preview.error.blocked_navigation"),
+                      );
                     }}
                     onError={(event) => {
                       loading.set(false);
-                      error.set(event.message || t("drawer.preview.error.load_failed"));
+                      loadError.set(
+                        event.code === "ERR_ACCESS_DENIED"
+                          ? t("drawer.preview.error.blocked_navigation")
+                          : event.message || t("drawer.preview.error.load_failed"),
+                      );
                     }}
                   />
                 </View>
