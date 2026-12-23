@@ -4654,7 +4654,7 @@ function DebugProbe() {
     client.probeTick();
     const draftText = (key: string) => client.drafts[key]?.text ?? "";
     text.set(
-      `PROBE suggests=${JSON.stringify(client.suggestionRequests)} cancels=${JSON.stringify(client.suggestionCancels)} draft_s1=${draftText("s1")} draft_s2=${draftText("s2")} attach_s1=${client.drafts["s1"]?.attachments?.length ?? 0} prefs=${client.preferenceWrites.map((item) => item.key).join(",")} shell=${client.lastShellCommand ?? ""}`,
+      `PROBE suggests=${JSON.stringify(client.suggestionRequests)} cancels=${JSON.stringify(client.suggestionCancels)} draft_s1=${draftText("s1")} draft_s2=${draftText("s2")} attach_s1=${client.drafts["s1"]?.attachments?.length ?? 0} prefs=${client.preferenceWrites.map((item) => item.key).join(",")} appearance=${client.uiPreferences["appearance"] ?? ""} shell=${client.lastShellCommand ?? ""}`,
     );
   });
   return (

@@ -10,9 +10,10 @@ const page = signal<SettingsPageId>("appearance");
 const appearance = signal<AppearancePrefs>({
   themeId: "ascii",
   scheme: "system",
-  font: "system",
   size: 14,
   density: "comfortable",
+  fontFamily: "",
+  renderScale: 1,
 });
 const shortcutRecording = signal(false);
 

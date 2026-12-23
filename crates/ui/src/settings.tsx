@@ -28,12 +28,22 @@ import {
   Spinner,
   Switch,
   Textarea,
-  Theme,
   ThemeSwatches,
   ToggleGroup,
   ToggleGroupItem,
 } from "nsh-glyph";
 import type { AppModel, SettingsPageId } from "./app-model";
+import {
+  CUSTOM_FONT_PRESET_ID,
+  FONT_PRESETS,
+  fontPresetFamily,
+  fontPresetId,
+  renderScalePercent,
+  RENDER_SCALE_PRESETS,
+  validateFontFamily,
+  type FontFamilyError,
+} from "./appearance";
+import { renderScaleSupported } from "./render-scale";
 import {
   chooseLanguagePreference,
   compactUi,
@@ -81,6 +91,7 @@ import {
 } from "./workspace-state";
 import {
   normalizeThemeId,
+  selectThemeWithFont,
   themeName,
   themeOptions,
   type ThemeId,
@@ -750,6 +761,9 @@ export function SettingsDialog(props: { model: AppModel }) {
   const maxCost = signal("");
   const localTick = signal(0);
   const themePreviewId = signal<string | null>(null);
+  const fontCustomMode = signal(false);
+  const fontDraft = signal("");
+  const fontError = signal<string | null>(null);
 
   const progressScope = signal<"defaults" | "current">("defaults");
   const nextScope = signal<"defaults" | "current">("defaults");
@@ -1241,9 +1255,15 @@ export function SettingsDialog(props: { model: AppModel }) {
       recoveryCardError.set(null);
       recoveryCardLabel.set(null);
       if (themePreviewId() !== null) {
-        Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+        selectThemeWithFont(
+          normalizeThemeId(model.appearance().themeId),
+          model.appearance().fontFamily,
+        );
         themePreviewId.set(null);
       }
+      fontCustomMode.set(false);
+      fontDraft.set("");
+      fontError.set(null);
       if (model.shortcutRecording()) {
         model.shortcutRecording.set(false);
       }
@@ -1395,9 +1415,15 @@ export function SettingsDialog(props: { model: AppModel }) {
     }
     shortcutError.set(null);
     if (themePreviewId() !== null) {
-      Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+      selectThemeWithFont(
+        normalizeThemeId(model.appearance().themeId),
+        model.appearance().fontFamily,
+      );
       themePreviewId.set(null);
     }
+    fontCustomMode.set(false);
+    fontDraft.set("");
+    fontError.set(null);
     model.settingsPage.set(next);
   };
 
@@ -1407,9 +1433,15 @@ export function SettingsDialog(props: { model: AppModel }) {
       model.shortcutRecording.set(false);
     }
     if (themePreviewId() !== null) {
-      Theme.selectTheme(normalizeThemeId(model.appearance().themeId));
+      selectThemeWithFont(
+        normalizeThemeId(model.appearance().themeId),
+        model.appearance().fontFamily,
+      );
       themePreviewId.set(null);
     }
+    fontCustomMode.set(false);
+    fontDraft.set("");
+    fontError.set(null);
     model.settingsOpen.set(false);
   };
 
@@ -1506,9 +1538,10 @@ export function SettingsDialog(props: { model: AppModel }) {
   const changeAppearance = (patch: Partial<{
     themeId: ThemeId;
     scheme: "light" | "dark" | "system";
-    font: "system" | "serif" | "mono";
     size: number;
     density: "comfortable" | "compact";
+    fontFamily: string;
+    renderScale: number;
   }>) => {
     const next = { ...model.appearance(), ...patch };
     model.setAppearance({ ...next, themeId: normalizeThemeId(next.themeId) });
@@ -3364,6 +3397,76 @@ export function SettingsDialog(props: { model: AppModel }) {
   const renderAppearance = () => {
     const current = model.appearance();
     const sizes = Array.from(new Set([...FONT_SIZES, current.size])).sort((left, right) => left - right);
+    const terminal = platform.idiom === "terminal";
+    const scaleAvailable = renderScaleSupported();
+    const scaleEditable = !terminal && scaleAvailable;
+    const scalePercent = renderScalePercent(current.renderScale);
+    const scaleOptions = Array.from(
+      new Set([...RENDER_SCALE_PRESETS.map((value) => Math.round(value * 100)), scalePercent]),
+    )
+      .sort((left, right) => left - right)
+      .map((value) => ({ value: String(value), title: `${value}%` }));
+    const fontPresetValue = () => {
+      const id = fontPresetId(model.appearance().fontFamily);
+      return fontCustomMode() || id === CUSTOM_FONT_PRESET_ID ? CUSTOM_FONT_PRESET_ID : id;
+    };
+    const customFontValue = () => {
+      const family = model.appearance().fontFamily;
+      if (fontCustomMode()) {
+        return fontDraft();
+      }
+      return fontPresetId(family) === CUSTOM_FONT_PRESET_ID ? family : "";
+    };
+    const fontLabel = (family: string): string => {
+      if (!family) {
+        return t(FONT_PRESETS[0].labelKey);
+      }
+      const preset = FONT_PRESETS.find((option) => option.family === family);
+      return preset ? t(preset.labelKey) : family;
+    };
+    const fontErrorMessage = (error: FontFamilyError): string => {
+      if (error === "empty") {
+        return t("settings.appearance.text.font_error_empty");
+      }
+      if (error === "too_long") {
+        return t("settings.appearance.text.font_error_too_long");
+      }
+      return t("settings.appearance.text.font_error_invalid");
+    };
+    const selectFontPreset = (id: string) => {
+      fontError.set(null);
+      if (id === CUSTOM_FONT_PRESET_ID) {
+        const family = model.appearance().fontFamily;
+        fontCustomMode.set(true);
+        fontDraft.set(fontPresetId(family) === CUSTOM_FONT_PRESET_ID ? family : "");
+        return;
+      }
+      const family = fontPresetFamily(id);
+      if (family === null) {
+        return;
+      }
+      fontCustomMode.set(false);
+      fontDraft.set("");
+      changeAppearance({ fontFamily: family });
+    };
+    const applyCustomFont = () => {
+      const value = customFontValue().trim();
+      const error = validateFontFamily(value);
+      if (error !== null) {
+        fontError.set(fontErrorMessage(error));
+        return;
+      }
+      fontError.set(null);
+      fontCustomMode.set(false);
+      fontDraft.set("");
+      changeAppearance({ fontFamily: value });
+    };
+    const resetFont = () => {
+      fontCustomMode.set(false);
+      fontDraft.set("");
+      fontError.set(null);
+      changeAppearance({ fontFamily: "" });
+    };
     const resolvedScheme = () => (colorScheme() === "dark" ? "dark" : "light");
     const schemeText = () => {
       if (current.scheme === "system") {
@@ -3385,23 +3488,24 @@ export function SettingsDialog(props: { model: AppModel }) {
       const normalized = normalizeThemeId(id);
       return normalized === current.themeId ? null : normalized;
     };
+    const appliedFontFamily = () => model.appearance().fontFamily;
     const restoreAppliedTheme = () => {
       const applied = normalizeThemeId(model.appearance().themeId);
       if (themePreviewId() !== null) {
-        Theme.selectTheme(applied);
+        selectThemeWithFont(applied, appliedFontFamily());
         themePreviewId.set(null);
       }
     };
     const previewTheme = (id: string | null) => {
       const applied = normalizeThemeId(model.appearance().themeId);
       if (id === null) {
-        Theme.selectTheme(applied);
+        selectThemeWithFont(applied, appliedFontFamily());
         themePreviewId.set(null);
         return;
       }
       const next = normalizeThemeId(id);
       themePreviewId.set(next);
-      Theme.selectTheme(next === applied ? applied : next);
+      selectThemeWithFont(next === applied ? applied : next, appliedFontFamily());
     };
     const languageChange = (next: string) => {
       if (next !== "system" && next !== "en" && next !== "zh-CN") {
@@ -3496,7 +3600,7 @@ export function SettingsDialog(props: { model: AppModel }) {
                   if (next !== applied) {
                     changeAppearance({ themeId: next });
                   } else {
-                    Theme.selectTheme(applied);
+                    selectThemeWithFont(applied, appliedFontFamily());
                   }
                   themePreviewId.set(null);
                 }}
@@ -3531,29 +3635,123 @@ export function SettingsDialog(props: { model: AppModel }) {
               />
             </ToggleGroup>
           </SettingRow>
+          <SettingRow
+            label={t("settings.appearance.layout.render_scale")}
+            detail={t("settings.appearance.layout.render_scale_description")}
+          >
+            <Text
+              testID="appearance-render-scale-value"
+              class="font-mono text-[11px] text-muted-foreground"
+            >
+              {t("settings.appearance.layout.render_scale_current", { percent: `${scalePercent}%` })}
+            </Text>
+            <NativeSelect
+              testID="appearance-render-scale-select"
+              options={scaleOptions}
+              value={String(scalePercent)}
+              disabled={!scaleEditable}
+              accessibilityLabel={t("settings.appearance.layout.render_scale")}
+              size="sm"
+              onChange={(event) => {
+                const next = Number(event.value);
+                if (Number.isFinite(next)) {
+                  changeAppearance({ renderScale: next / 100 });
+                }
+              }}
+            />
+          </SettingRow>
         </Section>
+        <If when={terminal || !scaleAvailable}>
+          <Text
+            testID="appearance-render-scale-note"
+            class="font-mono text-[11px] text-muted-foreground"
+          >
+            {terminal
+              ? t("settings.appearance.layout.render_scale_terminal")
+              : t("settings.appearance.layout.render_scale_unavailable")}
+          </Text>
+        </If>
         <Section title={t("settings.appearance.section.text")}>
           <SettingRow
             label={t("settings.appearance.text.font_label")}
             detail={t("settings.appearance.text.font_description")}
           >
             <NativeSelect
+              testID="appearance-font-preset"
               options={[
-                { value: "system", title: t("settings.appearance.text.font_system") },
-                { value: "serif", title: t("settings.appearance.text.font_serif") },
-                { value: "mono", title: t("settings.appearance.text.font_mono") },
+                ...FONT_PRESETS.map((preset) => ({
+                  value: preset.id,
+                  title: t(preset.labelKey),
+                })),
+                {
+                  value: CUSTOM_FONT_PRESET_ID,
+                  title: t("settings.appearance.text.font_custom"),
+                },
               ]}
-              value={current.font}
+              value={fontPresetValue()}
               accessibilityLabel={t("settings.appearance.text.font_label")}
               size="sm"
-              onChange={(event) => {
-                const next = event.value;
-                if (next === "system" || next === "serif" || next === "mono") {
-                  changeAppearance({ font: next });
-                }
-              }}
+              onChange={(event) => selectFontPreset(event.value)}
+            />
+            <Button
+              testID="appearance-font-reset"
+              label={t("settings.appearance.text.font_reset")}
+              variant="outline"
+              size="xs"
+              disabled={!fontCustomMode() && current.fontFamily === ""}
+              onPress={resetFont}
             />
           </SettingRow>
+          <View class="flex w-full min-w-0 flex-col gap-2 border-b border-border px-3 py-2.5">
+            <Text
+              testID="appearance-font-current"
+              class="font-mono text-[11px] text-muted-foreground"
+            >
+              {t("settings.appearance.text.font_current", { font: fontLabel(current.fontFamily) })}
+            </Text>
+            <If when={fontPresetValue() === CUSTOM_FONT_PRESET_ID}>
+              <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2">
+                <Input
+                  testID="appearance-font-custom"
+                  value={customFontValue()}
+                  placeholder={t("settings.appearance.text.font_custom_placeholder")}
+                  accessibilityLabel={t("settings.appearance.text.font_custom_label")}
+                  autoCorrect={false}
+                  submitBehavior="submit"
+                  invalid={fontError() !== null}
+                  class="h-8 min-w-0 flex-1"
+                  onChange={(event) => {
+                    fontCustomMode.set(true);
+                    fontDraft.set(event.value);
+                    if (fontError() !== null) {
+                      fontError.set(null);
+                    }
+                  }}
+                  onSubmit={applyCustomFont}
+                />
+                <Button
+                  testID="appearance-font-apply"
+                  label={t("settings.appearance.text.font_apply")}
+                  variant="outline"
+                  size="xs"
+                  onPress={applyCustomFont}
+                />
+              </View>
+            </If>
+            <If when={fontError() !== null}>
+              <Text testID="appearance-font-error" class="font-mono text-[11px] text-destructive">
+                {fontError() ?? ""}
+              </Text>
+            </If>
+          </View>
+          <If when={terminal}>
+            <Text
+              testID="appearance-font-terminal-note"
+              class="border-b border-border px-3 py-2.5 font-mono text-[11px] text-muted-foreground"
+            >
+              {t("settings.appearance.text.font_terminal")}
+            </Text>
+          </If>
           <SettingRow
             label={t("settings.appearance.text.font_size_label")}
             detail={t("settings.appearance.text.font_size_description")}
@@ -6551,7 +6749,7 @@ export function SettingsDialog(props: { model: AppModel }) {
               onPress={close}
             />
           </View>
-          <Scroll class="min-h-0 flex-1">
+          <Scroll testID="settings-scroll" class="min-h-0 flex-1">
             <View class="flex w-full min-w-0 flex-col p-4">{renderPage()}</View>
           </Scroll>
           </View>

@@ -358,6 +358,22 @@ function drawerWidthFor(app: App) {
   return app.shows("id:terminal-shell") ? 320 : 420;
 }
 
+function appearanceRecord(app: App): Record<string, unknown> | null {
+  const raw = app.storage()["dotcode.appearance"];
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return Object.fromEntries(Object.entries(parsed));
+  } catch {
+    return null;
+  }
+}
+
 const sessions = [
   session("s1", "Fix login"),
   session("s2", "Session B"),
@@ -2556,6 +2572,229 @@ test("settings records shortcuts, changes appearance, and saves network settings
 
   await app.press("label:Close settings");
   await app.waitUntil(() => app.shows("id:settings-window") === false);
+});
+
+test("appearance app font applies to theme tokens, validates custom families, and survives theme preview", async () => {
+  const app = await openHarness(activeFixture({}, { debugProbe: true }));
+  await app.waitFor("id:sidebar");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Appearance settings");
+  await app.waitFor("id:appearance-theme-status");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(
+      app.texts().some((text) =>
+        text.includes("Terminal font is chosen by the terminal host"),
+      ),
+    ).toBe(true);
+  }
+  await app.scroll("id:settings-scroll", 2000);
+  await app.waitFor("id:appearance-font-current");
+
+  expect(app.texts().some((text) => text.includes("Current: Default (theme font)"))).toBe(true);
+  if (!terminal) {
+    expect(app.spanStyle("text:App font").fontFamily ?? "").toContain("JetBrains Mono");
+  }
+
+  await app.press("label:App font");
+  await app.wait(100);
+  await app.press("text:JetBrains Mono");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Current: JetBrains Mono")),
+  );
+  await app.waitUntil(
+    () => appearanceRecord(app)?.fontFamily === '"JetBrains Mono", "JetBrainsMono Nerd Font", monospace',
+  );
+  await app.waitUntil(() =>
+    app.texts().some(
+      (text) =>
+        text.includes("PROBE") &&
+        text.includes("appearance=") &&
+        text.includes("JetBrains Mono"),
+    ),
+  );
+  if (!terminal) {
+    expect(app.spanStyle("text:App font").fontFamily ?? "").toContain("JetBrains Mono");
+  }
+
+  await app.press("label:App font");
+  await app.wait(100);
+  await app.press("text:Custom font-family…");
+  await app.waitFor("id:appearance-font-custom");
+  await app.press("id:appearance-font-apply");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Enter a font family name or stack.")),
+  );
+  await app.type("id:appearance-font-custom", "Bad;Family");
+  await app.press("id:appearance-font-apply");
+  await app.waitFor("id:appearance-font-error");
+  expect(
+    app.texts().some((text) =>
+      text.includes("Use family names separated by commas; do not include ; { } < > or backslashes."),
+    ),
+  ).toBe(true);
+  expect(appearanceRecord(app)?.fontFamily).toBe(
+    '"JetBrains Mono", "JetBrainsMono Nerd Font", monospace',
+  );
+
+  await app.clear("id:appearance-font-custom");
+  await app.type("id:appearance-font-custom", '"Iosevka", Menlo, monospace');
+  await app.press("id:appearance-font-apply");
+  await app.waitUntil(() =>
+    app.texts().some((text) =>
+      text.includes('Current: "Iosevka", Menlo, monospace'),
+    ),
+  );
+  expect(appearanceRecord(app)?.fontFamily).toBe('"Iosevka", Menlo, monospace');
+  if (!terminal) {
+    expect(app.spanStyle("text:App font").fontFamily ?? "").toContain("Iosevka");
+  }
+
+  if (!terminal) {
+    await app.scroll("id:settings-scroll", -2000);
+    await app.waitFor("id:appearance-theme-status");
+    await app.hover("text:Amber Phosphor");
+    await app.waitUntil(() =>
+      app.texts().some((text) => text.includes("Preview: Amber Phosphor")),
+    );
+    expect(app.spanStyle("text:THEME").fontFamily ?? "").toContain("Iosevka");
+  }
+
+  await app.press("text:Monochrome");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Active theme: Monochrome")),
+  );
+  await app.waitUntil(() => {
+    const stored = appearanceRecord(app);
+    return stored?.themeId === "monochrome" && stored?.fontFamily === '"Iosevka", Menlo, monospace';
+  });
+  if (!terminal) {
+    expect(app.spanStyle("text:THEME").fontFamily ?? "").toContain("Iosevka");
+  }
+
+  await app.press("id:appearance-font-reset");
+  await app.waitFor("id:appearance-font-current");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Current: Default (theme font)")),
+  );
+  await app.waitUntil(() => appearanceRecord(app)?.fontFamily === "");
+  const stored = appearanceRecord(app);
+  expect(stored?.themeId).toBe("monochrome");
+  expect(stored?.renderScale).toBe(1);
+  if (!terminal) {
+    expect(app.spanStyle("text:App font").fontFamily ?? "").toContain("JetBrains Mono");
+  }
+});
+
+test("appearance render scale clamps server preferences, persists locally and restores", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        debugProbe: true,
+        uiPreferences: {
+          appearance: JSON.stringify({
+            themeId: "amber",
+            scheme: "dark",
+            font: "mono",
+            size: 16,
+            density: "compact",
+            renderScale: 3,
+          }),
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Appearance settings");
+  await app.waitFor("id:appearance-render-scale-value");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Current: 150%")),
+  );
+  expect(app.texts().some((text) => text.includes("Current: monospace"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("Active theme: Amber Phosphor"))).toBe(true);
+  await app.waitUntil(() => {
+    const parsed = appearanceRecord(app);
+    return (
+      parsed?.renderScale === 1.5 &&
+      parsed?.fontFamily === "monospace" &&
+      parsed?.themeId === "amber" &&
+      !("font" in parsed)
+    );
+  });
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.texts().some((text) => text.includes("Not applicable in the terminal"))).toBe(true);
+    expect(app.enabled("id:appearance-render-scale-select")).toBe(false);
+  } else {
+    const unavailable = app.texts().some((text) => text.includes("does not expose setUiScale"));
+    expect(app.enabled("id:appearance-render-scale-select")).toBe(!unavailable);
+  }
+
+  const restored = await open("./tests/Harness.tsx", {
+    width: 1280,
+    height: 800,
+    platform: "macos",
+    host: { params: { fixture: JSON.stringify(activeFixture()) } },
+    storage: app.storage(),
+  });
+  await restored.waitFor("id:sidebar");
+  await restored.press("Settings");
+  await restored.waitFor("id:settings-window");
+  await restored.press("label:Appearance settings");
+  await restored.waitFor("id:appearance-render-scale-value");
+  await restored.waitUntil(() =>
+    restored.texts().some((text) => text.includes("Current: 150%")),
+  );
+  expect(restored.texts().some((text) => text.includes("Current: monospace"))).toBe(true);
+  expect(restored.texts().some((text) => text.includes("Active theme: Amber Phosphor"))).toBe(
+    true,
+  );
+});
+
+test("external appearance push clamps scale and drops invalid font families", async () => {
+  const app = await openHarness(
+    activeFixture(
+      {},
+      {
+        externalPush: {
+          delayMs: 80,
+          preferences: {
+            appearance: JSON.stringify({
+              themeId: "monochrome",
+              scheme: "light",
+              font: "serif",
+              size: 14,
+              density: "comfortable",
+              fontFamily: "Bad;Font",
+              renderScale: 0.1,
+            }),
+          },
+        },
+      },
+    ),
+  );
+  await app.waitFor("id:sidebar");
+  await app.waitUntil(() => {
+    const parsed = appearanceRecord(app);
+    return (
+      parsed?.renderScale === 0.8 &&
+      parsed?.fontFamily === "" &&
+      parsed?.themeId === "monochrome"
+    );
+  });
+  await app.press("Settings");
+  await app.waitFor("id:settings-window");
+  await app.press("label:Appearance settings");
+  await app.waitFor("id:appearance-render-scale-value");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Current: 80%")),
+  );
+  expect(app.texts().some((text) => text.includes("Current: Default (theme font)"))).toBe(true);
+  expect(app.texts().some((text) => text.includes("Active theme: Monochrome"))).toBe(true);
 });
 
 test("settings edits skills, checks and removes MCP servers, and shows usage history", async () => {
