@@ -474,7 +474,7 @@ export function SidebarView(props: { model: AppModel }) {
     const header = (
       <View
         testID={`project-row-${project.cwd}`}
-        class={`flex w-full min-w-0 flex-row items-center gap-0.5 ${
+        class={`group flex w-full min-w-0 flex-row items-center gap-0.5 ${
           here ? "text-foreground" : "text-muted-foreground"
         }`}
       >
@@ -511,6 +511,28 @@ export function SidebarView(props: { model: AppModel }) {
             <Badge label={t("sidebar.missing")} variant="destructive" />
           </If>
         </View>
+        <If when={project.exists}>
+          <View class="flex h-6 min-w-6 shrink-0 items-center justify-center">
+            <View
+              class={
+                platform.idiom === "terminal"
+                  ? "flex"
+                  : "hidden group-hover:flex group-focus-within:flex"
+              }
+            >
+              <IconButton
+                icon="plus"
+                terminalGlyph="+"
+                compact
+                testID={`project-new-chat-${project.cwd}`}
+                label={t("sidebar.new_conversation_in", { project: project.name })}
+                tooltipPlacement="top"
+                tooltipAlign="end"
+                onPress={() => model.newChat(project.cwd)}
+              />
+            </View>
+          </View>
+        </If>
       </View>
     );
     return (
@@ -525,9 +547,33 @@ export function SidebarView(props: { model: AppModel }) {
         <If when={open}>
           <View class="flex w-full min-w-0 flex-col">
             <If when={sessions.length === 0}>
-              <Text class="py-1 pl-[26px] pr-2 font-mono text-[11px] text-muted-foreground">
-                {t("sidebar.no_sessions")}
-              </Text>
+              <View class="flex w-full min-w-0 flex-row items-center gap-1 py-1 pl-[26px] pr-2">
+                <Text class="min-w-0 flex-1 font-mono text-[11px] text-muted-foreground">
+                  {t("sidebar.no_sessions")}
+                </Text>
+                <If when={project.exists}>
+                  <View
+                    testID={`project-empty-new-chat-${project.cwd}`}
+                    role="button"
+                    focusable
+                    accessibilityLabel={t("sidebar.new_conversation_in", {
+                      project: project.name,
+                    })}
+                    onPress={() => model.newChat(project.cwd)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        model.newChat(project.cwd);
+                      }
+                    }}
+                    class="flex shrink-0 cursor-pointer flex-row items-center gap-1 px-1 py-0.5 hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <PixelIcon name="plus" size="xs" tone="muted" />
+                    <Text class="font-mono text-[11px] text-foreground">
+                      {t("sidebar.new_conversation")}
+                    </Text>
+                  </View>
+                </If>
+              </View>
             </If>
             {shown.map((session) =>
               sessionRow(

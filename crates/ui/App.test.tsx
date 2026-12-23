@@ -960,7 +960,7 @@ test("session quick archive appears on hover or focus and archives without openi
   expect(app.texts()).toContain("Archived: hidden from the list");
 });
 
-test("project rows keep their actions in a context menu without inline buttons", async () => {
+test("project rows keep their context menu and show a quiet new conversation action", async () => {
   const app = await openHarness(
     activeFixture({
       trusted: false,
@@ -970,11 +970,16 @@ test("project rows keep their actions in a context menu without inline buttons",
   await app.waitFor("id:project-row-/work/dot-code");
   await app.waitFor("text:First session");
   const terminal = app.shows("id:terminal-shell");
-  expect(app.shows("label:New conversation in dot-code")).toBe(false);
   expect(app.shows("label:Project actions: dot-code")).toBe(false);
   if (terminal) {
+    expect(app.shows("label:New conversation in dot-code")).toBe(true);
     return;
   }
+  expect(app.shows("label:New conversation in dot-code")).toBe(false);
+  await app.hover("id:project-row-/work/dot-code");
+  await app.waitFor("label:New conversation in dot-code");
+  await app.hover("id:composer-input");
+  await app.waitUntil(() => app.shows("label:New conversation in dot-code") === false);
 
   await app.rightClick("id:project-row-/work/dot-code");
   await app.waitFor("label:New conversation here");
@@ -1005,6 +1010,144 @@ test("project rows keep their actions in a context menu without inline buttons",
   if (projectRow && sessionRow) {
     expect(sessionRow.y).toBeGreaterThan(projectRow.y);
   }
+});
+
+test("project quick new conversation starts a chat in the project without folding", async () => {
+  const app = await openHarness(
+    activeFixture({ events: [event("assistant", { text: "First session" })] }),
+  );
+  await app.waitFor("id:project-row-/work/dot-code");
+  await app.waitFor("text:First session");
+  await app.waitFor("id:session-row-s1");
+  const terminal = app.shows("id:terminal-shell");
+  const quick = "id:project-new-chat-/work/dot-code";
+
+  if (terminal) {
+    expect(app.shows(quick)).toBe(true);
+    await app.press(quick);
+  } else {
+    expect(app.shows(quick)).toBe(false);
+    await app.hover("id:project-row-/work/dot-code");
+    await app.waitFor(quick);
+    expect(app.shows("label:New conversation in dot-code")).toBe(true);
+    await app.hover("id:composer-input");
+    await app.waitUntil(() => app.shows(quick) === false);
+
+    let tabs = 0;
+    while (!app.shows(quick) && tabs < 40) {
+      await app.keyboard.press("tab");
+      tabs = tabs + 1;
+    }
+    expect(app.shows(quick)).toBe(true);
+    await app.keyboard.press("tab");
+    await app.keyboard.press("enter");
+  }
+
+  await app.waitUntil(() => app.texts().includes("First session") === false);
+  expect(app.shows("id:session-row-s1")).toBe(true);
+  expect(app.shows("id:composer-input")).toBe(true);
+  await app.type("id:composer-input", "Project quick task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO Project quick task");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  expect(app.texts()).not.toContain("No project");
+  const projectRow = app.layout("id:project-row-/work/dot-code");
+  const sessionRow = app.layout("id:session-row-session-new-1");
+  expect(projectRow).not.toBeNull();
+  expect(sessionRow).not.toBeNull();
+  if (projectRow && sessionRow) {
+    expect(sessionRow.y).toBeGreaterThan(projectRow.y);
+  }
+});
+
+test("empty project offers a visible new conversation entry", async () => {
+  const projectless = session("c1", "Private chat", false, "gpt-test", undefined, {
+    cwd: "/tmp/dot-code/workspaces/c1",
+    noProject: true,
+  });
+  const app = await openHarness(
+    activeFixture({
+      sessions: [],
+      conversations: [projectless],
+      activeId: "c1",
+      events: [event("assistant", { text: "Private reply" })],
+    }),
+  );
+  await app.waitFor("id:project-row-/work/dot-code");
+  expect(app.texts()).toContain("No sessions yet");
+  const entry = "id:project-empty-new-chat-/work/dot-code";
+  expect(app.shows(entry)).toBe(true);
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.shows("id:project-new-chat-/work/dot-code")).toBe(true);
+  } else {
+    expect(app.shows("id:project-new-chat-/work/dot-code")).toBe(false);
+  }
+
+  await app.press(entry);
+  await app.waitUntil(() => app.texts().includes("Private reply") === false);
+  await app.waitFor("id:composer-input");
+  expect(app.texts()).toContain("No sessions yet");
+  await app.type("id:composer-input", "Empty project task");
+  await app.press("Send");
+  await app.waitFor("text:ECHO Empty project task");
+  expect(app.shows("id:session-row-session-new-1")).toBe(true);
+  expect(app.texts()).not.toContain("No sessions yet");
+  const projectRow = app.layout("id:project-row-/work/dot-code");
+  const sessionRow = app.layout("id:session-row-session-new-1");
+  expect(projectRow).not.toBeNull();
+  expect(sessionRow).not.toBeNull();
+  if (projectRow && sessionRow) {
+    expect(sessionRow.y).toBeGreaterThan(projectRow.y);
+  }
+});
+
+test("missing project hides new conversation actions", async () => {
+  const app = await openHarness({
+    snapshot: snapshot({
+      sessions: [],
+      conversations: [],
+      activeId: null,
+      title: "NEW CHAT",
+      cwd: "/work/gone",
+      projectRoot: "/work/gone",
+      trusted: false,
+      currentProject: {
+        cwd: "/work/gone",
+        name: "gone",
+        root: "/work/gone",
+        branch: "",
+        trusted: false,
+        exists: false,
+        sessions: [],
+      },
+      profiles: [readyProfile()],
+      models: {
+        connection: "openai",
+        loading: false,
+        models: [{ id: "gpt-test" }],
+        error: null,
+      },
+    }),
+    directories: {
+      "/work/gone": { exists: false },
+    },
+  });
+  await app.waitFor("id:project-row-/work/gone");
+  expect(app.texts()).toContain("missing");
+  expect(app.texts()).toContain("No sessions yet");
+  expect(app.shows("id:project-new-chat-/work/gone")).toBe(false);
+  expect(app.shows("id:project-empty-new-chat-/work/gone")).toBe(false);
+  expect(app.shows("label:New conversation in gone")).toBe(false);
+
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
+  await app.hover("id:project-row-/work/gone");
+  expect(app.shows("id:project-new-chat-/work/gone")).toBe(false);
+  await app.rightClick("id:project-row-/work/gone");
+  await app.waitFor("label:Copy its path");
+  expect(app.shows("label:New conversation here")).toBe(false);
 });
 
 test("archived view exposes a hover or focus quick unarchive action", async () => {
