@@ -174,10 +174,20 @@ pub(crate) fn dispatch_core(
             arg::<Option<String>>(params, 3)?,
             arg::<Option<u32>>(params, 4)?
         ))),
+        "save_file_as" => Ok(json!(core.save_file_as(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<String>(params, 2)?
+        ))),
         "export_session" => Ok(json!(core.export_session(
             arg::<String>(params, 0)?,
             arg::<String>(params, 1)?,
             arg::<Option<String>>(params, 2)?
+        ))),
+        "promote_workspace" => Ok(json!(core.promote_workspace(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<bool>(params, 2)?
         ))),
         "list_trash" => Ok(json!(core.list_trash())),
         "restore_trash" => Ok(json!(core.restore_trash(arg::<String>(params, 0)?))),

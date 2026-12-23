@@ -11,6 +11,7 @@ import {
   CodeBlockView,
 } from "nsh-glyph";
 import { languageLabel } from "./file-types";
+import { WithTooltip } from "./ui-kit";
 
 const LINE_WINDOW = 400;
 
@@ -29,10 +30,19 @@ export function CodePreview(props: {
   testID?: string;
 }) {
   const visibleLines = signal(LINE_WINDOW);
+  const wrap = signal(false);
   const language = () => props.language;
   const total = () => codeLinesOf(props.code).length;
   const shownCount = () => Math.min(visibleLines(), total());
   const shownCode = () => codeLinesOf(props.code).slice(0, shownCount()).join("\n");
+  const wrapLabel = () =>
+    wrap()
+      ? t("components.code_preview.unwrap_accessible", {
+          file: props.fileName,
+        })
+      : t("components.code_preview.wrap_accessible", {
+          file: props.fileName,
+        });
   return (
     <CodeBlockView
       testID={props.testID ?? "file-code-block"}
@@ -47,6 +57,18 @@ export function CodePreview(props: {
           >
             {languageLabel(language())}
           </Text>
+          <WithTooltip label={wrapLabel()} placement="bottom" align="end">
+            <Button
+              label={null}
+              icon="text-wrap"
+              variant={wrap() ? "secondary" : "ghost"}
+              size="icon-xs"
+              testID="file-code-wrap"
+              accessibilityLabel={wrapLabel()}
+              accessibilityState={{ pressed: wrap() }}
+              onPress={() => wrap.update((value) => !value)}
+            />
+          </WithTooltip>
           <CodeBlockCopyButton
             value={props.code}
             accessibilityLabel={t("components.code_preview.copy_accessible", {
@@ -59,7 +81,7 @@ export function CodePreview(props: {
         code={shownCode()}
         language={language()}
         lineNumbers
-        wrap={false}
+        wrap={wrap()}
       />
       <If when={total() > shownCount()}>
         <CodeBlockFooter>

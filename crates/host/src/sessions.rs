@@ -23,6 +23,90 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn copy_workspace_tree(source: &Path, destination: &Path) -> Result<(), HostError> {
+    ensure_dir(destination, true)?;
+    let result = copy_workspace_entries(source, destination);
+    if result.is_err() {
+        let _ = fs::remove_dir_all(destination);
+    }
+    result
+}
+
+fn copy_workspace_entries(source: &Path, destination: &Path) -> Result<(), HostError> {
+    let entries = fs::read_dir(source).map_err(|error| {
+        HostError::message(format!("cannot read {}: {error}", source.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            HostError::message(format!(
+                "cannot read an entry in {}: {error}",
+                source.display()
+            ))
+        })?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let file_type = entry.file_type().map_err(|error| {
+            HostError::message(format!(
+                "cannot inspect {}: {error}",
+                entry.path().display()
+            ))
+        })?;
+        let from = entry.path();
+        let to = destination.join(&name);
+        if file_type.is_dir() {
+            ensure_dir(&to, true)?;
+            copy_workspace_entries(&from, &to)?;
+        } else if file_type.is_file() {
+            fs::copy(&from, &to).map_err(|error| {
+                HostError::message(format!(
+                    "cannot copy {} to {}: {error}",
+                    from.display(),
+                    to.display()
+                ))
+            })?;
+        } else if file_type.is_symlink() {
+            copy_workspace_symlink(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_workspace_symlink(source: &Path, destination: &Path) -> Result<(), HostError> {
+    let target = fs::read_link(source).map_err(|error| {
+        HostError::message(format!("cannot read link {}: {error}", source.display()))
+    })?;
+    std::os::unix::fs::symlink(&target, destination).map_err(|error| {
+        HostError::message(format!(
+            "cannot copy link {} to {}: {error}",
+            source.display(),
+            destination.display()
+        ))
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn copy_workspace_symlink(source: &Path, destination: &Path) -> Result<(), HostError> {
+    let target = fs::read_link(source).map_err(|error| {
+        HostError::message(format!("cannot read link {}: {error}", source.display()))
+    })?;
+    let result = match fs::metadata(source) {
+        Ok(metadata) if metadata.is_dir() => {
+            std::os::windows::fs::symlink_dir(&target, destination)
+        }
+        _ => std::os::windows::fs::symlink_file(&target, destination),
+    };
+    result.map_err(|error| {
+        HostError::message(format!(
+            "cannot copy link {} to {}: {error}",
+            source.display(),
+            destination.display()
+        ))
+    })
+}
+
 impl Host {
     pub fn sessions(&self) -> Result<Vec<SessionMeta>, HostError> {
         list_sessions(&self.home)
@@ -154,6 +238,114 @@ impl Host {
             save_session(&dir, &forked)?;
         }
         Ok(forked)
+    }
+
+    pub fn promote_workspace(
+        &self,
+        session_id: &str,
+        destination: &str,
+        move_files: bool,
+    ) -> Result<(String, bool), HostError> {
+        let sessions = list_sessions(&self.home)?;
+        let meta = sessions
+            .iter()
+            .find(|meta| meta.id == session_id)
+            .ok_or_else(|| HostError::SessionNotFound(session_id.to_string()))?;
+        if !meta.no_project && !self.is_workspace_dir(Path::new(&meta.cwd)) {
+            return Err(HostError::message(
+                "Only No project workspaces can be moved to a project.",
+            ));
+        }
+        let source = Path::new(&meta.cwd)
+            .canonicalize()
+            .map_err(|error| HostError::message(format!("workspace is unavailable: {error}")))?;
+        if !source.is_dir() || !self.is_workspace_dir(&source) {
+            return Err(HostError::message(
+                "Only No project workspaces can be moved to a project.",
+            ));
+        }
+        let raw = destination.trim();
+        if raw.is_empty() || raw.chars().any(char::is_control) {
+            return Err(HostError::message("Choose an absolute destination path."));
+        }
+        let destination = PathBuf::from(raw);
+        if !destination.is_absolute() {
+            return Err(HostError::message("Choose an absolute destination path."));
+        }
+        let parent = destination
+            .parent()
+            .ok_or_else(|| HostError::message("The destination's parent folder does not exist."))?;
+        if !parent.is_dir() {
+            return Err(HostError::message(
+                "The destination's parent folder does not exist.",
+            ));
+        }
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(HostError::message(
+                "The destination already exists. Choose a new name; nothing was overwritten.",
+            ));
+        }
+        let parent = parent
+            .canonicalize()
+            .map_err(|_| HostError::message("The destination's parent folder does not exist."))?;
+        let file_name = destination
+            .file_name()
+            .ok_or_else(|| HostError::message("Choose an absolute destination path."))?;
+        let destination = parent.join(file_name);
+        if destination == source || destination.starts_with(&source) {
+            return Err(HostError::message(
+                "Choose a destination outside the source.",
+            ));
+        }
+        if self.is_workspace_dir(&destination) {
+            return Err(HostError::message(
+                "workspace directories cannot be added as projects",
+            ));
+        }
+        if move_files {
+            if source.join(".git").is_file() {
+                return Err(HostError::message(
+                    "This is a linked worktree. Manage its location in Git instead.",
+                ));
+            }
+            let session_refs = sessions
+                .iter()
+                .filter(|meta| {
+                    Path::new(&meta.cwd)
+                        .canonicalize()
+                        .is_ok_and(|cwd| cwd == source)
+                })
+                .count();
+            let trash_refs = self
+                .list_trash()?
+                .into_iter()
+                .filter(|entry| {
+                    Path::new(&entry.cwd)
+                        .canonicalize()
+                        .is_ok_and(|cwd| cwd == source)
+                })
+                .count();
+            if session_refs + trash_refs != 1 {
+                return Err(HostError::message(
+                    "This workspace is shared with another conversation or Trash entry. Copy it instead, so the other conversation keeps its files.",
+                ));
+            }
+            if fs::rename(&source, &destination).is_err() {
+                copy_workspace_tree(&source, &destination)?;
+                if fs::remove_dir_all(&source).is_err() {
+                    let _ = fs::remove_dir_all(&destination);
+                    return Err(HostError::message(format!(
+                        "failed to move the workspace to {}",
+                        destination.display()
+                    )));
+                }
+            }
+            ensure_dir(&source, true)?;
+        } else {
+            copy_workspace_tree(&source, &destination)?;
+        }
+        let project = self.remember_dir(&destination)?;
+        Ok((project.cwd, !move_files))
     }
 
     pub fn rename_session(&self, id: &str, title: &str) -> Result<SessionMeta, HostError> {
@@ -864,5 +1056,127 @@ mod tests {
         let empty = host.create_session(Path::new("")).unwrap();
         assert!(empty.no_project);
         assert!(Path::new(&empty.cwd).is_dir());
+    }
+
+    #[test]
+    fn promote_workspace_copies_then_moves_only_unshared_projectless_workspaces() {
+        let home_root = tempfile::tempdir().unwrap();
+        let destinations = tempfile::tempdir().unwrap();
+        let host = Host::at(home_root.path().to_path_buf()).unwrap();
+        let created = host.create_session_without_project().unwrap();
+        let source = PathBuf::from(&created.cwd);
+        fs::write(source.join("note.txt"), "hello").unwrap();
+        fs::write(source.join(".gitignore"), "target\n").unwrap();
+        fs::create_dir_all(source.join(".git")).unwrap();
+        fs::write(source.join(".git").join("config"), "[core]\n").unwrap();
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(source.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("note.txt", source.join("link.txt")).unwrap();
+
+        let copy_dest = destinations.path().join("copy-project");
+        let (copied, original_kept) = host
+            .promote_workspace(&created.id, &copy_dest.display().to_string(), false)
+            .unwrap();
+        assert!(original_kept);
+        assert_eq!(Path::new(&copied), copy_dest.canonicalize().unwrap());
+        assert_eq!(
+            fs::read_to_string(copy_dest.join("note.txt")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            fs::read_to_string(copy_dest.join("src").join("main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        assert!(!copy_dest.join(".git").exists());
+        assert!(copy_dest.join(".gitignore").is_file());
+        #[cfg(unix)]
+        assert!(fs::symlink_metadata(copy_dest.join("link.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(source.join("note.txt").is_file());
+        assert!(host
+            .recent_dirs()
+            .unwrap()
+            .iter()
+            .any(|dir| Path::new(dir).ends_with("copy-project")));
+        assert!(host
+            .promote_workspace(&created.id, &copy_dest.display().to_string(), false)
+            .is_err());
+        assert!(host
+            .promote_workspace(&created.id, "relative-project", false)
+            .is_err());
+        assert!(host
+            .promote_workspace(
+                &created.id,
+                &destinations
+                    .path()
+                    .join("missing")
+                    .join("x")
+                    .display()
+                    .to_string(),
+                false,
+            )
+            .is_err());
+        assert!(host
+            .promote_workspace(
+                &created.id,
+                &source.join("inside").display().to_string(),
+                false,
+            )
+            .is_err());
+
+        let mut shared = created.clone();
+        shared.id = "shared".to_string();
+        let shared_dir = home_root.path().join("sessions").join("shared");
+        fs::create_dir_all(&shared_dir).unwrap();
+        save_session(&shared_dir, &shared).unwrap();
+        let move_dest = destinations.path().join("moved-project");
+        let blocked = host
+            .promote_workspace(&created.id, &move_dest.display().to_string(), true)
+            .unwrap_err();
+        assert!(blocked.to_string().contains("shared"));
+        assert!(source.join("note.txt").is_file());
+        host.remove_session("shared").unwrap();
+        assert!(host
+            .promote_workspace(&created.id, &move_dest.display().to_string(), true)
+            .is_err());
+        for entry in host.list_trash().unwrap() {
+            if entry.id == "shared" {
+                host.purge_trash(&entry.id).unwrap();
+            }
+        }
+        let (moved, original_kept) = host
+            .promote_workspace(&created.id, &move_dest.display().to_string(), true)
+            .unwrap();
+        assert!(!original_kept);
+        assert_eq!(Path::new(&moved), move_dest.canonicalize().unwrap());
+        assert_eq!(
+            fs::read_to_string(move_dest.join("note.txt")).unwrap(),
+            "hello"
+        );
+        assert!(move_dest.join(".git").is_dir());
+        assert!(source.is_dir());
+        assert_eq!(fs::read_dir(&source).unwrap().count(), 0);
+        let session = host
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|meta| meta.id == created.id)
+            .unwrap();
+        assert_eq!(session.cwd, created.cwd);
+        assert!(session.no_project);
+
+        let work = tempfile::tempdir().unwrap();
+        let regular = host.create_session(work.path()).unwrap();
+        let rejected = host
+            .promote_workspace(
+                &regular.id,
+                &destinations.path().join("regular").display().to_string(),
+                false,
+            )
+            .unwrap_err();
+        assert!(rejected.to_string().contains("No project"));
     }
 }

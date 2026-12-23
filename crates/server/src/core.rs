@@ -1687,6 +1687,22 @@ impl Core {
         }
     }
 
+    pub fn save_file_as(&mut self, root: String, path: String, destination: String) -> String {
+        let host = match self.host_or_error() {
+            Ok(host) => host,
+            Err(error) => return error_json(error),
+        };
+        let label = root.trim().to_string();
+        let root_path = match self.workspace_root(&label, &host) {
+            Ok(root_path) => root_path,
+            Err(error) => return error_json(error),
+        };
+        match workspace_files::save_file(&root_path, &path, &destination) {
+            Ok(message) => json!({"ok": true, "message": message}).to_string(),
+            Err(error) => error_json(error.to_string()),
+        }
+    }
+
     pub fn export_session(
         &mut self,
         id: String,
@@ -1739,6 +1755,33 @@ impl Core {
                 "text": content,
             })
             .to_string(),
+        }
+    }
+
+    pub fn promote_workspace(
+        &mut self,
+        session_id: String,
+        destination: String,
+        move_files: bool,
+    ) -> String {
+        if lock_state(&self.state).running.is_some() {
+            return error_json("Stop the current turn before changing workspace files.");
+        }
+        let host = match &self.host {
+            Ok(host) => host.clone(),
+            Err(error) => return error_json(error.clone()),
+        };
+        match host.promote_workspace(&session_id, &destination, move_files) {
+            Ok((path, original_kept)) => {
+                let _ = self.refresh();
+                json!({
+                    "ok": true,
+                    "path": path,
+                    "originalKept": original_kept,
+                })
+                .to_string()
+            }
+            Err(error) => error_json(error.to_string()),
         }
     }
 
@@ -5551,6 +5594,33 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(missing["ok"], false);
+        let browser_rejected: Value = serde_json::from_str(&workbench.file_action(
+            "work".to_string(),
+            "notes.txt".to_string(),
+            "browser".to_string(),
+            None,
+            None,
+        ))
+        .unwrap();
+        assert_eq!(browser_rejected["ok"], false);
+
+        let copy_dir = tempfile::tempdir().unwrap();
+        let destination = copy_dir.path().join("notes-copy.txt");
+        let saved: Value = serde_json::from_str(&workbench.save_file_as(
+            "work".to_string(),
+            "notes.txt".to_string(),
+            destination.display().to_string(),
+        ))
+        .unwrap();
+        assert_eq!(saved["ok"], true);
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "alpha beta\n");
+        let saved_again: Value = serde_json::from_str(&workbench.save_file_as(
+            "work".to_string(),
+            "notes.txt".to_string(),
+            destination.display().to_string(),
+        ))
+        .unwrap();
+        assert_eq!(saved_again["ok"], false);
 
         let created = workbench
             .host

@@ -873,6 +873,7 @@ export interface FileBrowseRow {
   folder: string;
   relative: string;
   items: FileEntryRow[];
+  cut?: boolean;
   error?: string;
 }
 
@@ -882,11 +883,13 @@ export interface FileContentRow {
   path: string;
   absPath: string;
   name: string;
-  kind: "text" | "markdown" | "image" | "html" | "pdf" | "binary";
+  kind: "text" | "markdown" | "image" | "html" | "pdf" | "binary" | "csv";
   size: number;
   mime: string;
   content?: string | null;
   dataUrl?: string | null;
+  rows?: string[][];
+  cut?: boolean;
   truncated?: boolean;
   error?: string;
 }
@@ -1111,6 +1114,12 @@ export interface WorkbenchClient {
   send(text: string, images: string[]): boolean;
   inspectImage(path: string): string;
   chooseImages(initial: string): string | Promise<string>;
+  chooseSavePath?(
+    fileName: string,
+    title: string,
+    buttonLabel: string,
+    initial: string,
+  ): string | Promise<string>;
   retry(): boolean;
   cancel(): boolean;
   shutdown(): boolean;
@@ -1215,6 +1224,8 @@ export interface WorkbenchClient {
   stageAttachment?(name: string, dataBase64: string): string;
   discardAttachment?(path: string): string;
   fileAction?(root: "work" | "session", path: string, action: string, editor: string | null, line?: number | null): string;
+  saveFileAs?(root: "work" | "session", path: string, destination: string): string;
+  promoteWorkspace?(sessionId: string, destination: string, moveFiles: boolean): string;
   listTrash?(): string;
   restoreTrash?(id: string): string;
   purgeTrash?(id: string): string;

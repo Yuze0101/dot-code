@@ -58,24 +58,33 @@ function isHtmlFile(data: FileContentRow): boolean {
   return data.kind === "html" || /\.(html?)$/i.test(data.name);
 }
 
+function isHtmlPath(path: string): boolean {
+  return /\.(html?)$/i.test(path);
+}
+
+function isTablePath(path: string): boolean {
+  return /\.(csv|tsv)$/i.test(path);
+}
+
 function isCsvFile(data: FileContentRow): boolean {
   if (data.kind === "binary") {
     return false;
   }
   return (
-    (data.kind as string) === "csv" ||
-    /\.csv$/i.test(data.name) ||
-    data.mime.toLowerCase().includes("text/csv")
+    data.kind === "csv" ||
+    isTablePath(data.name) ||
+    data.mime.toLowerCase().includes("text/csv") ||
+    data.mime.toLowerCase().includes("tab-separated-values")
   );
 }
 
-function parseCsv(text: string): CsvTable {
+function parseCsv(text: string, delimiter: string, truncated = false): CsvTable {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
   let fieldStarted = false;
   let inQuotes = false;
-  let cut = false;
+  let cut = truncated;
   const endField = () => {
     if (row.length < 100) {
       row.push(field);
@@ -114,7 +123,7 @@ function parseCsv(text: string): CsvTable {
       fieldStarted = true;
     } else if (ch === "\"") {
       field += ch;
-    } else if (ch === ",") {
+    } else if (ch === delimiter) {
       endField();
     } else if (ch === "\r") {
       if (text[index + 1] === "\n") {
@@ -128,23 +137,146 @@ function parseCsv(text: string): CsvTable {
       fieldStarted = true;
     }
   }
-  if (field.length > 0 || fieldStarted || row.length > 0) {
+  if (!truncated && (field.length > 0 || fieldStarted || row.length > 0)) {
     endRow();
   }
   return { rows, cut };
 }
 
 function csvTableFor(data: FileContentRow): CsvTable {
-  const extra = data as FileContentRow & { rows?: string[][]; cut?: boolean };
-  if (Array.isArray(extra.rows)) {
-    const rows = extra.rows
+  if (Array.isArray(data.rows)) {
+    const rows = data.rows
       .slice(0, 1000)
       .map((entry) => entry.slice(0, 100).map((cell) => String(cell)));
-    const cut = extra.cut === true || extra.rows.length > 1000 || extra.rows.some((entry) => entry.length > 100);
+    const cut =
+      data.cut === true ||
+      data.rows.length > 1000 ||
+      data.rows.some((entry) => entry.length > 100);
     return { rows, cut };
   }
-  const parsed = parseCsv(data.content ?? "");
+  const delimiter = isTablePath(data.name) && /\.tsv$/i.test(data.name) ? "\t" : ",";
+  const parsed = parseCsv(data.content ?? "", delimiter, data.truncated === true);
   return { rows: parsed.rows, cut: parsed.cut || data.truncated === true };
+}
+
+function sameTableRows(
+  left: string[][] | undefined,
+  right: string[][] | undefined,
+): boolean {
+  if (left === undefined || right === undefined) {
+    return left === right;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let row = 0; row < left.length; row += 1) {
+    const leftRow = left[row];
+    const rightRow = right[row];
+    if (leftRow.length !== rightRow.length) {
+      return false;
+    }
+    for (let column = 0; column < leftRow.length; column += 1) {
+      if (leftRow[column] !== rightRow[column]) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function sameFileContent(left: FileContentRow, right: FileContentRow): boolean {
+  return (
+    left.kind === right.kind &&
+    left.path === right.path &&
+    left.size === right.size &&
+    left.mime === right.mime &&
+    left.content === right.content &&
+    left.dataUrl === right.dataUrl &&
+    left.truncated === right.truncated &&
+    left.cut === right.cut &&
+    sameTableRows(left.rows, right.rows)
+  );
+}
+
+function directoryOf(path: string): string {
+  const normalized = path.replace(/\\/g, "/");
+  const index = normalized.lastIndexOf("/");
+  return index > 0 ? normalized.slice(0, index) : "";
+}
+
+function saveFileCopy(
+  model: AppModel,
+  root: FileRoot,
+  path: string,
+  name: string,
+  fullPath: string,
+  close?: () => void,
+) {
+  close?.();
+  if (!model.client.saveFileAs) {
+    model.toast(t("drawer.files.save_unavailable"), undefined, "danger");
+    return;
+  }
+  const copyTo = (destination: string) => {
+    const target = destination.trim();
+    if (!target) {
+      return;
+    }
+    const result = parseActionResult(
+      model.client.saveFileAs!(root, path, target),
+    );
+    if (!result.ok) {
+      model.toast(
+        result.error ?? t("drawer.files.save_failed"),
+        undefined,
+        "danger",
+      );
+    } else {
+      model.toast(t("drawer.files.saved_copy", { path: target }));
+    }
+  };
+  if (platform.idiom === "terminal" || !model.client.chooseSavePath) {
+    if (platform.idiom === "terminal") {
+      model.prompt({
+        title: t("drawer.files.save_copy_title"),
+        body: t("drawer.files.save_copy_body"),
+        placeholder: t("drawer.files.save_copy_placeholder"),
+        confirmLabel: t("drawer.files.save_copy_confirm"),
+        onConfirm: copyTo,
+      });
+      return;
+    }
+    if (!model.client.chooseSavePath) {
+      model.toast(t("drawer.files.save_unavailable"), undefined, "danger");
+      return;
+    }
+  }
+  Promise.resolve(
+    model.client.chooseSavePath(
+      name,
+      t("drawer.files.save_copy_title"),
+      t("drawer.files.save_copy_confirm"),
+      directoryOf(fullPath),
+    ),
+  )
+    .then((raw) => {
+      const dialog = parseActionResult(raw);
+      if (!dialog.ok) {
+        model.toast(
+          dialog.error ?? t("drawer.files.save_dialog_failed"),
+          undefined,
+          "danger",
+        );
+        return;
+      }
+      if (dialog.cancelled || !dialog.path) {
+        return;
+      }
+      copyTo(dialog.path);
+    })
+    .catch(() =>
+      model.toast(t("drawer.files.save_dialog_failed"), undefined, "danger"),
+    );
 }
 
 function rowMenuContent(
@@ -171,10 +303,10 @@ function rowMenuContent(
       .catch(() => null)
       .then((stored) => runAction("editor", stored || "code"));
   };
+  const fullPath = `${rootPath.replace(/\/+$/, "")}/${normalizeRelative(item.path)}`;
   const copyPath = () => {
     close();
-    const full = `${rootPath.replace(/\/+$/, "")}/${normalizeRelative(item.path)}`;
-    Promise.resolve(Clipboard.writeText(full))
+    Promise.resolve(Clipboard.writeText(fullPath))
       .then((result) => {
         if (result === "failed") {
           model.toast(t("drawer.files.copy_failed"), undefined, "danger");
@@ -197,8 +329,17 @@ function rowMenuContent(
               model.openDrawer("files", { root, path: item.path, name: item.name });
             }}
           />
+          <If when={model.client.saveFileAs !== undefined}>
+            <MenuRow
+              label={t("drawer.files.save_copy")}
+              icon="download"
+              onPress={() =>
+                saveFileCopy(model, root, item.path, item.name, fullPath, close)
+              }
+            />
+          </If>
         </If>
-        <If when={model.client.fileAction !== undefined}>
+        <If when={!item.directory && isHtmlPath(item.path) && model.client.fileAction !== undefined}>
           <MenuRow
             label={t("drawer.common.open_in_browser")}
             icon="external-link"
@@ -232,6 +373,7 @@ function rowMenuContent(
 interface FolderListing {
   items: FileEntryRow[];
   error: string | null;
+  cut: boolean;
 }
 
 function FileBrowser(props: { model: AppModel; tick: () => number }) {
@@ -283,10 +425,11 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     path: string,
     items: FileEntryRow[],
     listingError: string | null,
+    cut = false,
   ) => {
     listings.update((current) => ({
       ...current,
-      [path]: { items, error: listingError },
+      [path]: { items, error: listingError, cut },
     }));
     if (items.length > 0) {
       entries.update((current) => {
@@ -330,7 +473,7 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
       error.set(null);
       loading.set(false);
     }
-    storeListing(path, parsed.items, null);
+    storeListing(path, parsed.items, null, parsed.cut === true);
   };
 
   effect(() => {
@@ -473,6 +616,8 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
   };
   const treeItems = () => buildItems(".", new Set(["."]));
 
+  const hasCutEntries = () =>
+    Object.values(listings()).some((listing) => listing.cut);
   const fileMeta = () => {
     const meta: TreeFile[] = [];
     for (const file of changedRows()) {
@@ -560,6 +705,84 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
     Promise.resolve(Storage.getItem("dotcode.editor"))
       .catch(() => null)
       .then((stored) => openAction("editor", stored || "code"));
+  };
+
+  const activeSessionRow = () => {
+    const current = snapshot();
+    if (!current.activeId) {
+      return null;
+    }
+    return (
+      current.conversations.find((session) => session.id === current.activeId) ??
+      current.sessions.find((session) => session.id === current.activeId) ??
+      null
+    );
+  };
+
+  const isProjectlessWorkspace = () => {
+    const current = snapshot();
+    return (
+      current.activeId !== null &&
+      (current.currentProject.cwd.length === 0 ||
+        activeSessionRow()?.noProject === true)
+    );
+  };
+
+  const promoteWorkspace = (moveFiles: boolean) => {
+    optionsOpen.set(false);
+    const sessionId = model.activeId();
+    if (!sessionId || !model.client.promoteWorkspace) {
+      model.toast(t("drawer.files.promote_unavailable"), undefined, "danger");
+      return;
+    }
+    const run = (destination: string) => {
+      const target = destination.trim();
+      if (!target) {
+        return;
+      }
+      const result = parseActionResult(
+        model.client.promoteWorkspace!(sessionId, target, moveFiles),
+      );
+      if (!result.ok) {
+        model.toast(
+          result.error ?? t("drawer.files.promote_failed"),
+          undefined,
+          "danger",
+        );
+        return;
+      }
+      model.refresh();
+      model.toast(
+        t("drawer.files.promoted_to", {
+          path: result.path ?? target,
+        }),
+      );
+    };
+    model.prompt({
+      title: moveFiles
+        ? t("drawer.files.move_to_project_title")
+        : t("drawer.files.copy_to_project_title"),
+      body: moveFiles
+        ? t("drawer.files.move_to_project_body")
+        : t("drawer.files.copy_to_project_body"),
+      placeholder: t("drawer.files.promote_placeholder"),
+      confirmLabel: moveFiles
+        ? t("drawer.files.move_to_project_confirm")
+        : t("drawer.files.copy_to_project_confirm"),
+      onConfirm: (value) => {
+        if (!moveFiles) {
+          run(value);
+          return;
+        }
+        model.confirm({
+          title: t("drawer.files.move_confirm_title"),
+          body: t("drawer.files.move_confirm_body"),
+          confirmLabel: t("drawer.files.move_confirm_label"),
+          danger: true,
+          onConfirm: () => run(value),
+        });
+      },
+    });
   };
 
   const rowMenu = (entry: TreeEntry) => {
@@ -761,6 +984,24 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
                     icon="code"
                     onPress={openFolderEditor}
                   />
+                  <If
+                    when={
+                      isProjectlessWorkspace() &&
+                      model.client.promoteWorkspace !== undefined
+                    }
+                  >
+                    <Divider />
+                    <MenuRow
+                      label={t("drawer.files.copy_to_project")}
+                      icon="folder"
+                      onPress={() => promoteWorkspace(false)}
+                    />
+                    <MenuRow
+                      label={t("drawer.files.move_to_project")}
+                      icon="folder"
+                      onPress={() => promoteWorkspace(true)}
+                    />
+                  </If>
                 </MenuPanel>
               </PopoverContent>
             </Popover>
@@ -775,6 +1016,11 @@ function FileBrowser(props: { model: AppModel; tick: () => number }) {
             onChange={(event) => query.set(event.value)}
           />
 
+          <If when={hasCutEntries()}>
+            <Text class="font-mono text-[11px] text-muted-foreground">
+              {t("drawer.files.entries_truncated")}
+            </Text>
+          </If>
           <If when={loading() && listings()["."] === undefined}>
             <View class="flex flex-row items-center gap-2">
               <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_files")} />
@@ -851,9 +1097,19 @@ export function FilePreviewPanel(props: {
   const webError = signal<string | null>(null);
   const actionsOpen = signal(false);
   const csvTable = signal<CsvTable | null>(null);
+  const scrollRef = signal<
+    | { scrollTo(options: { x?: number; y?: number; animated?: boolean }): void }
+    | undefined
+  >(undefined);
   let lastKey = "";
+  let lastTarget = "";
+  let scrollY = 0;
 
   const load = (file: FilePreviewTarget) => {
+    const fileKey = `${file.root}:${file.path}`;
+    const reloading = lastTarget === fileKey && content() !== null;
+    const preservedScroll = reloading ? scrollY : 0;
+    lastTarget = fileKey;
     if (!model.client.readFile) {
       content.set(null);
       csvTable.set(null);
@@ -864,24 +1120,44 @@ export function FilePreviewPanel(props: {
     loading.set(true);
     error.set(null);
     webError.set(null);
-    content.set(null);
-    csvTable.set(null);
+    if (!reloading) {
+      content.set(null);
+      csvTable.set(null);
+    }
     const raw = model.client.readFile(file.root, file.path);
     const parsed = parseJson<FileContentRow | null>(raw, null);
     loading.set(false);
     if (!parsed || !parsed.ok) {
-      content.set(null);
-      error.set(
+      const message =
         parsed && "error" in parsed && parsed.error
           ? parsed.error
-          : t("drawer.files.read_file_failed"),
-      );
+          : t("drawer.files.read_file_failed");
+      if (reloading && content() !== null) {
+        model.toast(message, undefined, "danger");
+      } else {
+        content.set(null);
+        csvTable.set(null);
+        error.set(message);
+      }
+      return;
+    }
+    const restoreScroll = () => {
+      if (preservedScroll > 0) {
+        setTimeout(
+          () =>
+            scrollRef()?.scrollTo({ y: preservedScroll, animated: false }),
+          0,
+        );
+      }
+    };
+    const previous = content();
+    if (reloading && previous && sameFileContent(previous, parsed)) {
+      restoreScroll();
       return;
     }
     content.set(parsed);
-    if (isCsvFile(parsed)) {
-      csvTable.set(csvTableFor(parsed));
-    }
+    csvTable.set(isCsvFile(parsed) ? csvTableFor(parsed) : null);
+    restoreScroll();
   };
 
   effect(() => {
@@ -920,17 +1196,11 @@ export function FilePreviewPanel(props: {
     const loaded = content();
     return loaded !== null && isMarkdownFile(loaded) && !isCsvFile(loaded);
   };
-  const canToggle = () => loadedIsHtml() || loadedIsMarkdown();
-  const toggleLabel = () => {
-    if (source()) {
-      return loadedIsHtml()
-        ? t("drawer.files.toggle_show_rendered_html")
-        : t("drawer.files.toggle_show_rendered_markdown");
-    }
-    return loadedIsHtml()
-      ? t("drawer.files.toggle_show_html_source")
+  const canToggle = () => loadedIsMarkdown();
+  const toggleLabel = () =>
+    source()
+      ? t("drawer.files.toggle_show_rendered_markdown")
       : t("drawer.files.toggle_show_markdown_source");
-  };
   const showSizeLede = () => {
     const loaded = content();
     if (!loaded) {
@@ -938,9 +1208,6 @@ export function FilePreviewPanel(props: {
     }
     if (isCsvFile(loaded) || loaded.kind === "image" || loaded.kind === "pdf" || loaded.kind === "binary") {
       return false;
-    }
-    if (loadedIsHtml()) {
-      return source();
     }
     return true;
   };
@@ -981,6 +1248,16 @@ export function FilePreviewPanel(props: {
       .catch(() => model.toast(t("drawer.files.copy_failed"), undefined, "danger"));
   };
 
+  const saveCopy = () =>
+    saveFileCopy(
+      model,
+      target().root,
+      target().path,
+      fileName(),
+      fullPath(),
+      () => actionsOpen.set(false),
+    );
+
   const openImage = () => {
     const loaded = content();
     if (!loaded || !loaded.dataUrl) {
@@ -994,13 +1271,15 @@ export function FilePreviewPanel(props: {
 
   const errorActions = () => (
     <View class="flex flex-row flex-wrap items-center gap-2">
-      <If when={model.client.fileAction !== undefined}>
+      <If when={isHtmlPath(target().path) && model.client.fileAction !== undefined}>
         <Button
           label={t("drawer.common.open_in_browser")}
           variant="outline"
           size="sm"
           onPress={() => runAction("browser")}
         />
+      </If>
+      <If when={model.client.fileAction !== undefined}>
         <Button
           label={t("drawer.common.open_with_default_app")}
           variant="outline"
@@ -1012,6 +1291,14 @@ export function FilePreviewPanel(props: {
           variant="outline"
           size="sm"
           onPress={runEditor}
+        />
+      </If>
+      <If when={model.client.saveFileAs !== undefined}>
+        <Button
+          label={t("drawer.files.save_copy")}
+          variant="outline"
+          size="sm"
+          onPress={() => saveCopy()}
         />
       </If>
       <Button label={t("drawer.common.copy_path")} variant="outline" size="sm" onPress={copyPath} />
@@ -1038,14 +1325,15 @@ export function FilePreviewPanel(props: {
         size="sm"
         onPress={() => runAction("reveal")}
       />
-      <If when={model.client.fileAction !== undefined}>
+      <If when={model.client.saveFileAs !== undefined}>
         <Button
-          label={t("drawer.common.open_in_browser")}
+          label={t("drawer.files.save_copy")}
           variant="outline"
           size="sm"
-          onPress={() => runAction("browser")}
+          onPress={() => saveCopy()}
         />
       </If>
+      <Button label={t("drawer.common.copy_path")} variant="outline" size="sm" onPress={copyPath} />
     </View>
   );
 
@@ -1153,53 +1441,17 @@ export function FilePreviewPanel(props: {
       );
     }
     if (loadedIsHtml()) {
-      if (source()) {
-        return (
+      return (
+        <View class="flex w-full min-w-0 flex-col gap-1">
+          <NoticeBanner
+            tone="warning"
+            title={t("drawer.files.html_preview_disabled_title")}
+            body={t("drawer.files.html_preview_disabled_body")}
+          />
           <CodePreview
             code={loaded.content ?? ""}
             fileName={name}
             language="html"
-          />
-        );
-      }
-      if (available() === false) {
-        return (
-          <View class="flex w-full min-w-0 flex-col gap-1">
-            <NoticeBanner
-              tone="warning"
-              title={t("drawer.files.web_preview_unavailable_title")}
-              body={t("drawer.files.web_preview_unavailable_body")}
-            />
-            <CodePreview
-              code={loaded.content ?? ""}
-              fileName={name}
-              language="html"
-            />
-          </View>
-        );
-      }
-      if (available() === null) {
-        return (
-          <View class="flex flex-row items-center gap-2">
-            <Spinner variant="matrix" size="sm" accessibilityLabel={t("drawer.files.loading_file")} />
-            <Text class="font-mono text-xs text-muted-foreground">{t("drawer.files.loading_file_ellipsis")}</Text>
-          </View>
-        );
-      }
-      return (
-        <View class="flex w-full min-w-0 flex-col gap-1">
-          <If when={(webError() ?? "").length > 0}>
-            <NoticeBanner tone="warning" title={t("drawer.files.html_preview")} body={webError() ?? ""} />
-          </If>
-          <WebView
-            html={loaded.content ?? ""}
-            javaScriptEnabled={true}
-            accessibilityLabel={loaded.name || name}
-            class="h-[460px] w-full border border-border bg-white"
-            onLoad={() => webError.set(null)}
-            onError={(event) =>
-              webError.set(event.message || t("drawer.files.page_load_failed"))
-            }
           />
         </View>
       );
@@ -1227,12 +1479,14 @@ export function FilePreviewPanel(props: {
               size="sm"
               onPress={() => runAction("open")}
             />
-            <Button
-              label={t("drawer.common.open_in_browser")}
-              variant="outline"
-              size="sm"
-              onPress={() => runAction("browser")}
-            />
+            <If when={model.client.saveFileAs !== undefined}>
+              <Button
+                label={t("drawer.files.save_copy")}
+                variant="outline"
+                size="sm"
+                onPress={() => saveCopy()}
+              />
+            </If>
             <Button
               label={t("drawer.common.show_in_file_manager")}
               variant="outline"
@@ -1261,7 +1515,7 @@ export function FilePreviewPanel(props: {
             </If>
             <WebView
               html={embedHtml}
-              javaScriptEnabled={true}
+              javaScriptEnabled={false}
               accessibilityLabel={loaded.name || name}
               class="h-[520px] w-full border border-border bg-white"
               onLoad={() => webError.set(null)}
@@ -1308,8 +1562,24 @@ export function FilePreviewPanel(props: {
       role="tabpanel"
       accessibilityLabel={fileName()}
       accessibilityState={{ busy: loading() }}
-      class={props.active ? "flex w-full min-w-0 flex-col gap-2" : "hidden"}
+      class={
+        props.active
+          ? "flex min-h-0 min-w-0 flex-1 flex-col"
+          : "hidden"
+      }
     >
+      <Scroll
+        testID={props.active ? "file-preview-scroll" : undefined}
+        ref={(node) => scrollRef.set(node)}
+        onScroll={(event) => {
+          scrollY = event.offset.y;
+        }}
+        onScrollEnd={(event) => {
+          scrollY = event.offset.y;
+        }}
+        class="min-h-0 min-w-0 flex-1"
+      >
+        <View class="flex w-full min-w-0 flex-col gap-2">
       <View class="flex w-full min-w-0 flex-row items-center gap-1">
         <IconButton
           icon="folder"
@@ -1343,7 +1613,17 @@ export function FilePreviewPanel(props: {
             onPress={() => source.update((value) => !value)}
           />
         </If>
-        <If when={model.client.fileAction !== undefined}>
+        <If when={model.client.saveFileAs !== undefined}>
+          <IconButton
+            icon="download"
+            terminalGlyph="↓"
+            label={t("drawer.files.save_copy_a11y", { name: fileName() })}
+            tooltipPlacement="bottom"
+            tooltipAlign="end"
+            onPress={() => saveCopy()}
+          />
+        </If>
+        <If when={isHtmlPath(target().path) && model.client.fileAction !== undefined}>
           <IconButton
             icon="external-link"
             terminalGlyph="↗"
@@ -1386,11 +1666,20 @@ export function FilePreviewPanel(props: {
           <PopoverContent contentClass="min-w-[220px] p-0">
             <MenuPanel>
               <MenuHeading text={fileName()} />
-              <MenuRow
-                label={t("drawer.common.open_in_browser")}
-                icon="external-link"
-                onPress={() => runAction("browser")}
-              />
+              <If when={model.client.saveFileAs !== undefined}>
+                <MenuRow
+                  label={t("drawer.files.save_copy")}
+                  icon="download"
+                  onPress={saveCopy}
+                />
+              </If>
+              <If when={isHtmlPath(target().path) && model.client.fileAction !== undefined}>
+                <MenuRow
+                  label={t("drawer.common.open_in_browser")}
+                  icon="external-link"
+                  onPress={() => runAction("browser")}
+                />
+              </If>
               <MenuRow label={t("drawer.common.open_in_editor")} icon="code" onPress={runEditor} />
               <MenuRow
                 label={t("drawer.common.open_with_default_app")}
@@ -1445,6 +1734,8 @@ export function FilePreviewPanel(props: {
           })}
         </Text>
       </If>
+        </View>
+      </Scroll>
     </View>
   );
 }
@@ -1490,14 +1781,12 @@ export function FilesPanel(props: { model: AppModel; tick: () => number }) {
           const active =
             model.filePreview() !== null && sameTarget(model.filePreview()!, tab);
           return (
-            <Scroll class={active ? "min-h-0 min-w-0 flex-1" : "hidden"}>
-              <FilePreviewPanel
-                model={model}
-                target={tab}
-                active={active}
-                tick={props.tick}
-              />
-            </Scroll>
+            <FilePreviewPanel
+              model={model}
+              target={tab}
+              active={active}
+              tick={props.tick}
+            />
           );
         })}
       </View>

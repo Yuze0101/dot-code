@@ -2,7 +2,7 @@ mod terminal;
 
 use base64::Engine as _;
 use dot_code_server::{Client, Subscription, data_root};
-use nsh_core::file_dialog::{FileFilter, OpenDialog};
+use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -518,6 +518,22 @@ impl Workbench {
         self.call_string("file_action", json!([root, path, action, editor, line]))
     }
 
+    pub fn save_file_as(&mut self, root: String, path: String, destination: String) -> String {
+        self.call_string("save_file_as", json!([root, path, destination]))
+    }
+
+    pub fn promote_workspace(
+        &mut self,
+        session_id: String,
+        destination: String,
+        move_files: bool,
+    ) -> String {
+        self.call_string(
+            "promote_workspace",
+            json!([session_id, destination, move_files]),
+        )
+    }
+
     pub fn export_session(
         &mut self,
         id: String,
@@ -839,6 +855,38 @@ impl Workbench {
                     .collect();
                 json!({"ok": true, "paths": paths}).to_string()
             }
+            Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
+            Err(error) => error_json(error),
+        }
+    }
+
+    pub async fn choose_save_path(
+        this: Instance<Self>,
+        file_name: String,
+        title: String,
+        button_label: String,
+        initial: String,
+    ) -> String {
+        let _ = &this;
+        let mut dialog = SaveDialog::new();
+        let file_name = file_name.trim();
+        if !file_name.is_empty() {
+            dialog = dialog.file_name(file_name);
+        }
+        let title = title.trim();
+        if !title.is_empty() {
+            dialog = dialog.title(title);
+        }
+        let button_label = button_label.trim();
+        if !button_label.is_empty() {
+            dialog = dialog.button_label(button_label);
+        }
+        let initial = initial.trim();
+        if !initial.is_empty() && Path::new(initial).is_dir() {
+            dialog = dialog.directory(initial);
+        }
+        match pick_save_path(dialog).await {
+            Ok(Some(path)) => json!({"ok": true, "path": path.display().to_string()}).to_string(),
             Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
             Err(error) => error_json(error),
         }
