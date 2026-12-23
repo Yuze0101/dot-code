@@ -278,7 +278,7 @@ pub trait TraceSink: Send + Sync {
 pub struct ProviderRequest<'a> {
     pub instructions: &'a str,
     pub items: &'a [Value],
-    pub tool: &'a ToolSpec,
+    pub tool: Option<&'a ToolSpec>,
     pub trace: Option<&'a dyn TraceSink>,
     pub cancel: &'a CancelToken,
 }

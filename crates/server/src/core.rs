@@ -3726,6 +3726,7 @@ mod tests {
     use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -4472,26 +4473,89 @@ mod tests {
         (format!("http://{address}/v1"), handle)
     }
 
+    fn sse_text_body(text: &str) -> String {
+        let delta = json!({"type": "response.output_text.delta", "delta": text});
+        let completed = json!({
+            "type": "response.completed",
+            "response": {"output": [], "usage": {"input_tokens": 5, "output_tokens": 2}}
+        });
+        format!(
+            "event: response.output_text.delta\ndata: {delta}\n\nevent: response.completed\ndata: {completed}\n\n"
+        )
+    }
+
+    fn sse_empty_body() -> String {
+        let completed = json!({
+            "type": "response.completed",
+            "response": {"output": [], "usage": {"input_tokens": 5, "output_tokens": 0}}
+        });
+        format!("event: response.completed\ndata: {completed}\n\n")
+    }
+
+    fn write_sse(stream: &mut std::net::TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    }
+
     fn start_text_server() -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            read_request(&mut stream);
-            let body = concat!(
-                "event: response.output_text.delta\n",
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
-                "event: response.completed\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let body = if request.contains("You name conversations") {
+                    sse_empty_body()
+                } else {
+                    sse_text_body("OK")
+                };
+                write_sse(&mut stream, &body);
+            }
         });
         (format!("http://{address}/v1"), handle)
+    }
+
+    type GatedTitleServer = (
+        String,
+        Arc<Mutex<Vec<String>>>,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+        thread::JoinHandle<()>,
+    );
+
+    fn start_gated_title_server(title_reply: &'static str) -> GatedTitleServer {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&recorded);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            captured.lock().unwrap().push(read_request(&mut stream));
+            write_sse(&mut stream, &sse_text_body("Main reply"));
+            let (mut stream, _) = listener.accept().unwrap();
+            captured.lock().unwrap().push(read_request(&mut stream));
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            let body = if title_reply.is_empty() {
+                sse_empty_body()
+            } else {
+                sse_text_body(title_reply)
+            };
+            write_sse(&mut stream, &body);
+        });
+        (
+            format!("http://{address}/v1"),
+            recorded,
+            started_rx,
+            release_tx,
+            handle,
+        )
     }
 
     const PNG_BYTES: [u8; 68] = [
@@ -4507,20 +4571,17 @@ mod tests {
         let recorded = Arc::new(Mutex::new(String::new()));
         let captured = Arc::clone(&recorded);
         let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            *captured.lock().unwrap() = read_request(&mut stream);
-            let body = concat!(
-                "event: response.output_text.delta\n",
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Image described\"}\n\n",
-                "event: response.completed\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let body = if index == 0 {
+                    *captured.lock().unwrap() = request;
+                    sse_text_body("Image described")
+                } else {
+                    sse_empty_body()
+                };
+                write_sse(&mut stream, &body);
+            }
         });
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
@@ -5533,7 +5594,26 @@ mod tests {
         assert_eq!(done["checkpoints"][0]["contextAvailable"], true);
         assert_eq!(done["checkpoints"][0]["reverted"], false);
         assert_eq!(done["checkpoints"][0]["current"], true);
-        let revision = done["revision"].as_u64().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let attempted = {
+                let state = lock_state(&workbench.state);
+                state
+                    .sessions
+                    .iter()
+                    .find(|meta| meta.id == session_id)
+                    .is_some_and(|meta| meta.title_auto_attempted)
+            };
+            if attempted {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "auto title attempt did not finish"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        let revision = read_snapshot(&workbench)["revision"].as_u64().unwrap();
 
         let preview: Value = serde_json::from_str(
             &workbench.preview_rewind_to_checkpoint(session_id.clone(), checkpoint_id.clone()),
@@ -6207,20 +6287,17 @@ mod tests {
         let recorded = Arc::new(Mutex::new(String::new()));
         let captured = Arc::clone(&recorded);
         let alt = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            *captured.lock().unwrap() = read_request(&mut stream);
-            let body = concat!(
-                "event: response.output_text.delta\n",
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
-                "event: response.completed\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"
-            );
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
-            let _ = stream.flush();
+            for index in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let request = read_request(&mut stream);
+                let body = if index == 0 {
+                    *captured.lock().unwrap() = request;
+                    sse_text_body("OK")
+                } else {
+                    sse_empty_body()
+                };
+                write_sse(&mut stream, &body);
+            }
         });
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
@@ -6785,5 +6862,202 @@ mod tests {
         );
         let removed: Value = serde_json::from_str(&workbench.remove_worktree(cwd, path)).unwrap();
         assert_eq!(removed["ok"], true);
+    }
+
+    fn auto_title_workbench(api_base: String) -> (Core, tempfile::TempDir) {
+        let home = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "test-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: Some("DOT_CODE_UI_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        (workbench, home)
+    }
+
+    #[test]
+    fn auto_title_after_first_completed_turn_updates_active_and_sidebar_titles() {
+        let (api_base, recorded, started, release, server) =
+            start_gated_title_server("Model title");
+        let (mut workbench, _home) = auto_title_workbench(api_base);
+        let work = tempfile::tempdir().unwrap();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("First question".to_string(), Vec::new()));
+        let waiting = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["status"] == "completed"
+                && snapshot["title"] == "First question"
+        });
+        let revision = waiting["revision"].as_u64().unwrap();
+        assert_eq!(waiting["sessions"][0]["title"], "First question");
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["title"] == "Model title"
+                && snapshot["sessions"][0]["title"] == "Model title"
+                && snapshot["revision"]
+                    .as_u64()
+                    .is_some_and(|value| value > revision)
+        });
+        assert_eq!(done["running"], false);
+        assert_eq!(done["status"], "completed");
+        server.join().unwrap();
+        let bodies = recorded.lock().unwrap().clone();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].contains("First question"));
+        let title_body = &bodies[1];
+        assert!(title_body.contains("You name conversations"));
+        assert!(!title_body.contains("\"tools\""));
+        assert!(title_body.contains("\"model\":\"test-model\""));
+        assert!(title_body.contains("\"effort\":\"low\""));
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions
+            .into_iter()
+            .find(|meta| meta.id == done["activeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(meta.title, "Model title");
+        assert!(meta.title_auto_attempted);
+        assert_eq!(meta.usage.input_tokens, 5);
+        assert_eq!(meta.usage.output_tokens, 2);
+        assert_eq!(meta.user_turns, 1);
+    }
+
+    #[test]
+    fn auto_title_does_not_overwrite_a_manual_rename_while_in_flight() {
+        let (api_base, _recorded, started, release, server) =
+            start_gated_title_server("Model title");
+        let (mut workbench, _home) = auto_title_workbench(api_base);
+        let work = tempfile::tempdir().unwrap();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("Rename me".to_string(), Vec::new()));
+        let waiting = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["status"] == "completed"
+                && snapshot["title"] == "Rename me"
+        });
+        let id = waiting["activeId"].as_str().unwrap().to_string();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(workbench.rename_session(id.clone(), "Manual title".to_string()));
+        let renamed = read_snapshot(&workbench);
+        assert_eq!(renamed["title"], "Manual title");
+        let revision = renamed["revision"].as_u64().unwrap();
+        release.send(()).unwrap();
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["revision"]
+                .as_u64()
+                .is_some_and(|value| value > revision)
+        });
+        assert_eq!(done["title"], "Manual title");
+        assert_eq!(done["sessions"][0]["title"], "Manual title");
+        assert_eq!(done["running"], false);
+        assert_eq!(done["status"], "completed");
+        server.join().unwrap();
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions.into_iter().find(|meta| meta.id == id).unwrap();
+        assert_eq!(meta.title, "Manual title");
+        assert!(meta.title_user_set);
+    }
+
+    #[test]
+    fn failed_auto_title_keeps_the_first_line_fallback() {
+        let (api_base, _recorded, started, release, server) = start_gated_title_server("");
+        let (mut workbench, _home) = auto_title_workbench(api_base);
+        let work = tempfile::tempdir().unwrap();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("Keep first line".to_string(), Vec::new()));
+        let waiting = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false
+                && snapshot["status"] == "completed"
+                && snapshot["title"] == "Keep first line"
+        });
+        let revision = waiting["revision"].as_u64().unwrap();
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        release.send(()).unwrap();
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["revision"]
+                .as_u64()
+                .is_some_and(|value| value > revision)
+        });
+        assert_eq!(done["title"], "Keep first line");
+        assert_eq!(done["sessions"][0]["title"], "Keep first line");
+        server.join().unwrap();
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions
+            .into_iter()
+            .find(|meta| meta.id == done["activeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(meta.title, "Keep first line");
+        assert!(meta.title_auto_attempted);
+        assert!(!meta.title_user_set);
+    }
+
+    #[test]
+    fn cancelled_first_turn_does_not_trigger_auto_title() {
+        let (api_base, server) = start_sleep_server(1);
+        let (mut workbench, _home) = auto_title_workbench(api_base);
+        let work = tempfile::tempdir().unwrap();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("run a long command".to_string(), Vec::new()));
+        wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        assert!(workbench.cancel());
+        let stopped = wait_for(&workbench, |snapshot| snapshot["running"] == false);
+        assert_eq!(stopped["status"], "cancelled");
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions
+            .into_iter()
+            .find(|meta| meta.id == stopped["activeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(meta.title, "run a long command");
+        assert!(!meta.title_auto_attempted);
+        assert!(!meta.title_user_set);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn errored_first_turn_does_not_trigger_auto_title() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let body = json!({"error": {"message": "bad request"}}).to_string();
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+            let _ = stream.flush();
+        });
+        let (mut workbench, _home) = auto_title_workbench(format!("http://{address}/v1"));
+        let work = tempfile::tempdir().unwrap();
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("failing task".to_string(), Vec::new()));
+        let done = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == false && snapshot["status"] == "error"
+        });
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions
+            .into_iter()
+            .find(|meta| meta.id == done["activeId"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(meta.title, "failing task");
+        assert!(!meta.title_auto_attempted);
+        assert!(!meta.title_user_set);
+        server.join().unwrap();
     }
 }

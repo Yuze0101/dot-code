@@ -66,8 +66,9 @@ pub(crate) fn spawn_run(job: RunJob) {
             Ok(outcome) => (Some(outcome.status), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let state_arc = Arc::clone(&state);
         let mut state = lock_state(&state);
-        match (sessions, outcome_status) {
+        match (sessions, outcome_status.as_deref()) {
             (Some(sessions), _) => {
                 let session_cost = sessions
                     .iter()
@@ -80,11 +81,27 @@ pub(crate) fn spawn_run(job: RunJob) {
             }
             (None, Some(status)) => {
                 if let Some(meta) = state.sessions.iter_mut().find(|meta| meta.id == session_id) {
-                    meta.status = status;
+                    meta.status = status.to_string();
                 }
             }
             (None, None) => {}
         }
+        let auto_title = if outcome_status.as_deref() == Some("completed") {
+            state
+                .sessions
+                .iter_mut()
+                .find(|meta| meta.id == session_id)
+                .and_then(|meta| {
+                    if meta.title_auto_enabled && !meta.title_auto_attempted && !meta.title_user_set
+                    {
+                        Some(meta.title.clone())
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
         if let Some(data) = state.cache.get_mut(&session_id) {
             match error {
                 Some(error) if data.error.is_none() => data.error = Some(error),
@@ -101,6 +118,14 @@ pub(crate) fn spawn_run(job: RunJob) {
             let _ = host.mark_session_read(&session_id);
         }
         refresh_capabilities(&host, &mut state);
+        if let Some(previous_title) = auto_title {
+            spawn_auto_title(
+                host.clone(),
+                Arc::clone(&state_arc),
+                session_id.clone(),
+                previous_title,
+            );
+        }
         state.bump();
         drop(state);
         if let Ok(mut queue) = steer.lock() {
@@ -110,6 +135,28 @@ pub(crate) fn spawn_run(job: RunJob) {
         if run.as_ref().is_some_and(|active| active.run_id == run_id) {
             *run = None;
         }
+    });
+}
+
+pub(crate) fn spawn_auto_title(
+    host: Host,
+    state: Arc<Mutex<State>>,
+    session_id: String,
+    previous_title: String,
+) {
+    run_blocking(move || {
+        let title = host.auto_title_session(&session_id).ok().flatten();
+        let mut state = lock_state(&state);
+        if let Some(existing) = state.sessions.iter_mut().find(|meta| meta.id == session_id) {
+            if let Some(title) = title
+                && !existing.title_user_set
+                && existing.title == previous_title
+            {
+                existing.title = title;
+            }
+            existing.title_auto_attempted = true;
+        }
+        state.bump();
     });
 }
 

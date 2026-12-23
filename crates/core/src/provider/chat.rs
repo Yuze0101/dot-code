@@ -49,17 +49,19 @@ impl Provider for ChatProvider {
         let mut body = json!({
             "model": self.config.model,
             "messages": to_chat_messages(request.items, request.instructions),
-            "tools": [{
-                "type": "function",
-                "function": {
-                    "name": request.tool.name,
-                    "description": request.tool.description,
-                    "parameters": request.tool.parameters
-                }
-            }],
             "stream": true,
             "stream_options": {"include_usage": true}
         });
+        if let Some(tool) = request.tool {
+            body["tools"] = json!([{
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters
+                }
+            }]);
+        }
         if let Some(max_tokens) = self.config.max_output_tokens {
             body["max_tokens"] = json!(max_tokens);
         }

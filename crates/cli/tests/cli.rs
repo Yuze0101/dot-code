@@ -49,7 +49,7 @@ struct TestServer {
     handle: JoinHandle<()>,
 }
 
-fn read_request(stream: &mut std::net::TcpStream) {
+fn read_request(stream: &mut std::net::TcpStream) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut data = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -81,6 +81,12 @@ fn read_request(stream: &mut std::net::TcpStream) {
             break;
         }
     }
+    body_start
+        .map(|start| {
+            let end = (start + content_length).min(data.len());
+            String::from_utf8_lossy(&data[start..end]).into_owned()
+        })
+        .unwrap_or_default()
 }
 
 impl TestServer {
@@ -99,9 +105,24 @@ impl TestServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let handle = thread::spawn(move || {
-            for body in bodies {
+            let mut next = 0;
+            while next < bodies.len() {
                 let (mut stream, _) = listener.accept().unwrap();
-                read_request(&mut stream);
+                let request = read_request(&mut stream);
+                let body = if request.contains("You name conversations") {
+                    let completed = serde_json::json!({
+                        "type": "response.completed",
+                        "response": {
+                            "output": [],
+                            "usage": {"input_tokens": 5, "output_tokens": 0}
+                        }
+                    });
+                    format!("event: response.completed\ndata: {completed}\n\n")
+                } else {
+                    let body = bodies[next].clone();
+                    next += 1;
+                    body
+                };
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()

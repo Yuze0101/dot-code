@@ -73,7 +73,7 @@ pub use revert::{RevertFilePreview, RevertPreview};
 pub use review::{ReviewChecks, ReviewInfo, ReviewStatus};
 pub use rewind::{PutBackOutcome, RewindError, RewindOutcome, RewindPreview};
 pub use search::{SearchHit, SearchProject, SearchResults};
-pub use session_store::{clean_title, SessionMeta, StoredEvent};
+pub use session_store::{clean_model_title, clean_title, SessionMeta, StoredEvent};
 pub use settings::SettingsSummary;
 pub use shell::ShellOutcome;
 pub use skills::SkillInfo;
