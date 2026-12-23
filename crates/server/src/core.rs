@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct Core {
     pub(crate) host: Result<Host, String>,
     pub(crate) state: Arc<Mutex<State>>,
-    pub(crate) active_run: Arc<Mutex<Option<ActiveRun>>>,
+    pub(crate) active_run: Arc<Mutex<BTreeMap<String, ActiveRun>>>,
     pub(crate) next_run: u64,
     pub(crate) oauth_base: Option<String>,
     pub(crate) request_client: Option<String>,
@@ -131,7 +131,7 @@ impl Core {
         Self {
             host,
             state,
-            active_run: Arc::new(Mutex::new(None)),
+            active_run: Arc::new(Mutex::new(BTreeMap::new())),
             next_run: 0,
             oauth_base: None,
             request_client: None,
@@ -149,7 +149,7 @@ impl Core {
         } else {
             state.error = None;
         }
-        state.loading = false;
+        state.loading_sessions.clear();
         state.bump();
         snapshot_json(&state)
     }
@@ -168,7 +168,7 @@ impl Core {
     pub fn cancel_session(&mut self, session_id: String) -> bool {
         let matches = {
             let state = lock_state(&self.state);
-            state.running.as_deref() == Some(session_id.as_str())
+            state.running.contains(&session_id)
                 || state
                     .shell
                     .as_ref()
@@ -186,8 +186,10 @@ impl Core {
             (
                 state
                     .running
-                    .clone()
-                    .filter(|id| target.is_none_or(|target| target == id)),
+                    .iter()
+                    .filter(|id| target.is_none_or(|target| target == id.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>(),
                 state
                     .shell
                     .as_ref()
@@ -196,16 +198,18 @@ impl Core {
             )
         };
         let mut cancelled = false;
-        let mut model_cancelled = false;
-        if let Some(session_id) = running.as_deref() {
+        let mut cancelled_sessions = Vec::new();
+        if !running.is_empty() {
             let run = lock_run(&self.active_run);
-            if let Some(active) = run.as_ref().filter(|run| run.session_id == session_id) {
-                active.cancel.cancel();
-                if let Ok(mut queue) = active.steer.lock() {
-                    queue.clear();
+            for session_id in &running {
+                if let Some(active) = run.get(session_id) {
+                    active.cancel.cancel();
+                    if let Ok(mut queue) = active.steer.lock() {
+                        queue.clear();
+                    }
+                    cancelled = true;
+                    cancelled_sessions.push(session_id.clone());
                 }
-                cancelled = true;
-                model_cancelled = true;
             }
         }
         if let Some((_, token)) = shell {
@@ -216,11 +220,10 @@ impl Core {
             return false;
         }
         let mut state = lock_state(&self.state);
-        if model_cancelled
-            && state.running.is_some()
-            && state.running.as_deref() == running.as_deref()
-        {
-            state.cancelling = true;
+        for session_id in cancelled_sessions {
+            if state.running.contains(&session_id) {
+                state.cancelling.insert(session_id);
+            }
         }
         state.bump();
         true
@@ -228,7 +231,7 @@ impl Core {
 
     pub fn rename_session(&mut self, id: String, title: String) -> bool {
         let title = title.trim().to_string();
-        if title.is_empty() || lock_state(&self.state).running.as_deref() == Some(id.as_str()) {
+        if title.is_empty() || lock_state(&self.state).running.contains(&id) {
             return false;
         }
         let result = match &self.host {
@@ -262,7 +265,7 @@ impl Core {
     }
 
     pub fn delete_session(&mut self, id: String) -> bool {
-        if lock_state(&self.state).running.as_deref() == Some(id.as_str()) {
+        if lock_state(&self.state).running.contains(&id) {
             return false;
         }
         let host = match &self.host {
@@ -1094,7 +1097,7 @@ impl Core {
     pub fn select(&mut self, id: String) -> bool {
         let already_live = {
             let state = lock_state(&self.state);
-            state.running.as_deref() == Some(id.as_str())
+            state.running.contains(&id)
                 && state.cache.contains_key(&id)
                 && state.sessions.iter().any(|meta| meta.id == id)
         };
@@ -1122,7 +1125,7 @@ impl Core {
                 cwd.clone()
             };
             state.cwd = cwd;
-            state.loading = false;
+            state.loading_sessions.remove(&id);
             state.initialized = true;
             if no_project {
                 state.project_root.clear();
@@ -1191,7 +1194,7 @@ impl Core {
                     refresh_capabilities(host, &mut state);
                 }
                 state.error = None;
-                state.loading = false;
+                state.loading_sessions.remove(&id);
                 state.bump();
                 true
             }
@@ -1238,10 +1241,6 @@ impl Core {
             state.active = None;
             state.archived_view = false;
             state.initialized = true;
-            state.loading = false;
-            if state.running.is_none() {
-                state.cancelling = false;
-            }
             state.cwd.clear();
             state.project_root.clear();
             state.trusted = false;
@@ -1263,10 +1262,6 @@ impl Core {
         state.active = None;
         state.archived_view = false;
         state.initialized = true;
-        state.loading = false;
-        if state.running.is_none() {
-            state.cancelling = false;
-        }
         state.cwd = project.cwd.clone();
         state.project_root = project.root.clone();
         state.trusted = project.trusted;
@@ -1548,7 +1543,7 @@ impl Core {
     }
 
     pub fn set_session_pinned(&mut self, id: String, pinned: bool) -> bool {
-        if lock_state(&self.state).running.as_deref() == Some(id.as_str()) {
+        if lock_state(&self.state).running.contains(&id) {
             return false;
         }
         let host = match &self.host {
@@ -1589,7 +1584,7 @@ impl Core {
     }
 
     fn set_session_archived(&mut self, id: &str, archived: bool) -> bool {
-        if lock_state(&self.state).running.as_deref() == Some(id) {
+        if lock_state(&self.state).running.contains(id) {
             return false;
         }
         let host = match &self.host {
@@ -1798,7 +1793,21 @@ impl Core {
         destination: String,
         move_files: bool,
     ) -> String {
-        if lock_state(&self.state).running.is_some() {
+        let blocked = {
+            let state = lock_state(&self.state);
+            let cwd = state
+                .sessions
+                .iter()
+                .find(|meta| meta.id == session_id)
+                .map(|meta| meta.cwd.clone());
+            state.running.iter().any(|running_id| {
+                running_id == &session_id
+                    || state.sessions.iter().any(|meta| {
+                        meta.id == *running_id && Some(meta.cwd.clone()) == cwd
+                    })
+            })
+        };
+        if blocked {
             return error_json("Stop the current turn before changing workspace files.");
         }
         let host = match &self.host {
@@ -1982,7 +1991,7 @@ impl Core {
             (state.running.clone(), active, meta, pending)
         };
         if let Some(active_id) = active.clone()
-            && running.as_deref() == Some(active_id.as_str())
+            && running.contains(&active_id)
         {
             let Some(meta) = meta else {
                 return error_json("select a session before choosing reasoning effort");
@@ -2407,7 +2416,7 @@ impl Core {
         let Some(active_id) = active else {
             return error_json("select a session before choosing a model");
         };
-        if running.as_deref() == Some(active_id.as_str()) {
+        if running.contains(&active_id) {
             let Some(meta) = meta else {
                 return error_json("select a session before choosing a model");
             };
@@ -2601,7 +2610,7 @@ impl Core {
             .or_else(|| meta.as_ref().and_then(|value| value.connection.clone()));
         let clamped = clamp_previous && previous_effort.is_some() && next_effort != previous_effort;
         if let Some(active_id) = active.clone() {
-            let pending_run = running.as_deref() == Some(active_id.as_str());
+            let pending_run = running.contains(&active_id);
             if pending_run {
                 if !profiles.iter().any(|profile| profile.name == connection) {
                     return error_json(format!("unknown connection: {connection}"));
@@ -2791,19 +2800,25 @@ impl Core {
 
     pub fn shutdown(&mut self) -> bool {
         let closed = false;
-        let token = lock_run(&self.active_run)
-            .as_ref()
-            .filter(|run| {
-                run.owner.is_none() || run.owner.as_deref() == self.request_client.as_deref()
-            })
-            .map(|run| run.cancel.clone());
+        let cancelled_sessions: Vec<(String, CancelToken)> = {
+            let run = lock_run(&self.active_run);
+            run.iter()
+                .filter(|(_, run)| {
+                    run.owner.is_none()
+                        || run.owner.as_deref() == self.request_client.as_deref()
+                })
+                .map(|(session_id, run)| (session_id.clone(), run.cancel.clone()))
+                .collect()
+        };
         let shell_token = lock_state(&self.state)
             .shell
             .as_ref()
             .map(|shell| shell.cancel.clone());
         let mut any = false;
-        if let Some(token) = token {
+        let mut cancelled_ids = Vec::new();
+        for (session_id, token) in cancelled_sessions {
             token.cancel();
+            cancelled_ids.push(session_id);
             any = true;
         }
         if let Some(token) = shell_token {
@@ -2814,8 +2829,10 @@ impl Core {
             return closed;
         }
         let mut state = lock_state(&self.state);
-        if state.running.is_some() {
-            state.cancelling = true;
+        for session_id in cancelled_ids {
+            if state.running.contains(&session_id) {
+                state.cancelling.insert(session_id);
+            }
         }
         state.bump();
         true
@@ -2823,7 +2840,7 @@ impl Core {
 
     pub fn send(&mut self, text: String, images: Vec<String>) -> bool {
         let text = text.trim().to_string();
-        if (text.is_empty() && images.is_empty()) || lock_state(&self.state).running.is_some() {
+        if text.is_empty() && images.is_empty() {
             return false;
         }
         let host = match &self.host {
@@ -2869,6 +2886,9 @@ impl Core {
             };
             (session_id, meta)
         };
+        if lock_state(&self.state).running.contains(&session_id) {
+            return false;
+        }
         let pending = lock_state(&self.state).pending_models.remove(&session_id);
         if let Some(pending) = pending {
             let mut applied = Some(meta.clone());
@@ -2938,6 +2958,9 @@ impl Core {
         let token = CancelToken::new();
         {
             let mut state = lock_state(&self.state);
+            if !state.running.insert(session_id.clone()) {
+                return false;
+            }
             state
                 .cache
                 .entry(session_id.clone())
@@ -2952,9 +2975,8 @@ impl Core {
             {
                 existing.status = "running".to_string();
             }
-            state.running = Some(session_id.clone());
-            state.cancelling = false;
-            state.loading = true;
+            state.cancelling.remove(&session_id);
+            state.loading_sessions.insert(session_id.clone());
             state.error = None;
             state.bump();
         }
@@ -2963,13 +2985,15 @@ impl Core {
         let steer = Arc::new(Mutex::new(Vec::new()));
         {
             let mut run = lock_run(&self.active_run);
-            *run = Some(ActiveRun {
-                session_id: session_id.clone(),
-                owner: self.request_client.clone(),
-                run_id,
-                cancel: token.clone(),
-                steer: Arc::clone(&steer),
-            });
+            run.insert(
+                session_id.clone(),
+                ActiveRun {
+                    owner: self.request_client.clone(),
+                    run_id,
+                    cancel: token.clone(),
+                    steer: Arc::clone(&steer),
+                },
+            );
         }
         spawn_run(RunJob {
             host,
@@ -3153,7 +3177,7 @@ impl Core {
             (
                 state.shell.is_some(),
                 !state.sessions.iter().any(|meta| meta.id == session_id),
-                share && state.running.as_deref() == Some(session_id.as_str()),
+                share && state.running.contains(&session_id),
             )
         };
         if already_shell || missing {
@@ -3245,7 +3269,7 @@ impl Core {
             });
         }
         let run = lock_run(&self.active_run);
-        let Some(active_run) = run.as_ref().filter(|run| run.session_id == active) else {
+        let Some(active_run) = run.get(&active) else {
             return false;
         };
         let mut queue = active_run
@@ -5463,6 +5487,85 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_sessions_run_in_parallel_and_cancel_independently() {
+        let (api_base, server) = start_sleep_server(2);
+        let home = tempfile::tempdir().unwrap();
+        let work_a = tempfile::tempdir().unwrap();
+        let work_b = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-secret".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.set_all_sessions(true));
+
+        assert!(workbench.new_chat(work_a.path().display().to_string()));
+        assert!(workbench.send("first task".to_string(), Vec::new()));
+        let first = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        let first_id = first["activeId"].as_str().unwrap().to_string();
+
+        assert!(workbench.new_chat(work_b.path().display().to_string()));
+        assert!(workbench.send("second task".to_string(), Vec::new()));
+        let second = wait_for(&workbench, |snapshot| {
+            snapshot["activeId"]
+                .as_str()
+                .is_some_and(|id| id != first_id)
+                && snapshot["running"] == true
+                && snapshot["busy"] == true
+                && snapshot["sessions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|session| session["running"] == true)
+                    .count()
+                    == 2
+        });
+        let second_id = second["activeId"].as_str().unwrap().to_string();
+
+        assert!(workbench.cancel_session(first_id.clone()));
+        let after_first = wait_for(&workbench, |snapshot| {
+            let sessions = snapshot["sessions"].as_array().unwrap();
+            sessions
+                .iter()
+                .any(|session| session["id"] == first_id && session["status"] == "cancelled")
+                && sessions
+                    .iter()
+                    .any(|session| session["id"] == second_id && session["running"] == true)
+        });
+        assert_eq!(after_first["activeId"], second_id.as_str());
+        assert_eq!(after_first["running"], true);
+        assert_eq!(after_first["busy"], true);
+        assert_eq!(after_first["status"], "running");
+
+        assert!(workbench.cancel_session(second_id.clone()));
+        let done = wait_for(&workbench, |snapshot| snapshot["busy"] == false);
+        assert_eq!(done["running"], false);
+        assert!(
+            done["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == second_id && session["status"] == "cancelled")
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
     fn non_git_sessions_preview_and_rewind_files_and_conversation() {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
@@ -7329,7 +7432,7 @@ mod tests {
 
         {
             let mut state = lock_state(&workbench.state);
-            state.running = Some(first.id.clone());
+            state.running.insert(first.id.clone());
         }
         let pending: Value = serde_json::from_str(&workbench.apply_model_effort(
             "local".to_string(),
@@ -7361,7 +7464,7 @@ mod tests {
         );
         {
             let mut state = lock_state(&workbench.state);
-            state.running = None;
+            state.running.clear();
         }
     }
 

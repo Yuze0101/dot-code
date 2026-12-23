@@ -478,6 +478,11 @@ function BranchChip(props: { model: AppModel }) {
   const branches = signal<GitBranchRow[]>([]);
   const snapshot = () => model.state();
   const branch = () => snapshot().git.branch ?? "";
+  const workspaceRunning = () =>
+    snapshot().running ||
+    snapshot().sessions.some(
+      (session) => session.running && session.cwd === snapshot().cwd,
+    );
   const close = () => open.set(false);
   const changedCount = () =>
     snapshot().git.stagedCount +
@@ -654,14 +659,14 @@ function BranchChip(props: { model: AppModel }) {
             <MenuRow
               label={t("composer.new_branch_menu")}
               icon="git-branch"
-              disabled={snapshot().busy}
+              disabled={workspaceRunning()}
               onPress={createBranch}
             />
             <If when={snapshot().worktrees.available}>
               <MenuRow
                 label={t("composer.new_worktree_menu")}
                 icon="git-merge"
-                disabled={snapshot().busy}
+                disabled={workspaceRunning()}
                 onPress={createWorktree}
               />
             </If>

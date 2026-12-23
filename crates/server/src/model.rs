@@ -6,7 +6,7 @@ use dot_code_host::{
     ToolPermissionMatrix, TurnStats, UsageLimitStatus, UsageSummary, WorktreeList,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -526,15 +526,15 @@ impl RevisionSignal {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
     pub(crate) revision: u64,
-    pub(crate) loading: bool,
+    pub(crate) loading_sessions: BTreeSet<String>,
     pub(crate) error: Option<String>,
     pub(crate) default_model: String,
     pub(crate) default_connection: Option<String>,
     pub(crate) sessions: Vec<SessionMeta>,
     pub(crate) active: Option<String>,
     pub(crate) cache: BTreeMap<String, SessionData>,
-    pub(crate) running: Option<String>,
-    pub(crate) cancelling: bool,
+    pub(crate) running: BTreeSet<String>,
+    pub(crate) cancelling: BTreeSet<String>,
     pub(crate) query: String,
     pub(crate) profiles: Vec<ProfileInfo>,
     pub(crate) recent_dirs: Vec<String>,
@@ -577,7 +577,7 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn apply_stored(&mut self, session_id: &str, stored: &StoredEvent, live: bool) {
         if live {
-            self.loading = false;
+            self.loading_sessions.remove(session_id);
             self.sync_meta(session_id, &stored.event);
         }
         self.cache
@@ -612,10 +612,21 @@ impl State {
             .as_deref()
             .and_then(|id| self.sessions.iter().find(|meta| meta.id == id));
         let active_data = self.active.as_deref().and_then(|id| self.cache.get(id));
-        let active_running = self.running.is_some() && self.running == self.active;
+        let active_running = self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.running.contains(id));
+        let active_cancelling = self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.cancelling.contains(id));
+        let active_loading = self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.loading_sessions.contains(id));
         let query = self.query.trim().to_lowercase();
         let status = if active_running {
-            if self.cancelling {
+            if active_cancelling {
                 "cancelling"
             } else if active_data.is_some_and(SessionData::has_pending_interaction) {
                 "waiting"
@@ -648,7 +659,7 @@ impl State {
             },
             status: meta.status.clone(),
             updated_at: meta.updated_at.clone(),
-            running: self.running.as_deref() == Some(meta.id.as_str()),
+            running: self.running.contains(&meta.id),
             cwd: meta.cwd.clone(),
             branch: branch_for(&meta.cwd),
             archived: meta.archived,
@@ -839,13 +850,13 @@ impl State {
         });
         Snapshot {
             revision: self.revision,
-            loading: self.loading && active_running,
+            loading: active_loading && active_running,
             error: active_data
                 .and_then(|data| data.error.clone())
                 .or_else(|| self.error.clone()),
-            busy: self.running.is_some(),
+            busy: !self.running.is_empty(),
             running: active_running,
-            cancelling: self.cancelling,
+            cancelling: active_cancelling,
             sessions,
             conversations,
             total_sessions: self.sessions.len(),
@@ -926,7 +937,7 @@ impl State {
 
     pub(crate) fn retry_target_for_active(&self) -> Option<(String, RetryTarget)> {
         let active = self.active.as_deref()?;
-        if self.running.is_some() {
+        if self.running.contains(active) {
             return None;
         }
         let meta = self.sessions.iter().find(|meta| meta.id == active)?;
@@ -1469,7 +1480,7 @@ mod tests {
         meta.status = "running".to_string();
         state.sessions.push(meta);
         state.active = Some("session".to_string());
-        state.running = Some("session".to_string());
+        state.running.insert("session".to_string());
         state.apply_stored(
             "session",
             &StoredEvent {
@@ -1490,7 +1501,7 @@ mod tests {
         assert_eq!(state.sessions[0].status, "cancelled");
         assert!(state.snapshot().error.is_none());
         assert_eq!(state.snapshot().status, "running");
-        state.running = None;
+        state.running.clear();
         assert_eq!(state.snapshot().status, "cancelled");
         assert!(state.snapshot().error.is_none());
     }
@@ -1650,7 +1661,7 @@ mod tests {
         meta.status = "running".to_string();
         state.sessions.push(meta);
         state.active = Some("session".to_string());
-        state.running = Some("session".to_string());
+        state.running.insert("session".to_string());
         let mut data = SessionData::default();
         data.apply(
             &Event::ApprovalRequested {

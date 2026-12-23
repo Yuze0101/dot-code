@@ -284,10 +284,9 @@ impl Config {
 
     pub fn remember_dir(&mut self, dir: &str) {
         let dir = dir.trim();
-        if dir.is_empty() {
+        if dir.is_empty() || self.recent_dirs.iter().any(|existing| existing == dir) {
             return;
         }
-        self.recent_dirs.retain(|existing| existing != dir);
         self.recent_dirs.insert(0, dir.to_string());
         self.recent_dirs.truncate(8);
     }

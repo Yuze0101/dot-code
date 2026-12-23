@@ -4,6 +4,7 @@ use dot_code_host::{
     CancelToken, CommitSummary, ConnectionDraft, GitStatus, Host, OAuthOptions, ProfileInfo,
     ProjectInfo, ReviewStatus, SessionMeta, WorktreeList, clean_title,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -218,7 +219,7 @@ pub(crate) fn open_workspace_session(
     refresh_projects(host, &mut state);
     refresh_capabilities(host, &mut state);
     state.error = None;
-    state.loading = false;
+    state.loading_sessions.clear();
     state.initialized = true;
     state.bump();
     Ok(meta)
@@ -256,7 +257,7 @@ pub(crate) fn open_session(
     }
     refresh_capabilities(host, &mut state);
     state.error = None;
-    state.loading = false;
+    state.loading_sessions.clear();
     state.initialized = true;
     state.bump();
     Ok(meta)
@@ -415,7 +416,9 @@ pub(crate) fn lock_state(state: &Mutex<State>) -> MutexGuard<'_, State> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(crate) fn lock_run(run: &Mutex<Option<ActiveRun>>) -> MutexGuard<'_, Option<ActiveRun>> {
+pub(crate) fn lock_run(
+    run: &Mutex<BTreeMap<String, ActiveRun>>,
+) -> MutexGuard<'_, BTreeMap<String, ActiveRun>> {
     run.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 

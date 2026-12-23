@@ -965,9 +965,12 @@ class FakeWorkbench implements WorkbenchClient {
       return;
     }
     this.ignoredProjects.delete(cwd);
+    if (this.current.recentDirs.includes(cwd)) {
+      return;
+    }
     this.current = {
       ...this.current,
-      recentDirs: [cwd, ...this.current.recentDirs.filter((dir) => dir !== cwd)].slice(0, 8),
+      recentDirs: [cwd, ...this.current.recentDirs].slice(0, 8),
     };
   }
 

@@ -1368,6 +1368,22 @@ fn forgetting_a_recent_directory_keeps_its_sessions_and_config_shape() {
 }
 
 #[test]
+fn creating_sessions_in_an_existing_project_keeps_recent_order() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    let work_session = host.create_session(work.path()).unwrap();
+    let other_session = host.create_session(other.path()).unwrap();
+    host.create_session(work.path()).unwrap();
+    host.remember_dir(work.path()).unwrap();
+    assert_eq!(
+        host.recent_dirs().unwrap(),
+        [other_session.cwd.clone(), work_session.cwd.clone()]
+    );
+}
+
+#[test]
 fn forgetting_a_missing_directory_clears_trust_and_can_be_restored() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

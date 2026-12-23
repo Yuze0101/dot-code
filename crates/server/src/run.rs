@@ -1,11 +1,11 @@
 use crate::model::State;
 use crate::sync::{lock_run, lock_state, refresh_capabilities};
 use dot_code_host::{CancelToken, Host, RunOptions, RunSelection, SteerInput};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct ActiveRun {
-    pub session_id: String,
     pub owner: Option<String>,
     pub run_id: u64,
     pub cancel: CancelToken,
@@ -15,7 +15,7 @@ pub(crate) struct ActiveRun {
 pub(crate) struct RunJob {
     pub host: Host,
     pub state: Arc<Mutex<State>>,
-    pub active_run: Arc<Mutex<Option<ActiveRun>>>,
+    pub active_run: Arc<Mutex<BTreeMap<String, ActiveRun>>>,
     pub session_id: String,
     pub cwd: PathBuf,
     pub text: String,
@@ -109,11 +109,9 @@ pub(crate) fn spawn_run(job: RunJob) {
                 None => data.finish_live(),
             }
         }
-        if state.running.as_deref() == Some(session_id.as_str()) {
-            state.running = None;
-        }
-        state.cancelling = false;
-        state.loading = false;
+        state.running.remove(&session_id);
+        state.cancelling.remove(&session_id);
+        state.loading_sessions.remove(&session_id);
         if state.active.as_deref() == Some(session_id.as_str()) {
             let _ = host.mark_session_read(&session_id);
         }
@@ -132,8 +130,11 @@ pub(crate) fn spawn_run(job: RunJob) {
             queue.clear();
         }
         let mut run = lock_run(&active_run);
-        if run.as_ref().is_some_and(|active| active.run_id == run_id) {
-            *run = None;
+        if run
+            .get(&session_id)
+            .is_some_and(|active| active.run_id == run_id)
+        {
+            run.remove(&session_id);
         }
     });
 }
@@ -186,15 +187,16 @@ pub(crate) fn spawn_run(job: RunJob) {
     if let Some(data) = state.cache.get_mut(&session_id) {
         data.error = Some("host runs are unavailable in the browser".to_string());
     }
-    if state.running.as_deref() == Some(session_id.as_str()) {
-        state.running = None;
-    }
-    state.cancelling = false;
-    state.loading = false;
+    state.running.remove(&session_id);
+    state.cancelling.remove(&session_id);
+    state.loading_sessions.remove(&session_id);
     state.bump();
     drop(state);
     let mut run = lock_run(&active_run);
-    if run.as_ref().is_some_and(|active| active.run_id == run_id) {
-        *run = None;
+    if run
+        .get(&session_id)
+        .is_some_and(|active| active.run_id == run_id)
+    {
+        run.remove(&session_id);
     }
 }

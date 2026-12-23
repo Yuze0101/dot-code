@@ -765,7 +765,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuRow
                   label={t("header.undo_changes")}
                   icon="undo"
-                  disabled={!active() || snapshot().busy}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     closeMenus();
                     model.undoAllChanges();
@@ -774,7 +774,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuRow
                   label={t("header.rewind_to_earlier")}
                   icon="arrow-left-box"
-                  disabled={!active() || snapshot().busy}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     closeMenus();
                     model.requestLatestRewind();

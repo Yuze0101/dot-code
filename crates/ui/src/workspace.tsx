@@ -2062,10 +2062,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (state().running) {
       return steerCurrent();
     }
-    if (state().busy) {
-      notice.set(t("workspace.notice.turn_running_background"));
-      return false;
-    }
     const text = draft().trim();
     const currentAttachments = attachments();
     if (!text && currentAttachments.length === 0) {
@@ -2301,7 +2297,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       return;
     }
     if ((current.running && !current.cancelling) || current.shellRunning) {
-      if (props.client.cancel()) {
+      const ok =
+        current.activeId && props.client.cancelSession
+          ? props.client.cancelSession(current.activeId)
+          : props.client.cancel();
+      if (ok) {
         notice.set(null);
         refresh();
       } else {

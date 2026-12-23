@@ -401,8 +401,15 @@ impl Server {
         }
         let core = lock_core(&self.core);
         let state = lock_state(&core.state);
-        if let Some(session_id) = state.running.as_deref() {
-            return Some(format!("session {session_id} is running"));
+        if !state.running.is_empty() {
+            return Some(if state.running.len() == 1 {
+                format!(
+                    "session {} is running",
+                    state.running.iter().next().unwrap()
+                )
+            } else {
+                format!("{} sessions are running", state.running.len())
+            });
         }
         if state.shell.is_some() {
             return Some("shell command running".to_string());
@@ -564,7 +571,7 @@ impl Server {
         }
         let core = lock_core(&self.core);
         let state = lock_state(&core.state);
-        state.running.is_some() || state.shell.is_some()
+        !state.running.is_empty() || state.shell.is_some()
     }
 
     fn service_health(&self) -> Result<Value, String> {
@@ -583,7 +590,7 @@ impl Server {
                 });
             (
                 host.service_health(active_cwd.as_deref()),
-                state.running.clone(),
+                state.running.iter().next().cloned(),
                 state.shell.is_some(),
             )
         };
@@ -1058,11 +1065,8 @@ impl Server {
                     if let Ok(sessions) = host.sessions() {
                         current.sessions = sessions;
                     }
-                    if current.running.is_none()
-                        || current.running.as_deref() == Some(session_id.as_str())
-                    {
-                        current.running = Some(session_id.clone());
-                        current.loading = true;
+                    if current.running.insert(session_id.clone()) {
+                        current.loading_sessions.insert(session_id.clone());
                         claimed_running = true;
                     }
                 }
@@ -1108,10 +1112,10 @@ impl Server {
                     auto_title = Some((session_id.to_string(), meta.title.clone()));
                 }
             }
-            if claimed_running && current.running.as_deref() == run_session.as_deref() {
-                current.running = None;
-                current.cancelling = false;
-                current.loading = false;
+            if claimed_running && let Some(session_id) = run_session.as_deref() {
+                current.running.remove(session_id);
+                current.cancelling.remove(session_id);
+                current.loading_sessions.remove(session_id);
             }
             refresh_capabilities(&host, &mut current);
             if let Some((session_id, previous_title)) = auto_title {
@@ -1989,7 +1993,7 @@ mod tests {
         {
             let core = lock_core(&running.server().core);
             let mut state = lock_state(&core.state);
-            state.running = Some("active-session".to_string());
+            state.running.insert("active-session".to_string());
         }
         thread::sleep(Duration::from_millis(350));
         assert!(!running.server().stopping.load(Ordering::Relaxed));
@@ -2001,7 +2005,7 @@ mod tests {
         {
             let core = lock_core(&running.server().core);
             let mut state = lock_state(&core.state);
-            state.running = None;
+            state.running.clear();
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         while !running.server().stopping.load(Ordering::Relaxed) {
@@ -2165,8 +2169,8 @@ mod tests {
         {
             let core = lock_core(&running.server().core);
             let mut state = lock_state(&core.state);
-            state.running = Some(id.clone());
-            state.loading = true;
+            state.running.insert(id.clone());
+            state.loading_sessions.insert(id.clone());
         }
         let mut subscription =
             Subscription::connect(root.clone(), "busy-observer".to_string()).unwrap();
@@ -2205,8 +2209,8 @@ mod tests {
                 let core = lock_core(&server.core);
                 let mut state = lock_state(&core.state);
                 state.apply_stored(&flood_id, &final_event, false);
-                state.running = None;
-                state.loading = false;
+                state.running.clear();
+                state.loading_sessions.clear();
                 if let Some(meta) = state.sessions.iter_mut().find(|meta| meta.id == flood_id) {
                     meta.status = "completed".to_string();
                 }
@@ -2276,7 +2280,7 @@ mod tests {
         {
             let core = lock_core(&running.server().core);
             let mut state = lock_state(&core.state);
-            state.running = Some("active-session".to_string());
+            state.running.insert("active-session".to_string());
         }
         let error = client.call("shutdown_if_idle", json!([])).unwrap_err();
         assert!(error.contains("busy"));
@@ -2287,7 +2291,7 @@ mod tests {
         {
             let core = lock_core(&running.server().core);
             let mut state = lock_state(&core.state);
-            state.running = None;
+            state.running.clear();
         }
         let response = client.call("shutdown_if_idle", json!([])).unwrap();
         assert_eq!(response["requested"], true);
