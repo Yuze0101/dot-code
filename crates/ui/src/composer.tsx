@@ -2280,13 +2280,22 @@ export function ComposerDock(props: { model: AppModel }) {
               <Text testID="shortcut-hints" class="min-w-0 flex-1 font-mono text-[11px] leading-tight text-muted-foreground">
                 {waiting() ? t("composer.answer_to_continue") : hint()}
               </Text>
-              <If when={snapshot().contextWindow !== null && snapshot().contextWindow !== undefined}>
+              <If
+                when={
+                  snapshot().contextTokens > 0 ||
+                  (snapshot().contextWindow ?? 0) > 0
+                }
+              >
                 <Text class="shrink-0 font-mono text-[11px] text-muted-foreground">
-                  {platform.idiom === "terminal" && model.drawer() !== null
-                    ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
-                    : t("composer.context_usage", {
+                  {(snapshot().contextWindow ?? 0) > 0
+                    ? platform.idiom === "terminal" && model.drawer() !== null
+                      ? `${formatTokens(snapshot().contextTokens).replace(/\.0([KM])$/, "$1")}/${formatTokens(snapshot().contextWindow ?? 0).replace(/\.0([KM])$/, "$1")}`
+                      : t("composer.context_usage", {
+                          used: formatTokens(snapshot().contextTokens),
+                          total: formatTokens(snapshot().contextWindow ?? 0),
+                        })
+                    : t("composer.context_usage_tokens", {
                         used: formatTokens(snapshot().contextTokens),
-                        total: formatTokens(snapshot().contextWindow ?? 0),
                       })}
                 </Text>
               </If>

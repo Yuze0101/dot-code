@@ -167,7 +167,7 @@ impl Host {
                 ..UsageSummary::default()
             };
         };
-        let (meta, dir) = match find_session(&self.home, id) {
+        let (mut meta, dir) = match find_session(&self.home, id) {
             Ok(found) => found,
             Err(error) => {
                 return UsageSummary {
@@ -177,6 +177,9 @@ impl Host {
                 };
             }
         };
+        if let Ok(config) = Config::load(&self.home) {
+            self.refresh_session_window(&config, &mut meta);
+        }
         let events = read_events(&dir).unwrap_or_default();
         let (context_tokens, context_window) = context_from_events(&meta, &events);
         UsageSummary {
@@ -406,21 +409,16 @@ impl Host {
 
 fn context_from_events(meta: &SessionMeta, events: &[StoredEvent]) -> (u64, Option<u64>) {
     let mut context_tokens = meta.usage.input_tokens + meta.usage.output_tokens;
-    let mut context_window = meta.context_window;
     for stored in events {
         if let Event::UsageUpdated {
             context_tokens: tokens,
-            context_window: window,
             ..
         } = &stored.event
         {
             context_tokens = *tokens;
-            if window.is_some() {
-                context_window = *window;
-            }
         }
     }
-    (context_tokens, context_window)
+    (context_tokens, meta.context_window)
 }
 
 fn cache_hit_percent(input_tokens: u64, cached_tokens: u64) -> Option<f64> {

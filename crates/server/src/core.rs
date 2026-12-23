@@ -4,10 +4,10 @@ use crate::model::{
 };
 use crate::run::{ActiveRun, RunJob, run_blocking, spawn_run};
 use crate::sync::{
-    apply_project, host_metadata, lock_run, lock_state, open_session, open_workspace_session,
-    project_for, read_session, refresh_capabilities, refresh_metadata, refresh_projects,
-    resolve_image_path, spawn_connection_models, spawn_models, spawn_models_probe, spawn_oauth,
-    spawn_shell, spawn_suggestion,
+    apply_project, apply_session_windows, host_metadata, lock_run, lock_state, open_session,
+    open_workspace_session, project_for, read_session, refresh_capabilities, refresh_metadata,
+    refresh_projects, resolve_image_path, spawn_connection_models, spawn_models,
+    spawn_models_probe, spawn_oauth, spawn_shell, spawn_suggestion,
 };
 use dot_code_host::{
     ApprovalOutcome, ApprovalPolicy, ApprovalResolution, CancelToken, Connection, ConnectionDraft,
@@ -2425,8 +2425,9 @@ impl Core {
             let next_effort = previous_effort
                 .as_deref()
                 .and_then(|effort| clamp_reasoning_effort(effort, &supported));
+            let context_window = host.context_window_for_model(Some(&connection), &model);
             let mut state = lock_state(&self.state);
-            let entry = state.pending_models.entry(active_id).or_default();
+            let entry = state.pending_models.entry(active_id.clone()).or_default();
             entry.connection = Some(connection.clone());
             entry.model = Some(model.clone());
             entry.effort = Some(next_effort.clone());
@@ -2438,6 +2439,10 @@ impl Core {
                 existing.connection = Some(connection.clone());
                 existing.model = model.clone();
                 existing.reasoning_effort = next_effort.clone();
+                existing.context_window = context_window;
+            }
+            if let Some(data) = state.cache.get_mut(&active_id) {
+                data.set_context_window(context_window);
             }
             state.error = None;
             state.bump();
@@ -2449,6 +2454,7 @@ impl Core {
                 "connection": connection,
                 "reasoningEffort": next_effort,
                 "previousEffort": previous_effort,
+                "contextWindow": context_window,
             })
             .to_string();
         }
@@ -2460,6 +2466,7 @@ impl Core {
                     updated_meta.model
                 );
                 let next_effort = updated_meta.reasoning_effort.clone();
+                let context_window = updated_meta.context_window;
                 let mut state = lock_state(&self.state);
                 state.pending_models.remove(&active_id);
                 if let Some(existing) = state
@@ -2468,6 +2475,9 @@ impl Core {
                     .find(|existing| existing.id == updated_meta.id)
                 {
                     *existing = updated_meta;
+                }
+                if let Some(data) = state.cache.get_mut(&active_id) {
+                    data.set_context_window(context_window);
                 }
                 state.error = None;
                 state.bump();
@@ -2478,6 +2488,7 @@ impl Core {
                     "connection": connection,
                     "reasoningEffort": next_effort,
                     "previousEffort": previous_effort,
+                    "contextWindow": context_window,
                 })
                 .to_string()
             }
@@ -2595,8 +2606,9 @@ impl Core {
                     return error_json(format!("unknown connection: {connection}"));
                 }
                 let message = format!("Model set to {model} for the next message on {connection}.");
+                let context_window = host.context_window_for_model(Some(&connection), &model);
                 let mut state = lock_state(&self.state);
-                let entry = state.pending_models.entry(active_id).or_default();
+                let entry = state.pending_models.entry(active_id.clone()).or_default();
                 entry.connection = Some(connection.clone());
                 entry.model = Some(model.clone());
                 entry.effort = Some(next_effort.clone());
@@ -2609,6 +2621,10 @@ impl Core {
                     existing.connection = Some(connection.clone());
                     existing.model = model.clone();
                     existing.reasoning_effort = next_effort.clone();
+                    existing.context_window = context_window;
+                }
+                if let Some(data) = state.cache.get_mut(&active_id) {
+                    data.set_context_window(context_window);
                 }
                 state.error = None;
                 state.bump();
@@ -2623,6 +2639,7 @@ impl Core {
                     "previousModel": previous_model,
                     "previousConnection": previous_connection,
                     "clamped": clamped,
+                    "contextWindow": context_window,
                 })
                 .to_string();
             }
@@ -2634,6 +2651,7 @@ impl Core {
                 next_effort.clone(),
             ) {
                 Ok(updated) => {
+                    let context_window = updated.context_window;
                     let mut state = lock_state(&self.state);
                     state.pending_models.remove(&active_id);
                     if let Some(existing) = state
@@ -2642,6 +2660,9 @@ impl Core {
                         .find(|existing| existing.id == updated.id)
                     {
                         *existing = updated;
+                    }
+                    if let Some(data) = state.cache.get_mut(&active_id) {
+                        data.context_window = context_window;
                     }
                     state.error = None;
                     state.bump();
@@ -2655,6 +2676,7 @@ impl Core {
                         "previousModel": previous_model,
                         "previousConnection": previous_connection,
                         "clamped": clamped,
+                        "contextWindow": context_window,
                     })
                     .to_string()
                 }
@@ -3384,6 +3406,7 @@ impl Core {
                 let mut state = lock_state(&self.state);
                 refresh_metadata(&host, &mut state);
                 if let Some(sessions) = sessions {
+                    apply_session_windows(&mut state, &sessions);
                     state.sessions = sessions;
                 }
                 state.model_probes.remove(name.trim());
@@ -3406,6 +3429,7 @@ impl Core {
                 let mut state = lock_state(&self.state);
                 refresh_metadata(&host, &mut state);
                 if let Some(sessions) = sessions {
+                    apply_session_windows(&mut state, &sessions);
                     state.sessions = sessions;
                 }
                 if state.models.connection == name.trim() {
@@ -5521,6 +5545,76 @@ mod tests {
         assert_eq!(updated["model"], "model-b");
         assert_eq!(updated["sessions"][0]["model"], "model-b");
         assert_eq!(updated["connection"], "local");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn model_list_context_window_and_unknown_window_update_snapshot() {
+        let (base, server) = start_models_server(
+            json!({
+                "data": [
+                    {"id": "opencode-go/deepseek-v4.1-flash-eco-1214", "context_window": 1_048_000},
+                    {"id": "opencode-go/other-model", "context_window": 200_000},
+                    {"id": "vendor/unknown-model"}
+                ]
+            }),
+            0,
+        );
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "offline-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Chat),
+            api_base: Some(format!("{base}/v1")),
+            model: Some("opencode-go/deepseek-v4.1-flash-eco-1214".to_string()),
+            api_key_env: Some("DOT_CODE_WINDOW_TEST_KEY".to_string()),
+        })
+        .unwrap();
+        let created = host.create_session(work.path()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.select(created.id.clone()));
+        let initial = read_snapshot(&workbench);
+        assert_eq!(initial["contextWindow"], 128_000);
+
+        assert!(workbench.load_models("local".to_string()));
+        let loaded = wait_for(&workbench, |snapshot| {
+            snapshot["models"]["connection"] == "local"
+                && snapshot["models"]["loading"] == false
+                && snapshot["models"]["models"]
+                    .as_array()
+                    .is_some_and(|models| models.len() == 3)
+        });
+        assert_eq!(loaded["models"]["models"][0]["context_window"], 1_048_000);
+
+        let selected: Value = serde_json::from_str(&workbench.select_model(
+            "local".to_string(),
+            "opencode-go/deepseek-v4.1-flash-eco-1214".to_string(),
+        ))
+        .unwrap();
+        assert_eq!(selected["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["contextWindow"], 1_048_000);
+        let switched: Value = serde_json::from_str(
+            &workbench.select_model("local".to_string(), "opencode-go/other-model".to_string()),
+        )
+        .unwrap();
+        assert_eq!(switched["ok"], true);
+        assert_eq!(read_snapshot(&workbench)["contextWindow"], 200_000);
+        let unknown: Value = serde_json::from_str(
+            &workbench.select_model("local".to_string(), "vendor/unknown-model".to_string()),
+        )
+        .unwrap();
+        assert_eq!(unknown["ok"], true);
+        let after_unknown = read_snapshot(&workbench);
+        assert_eq!(after_unknown["contextWindow"], Value::Null);
+
+        let sessions = workbench.host.as_ref().unwrap().sessions().unwrap();
+        let meta = sessions.iter().find(|meta| meta.id == created.id).unwrap();
+        assert_eq!(meta.context_window, None);
+        assert_eq!(meta.context_window_source, None);
         server.join().unwrap();
     }
 

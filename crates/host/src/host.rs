@@ -1,8 +1,11 @@
 use crate::attachment;
 use crate::auth::AuthStore;
-use crate::catalog::{context_window as catalog_context_window, preset, reasoning_efforts_for};
+use crate::catalog::{preset, reasoning_efforts_for};
 use crate::changes::ChangeTracker;
-use crate::config::{preset_connection, Config, Connection};
+use crate::config::{
+    preset_connection, resolve_context_window, Config, Connection, ContextWindowSource,
+    ModelMetadata,
+};
 use crate::error::HostError;
 use crate::home::Home;
 use crate::interaction::InteractionBroker;
@@ -224,6 +227,7 @@ struct MagpieCache {
 }
 
 type ModelEffortCache = Arc<Mutex<BTreeMap<(String, String), Vec<String>>>>;
+type ModelMetadataCache = Arc<Mutex<BTreeMap<(String, String), ModelMetadata>>>;
 
 #[derive(Clone, Debug)]
 pub struct Host {
@@ -232,6 +236,7 @@ pub struct Host {
     magpie_mode: MagpieMode,
     magpie_cache: Arc<Mutex<MagpieCache>>,
     model_efforts: ModelEffortCache,
+    model_metadata: ModelMetadataCache,
 }
 
 const AUTO_TITLE_PROMPT: &str = "You name conversations. Given the start of one, reply with a title for it and nothing else: at most six words, in the language the person writes in, without quotes, Markdown or a full stop. Do not call a tool.";
@@ -337,6 +342,8 @@ struct RuntimeResolved {
     connection: Connection,
     provider: Box<dyn Provider>,
     api_key_env: Option<String>,
+    context_window: Option<u64>,
+    context_window_source: Option<ContextWindowSource>,
 }
 
 impl Host {
@@ -347,6 +354,7 @@ impl Host {
             magpie_mode: MagpieMode::Discover,
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
             model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
+            model_metadata: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -359,6 +367,7 @@ impl Host {
             magpie_mode: MagpieMode::Disabled,
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
             model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
+            model_metadata: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -371,6 +380,7 @@ impl Host {
             magpie_mode: MagpieMode::Fixed(api_base.into()),
             magpie_cache: Arc::new(Mutex::new(MagpieCache::default())),
             model_efforts: Arc::new(Mutex::new(BTreeMap::new())),
+            model_metadata: Arc::new(Mutex::new(BTreeMap::new())),
         };
         host.home.ensure()?;
         Ok(host)
@@ -381,18 +391,29 @@ impl Host {
     }
 
     pub fn model_reasoning_efforts(&self, connection: Option<&str>, model: &str) -> Vec<String> {
-        let key = (
-            connection.unwrap_or_default().to_string(),
-            model.trim().to_string(),
-        );
-        if let Some(levels) = self
+        let model = model.trim();
+        let config = Config::load(&self.home).ok();
+        let name = self.effective_connection_name(config.as_ref(), connection);
+        let metadata = self.model_metadata_for(name.as_deref(), None, model);
+        if let Some(levels) = metadata.reasoning_efforts {
+            return levels;
+        }
+        let mut names = vec![connection.unwrap_or_default().to_string()];
+        if let Some(name) = name {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let cache = self
             .model_efforts
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(&key)
-        {
-            return levels.clone();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key_name in names {
+            if let Some(levels) = cache.get(&(key_name, model.to_string())) {
+                return levels.clone();
+            }
         }
+        drop(cache);
         reasoning_efforts_for(model)
     }
 
@@ -410,6 +431,155 @@ impl Host {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(key, normalize_reasoning_efforts(levels));
+    }
+
+    pub(crate) fn remember_model_metadata(
+        &self,
+        connection: Option<&str>,
+        model: &str,
+        metadata: ModelMetadata,
+    ) {
+        let key = (
+            connection.unwrap_or_default().to_string(),
+            model.trim().to_string(),
+        );
+        let mut cache = self
+            .model_metadata
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if metadata.is_empty() {
+            cache.remove(&key);
+        } else {
+            cache.insert(key, metadata);
+        }
+    }
+
+    fn cached_model_metadata(
+        &self,
+        connection: Option<&str>,
+        model: &str,
+    ) -> Option<ModelMetadata> {
+        self.model_metadata
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&(
+                connection.unwrap_or_default().to_string(),
+                model.trim().to_string(),
+            ))
+            .cloned()
+    }
+
+    fn effective_connection_name(
+        &self,
+        config: Option<&Config>,
+        connection: Option<&str>,
+    ) -> Option<String> {
+        if let Some(name) = connection.map(str::trim).filter(|name| !name.is_empty()) {
+            return Some(name.to_string());
+        }
+        if let Some(name) = config
+            .and_then(Config::select_default)
+            .map(|(name, _)| name)
+        {
+            return Some(name);
+        }
+        self.magpie_gateway()
+            .filter(|gateway| !gateway.models.is_empty())
+            .map(|_| "magpie".to_string())
+    }
+
+    fn model_metadata_for(
+        &self,
+        connection: Option<&str>,
+        connection_config: Option<&Connection>,
+        model: &str,
+    ) -> ModelMetadata {
+        let model = model.trim();
+        let config = Config::load(&self.home).ok();
+        let name = self.effective_connection_name(config.as_ref(), connection);
+        if name.as_deref() == Some("magpie") {
+            if let Some(gateway) = self.magpie_gateway() {
+                if let Some(live) = gateway.metadata_for(model) {
+                    return live;
+                }
+            }
+        }
+        let mut metadata = ModelMetadata::default();
+        if let Some(cached) = self.cached_model_metadata(name.as_deref(), model) {
+            metadata.merge_from(&cached);
+        }
+        if let Some(config) = config.as_ref() {
+            if let Some(name) = name.as_deref() {
+                if let Some(saved) = config
+                    .model_metadata
+                    .get(name)
+                    .and_then(|models| models.get(model))
+                {
+                    metadata.merge_from(saved);
+                }
+            }
+        }
+        if let Some(connection_config) = connection_config {
+            if let Some(embedded) = connection_config.model_metadata.get(model) {
+                metadata.merge_from(embedded);
+            }
+        }
+        metadata
+    }
+
+    pub(crate) fn resolve_connection_window(
+        &self,
+        connection_name: Option<&str>,
+        connection: &Connection,
+    ) -> (Option<u64>, Option<ContextWindowSource>) {
+        let metadata =
+            self.model_metadata_for(connection_name, Some(connection), &connection.model);
+        resolve_context_window(
+            connection.context_window,
+            Some(&metadata),
+            &connection.model,
+        )
+    }
+
+    pub fn context_window_for_model(&self, connection: Option<&str>, model: &str) -> Option<u64> {
+        let config = Config::load(&self.home).ok();
+        let name = self.effective_connection_name(config.as_ref(), connection);
+        let mut resolved = name
+            .as_deref()
+            .and_then(|name| {
+                config
+                    .as_ref()
+                    .and_then(|config| self.resolve_named_connection(config, name).ok())
+            })
+            .unwrap_or_else(|| Connection::new(ProviderKind::Chat, String::new(), model.trim()));
+        resolved.model = model.trim().to_string();
+        self.resolve_connection_window(name.as_deref(), &resolved).0
+    }
+
+    pub(crate) fn session_window(
+        &self,
+        config: &Config,
+        meta: &SessionMeta,
+    ) -> (Option<u64>, Option<ContextWindowSource>) {
+        let name = meta
+            .connection
+            .clone()
+            .or_else(|| config.select_default().map(|(name, _)| name));
+        let connection = match session_connection(config, meta) {
+            Ok(connection) => connection,
+            Err(_) => return (meta.context_window, meta.context_window_source),
+        };
+        self.resolve_connection_window(name.as_deref(), &connection)
+    }
+
+    pub(crate) fn refresh_session_window(&self, config: &Config, meta: &mut SessionMeta) -> bool {
+        let (window, source) = self.session_window(config, meta);
+        if meta.context_window == window && meta.context_window_source == source {
+            return false;
+        }
+        meta.context_window = window;
+        meta.context_window_source = source;
+        true
     }
 
     pub(crate) fn validate_reasoning_effort(
@@ -514,6 +684,7 @@ impl Host {
                         connection.model = model;
                     }
                 }
+                gateway.apply_metadata(&mut connection);
             }
         }
         Ok(connection)
@@ -674,11 +845,9 @@ impl Host {
         meta.api_base = resolved.connection.api_base.clone();
         meta.api_key_env = resolved.api_key_env.clone();
         meta.reasoning_effort = resolved.connection.reasoning_effort.clone();
-        let context_window = resolved
-            .connection
-            .context_window
-            .or_else(|| catalog_context_window(&resolved.connection.model));
+        let context_window = resolved.context_window;
         meta.context_window = context_window;
+        meta.context_window_source = resolved.context_window_source;
         if !meta.title_user_set
             && (fresh_context || (meta.user_turns == 0 && meta.title == "New chat"))
         {
@@ -1178,6 +1347,8 @@ impl Host {
             ),
         };
         let api_key_env = connection.api_key_env.clone();
+        let (context_window, context_window_source) =
+            self.resolve_connection_window(connection_name.as_deref(), &connection);
         let provider_config = self.provider_config(&connection, auth)?;
         let provider = build_provider(&provider_config).map_err(|error| {
             HostError::message(format!("failed to configure provider: {}", error.message))
@@ -1187,6 +1358,8 @@ impl Host {
             connection,
             provider,
             api_key_env,
+            context_window,
+            context_window_source,
         })
     }
 }

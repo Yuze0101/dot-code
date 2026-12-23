@@ -1,6 +1,7 @@
-use crate::config::Connection;
+use crate::config::{Connection, ModelMetadata};
 use dot_code_core::provider::{model_info_from_json, ModelInfo, ProviderKind};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,9 +15,38 @@ pub(crate) struct Gateway {
     pub models: Vec<ModelInfo>,
 }
 
+fn metadata_from_info(model: &ModelInfo) -> ModelMetadata {
+    ModelMetadata {
+        context_window: model.context_window,
+        reasoning_efforts: model.reasoning_efforts.clone(),
+    }
+}
+
 impl Gateway {
+    pub fn model_metadata(&self) -> BTreeMap<String, ModelMetadata> {
+        self.models
+            .iter()
+            .map(|model| (model.id.clone(), metadata_from_info(model)))
+            .collect()
+    }
+
+    pub fn metadata_for(&self, model: &str) -> Option<ModelMetadata> {
+        self.models
+            .iter()
+            .find(|entry| entry.id == model.trim())
+            .map(metadata_from_info)
+    }
+
+    pub fn apply_metadata(&self, connection: &mut Connection) {
+        for (model, metadata) in self.model_metadata() {
+            connection.model_metadata.insert(model, metadata);
+        }
+    }
+
     pub fn connection(&self, model: impl Into<String>) -> Connection {
-        Connection::new(ProviderKind::Chat, self.api_base.clone(), model)
+        let mut connection = Connection::new(ProviderKind::Chat, self.api_base.clone(), model);
+        connection.model_metadata = self.model_metadata();
+        connection
     }
 
     pub fn first_model(&self) -> Option<String> {
@@ -154,7 +184,7 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 2048];
             let _ = stream.read(&mut buffer);
-            let body = r#"{"data":[{"id":"opencode-go/model-a","display_name":"Model A","context_window":1048576}]}"#;
+            let body = r#"{"data":[{"id":"opencode-go/model-a","display_name":"Model A","context_window":1048576,"reasoning_efforts":["high","low"]}]}"#;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -168,6 +198,20 @@ mod tests {
         assert_eq!(gateway.models[0].id, "opencode-go/model-a");
         assert_eq!(gateway.models[0].display_name.as_deref(), Some("Model A"));
         assert_eq!(gateway.models[0].context_window, Some(1_048_576));
+        assert_eq!(
+            gateway.models[0].reasoning_efforts,
+            Some(vec!["low".to_string(), "high".to_string()])
+        );
+        let connection = gateway.connection("opencode-go/model-a");
+        let metadata = connection
+            .model_metadata
+            .get("opencode-go/model-a")
+            .expect("gateway model metadata is attached to the connection");
+        assert_eq!(metadata.context_window, Some(1_048_576));
+        assert_eq!(
+            metadata.reasoning_efforts,
+            Some(vec!["low".to_string(), "high".to_string()])
+        );
         server.join().unwrap();
     }
 }

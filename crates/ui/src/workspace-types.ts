@@ -289,6 +289,7 @@ export interface ContextBreakdownRow {
   toolSchemaTokens: number;
   toolResultTokens: number;
   messageTokens: number;
+  imageTokens?: number;
 }
 
 export interface ContextDetailsRow {
@@ -298,6 +299,7 @@ export interface ContextDetailsRow {
   cacheReadTokens: number;
   compactionThresholdTokens: number | null;
   manualCompactionAvailable: boolean;
+  tokensSource?: "provider_usage" | "estimated";
 }
 
 export interface CheckpointStepRow {

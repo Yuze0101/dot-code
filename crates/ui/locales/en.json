@@ -449,9 +449,16 @@
         "label": "Compaction threshold"
       },
       "used": {
-        "description": "Estimated %{estimated} tokens · cache read %{cache_read}",
+        "description_estimated": "Estimated %{estimated} tokens · cache read %{cache_read}",
+        "description_provider_usage": "Provider-reported context size · cache read %{cache_read}",
         "label": "Context"
       },
+      "source": {
+        "label": "Token source",
+        "provider_usage": "Provider usage",
+        "estimated": "Local estimate"
+      },
+      "window_unknown": "Context window unknown; showing token count only.",
       "section": {
         "automatic_compaction": "Automatic compaction",
         "current_conversation": "Current conversation"
@@ -472,7 +479,8 @@
         "system": "System",
         "tool_schemas": "Tool schemas",
         "tool_results": "Tool results",
-        "messages": "Messages"
+        "messages": "Messages",
+        "images": "Images"
       },
       "open_viewer": "Open the model's context viewer"
     },
@@ -1966,11 +1974,18 @@
         "tool_schema": "TOOL SCHEMA",
         "tool_results": "TOOL RESULTS",
         "messages": "MESSAGES",
+        "images": "IMAGES",
         "estimate": "ESTIMATE",
+        "source": "SOURCE",
         "cache_hit": "CACHE HIT",
         "free": "FREE",
         "threshold": "THRESHOLD"
       },
+      "source": {
+        "provider_usage": "PROVIDER USAGE",
+        "estimated": "LOCAL ESTIMATE"
+      },
+      "window_unknown": "Context window unknown; showing token count only.",
       "action": {
         "compact": "COMPACT NOW",
         "compact_accessibility": "Compact context now",
@@ -5719,6 +5734,7 @@
     "connection_needs_setup": "%{label} · needs setup",
     "connection_no_models": "This connection does not list its models. Type a model's name to use it.",
     "context_usage": "%{used} / %{total} ctx",
+    "context_usage_tokens": "%{used} ctx",
     "create_branch_failed": "Could not create this branch.",
     "create_worktree_confirm": "Create worktree",
     "create_worktree_failed": "Could not create this worktree.",
@@ -6367,7 +6383,12 @@
         "system": "System",
         "tool_schemas": "Tool schemas",
         "tool_results": "Tool results",
-        "messages": "Messages"
+        "messages": "Messages",
+        "images": "Images"
+      },
+      "source": {
+        "provider_usage": "Context size reported by provider usage.",
+        "estimated": "Context size is a local estimate."
       },
       "empty": {
         "no_conversation_title": "No conversation yet",

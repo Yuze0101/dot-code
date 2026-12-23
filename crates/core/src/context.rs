@@ -395,13 +395,18 @@ fn strip_images(value: &Value, images: &mut u64) -> Value {
     }
 }
 
+fn image_tokens(images: u64) -> u64 {
+    images.saturating_mul(images::IMAGE_TOKENS_ESTIMATE)
+}
+
+fn stripped_text_tokens(stripped: &Value) -> u64 {
+    serde_json::to_string(stripped)
+        .map(|text| estimate_text_tokens(&text))
+        .unwrap_or(0)
+}
+
 fn image_aware_tokens(stripped: &Value, images: u64) -> u64 {
-    let bytes = serde_json::to_vec(stripped)
-        .map(|bytes| bytes.len())
-        .unwrap_or(0);
-    (bytes as u64)
-        .div_ceil(4)
-        .saturating_add(images.saturating_mul(images::IMAGE_TOKENS_ESTIMATE))
+    stripped_text_tokens(stripped).saturating_add(image_tokens(images))
 }
 
 pub fn estimate_tokens(items: &[Value]) -> u64 {
@@ -416,16 +421,27 @@ pub fn estimate_tokens(items: &[Value]) -> u64 {
 }
 
 pub fn estimate_text_tokens(text: &str) -> u64 {
-    (text.len() as u64).div_ceil(4)
+    let mut ascii_bytes = 0_u64;
+    let mut non_ascii_chars = 0_u64;
+    for character in text.chars() {
+        if character.is_ascii() {
+            ascii_bytes += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    ascii_bytes.div_ceil(4) + non_ascii_chars
 }
 
-pub fn classify_item_tokens(items: &[Value]) -> (u64, u64) {
+pub fn classify_item_tokens(items: &[Value]) -> (u64, u64, u64) {
     let mut tool_tokens = 0_u64;
     let mut message_tokens = 0_u64;
+    let mut image_tokens_total = 0_u64;
     for item in items {
         let mut image_total = 0_u64;
         let stripped = strip_images(item, &mut image_total);
-        let tokens = image_aware_tokens(&stripped, image_total);
+        let tokens = stripped_text_tokens(&stripped);
+        image_tokens_total = image_tokens_total.saturating_add(image_tokens(image_total));
         if matches!(
             item.get("type").and_then(Value::as_str),
             Some("function_call" | "function_call_output")
@@ -435,7 +451,7 @@ pub fn classify_item_tokens(items: &[Value]) -> (u64, u64) {
             message_tokens = message_tokens.saturating_add(tokens);
         }
     }
-    (tool_tokens, message_tokens)
+    (tool_tokens, message_tokens, image_tokens_total)
 }
 
 #[cfg(test)]
@@ -521,11 +537,23 @@ mod tests {
             function_call("one", "bash", r#"{"command":"pwd"}"#),
             function_call_output("one", "work"),
         ];
-        let (tools, messages) = classify_item_tokens(&items);
+        let (tools, messages, images) = classify_item_tokens(&items);
         assert!(tools > 0);
         assert!(messages > 0);
+        assert_eq!(images, 0);
         assert_eq!(estimate_text_tokens("abcdefgh"), 2);
         assert_eq!(estimate_text_tokens("abcdefghi"), 3);
+    }
+
+    #[test]
+    fn token_estimate_counts_cjk_characters_closer_to_real_tokenizers() {
+        let chinese = "中文上下文估算".repeat(10);
+        let chars = chinese.chars().count() as u64;
+        let ascii_only_bytes_estimate = (chinese.len() as u64).div_ceil(4);
+        let estimated = estimate_text_tokens(&chinese);
+        assert_eq!(estimated, chars);
+        assert!(estimated > ascii_only_bytes_estimate);
+        assert_eq!(estimate_text_tokens("abc中文"), 3);
     }
 
     const PNG_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -647,7 +675,8 @@ mod tests {
         let delta = estimate_tokens(&with_image) - estimate_tokens(&text_only);
         assert!(delta >= images::IMAGE_TOKENS_ESTIMATE);
         assert!(delta < images::IMAGE_TOKENS_ESTIMATE + 100);
-        let (_, messages) = classify_item_tokens(&with_image);
-        assert!(messages < images::IMAGE_TOKENS_ESTIMATE + 100);
+        let (_, messages, image_tokens) = classify_item_tokens(&with_image);
+        assert!(messages < 100);
+        assert_eq!(image_tokens, images::IMAGE_TOKENS_ESTIMATE);
     }
 }

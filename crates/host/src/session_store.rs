@@ -1,3 +1,4 @@
+use crate::config::ContextWindowSource;
 use crate::error::HostError;
 use crate::home::{ensure_dir, write_atomic, Home};
 use chrono::{SecondsFormat, Utc};
@@ -42,6 +43,8 @@ pub struct SessionMeta {
     pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_source: Option<ContextWindowSource>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -90,6 +93,7 @@ impl SessionMeta {
             api_key_env: None,
             reasoning_effort: None,
             context_window: None,
+            context_window_source: None,
             status: "idle".to_string(),
             user_turns: 0,
             usage: Usage::default(),

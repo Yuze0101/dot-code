@@ -465,7 +465,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const used = current.contextUsed ?? 0;
     const window = current.contextWindow ?? 0;
     if (window <= 0) {
-      return 0;
+      return null;
     }
     return Math.min(100, Math.max(0, (used / window) * 100));
   };
@@ -1268,7 +1268,7 @@ export function SettingsWindow(props: SettingsWindowProps) {
     const used = current.contextUsed ?? 0;
     const percent = contextPercent();
     const contextText =
-      window !== null && window > 0
+      window !== null && window > 0 && percent !== null
         ? `${formatTokens(used)} / ${formatTokens(window)} · ${Math.round(percent)}%`
         : formatTokens(used);
     const groups: SettingsGroup[] = [
@@ -1278,10 +1278,15 @@ export function SettingsWindow(props: SettingsWindowProps) {
           row({
             id: "context.used",
             label: t("settings.context.used.label"),
-            description: t("settings.context.used.description", {
-              estimated: formatTokens(details?.estimatedTokens ?? used),
-              cache_read: formatTokens(details?.cacheReadTokens),
-            }),
+            description:
+              details?.tokensSource === "provider_usage"
+                ? t("settings.context.used.description_provider_usage", {
+                    cache_read: formatTokens(details?.cacheReadTokens),
+                  })
+                : t("settings.context.used.description_estimated", {
+                    estimated: formatTokens(details?.estimatedTokens ?? used),
+                    cache_read: formatTokens(details?.cacheReadTokens),
+                  }),
             keywords: ["context", "tokens", "window"],
             control: { kind: "value", value: contextText },
           }),
@@ -1377,14 +1382,21 @@ export function SettingsWindow(props: SettingsWindowProps) {
               {contextText}
             </Text>
           </View>
-          <AsciiMeter
-            value={percent}
-            width={28}
-            style="blocks"
-            accessibilityLabel={t("settings.context.meter_accessibility", {
-              percent: Math.round(percent),
-            })}
-          />
+          <If when={percent !== null}>
+            <AsciiMeter
+              value={percent ?? 0}
+              width={28}
+              style="blocks"
+              accessibilityLabel={t("settings.context.meter_accessibility", {
+                percent: Math.round(percent ?? 0),
+              })}
+            />
+          </If>
+          <If when={percent === null}>
+            <Text class="font-mono text-[11px] text-muted-foreground">
+              {t("settings.context.window_unknown")}
+            </Text>
+          </If>
         </View>
         <SettingsList
           title={null}

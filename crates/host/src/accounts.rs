@@ -1,6 +1,6 @@
 use crate::auth::{credential_status, service_env_name, AuthStore};
 use crate::catalog::{context_window as catalog_context_window, preset, presets};
-use crate::config::{preset_connection, Config, Connection};
+use crate::config::{preset_connection, Config, Connection, ModelMetadata};
 use crate::error::HostError;
 use crate::host::{
     ApiLogin, ConnectionDraft, ConnectionStatus, Host, LoginOutcome, OAuthOptions, OAuthStatus,
@@ -424,18 +424,71 @@ impl Host {
         cache_name: Option<&str>,
         mut models: Vec<ModelInfo>,
     ) -> Vec<ModelInfo> {
+        let mut updates = std::collections::BTreeMap::new();
         for model in &mut models {
+            let reported_window = model.context_window.filter(|window| *window > 0);
+            let reported_efforts = model
+                .reasoning_efforts
+                .take()
+                .map(normalize_reasoning_efforts);
             if model.context_window.is_none() {
                 model.context_window = catalog_context_window(&model.id);
             }
-            let efforts = match model.reasoning_efforts.take() {
-                Some(levels) => normalize_reasoning_efforts(levels),
+            let efforts = match reported_efforts.clone() {
+                Some(levels) => levels,
                 None => crate::catalog::reasoning_efforts_for(&model.id),
             };
             model.reasoning_efforts = Some(efforts.clone());
             self.remember_model_efforts(cache_name, &model.id, efforts);
+            updates.insert(
+                model.id.clone(),
+                ModelMetadata {
+                    context_window: reported_window,
+                    reasoning_efforts: reported_efforts,
+                },
+            );
         }
+        self.persist_model_metadata(cache_name, &updates);
         models
+    }
+
+    fn persist_model_metadata(
+        &self,
+        cache_name: Option<&str>,
+        updates: &std::collections::BTreeMap<String, ModelMetadata>,
+    ) {
+        for (model, metadata) in updates {
+            self.remember_model_metadata(cache_name, model, metadata.clone());
+        }
+        let Some(name) = cache_name.map(str::trim).filter(|name| !name.is_empty()) else {
+            return;
+        };
+        let Ok(mut config) = Config::load(&self.home) else {
+            return;
+        };
+        let models = config.model_metadata.entry(name.to_string()).or_default();
+        for (model, metadata) in updates {
+            if metadata.is_empty() {
+                models.remove(model);
+            } else {
+                models.insert(model.clone(), metadata.clone());
+            }
+        }
+        if models.is_empty() {
+            config.model_metadata.remove(name);
+        }
+        if let Some(connection) = config.connections.get_mut(name) {
+            for (model, metadata) in updates {
+                if metadata.is_empty() {
+                    connection.model_metadata.remove(model);
+                } else {
+                    connection
+                        .model_metadata
+                        .insert(model.clone(), metadata.clone());
+                }
+            }
+        }
+        let _ = config.save(&self.home);
     }
 
     pub fn profiles(&self) -> Result<Vec<ProfileInfo>, HostError> {
@@ -451,6 +504,7 @@ impl Host {
             connection.api_base = gateway.api_base.clone();
             connection.api_key_env = None;
             connection.oauth = None;
+            gateway.apply_metadata(&mut connection);
             profiles.push(ProfileInfo {
                 name: "magpie".to_string(),
                 label: "Magpie".to_string(),
@@ -919,6 +973,7 @@ impl Host {
             return Err(HostError::message(format!("unknown connection {name}")));
         }
         config.connections.remove(name);
+        config.model_metadata.remove(name);
         config.save(&self.home)?;
         Ok(format!("Deleted connection {name}."))
     }
@@ -954,7 +1009,10 @@ impl Host {
         let (meta, dir) = find_session(&self.home, id)?;
         let _lock = SessionLock::acquire(&dir, &meta.id)?;
         let config = Config::load(&self.home)?;
-        let connection = self.resolve_named_connection(&config, connection_name)?;
+        let mut connection = self.resolve_named_connection(&config, connection_name)?;
+        connection.model = model.to_string();
+        let (context_window, context_window_source) =
+            self.resolve_connection_window(Some(connection_name), &connection);
         let mut meta = try_load_session(&dir)?.unwrap_or(meta);
         meta.connection = Some(connection_name.to_string());
         meta.provider = connection.provider;
@@ -969,6 +1027,8 @@ impl Host {
             ),
         };
         meta.model = model.to_string();
+        meta.context_window = context_window;
+        meta.context_window_source = context_window_source;
         meta.updated_at = now_string();
         save_session(&dir, &meta)?;
         Ok(meta)
@@ -988,16 +1048,21 @@ impl Host {
         let (meta, dir) = find_session(&self.home, id)?;
         let _lock = SessionLock::acquire(&dir, &meta.id)?;
         let config = Config::load(&self.home)?;
-        let connection = self.resolve_named_connection(&config, connection_name)?;
-        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
+        let mut connection = self.resolve_named_connection(&config, connection_name)?;
+        connection.model = model.to_string();
         let effort =
             self.validate_reasoning_effort(Some(connection_name), model, effort.as_deref())?;
+        let (context_window, context_window_source) =
+            self.resolve_connection_window(Some(connection_name), &connection);
+        let mut meta = try_load_session(&dir)?.unwrap_or(meta);
         meta.connection = Some(connection_name.to_string());
         meta.provider = connection.provider;
         meta.api_base = connection.api_base;
         meta.api_key_env = connection.api_key_env;
         meta.model = model.to_string();
         meta.reasoning_effort = effort;
+        meta.context_window = context_window;
+        meta.context_window_source = context_window_source;
         meta.updated_at = now_string();
         save_session(&dir, &meta)?;
         Ok(meta)

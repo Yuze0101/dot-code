@@ -6,11 +6,11 @@ use dot_code_core::progress::REMINDER;
 use dot_code_host::{
     ApiLogin, ApprovalAction, ApprovalKind, ApprovalNote, ApprovalOption, ApprovalOutcome,
     ApprovalPolicy, ApprovalRequest, ApprovalResolution, ApprovalRisk, CancelToken, ChangeStatus,
-    Checkpoint, Connection, ConnectionDraft, Event, Host, HostError, PermissionEffect, Plan,
-    PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus, ProjectScript, ProviderKind,
-    QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome, QuestionPrompt, QuestionRequest,
-    QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions, RunOutcome, RunSelection,
-    StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
+    Checkpoint, Connection, ConnectionDraft, ContextTokenSource, ContextWindowSource, Event, Host,
+    HostError, PermissionEffect, Plan, PlanFileAction, PlanFileEstimate, PlanRevision, PlanStatus,
+    ProjectScript, ProviderKind, QuestionAnswer, QuestionKind, QuestionOption, QuestionOutcome,
+    QuestionPrompt, QuestionRequest, QuestionResponse, ReconnectPhase, ReconnectStage, RunOptions,
+    RunOutcome, RunSelection, StoredEvent, TaskItem, TaskList, TaskStatus, TraceOptions,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -3067,6 +3067,7 @@ fn context_window_catalog_and_status_line_use_provider_input_tokens() {
     assert_eq!(details.cache_read_tokens, 3);
     assert_eq!(details.compaction_threshold_tokens, Some(5000));
     assert!(!details.manual_compaction_available);
+    assert_ne!(details.estimated_tokens, 12);
     assert!(details.breakdown.system_tokens > 0);
     assert!(details.breakdown.tool_schema_tokens > 0);
     assert!(details.breakdown.message_tokens > 0);
@@ -3076,7 +3077,167 @@ fn context_window_catalog_and_status_line_use_provider_input_tokens() {
             + details.breakdown.tool_schema_tokens
             + details.breakdown.tool_result_tokens
             + details.breakdown.message_tokens
+            + details.breakdown.image_tokens
     );
+    assert_eq!(details.tokens_source, ContextTokenSource::ProviderUsage);
+}
+
+#[test]
+fn model_list_context_window_beats_catalog_and_manual_override_refreshes_sessions() {
+    let model = "opencode-go/deepseek-v4.1-flash-eco-1214";
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "data": [{"id": model, "context_window": 1_048_000}]
+    }))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(&host, "local", ProviderKind::Chat, &server.v1(), model);
+
+    let models = host.models(None).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].context_window, Some(1_048_000));
+
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.context_window, Some(1_048_000));
+    assert_eq!(
+        created.context_window_source,
+        Some(ContextWindowSource::Model)
+    );
+
+    let session_path = home
+        .path()
+        .join("sessions")
+        .join(&created.id)
+        .join("session.json");
+    let mut stored: Value =
+        serde_json::from_str(&fs::read_to_string(&session_path).unwrap()).unwrap();
+    stored["context_window"] = json!(128_000);
+    stored["context_window_source"] = Value::Null;
+    fs::write(&session_path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+
+    let refreshed = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == created.id)
+        .unwrap();
+    assert_eq!(refreshed.context_window, Some(1_048_000));
+    assert_eq!(
+        refreshed.context_window_source,
+        Some(ContextWindowSource::Model)
+    );
+
+    update_connection(home.path(), "local", json!({"context_window": 5000}));
+    let overridden = host
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|meta| meta.id == created.id)
+        .unwrap();
+    assert_eq!(overridden.context_window, Some(5000));
+    assert_eq!(
+        overridden.context_window_source,
+        Some(ContextWindowSource::Manual)
+    );
+}
+
+#[test]
+fn switching_model_updates_session_context_window_from_model_list() {
+    let first = "opencode-go/deepseek-v4.1-flash-eco-1214";
+    let second = "opencode-go/other-model";
+    let server = FakeServer::start(vec![Reply::json(json!({
+        "data": [
+            {"id": first, "context_window": 1_048_000},
+            {"id": second, "context_window": 200_000}
+        ]
+    }))]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(&host, "local", ProviderKind::Chat, &server.v1(), first);
+    host.models(None).unwrap();
+
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.context_window, Some(1_048_000));
+    let updated = host
+        .set_session_model(&created.id, "local", second)
+        .unwrap();
+    assert_eq!(updated.model, second);
+    assert_eq!(updated.context_window, Some(200_000));
+    assert_eq!(
+        updated.context_window_source,
+        Some(ContextWindowSource::Model)
+    );
+    let back = host.set_session_model(&created.id, "local", first).unwrap();
+    assert_eq!(back.context_window, Some(1_048_000));
+}
+
+#[test]
+fn unknown_model_has_no_context_window_and_estimated_usage_is_marked() {
+    let server = FakeServer::start(vec![
+        Reply::json(json!({"data": [{"id": "vendor/unknown-model"}]})),
+        Reply::sse(sse_events(&[(
+            "response.completed",
+            json!({
+                "type": "response.completed",
+                "response": {
+                    "output": [{
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "好的"}]
+                    }],
+                    "usage": {"input_tokens": 0, "output_tokens": 0}
+                }
+            }),
+        )])),
+    ]);
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let host = Host::at(home.path().to_path_buf()).unwrap();
+    login_local(
+        &host,
+        "local",
+        ProviderKind::Responses,
+        &server.v1(),
+        "vendor/unknown-model",
+    );
+    let models = host.models(None).unwrap();
+    assert_eq!(models[0].context_window, None);
+
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.context_window, None);
+    assert_eq!(created.context_window_source, None);
+
+    let mut events = Vec::new();
+    let outcome = host
+        .run(
+            base_options(
+                "请解释这个上下文估算在中文文本中的行为",
+                work.path(),
+                RunSelection::New,
+            ),
+            &mut |event| events.push(event),
+        )
+        .unwrap();
+    assert_eq!(outcome.status, "completed");
+    let (context_tokens, context_window, details) = events
+        .iter()
+        .rev()
+        .find_map(|stored| match &stored.event {
+            Event::UsageUpdated {
+                context_tokens,
+                context_window,
+                context: Some(details),
+                ..
+            } => Some((*context_tokens, *context_window, details.clone())),
+            _ => None,
+        })
+        .expect("usage details");
+    assert_eq!(context_window, None);
+    assert_eq!(details.tokens_source, ContextTokenSource::Estimated);
+    assert_eq!(context_tokens, details.estimated_tokens);
+    assert!(details.free_tokens.is_none());
+    assert!(details.compaction_threshold_tokens.is_none());
 }
 
 #[test]
@@ -6214,7 +6375,7 @@ fn magpie_gateway_is_detected_listed_and_selected() {
             let _ = stream.read(&mut buffer);
             let body = json!({
                 "data": [
-                    {"id": "opencode-go/model-a", "display_name": "Model A", "context_window": 1048576},
+                    {"id": "opencode-go/deepseek-v4.1-flash-eco-1214", "display_name": "DeepSeek", "context_window": 1_048_000, "reasoning_efforts": ["xhigh", "high", "low", "medium"]},
                     {"id": "opencode-go/model-b", "display_name": "Model B", "context_window": 200000}
                 ]
             })
@@ -6230,6 +6391,19 @@ fn magpie_gateway_is_detected_listed_and_selected() {
     });
     let host =
         Host::at_with_magpie(home.path().to_path_buf(), format!("http://{address}/v1")).unwrap();
+    assert_eq!(
+        host.context_window_for_model(Some("magpie"), "opencode-go/deepseek-v4.1-flash-eco-1214"),
+        Some(1_048_000)
+    );
+    assert_eq!(
+        host.model_reasoning_efforts(Some("magpie"), "opencode-go/deepseek-v4.1-flash-eco-1214"),
+        vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "xhigh".to_string()
+        ]
+    );
     assert!(host.ensure_detected_default().unwrap());
     let profiles = host.profiles().unwrap();
     let magpie = profiles
@@ -6241,14 +6415,31 @@ fn magpie_gateway_is_detected_listed_and_selected() {
     assert!(magpie.saved);
     assert!(magpie.credential_ready);
     assert_eq!(magpie.credential_kind, "local");
-    assert_eq!(magpie.model, "opencode-go/model-a");
+    assert_eq!(magpie.model, "opencode-go/deepseek-v4.1-flash-eco-1214");
     assert_eq!(magpie.api_base, format!("http://{address}/v1"));
 
     let models = host.models(Some("magpie")).unwrap();
     assert_eq!(models.len(), 2);
-    assert_eq!(models[0].id, "opencode-go/model-a");
-    assert_eq!(models[0].display_name.as_deref(), Some("Model A"));
-    assert_eq!(models[0].context_window, Some(1_048_576));
+    assert_eq!(models[0].id, "opencode-go/deepseek-v4.1-flash-eco-1214");
+    assert_eq!(models[0].display_name.as_deref(), Some("DeepSeek"));
+    assert_eq!(models[0].context_window, Some(1_048_000));
+    assert_eq!(
+        models[0].reasoning_efforts,
+        Some(vec![
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "xhigh".to_string()
+        ])
+    );
+
+    let work = tempfile::tempdir().unwrap();
+    let created = host.create_session(work.path()).unwrap();
+    assert_eq!(created.context_window, Some(1_048_000));
+    assert_eq!(
+        created.context_window_source,
+        Some(ContextWindowSource::Model)
+    );
 
     host.set_default_model("magpie", "opencode-go/model-b")
         .unwrap();

@@ -53,6 +53,21 @@ pub(crate) fn refresh_metadata(host: &Host, state: &mut State) {
     refresh_capabilities(host, state);
 }
 
+pub(crate) fn apply_session_windows(state: &mut State, sessions: &[SessionMeta]) {
+    for session in &mut state.sessions {
+        if let Some(meta) = sessions.iter().find(|meta| meta.id == session.id) {
+            session.context_window = meta.context_window;
+            session.context_window_source = meta.context_window_source;
+        }
+    }
+    if let Some(active_id) = state.active.clone()
+        && let Some(meta) = sessions.iter().find(|meta| meta.id == active_id)
+        && let Some(data) = state.cache.get_mut(&active_id)
+    {
+        data.set_context_window(meta.context_window);
+    }
+}
+
 pub(crate) fn refresh_capabilities(host: &Host, state: &mut State) {
     let cwd_text = state.current_project.clone();
     if cwd_text.is_empty() {
@@ -228,6 +243,7 @@ pub(crate) fn open_session(
 pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: String, request: u64) {
     run_blocking(move || {
         let result = host.models(Some(&connection));
+        let sessions = result.is_ok().then(|| host.sessions().ok()).flatten();
         let mut state = lock_state(&state);
         if state.models.connection != connection || state.models.request != request {
             return;
@@ -243,6 +259,9 @@ pub(crate) fn spawn_models(host: Host, state: Arc<Mutex<State>>, connection: Str
                 state.models.error = Some(error.to_string());
             }
         }
+        if let Some(sessions) = sessions {
+            apply_session_windows(&mut state, &sessions);
+        }
         state.bump();
     });
 }
@@ -255,6 +274,7 @@ pub(crate) fn spawn_connection_models(
 ) {
     run_blocking(move || {
         let result = host.models(Some(&connection));
+        let sessions = result.is_ok().then(|| host.sessions().ok()).flatten();
         let mut state = lock_state(&state);
         let Some(catalog) = state.model_catalogs.get_mut(&connection) else {
             return;
@@ -272,6 +292,9 @@ pub(crate) fn spawn_connection_models(
                 catalog.models = Vec::new();
                 catalog.error = Some(error.to_string());
             }
+        }
+        if let Some(sessions) = sessions {
+            apply_session_windows(&mut state, &sessions);
         }
         state.bump();
     });
