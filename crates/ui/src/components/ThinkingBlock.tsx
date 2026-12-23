@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
   Collapsible,
@@ -7,6 +7,10 @@ import {
   ElapsedTimer,
 } from "nsh-glyph";
 import { read, type Readable } from "./shared";
+
+const DEFAULT_MAX_LINES = 40;
+const DEFAULT_MAX_CHARS = 4000;
+const CONTENT_SCROLL_CLASS = "max-h-[200px] w-full min-w-0";
 
 export interface ThinkingBlockProps {
   text: Readable<string>;
@@ -17,6 +21,7 @@ export interface ThinkingBlockProps {
   elapsedMs?: Readable<number | null>;
   startedAtMs?: Readable<number | null>;
   maxLines?: number;
+  maxChars?: number;
   interrupted?: Readable<boolean>;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -34,14 +39,40 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
   const hasTimer = () =>
     elapsedMs() !== null || startedAtMs() !== null;
 
-  const windowed = () => {
-    const lines = text().split("\n");
-    const limit = Math.max(1, props.maxLines ?? 200);
-    if (lines.length <= limit) {
-      return { lines, hidden: 0 };
+  const maxLines = Math.max(1, props.maxLines ?? DEFAULT_MAX_LINES);
+  const maxChars = Math.max(1, props.maxChars ?? DEFAULT_MAX_CHARS);
+
+  const preview = computed(() => {
+    const full = text();
+    if (full.length === 0) {
+      return { text: "", notice: "" };
     }
-    return { lines: lines.slice(lines.length - limit), hidden: lines.length - limit };
-  };
+    let start = Math.max(0, full.length - maxChars);
+    if (start > 0) {
+      const code = full.charCodeAt(start);
+      if (code >= 0xdc00 && code <= 0xdfff && start + 1 < full.length) {
+        start += 1;
+      }
+    }
+    const tail = start > 0 ? full.slice(start) : full;
+    const lines = tail.split("\n");
+    const hiddenLines = Math.max(0, lines.length - maxLines);
+    const kept = hiddenLines > 0 ? lines.slice(hiddenLines) : lines;
+    let notice = "";
+    if (hiddenLines > 0) {
+      notice = t("components.thinking_block.earlier_lines", {
+        count: hiddenLines,
+      });
+    } else if (start > 0) {
+      notice = t("components.thinking_block.earlier_chars", {
+        count: start,
+      });
+    }
+    return {
+      text: kept.join("\n"),
+      notice,
+    };
+  });
 
   const summary = () => {
     if (running()) {
@@ -107,23 +138,34 @@ export function ThinkingBlock(props: ThinkingBlockProps) {
           </View>
         </CollapsibleTrigger>
         <CollapsibleContent contentClass="px-3">
-          <If when={windowed().hidden > 0}>
-            <Text class="pb-1 font-mono text-[11px] text-muted-foreground">
-              {t("components.thinking_block.earlier_lines", {
-                count: windowed().hidden,
-              })}
-            </Text>
-          </If>
-          <Text
-            testID="thinking-text"
-            class="w-full font-mono text-[13px] leading-relaxed text-muted-foreground"
-          >
-            {windowed().lines.join("\n")}
-          </Text>
-          <If when={interrupted()}>
-            <Text class="pt-1 font-mono text-[11px] font-bold text-muted-foreground">
-              {t("components.thinking_block.stopped_marker")}
-            </Text>
+          <If when={!collapsed()}>
+            <Scroll
+              testID="thinking-scroll"
+              class={CONTENT_SCROLL_CLASS}
+              contentClass="w-full min-w-0"
+            >
+              <View class="flex w-full min-w-0 flex-col gap-1">
+                <If when={preview().notice.length > 0}>
+                  <Text
+                    testID="thinking-truncated"
+                    class="font-mono text-[11px] text-muted-foreground"
+                  >
+                    {preview().notice}
+                  </Text>
+                </If>
+                <Text
+                  testID="thinking-text"
+                  class="w-full font-mono text-[13px] leading-relaxed text-muted-foreground"
+                >
+                  {preview().text}
+                </Text>
+                <If when={interrupted()}>
+                  <Text class="font-mono text-[11px] font-bold text-muted-foreground">
+                    {t("components.thinking_block.stopped_marker")}
+                  </Text>
+                </If>
+              </View>
+            </Scroll>
           </If>
         </CollapsibleContent>
       </Collapsible>

@@ -1,9 +1,11 @@
 import {
   cleanup,
   Clipboard,
+  computed,
   effect,
   Image,
   keymap,
+  linkedSignal,
   platform,
   Scroll,
   signal,
@@ -67,6 +69,8 @@ import {
   parseJson,
 } from "./workspace-state";
 import { runWorktreeSetup } from "./worktree-setup";
+
+const NO_FILE_MATCHES: string[] = [];
 
 function attachmentGlyph(attachment: AttachmentDraft): string {
   if (attachment.kind === "image") {
@@ -1754,10 +1758,14 @@ export function ComposerDock(props: { model: AppModel }) {
   const snapshot = () => model.state();
   const composerRef = signal<ComposerRef | undefined>(undefined);
   const lastFocusTick = signal(0);
-  const popupIndex = signal(0);
   const popupSuppressed = signal<string | null>(null);
   const mention = signal<{ start: number; query: string } | null>(null);
-  const fileMatches = signal<string[]>([]);
+  const fileMatches = signal<string[]>(NO_FILE_MATCHES);
+  const popupIndex = linkedSignal(() => {
+    model.draft();
+    fileMatches();
+    return 0;
+  });
   const dynamicCommands = signal<MessageCommand[]>([]);
   const dismissedKey = signal<string | null>(null);
   const expandedQueue = signal<Record<number, true>>({});
@@ -1910,36 +1918,59 @@ export function ComposerDock(props: { model: AppModel }) {
     dynamicCommands.set(list);
   });
 
+  const currentCwd = computed(() => snapshot().cwd);
+
   effect(() => {
-    const current = snapshot();
     const text = model.draft();
     const query = commandQuery();
     if (query !== null || shellMode()) {
       lastSearchKey = "";
-      mention.set(null);
-      fileMatches.set([]);
+      if (mention() !== null) {
+        mention.set(null);
+      }
+      if (fileMatches().length > 0) {
+        fileMatches.set(NO_FILE_MATCHES);
+      }
       return;
     }
     const found = parseMention(text);
     if (!found) {
       lastSearchKey = "";
-      mention.set(null);
-      fileMatches.set([]);
+      if (mention() !== null) {
+        mention.set(null);
+      }
+      if (fileMatches().length > 0) {
+        fileMatches.set(NO_FILE_MATCHES);
+      }
       return;
     }
-    const key = `${current.cwd}|${found.query}`;
-    mention.set(found);
+    const cwd = currentCwd();
+    const key = `${cwd}|${found.query}`;
+    const previousMention = mention();
+    if (
+      !previousMention ||
+      previousMention.start !== found.start ||
+      previousMention.query !== found.query
+    ) {
+      mention.set(found);
+    }
     if (key === lastSearchKey) {
       return;
     }
     lastSearchKey = key;
-    if (!model.client.searchFiles || !current.cwd) {
-      fileMatches.set([]);
+    if (!model.client.searchFiles || !cwd) {
+      if (fileMatches().length > 0) {
+        fileMatches.set(NO_FILE_MATCHES);
+      }
       return;
     }
-    const raw = model.client.searchFiles(current.cwd, found.query);
+    const raw = model.client.searchFiles(cwd, found.query);
     const result = parseJson<{ ok?: boolean; files?: string[] }>(raw, { ok: false });
-    fileMatches.set(result.ok && Array.isArray(result.files) ? result.files.slice(0, 20) : []);
+    const next = result.ok && Array.isArray(result.files) ? result.files.slice(0, 20) : NO_FILE_MATCHES;
+    const previous = fileMatches();
+    if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
+      fileMatches.set(next);
+    }
   });
 
   effect(() => {
@@ -2028,13 +2059,6 @@ export function ComposerDock(props: { model: AppModel }) {
       }
       return;
     }
-  });
-
-  effect(() => {
-    const text = model.draft();
-    fileMatches();
-    text;
-    popupIndex.set(0);
   });
 
   effect(() => {
