@@ -1,10 +1,17 @@
-import type { ThemeOption } from "nsh-glyph";
+import { Theme, type ThemeOption } from "nsh-glyph";
 import { t } from "nsh/i18n";
 
 export type ThemeId = "ascii" | "amber" | "monochrome";
 
 export const THEME_IDS: ThemeId[] = ["ascii", "amber", "monochrome"];
 export const DEFAULT_THEME_ID: ThemeId = "ascii";
+
+export function selectThemeWithFont(themeId: ThemeId, fontFamily: string): void {
+  const fonts = fontFamily
+    ? { fontMono: fontFamily, fontDisplay: fontFamily, fontSans: fontFamily }
+    : null;
+  Theme.selectTheme(themeId, fonts);
+}
 
 export function normalizeThemeId(value: unknown): ThemeId {
   if (value === "amber" || value === "monochrome") {

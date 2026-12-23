@@ -18,7 +18,7 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Window } from "nsh/desktop";
-import { ResizablePanel, ResizablePanelGroup, showToast, Theme } from "nsh-glyph";
+import { ResizablePanel, ResizablePanelGroup, showToast } from "nsh-glyph";
 import type {
   AppModel,
   AppearancePrefs,
@@ -67,7 +67,13 @@ import {
   effectiveShortcuts,
 } from "./shortcuts";
 import { TerminalDock } from "./terminal";
-import { DEFAULT_THEME_ID, normalizeThemeId } from "./theme";
+import {
+  clampRenderScale,
+  migrateLegacyFont,
+  normalizeFontFamilyValue,
+} from "./appearance";
+import { applyRenderScale } from "./render-scale";
+import { DEFAULT_THEME_ID, normalizeThemeId, selectThemeWithFont } from "./theme";
 import { Toasts } from "./toasts";
 import { TranscriptView } from "./transcript";
 import type {
@@ -93,7 +99,7 @@ import {
 export type * from "./workspace-types";
 export { parseActionResult, parseSnapshot } from "./workspace-state";
 
-Theme.selectTheme(DEFAULT_THEME_ID);
+selectThemeWithFont(DEFAULT_THEME_ID, "");
 
 const APPEARANCE_KEY = "dotcode.appearance";
 const NEXT_QUESTION_KEY = "dotcode.next_question";
@@ -118,9 +124,10 @@ function clampPanelWidth(value: number, min: number, max: number): number {
 const DEFAULT_APPEARANCE: AppearancePrefs = {
   themeId: DEFAULT_THEME_ID,
   scheme: "system",
-  font: "system",
   size: 14,
   density: "comfortable",
+  fontFamily: "",
+  renderScale: 1,
 };
 
 interface SessionPrefs {
@@ -180,21 +187,25 @@ interface ServerPush {
 }
 
 function parseAppearance(raw: string): AppearancePrefs | null {
-  const parsed = parseJson<Partial<AppearancePrefs> | null>(raw, null);
+  const parsed = parseJson<Record<string, unknown> | null>(raw, null);
   if (!parsed || typeof parsed.themeId !== "string") {
     return null;
   }
+  const fontFamily =
+    typeof parsed.fontFamily === "string"
+      ? normalizeFontFamilyValue(parsed.fontFamily)
+      : migrateLegacyFont(parsed.font);
   return {
     themeId: normalizeThemeId(parsed.themeId),
     scheme:
       parsed.scheme === "light" || parsed.scheme === "dark" ? parsed.scheme : "system",
-    font:
-      parsed.font === "serif" || parsed.font === "mono" ? parsed.font : "system",
     size:
       typeof parsed.size === "number" && parsed.size >= 12 && parsed.size <= 22
         ? parsed.size
         : 14,
     density: parsed.density === "compact" ? "compact" : "comfortable",
+    fontFamily,
+    renderScale: clampRenderScale(parsed.renderScale),
   };
 }
 
@@ -626,12 +637,18 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   };
 
   const applyAppearance = (prefs: AppearancePrefs) => {
-    const next: AppearancePrefs = { ...prefs, themeId: normalizeThemeId(prefs.themeId) };
-    Theme.selectTheme(next.themeId);
+    const next: AppearancePrefs = {
+      ...prefs,
+      themeId: normalizeThemeId(prefs.themeId),
+      fontFamily: normalizeFontFamilyValue(prefs.fontFamily),
+      renderScale: clampRenderScale(prefs.renderScale),
+    };
+    selectThemeWithFont(next.themeId, next.fontFamily);
     setColorScheme(next.scheme);
     const scale = Math.max(0.75, Math.min(1.5, next.size / 14));
     setFontScale(scale);
     setUiDensity(next.density);
+    applyRenderScale(next.renderScale);
     appearance.set(next);
     return next;
   };
@@ -1172,8 +1189,11 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (appearanceValue !== null) {
       appearanceFromServer = true;
       const parsed = parseAppearance(appearanceValue);
-      if (parsed && JSON.stringify(parsed) !== JSON.stringify(appearance())) {
-        applyAppearance(parsed);
+      if (parsed) {
+        if (JSON.stringify(parsed) !== JSON.stringify(appearance())) {
+          applyAppearance(parsed);
+        }
+        Promise.resolve(Storage.setItem(APPEARANCE_KEY, JSON.stringify(parsed))).catch(() => {});
       }
     }
     const shortcutsValue = value("shortcuts");
@@ -2840,11 +2860,6 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     });
   });
 
-  const rootFont = () => {
-    const font = appearance().font;
-    return font === "serif" ? "font-serif" : font === "mono" ? "font-mono" : "font-sans";
-  };
-
   const dividerWidth = () => (platform.idiom === "terminal" ? 8 : 1);
   const showSidebar = () =>
     !model.sidebarHidden() &&
@@ -2853,7 +2868,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   return (
     <View
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
-      class={`flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground ${rootFont()}`}
+      class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
     >
       <ResizablePanelGroup
         orientation="horizontal"

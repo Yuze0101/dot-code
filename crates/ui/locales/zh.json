@@ -353,16 +353,35 @@
       },
       "layout": {
         "density": "密度",
-        "density_description": "列表与消息各行的间距。"
+        "density_description": "列表与消息各行的间距。",
+        "render_scale": "渲染比例",
+        "render_scale_description": "缩放整个桌面界面：文字、间距、控件与图标。",
+        "render_scale_current": "当前：%{percent}",
+        "render_scale_terminal": "终端中不适用：终端单元格尺寸固定。",
+        "render_scale_unavailable": "当前 NSH 构建尚未提供 setUiScale；该偏好已保存，但暂时无法在此应用。"
       },
       "text": {
-        "font_label": "字体",
-        "font_description": "用于对话与消息框。",
-        "font_system": "系统默认",
-        "font_serif": "衬线体",
-        "font_mono": "等宽",
+        "font_label": "应用字体",
+        "font_description": "通过主题的 font-mono、font-display 与 font-sans 令牌应用于桌面窗口。建议使用等宽字体，以保持代码块与终端输出对齐。",
+        "font_terminal": "终端字体由终端宿主决定；此偏好应用于桌面窗口。",
+        "font_default": "默认（主题字体）",
+        "font_jetbrains_mono": "JetBrains Mono",
+        "font_menlo": "Menlo",
+        "font_consolas": "Consolas",
+        "font_sf_mono": "SF Mono",
+        "font_noto_sans_mono_cjk_sc": "Noto Sans Mono CJK SC",
+        "font_pingfang_sc": "PingFang SC",
+        "font_custom": "自定义字体族…",
+        "font_custom_label": "自定义字体族",
+        "font_custom_placeholder": "\"Iosevka\", monospace",
+        "font_apply": "应用",
+        "font_reset": "恢复默认",
+        "font_current": "当前：%{font}",
+        "font_error_empty": "请输入字体族名称或字体列表。",
+        "font_error_too_long": "字体族不能超过 256 个字符。",
+        "font_error_invalid": "请用逗号分隔字体族名称，不要包含 ; { } < > 或反斜杠。",
         "font_size_label": "字号",
-        "font_size_description": "用于对话与界面。"
+        "font_size_description": "通过 setFontScale 缩放文字，与渲染比例叠加生效。"
       },
       "language": {
         "label": "语言",

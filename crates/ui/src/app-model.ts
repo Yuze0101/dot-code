@@ -97,9 +97,10 @@ export interface FilePreviewTarget {
 export interface AppearancePrefs {
   themeId: ThemeId;
   scheme: "light" | "dark" | "system";
-  font: "system" | "serif" | "mono";
   size: number;
   density: "comfortable" | "compact";
+  fontFamily: string;
+  renderScale: number;
 }
 
 export interface ImageLightboxItem {

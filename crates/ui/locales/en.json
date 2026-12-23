@@ -353,16 +353,35 @@
       },
       "layout": {
         "density": "Density",
-        "density_description": "Room between lines of lists and messages."
+        "density_description": "Room between lines of lists and messages.",
+        "render_scale": "Render scale",
+        "render_scale_description": "Scales the whole desktop interface: text, spacing, controls and icons.",
+        "render_scale_current": "Current: %{percent}",
+        "render_scale_terminal": "Not applicable in the terminal: terminal cells have a fixed size.",
+        "render_scale_unavailable": "This NSH build does not expose setUiScale yet. The preference is saved but cannot be applied here."
       },
       "text": {
-        "font_label": "Font",
-        "font_description": "Of conversations and the message box.",
-        "font_system": "System default",
-        "font_serif": "Serif",
-        "font_mono": "Mono",
+        "font_label": "App font",
+        "font_description": "Applied across desktop windows through the theme's font-mono, font-display and font-sans tokens. A monospace family is recommended so code blocks and terminal output stay aligned.",
+        "font_terminal": "Terminal font is chosen by the terminal host; this preference applies to desktop windows.",
+        "font_default": "Default (theme font)",
+        "font_jetbrains_mono": "JetBrains Mono",
+        "font_menlo": "Menlo",
+        "font_consolas": "Consolas",
+        "font_sf_mono": "SF Mono",
+        "font_noto_sans_mono_cjk_sc": "Noto Sans Mono CJK SC",
+        "font_pingfang_sc": "PingFang SC",
+        "font_custom": "Custom font-family…",
+        "font_custom_label": "Custom font-family",
+        "font_custom_placeholder": "\"Iosevka\", monospace",
+        "font_apply": "Apply",
+        "font_reset": "Reset to default",
+        "font_current": "Current: %{font}",
+        "font_error_empty": "Enter a font family name or stack.",
+        "font_error_too_long": "Font family must be at most 256 characters.",
+        "font_error_invalid": "Use family names separated by commas; do not include ; { } < > or backslashes.",
         "font_size_label": "Font size",
-        "font_size_description": "Of conversations and the interface."
+        "font_size_description": "Scales text with setFontScale; combines with render scale."
       },
       "language": {
         "label": "Language",
