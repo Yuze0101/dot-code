@@ -4,7 +4,6 @@ use crate::error::HostError;
 use crate::home::Home;
 use crate::host::{Host, ProjectInfo};
 use crate::skills::{discover_skills, SkillInfo};
-use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -161,36 +160,10 @@ impl Host {
         }
         let key = canonical.to_string_lossy().into_owned();
         let config = Config::load(&self.home)?;
-        if let Some(items) = config.project_scripts.get(&key) {
-            return Ok(ProjectScripts {
-                items: items.clone(),
-            });
-        }
-        let package = canonical.join("package.json");
-        let text = match fs::read_to_string(&package) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(ProjectScripts::default());
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| HostError::message(format!("invalid package.json: {error}")))?;
-        let items = value
-            .get("scripts")
-            .and_then(Value::as_object)
-            .map(|scripts| {
-                scripts
-                    .iter()
-                    .filter_map(|(name, command)| {
-                        command.as_str().map(|command| ProjectScript {
-                            name: name.clone(),
-                            command: command.to_string(),
-                            setup: false,
-                        })
-                    })
-                    .collect()
-            })
+        let items = config
+            .project_scripts
+            .get(&key)
+            .cloned()
             .unwrap_or_default();
         Ok(ProjectScripts { items })
     }
@@ -209,8 +182,8 @@ impl Host {
                 canonical.display()
             )));
         }
-        if items.len() > 200 {
-            return Err(HostError::message("too many project scripts; limit 200"));
+        if items.len() > 30 {
+            return Err(HostError::message("too many project scripts; limit 30"));
         }
         let mut normalized = Vec::with_capacity(items.len());
         for item in items {
@@ -219,7 +192,7 @@ impl Host {
             if name.is_empty() {
                 return Err(HostError::message("script name is required"));
             }
-            if name.chars().count() > 120 || name.chars().any(char::is_control) {
+            if name.chars().count() > 60 || name.chars().any(char::is_control) {
                 return Err(HostError::message("script name is invalid"));
             }
             if command.is_empty() {
@@ -227,7 +200,11 @@ impl Host {
                     "script command is required for {name}"
                 )));
             }
-            if command.chars().count() > 4000 || command.contains('\0') {
+            if command.chars().count() > 4000
+                || command.contains('\0')
+                || command.contains('\n')
+                || command.contains('\r')
+            {
                 return Err(HostError::message(format!(
                     "script command is invalid for {name}"
                 )));

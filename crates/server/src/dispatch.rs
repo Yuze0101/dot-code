@@ -92,6 +92,12 @@ pub(crate) fn dispatch_core(
         "git_log" => Ok(json!(
             core.git_log(arg::<String>(params, 0)?, arg::<u32>(params, 1)?)
         )),
+        "git_commit" => Ok(json!(core.git_commit(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<u64>(params, 2)?,
+            arg::<u32>(params, 3)?
+        ))),
         "git_branches" => Ok(json!(core.git_branches(arg::<String>(params, 0)?))),
         "git_branch_action" => Ok(json!(core.git_branch_action(
             arg::<String>(params, 0)?,
@@ -123,6 +129,11 @@ pub(crate) fn dispatch_core(
         "remove_worktree" => Ok(json!(
             core.remove_worktree(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
         )),
+        "create_pr" => Ok(json!(core.create_pr(
+            arg::<String>(params, 0)?,
+            arg::<String>(params, 1)?,
+            arg::<String>(params, 2)?
+        ))),
         "load_review" => Ok(json!(core.load_review(arg::<String>(params, 0)?))),
         "set_tool_permission" => Ok(json!(
             core.set_tool_permission(arg::<String>(params, 0)?, arg::<String>(params, 1)?)
@@ -160,7 +171,8 @@ pub(crate) fn dispatch_core(
             arg::<String>(params, 0)?,
             arg::<String>(params, 1)?,
             arg::<String>(params, 2)?,
-            arg::<Option<String>>(params, 3)?
+            arg::<Option<String>>(params, 3)?,
+            arg::<Option<u32>>(params, 4)?
         ))),
         "export_session" => Ok(json!(core.export_session(
             arg::<String>(params, 0)?,

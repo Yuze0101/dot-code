@@ -18,6 +18,7 @@ import {
   PopoverTrigger,
 } from "nsh-glyph";
 import type { AppModel } from "./app-model";
+import { createPullRequest } from "./git-pr";
 import { prettyShortcut } from "./shortcuts";
 import { compactUi } from "./i18n";
 import { baseName, Divider, IconButton, MenuPanel, MenuRow, WithTooltip } from "./ui-kit";
@@ -384,6 +385,33 @@ export function MainHeader(props: { model: AppModel }) {
     return null;
   };
 
+  const commitNow = (action: "commit" | "commit-push", cwd: string, message: string) => {
+    const committed = parseJson<{ ok?: boolean; error?: string }>(
+      model.client.commit?.(cwd, message) ?? "",
+      { ok: false },
+    );
+    if (!committed.ok) {
+      model.refresh();
+      model.toast(committed.error ?? t("header.commit_failed"), undefined, "danger");
+      return;
+    }
+    if (action === "commit-push") {
+      const pushed = parseJson<{ ok?: boolean; error?: string }>(
+        model.client.gitAction(cwd, "push"),
+        { ok: false },
+      );
+      model.refresh();
+      if (!pushed.ok) {
+        model.toast(pushed.error ?? t("header.commit_push_failed"), undefined, "danger");
+        return;
+      }
+      model.toast(t("header.committed_and_pushed"));
+      return;
+    }
+    model.refresh();
+    model.toast(t("header.committed"));
+  };
+
   const commitAll = (action: "commit" | "commit-push", description: string) => {
     const cwd = snapshot().cwd || snapshot().currentProject.cwd;
     if (!cwd) {
@@ -414,45 +442,37 @@ export function MainHeader(props: { model: AppModel }) {
           model.toast(files.error ?? t("header.read_changed_files_failed"), undefined, "danger");
           return;
         }
-        const paths = (files.files ?? []).map((file) => file.path).filter(Boolean);
-        if (paths.length > 0) {
-          if (!model.client.stagePaths) {
-            model.toast(t("header.stage_unavailable"), undefined, "danger");
-            return;
-          }
-          const staged = parseJson<{ ok?: boolean; error?: string }>(
-            model.client.stagePaths(cwd, paths),
-            { ok: false },
-          );
-          if (!staged.ok) {
-            model.toast(staged.error ?? t("header.stage_failed"), undefined, "danger");
-            return;
-          }
-        }
-        const committed = parseJson<{ ok?: boolean; error?: string }>(
-          model.client.commit?.(cwd, message) ?? "",
-          { ok: false },
-        );
-        if (!committed.ok) {
-          model.refresh();
-          model.toast(committed.error ?? t("header.commit_failed"), undefined, "danger");
+        const list = files.files ?? [];
+        const stagedCount = list.filter((file) => file.staged).length;
+        if (stagedCount > 0) {
+          commitNow(action, cwd, message);
           return;
         }
-        if (action === "commit-push") {
-          const pushed = parseJson<{ ok?: boolean; error?: string }>(
-            model.client.gitAction(cwd, "push"),
-            { ok: false },
-          );
-          model.refresh();
-          if (!pushed.ok) {
-            model.toast(pushed.error ?? t("header.commit_push_failed"), undefined, "danger");
-            return;
-          }
-          model.toast(t("header.committed_and_pushed"));
+        const paths = list.map((file) => file.path).filter(Boolean);
+        if (paths.length === 0) {
+          model.toast(t("header.nothing_to_commit"), undefined, "danger");
           return;
         }
-        model.refresh();
-        model.toast(t("header.committed"));
+        model.confirm({
+          title: t("header.stage_all_title"),
+          body: t("header.stage_all_body", { count: paths.length }),
+          confirmLabel: t("header.stage_all_confirm"),
+          onConfirm: () => {
+            if (!model.client.stagePaths) {
+              model.toast(t("header.stage_unavailable"), undefined, "danger");
+              return;
+            }
+            const staged = parseJson<{ ok?: boolean; error?: string }>(
+              model.client.stagePaths(cwd, paths),
+              { ok: false },
+            );
+            if (!staged.ok) {
+              model.toast(staged.error ?? t("header.stage_failed"), undefined, "danger");
+              return;
+            }
+            commitNow(action, cwd, message);
+          },
+        });
       },
     });
   };
@@ -551,6 +571,9 @@ export function MainHeader(props: { model: AppModel }) {
   };
 
   const addDraftRow = () => {
+    if (scriptDraft().length >= 30) {
+      return;
+    }
     scriptDraft.update((rows) => [...rows, blankScript()]);
   };
 
@@ -582,9 +605,21 @@ export function MainHeader(props: { model: AppModel }) {
 
   const runScript = (item: ProjectScriptRow) => {
     closeMenus();
-    let sid = model.activeId();
+    const cwd = projectCwd();
+    if (!cwd) {
+      model.toast(t("header.choose_project_first"), undefined, "danger");
+      return;
+    }
+    const current = snapshot();
+    const activeRow = current.sessions.find((session) => session.id === current.activeId);
+    let sid = activeRow && activeRow.cwd === cwd ? activeRow.id : null;
     if (!sid) {
-      const cwd = projectCwd();
+      const existing = current.sessions.find(
+        (session) => !session.archived && session.cwd === cwd,
+      );
+      sid = existing?.id ?? null;
+    }
+    if (!sid) {
       if (!model.client.createSession) {
         model.toast(t("header.open_conversation_for_script"), undefined, "danger");
         return;
@@ -603,10 +638,12 @@ export function MainHeader(props: { model: AppModel }) {
       }
       sid = created.id;
       model.refresh();
+    }
+    if (model.activeId() !== sid) {
       model.client.select(sid);
       model.refresh();
     }
-    if (!sid) {
+    if (!sid || model.activeId() !== sid) {
       model.toast(t("header.open_conversation_for_script"), undefined, "danger");
       return;
     }
@@ -965,6 +1002,20 @@ export function MainHeader(props: { model: AppModel }) {
                         model.openDrawer("git");
                       }}
                     />
+                    <MenuRow
+                      label={t("drawer.git.create_pr")}
+                      icon="git-branch"
+                      onPress={() => {
+                        closeMenus();
+                        createPullRequest(
+                          model,
+                          snapshot().cwd ||
+                            snapshot().currentProject.cwd ||
+                            snapshot().git.root ||
+                            "",
+                        );
+                      }}
+                    />
                   </If>
                   <If when={projectCwd().length > 0}>
                     <Divider />
@@ -1045,6 +1096,7 @@ export function MainHeader(props: { model: AppModel }) {
                   icon="plus"
                   variant="outline"
                   size="xs"
+                  disabled={scriptDraft().length >= 30}
                   onPress={addDraftRow}
                 />
               </View>

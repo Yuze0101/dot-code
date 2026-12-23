@@ -48,7 +48,7 @@ import {
   NoticeBanner,
   WithTooltip,
 } from "./ui-kit";
-import type { ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
+import type { GitBranchRow, ProfileInfo, Snapshot, UserCommandRow } from "./workspace-types";
 import { compactUi } from "./i18n";
 import {
   BUILTIN_COMMANDS,
@@ -62,6 +62,7 @@ import {
   parseActionResult,
   parseJson,
 } from "./workspace-state";
+import { runWorktreeSetup } from "./worktree-setup";
 
 function attachmentGlyph(attachment: AttachmentDraft): string {
   if (attachment.kind === "image") {
@@ -891,6 +892,7 @@ function AttachButton(props: { model: AppModel }) {
 function BranchChip(props: { model: AppModel }) {
   const model = props.model;
   const open = signal(false);
+  const branches = signal<GitBranchRow[]>([]);
   const snapshot = () => model.state();
   const branch = () => snapshot().git.branch ?? "";
   const close = () => open.set(false);
@@ -898,6 +900,40 @@ function BranchChip(props: { model: AppModel }) {
     snapshot().git.stagedCount +
     snapshot().git.unstagedCount +
     snapshot().git.untrackedCount;
+  const otherBranches = () => branches().filter((item) => !item.current).slice(0, 12);
+  const loadBranches = () => {
+    if (!model.client.gitBranches) {
+      branches.set([]);
+      return;
+    }
+    const parsed = parseJson<{ ok?: boolean; branches?: GitBranchRow[]; error?: string }>(
+      model.client.gitBranches(snapshot().cwd),
+      { ok: false },
+    );
+    branches.set(parsed.ok ? parsed.branches ?? [] : []);
+  };
+  const switchBranch = (name: string) => {
+    close();
+    if (!model.client.gitBranchAction) {
+      model.toast(t("composer.branch_switch_unavailable"), undefined, "danger");
+      return;
+    }
+    const result = parseJson<{ ok: boolean; error?: string }>(
+      model.client.gitBranchAction(snapshot().cwd, "switch", name),
+      { ok: false, error: t("composer.branch_switch_failed", { name }) },
+    );
+    model.refresh();
+    if (!result.ok) {
+      model.toast(
+        result.error ?? t("composer.branch_switch_failed", { name }),
+        undefined,
+        "danger",
+      );
+      return;
+    }
+    model.toast(t("composer.switched_to_branch", { name }));
+    loadBranches();
+  };
   const createBranch = () => {
     close();
     model.prompt({
@@ -937,6 +973,7 @@ function BranchChip(props: { model: AppModel }) {
   };
   const createWorktree = () => {
     close();
+    const source = snapshot().currentProject.cwd || snapshot().cwd;
     model.prompt({
       title: t("composer.new_worktree_title"),
       body: t("composer.new_worktree_body"),
@@ -948,13 +985,19 @@ function BranchChip(props: { model: AppModel }) {
           return;
         }
         const raw = model.client.createWorktree(snapshot().cwd, name, null);
-        const result = parseJson<{ ok: boolean; error?: string; message?: string }>(
-          raw,
-          { ok: false, error: t("composer.create_worktree_failed") },
-        );
+        const result = parseJson<{
+          ok: boolean;
+          error?: string;
+          message?: string;
+          worktree?: { path?: string };
+        }>(raw, { ok: false, error: t("composer.create_worktree_failed") });
         model.refresh();
         if (result.ok) {
           model.toast(result.message ?? t("composer.worktree_created"));
+          const path = result.worktree?.path;
+          if (path) {
+            runWorktreeSetup(model, source, path);
+          }
         } else {
           model.toast(
             result.error ?? t("composer.create_worktree_failed"),
@@ -971,7 +1014,12 @@ function BranchChip(props: { model: AppModel }) {
         placement="top"
         align="start"
         open={open()}
-        onOpenChange={({ open: next }) => open.set(next)}
+        onOpenChange={({ open: next }) => {
+          open.set(next);
+          if (next) {
+            loadBranches();
+          }
+        }}
       >
         <PopoverTrigger
           label={null}
@@ -1007,6 +1055,17 @@ function BranchChip(props: { model: AppModel }) {
               })}
               disabled
             />
+            <If when={otherBranches().length > 0}>
+              <Divider />
+              <MenuHeading text={t("composer.switch_branch_heading")} />
+              {otherBranches().map((item) => (
+                <MenuRow
+                  label={item.name}
+                  icon="git-branch"
+                  onPress={() => switchBranch(item.name)}
+                />
+              ))}
+            </If>
             <Divider />
             <MenuRow
               label={t("composer.new_branch_menu")}

@@ -5926,7 +5926,7 @@ for line in sys.stdin:
 }
 
 #[test]
-fn project_scripts_read_package_and_keep_saved_overrides() {
+fn project_scripts_ignore_package_json_and_enforce_limits() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     fs::write(
@@ -5936,14 +5936,7 @@ fn project_scripts_read_package_and_keep_saved_overrides() {
     .unwrap();
     let host = Host::at(home.path().to_path_buf()).unwrap();
     let scripts = host.project_scripts(work.path()).unwrap();
-    let names: Vec<&str> = scripts
-        .items
-        .iter()
-        .map(|item| item.name.as_str())
-        .collect();
-    assert!(names.contains(&"build"));
-    assert!(names.contains(&"test"));
-    assert!(scripts.items.iter().all(|item| !item.setup));
+    assert!(scripts.items.is_empty());
     let saved = host
         .save_project_scripts(
             work.path(),
@@ -5981,6 +5974,34 @@ fn project_scripts_read_package_and_keep_saved_overrides() {
             }],
         )
         .is_err());
+    assert!(host
+        .save_project_scripts(
+            work.path(),
+            vec![ProjectScript {
+                name: "x".repeat(61),
+                command: "echo ok".to_string(),
+                setup: false,
+            }],
+        )
+        .is_err());
+    assert!(host
+        .save_project_scripts(
+            work.path(),
+            vec![ProjectScript {
+                name: "multi".to_string(),
+                command: "echo one\necho two".to_string(),
+                setup: false,
+            }],
+        )
+        .is_err());
+    let too_many: Vec<ProjectScript> = (0..31)
+        .map(|index| ProjectScript {
+            name: format!("s{index}"),
+            command: "echo ok".to_string(),
+            setup: false,
+        })
+        .collect();
+    assert!(host.save_project_scripts(work.path(), too_many).is_err());
     let other = tempfile::tempdir().unwrap();
     assert!(host.project_scripts(other.path()).unwrap().items.is_empty());
 }

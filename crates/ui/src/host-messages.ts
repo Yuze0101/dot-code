@@ -2473,7 +2473,7 @@ const RULES: MessageRule[] = [
     render: (m) => t("host.errors.invalid_package_json", { error: m[1] }),
   },
   {
-    pattern: /^too many project scripts; limit 200$/,
+    pattern: /^too many project scripts; limit 30$/,
     render: () => t("host.errors.too_many_project_scripts"),
   },
   {

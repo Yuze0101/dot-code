@@ -121,6 +121,8 @@ export interface ComposerPanelRequest {
 export interface TerminalCommandRequest {
   command: string;
   name?: string;
+  sessionId?: string | null;
+  followUps?: { command: string; name?: string }[];
   seq: number;
 }
 

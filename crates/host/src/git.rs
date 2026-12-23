@@ -4,6 +4,7 @@ use crate::host::Host;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -13,6 +14,7 @@ use std::str::FromStr;
 const UNDO_WINDOW_SECONDS: i64 = 600;
 const MAX_PATCH_BYTES: usize = 262_144;
 const MAX_UNTRACKED_BYTES: u64 = 1024 * 1024;
+const MAX_COMMIT_CHUNK: usize = 262_144;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,6 +116,38 @@ pub struct GitRemote {
     pub url: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitFile {
+    pub path: String,
+    pub added: u32,
+    pub removed: u32,
+    pub binary: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitCommitDetail {
+    pub hash: String,
+    pub short_hash: String,
+    pub subject: String,
+    pub author: String,
+    pub date: String,
+    pub files: Vec<GitCommitFile>,
+    pub patch: String,
+    pub next_offset: u64,
+    pub eof: bool,
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestResult {
+    pub url: Option<String>,
+    pub created: bool,
+    pub output: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitAction {
     Fetch,
@@ -148,29 +182,134 @@ pub(crate) struct StatusCounts {
     pub conflicts: u32,
 }
 
+fn clear_git_env(command: &mut Command) {
+    let keys: Vec<OsString> = std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| key.to_string_lossy().starts_with("GIT_"))
+        .collect();
+    for key in keys {
+        command.env_remove(key);
+    }
+}
+
+fn prepare_git_command(command: &mut Command) {
+    clear_git_env(command);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .stdin(Stdio::null());
+}
+
 pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Option<Output> {
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("--no-optional-locks")
         .args(["-c", "core.fileMode=false", "-c", "core.quotePath=false"])
         .arg("-C")
         .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .output()
-        .ok()
+        .args(args);
+    prepare_git_command(&mut command);
+    command.output().ok()
 }
 
 pub(crate) fn git_stdout(dir: &Path, args: &[&str]) -> Result<String, HostError> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args(["-c", "core.fileMode=false", "-c", "core.quotePath=false"])
         .arg("-C")
         .arg(dir)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .args(args);
+    prepare_git_command(&mut command);
+    let output = command
         .output()
         .map_err(|error| HostError::message(format!("failed to run git: {error}")))?;
+    if !output.status.success() {
+        return Err(HostError::message(git_error(&output)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn dev_null() -> &'static str {
+    if cfg!(windows) {
+        "NUL"
+    } else {
+        "/dev/null"
+    }
+}
+
+fn configured_filter_names(dir: &Path) -> Vec<String> {
+    let Some(output) = git_output(
+        dir,
+        &["config", "-z", "--includes", "--get-regexp", r"^filter\."],
+    ) else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let mut names = HashSet::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        let text = String::from_utf8_lossy(entry);
+        let Some(key) = text.split('\n').next() else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("filter.") else {
+            continue;
+        };
+        let Some(dot) = rest.rfind('.') else {
+            continue;
+        };
+        let name = &rest[..dot];
+        if !name.is_empty() {
+            names.insert(name.to_string());
+        }
+    }
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+fn filter_disable_args(dir: &Path) -> Vec<String> {
+    let mut args = Vec::new();
+    for name in configured_filter_names(dir) {
+        for (field, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            args.push("-c".to_string());
+            args.push(format!("filter.{name}.{field}={value}"));
+        }
+    }
+    args
+}
+
+fn git_read_output(dir: &Path, args: &[&str], disable_filters: bool) -> Option<Output> {
+    let mut command = Command::new("git");
+    command
+        .arg("--no-optional-locks")
+        .arg("-c")
+        .arg(format!("core.hooksPath={}", dev_null()))
+        .arg("-c")
+        .arg("log.showSignature=false")
+        .arg("-c")
+        .arg("core.fileMode=false")
+        .arg("-c")
+        .arg("core.quotePath=false");
+    if disable_filters {
+        for arg in filter_disable_args(dir) {
+            command.arg(arg);
+        }
+    }
+    command.arg("-C").arg(dir).args(args);
+    prepare_git_command(&mut command);
+    command.output().ok()
+}
+
+fn git_read_stdout(dir: &Path, args: &[&str], disable_filters: bool) -> Result<String, HostError> {
+    let output = git_read_output(dir, args, disable_filters)
+        .ok_or_else(|| HostError::message("failed to run git."))?;
     if !output.status.success() {
         return Err(HostError::message(git_error(&output)));
     }
@@ -188,9 +327,16 @@ pub(crate) fn git_error(output: &Output) -> String {
 }
 
 pub(crate) fn repository_counts(root: &Path) -> Option<StatusCounts> {
-    let output = git_output(
+    let output = git_read_output(
         root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+        true,
     )?;
     if !output.status.success() {
         return None;
@@ -242,12 +388,12 @@ impl Host {
         };
         let counts = repository_counts(&root).unwrap_or_default();
         let branch = changes::current_branch(&root);
-        let head = git_output(&root, &["rev-parse", "--short", "HEAD"])
+        let head = git_read_output(&root, &["rev-parse", "--short", "HEAD"], false)
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
             .filter(|value| !value.is_empty());
         let detached = branch.is_none() && head.is_some();
-        let upstream = git_output(
+        let upstream = git_read_output(
             &root,
             &[
                 "rev-parse",
@@ -255,12 +401,13 @@ impl Host {
                 "--symbolic-full-name",
                 "@{upstream}",
             ],
+            false,
         )
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
         .filter(|value| !value.is_empty());
         let (ahead, behind) = match upstream.as_deref() {
-            Some(upstream) => git_output(
+            Some(upstream) => git_read_output(
                 &root,
                 &[
                     "rev-list",
@@ -268,6 +415,7 @@ impl Host {
                     "--count",
                     &format!("HEAD...{upstream}"),
                 ],
+                false,
             )
             .filter(|output| output.status.success())
             .and_then(|output| parse_ahead_behind(&String::from_utf8_lossy(&output.stdout)))
@@ -295,7 +443,7 @@ impl Host {
         } else {
             (Some(true), None)
         };
-        let remotes = git_output(&root, &["remote"])
+        let remotes = git_read_output(&root, &["remote"], false)
             .filter(|output| output.status.success())
             .map(|output| {
                 String::from_utf8_lossy(&output.stdout)
@@ -312,12 +460,12 @@ impl Host {
             .cloned()
             .or_else(|| remotes.first().cloned());
         let remote_url = remote.as_deref().and_then(|remote| {
-            git_output(&root, &["remote", "get-url", remote])
+            git_read_output(&root, &["remote", "get-url", remote], false)
                 .filter(|output| output.status.success())
                 .map(|output| sanitize_remote_url(String::from_utf8_lossy(&output.stdout).trim()))
                 .filter(|value| !value.is_empty())
         });
-        let stash_count = git_output(&root, &["stash", "list"])
+        let stash_count = git_read_output(&root, &["stash", "list"], false)
             .filter(|output| output.status.success())
             .map(|output| {
                 String::from_utf8_lossy(&output.stdout)
@@ -512,13 +660,19 @@ impl Host {
         if untracked {
             return Ok(synthetic_new_file_patch(&root, &relative));
         }
-        let mut args = vec!["diff", "--no-color", "--no-ext-diff"];
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+        ];
         if staged {
             args.push("--cached");
         }
         args.push("--");
         args.push(&relative);
-        let output = git_output(&root, &args)
+        let output = git_read_output(&root, &args, true)
             .ok_or_else(|| HostError::message("failed to run git diff."))?;
         if !output.status.success() {
             return Err(HostError::message(git_error(&output)));
@@ -590,7 +744,7 @@ impl Host {
     pub fn git_log(&self, cwd: &Path, limit: u32) -> Result<Vec<GitLogEntry>, HostError> {
         let root = repository_root_required(cwd)?;
         let limit = limit.clamp(1, 200).to_string();
-        let output = git_output(
+        let output = git_read_output(
             &root,
             &[
                 "log",
@@ -598,6 +752,7 @@ impl Host {
                 &limit,
                 "--pretty=format:%H%x1f%h%x1f%s%x1f%an%x1f%aI",
             ],
+            false,
         )
         .ok_or_else(|| HostError::message("failed to run git log."))?;
         if !output.status.success() {
@@ -624,24 +779,175 @@ impl Host {
         Ok(entries)
     }
 
-    pub fn git_branches(&self, cwd: &Path) -> Result<Vec<GitBranch>, HostError> {
+    pub fn git_show(
+        &self,
+        cwd: &Path,
+        revision: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<GitCommitDetail, HostError> {
+        let revision = revision.trim();
+        if revision.len() < 4
+            || revision.len() > 64
+            || !revision
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        {
+            return Err(HostError::message("Invalid commit ID."));
+        }
         let root = repository_root_required(cwd)?;
-        let output = git_output(&root, &["branch", "--format=%(HEAD)%09%(refname:short)"])
-            .ok_or_else(|| HostError::message("failed to run git branch."))?;
+        let meta = git_read_stdout(
+            &root,
+            &[
+                "show",
+                "-s",
+                "--no-color",
+                "--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI",
+                revision,
+            ],
+            false,
+        )?;
+        let fields: Vec<&str> = meta.splitn(5, '\x1f').collect();
+        if fields.len() < 5 {
+            return Err(HostError::message("Could not read this commit."));
+        }
+        let output = git_read_output(
+            &root,
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--ignore-submodules=dirty",
+                "--format=",
+                revision,
+            ],
+            true,
+        )
+        .ok_or_else(|| HostError::message("failed to run git show."))?;
         if !output.status.success() {
             return Err(HostError::message(git_error(&output)));
         }
-        let merged: HashSet<String> =
-            git_output(&root, &["branch", "--format=%(refname:short)", "--merged"])
-                .filter(|output| output.status.success())
-                .map(|output| {
-                    String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .map(|line| line.trim().to_string())
-                        .filter(|name| !name.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
+        let patch = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stat = git_read_output(
+            &root,
+            &[
+                "show",
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--ignore-submodules=dirty",
+                "--format=",
+                revision,
+            ],
+            true,
+        )
+        .filter(|output| output.status.success())
+        .map(|output| parse_numstat_list(&output.stdout))
+        .unwrap_or_default();
+        let size = patch.len() as u64;
+        let (text, next_offset, eof) =
+            slice_text_chunk(&patch, offset, limit.min(MAX_COMMIT_CHUNK));
+        Ok(GitCommitDetail {
+            hash: fields[0].to_string(),
+            short_hash: fields[1].to_string(),
+            subject: fields[2].to_string(),
+            author: fields[3].to_string(),
+            date: fields[4].to_string(),
+            files: stat,
+            patch: text,
+            next_offset,
+            eof,
+            size,
+        })
+    }
+
+    pub fn create_pr(
+        &self,
+        cwd: &Path,
+        title: &str,
+        body: &str,
+    ) -> Result<PullRequestResult, HostError> {
+        let root = repository_root_required(cwd)?;
+        let status = self.git_status(&root);
+        let branch = status.branch.clone().ok_or_else(|| {
+            HostError::message("Switch to a branch before opening a pull request.")
+        })?;
+        let remote = status
+            .remote
+            .clone()
+            .ok_or_else(|| HostError::message("Add a remote before opening a pull request."))?;
+        let default = default_branch(&root, &remote);
+        if !default.is_empty() && branch == default {
+            return Err(HostError::message(format!(
+                "Create a branch for this work first: pull requests go into {default}."
+            )));
+        }
+        let remote_url = status
+            .remote_url
+            .clone()
+            .or_else(|| remote_raw_url(&root, &remote))
+            .unwrap_or_default();
+        if status.upstream.is_none() || status.ahead > 0 {
+            let (push_remote, into, track) = if let Some(upstream) = status.upstream.as_deref() {
+                let (upstream_remote, upstream_branch) = upstream
+                    .split_once('/')
+                    .map(|(remote, branch)| (remote.to_string(), branch.to_string()))
+                    .unwrap_or((remote.clone(), branch.clone()));
+                (upstream_remote, upstream_branch, false)
+            } else {
+                (remote.clone(), branch.clone(), true)
+            };
+            push_ref(&root, &push_remote, &branch, &into, track)?;
+        }
+        if command_in_path("gh") {
+            let output = gh_pr_create(&root, &branch, &default, title, body)?;
+            let url = output
+                .split_whitespace()
+                .rev()
+                .find(|word| word.starts_with("https://"))
+                .map(str::to_string);
+            return Ok(PullRequestResult {
+                url,
+                created: true,
+                output,
+            });
+        }
+        let url = compare_url(&remote_url, &default, &branch)?;
+        Ok(PullRequestResult {
+            url: Some(url),
+            created: false,
+            output: String::new(),
+        })
+    }
+
+    pub fn git_branches(&self, cwd: &Path) -> Result<Vec<GitBranch>, HostError> {
+        let root = repository_root_required(cwd)?;
+        let output = git_read_output(
+            &root,
+            &["branch", "--format=%(HEAD)%09%(refname:short)"],
+            false,
+        )
+        .ok_or_else(|| HostError::message("failed to run git branch."))?;
+        if !output.status.success() {
+            return Err(HostError::message(git_error(&output)));
+        }
+        let merged: HashSet<String> = git_read_output(
+            &root,
+            &["branch", "--format=%(refname:short)", "--merged"],
+            false,
+        )
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| line.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
         let mut branches = Vec::new();
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let Some((marker, name)) = line.split_once('\t') else {
@@ -693,7 +999,7 @@ impl Host {
 
     pub fn git_remotes(&self, cwd: &Path) -> Result<Vec<GitRemote>, HostError> {
         let root = repository_root_required(cwd)?;
-        let output = git_output(&root, &["remote", "-v"])
+        let output = git_read_output(&root, &["remote", "-v"], false)
             .ok_or_else(|| HostError::message("failed to run git remote."))?;
         if !output.status.success() {
             return Err(HostError::message(git_error(&output)));
@@ -736,9 +1042,10 @@ impl Host {
             "add" => {
                 let url = url
                     .map(str::trim)
-                    .filter(|url| !url.is_empty() && !url.contains('\0'))
+                    .filter(|url| !url.is_empty())
                     .ok_or_else(|| HostError::message("Remote URL is required."))?;
-                git_stdout(&root, &["remote", "add", &name, url])?;
+                let url = validate_remote_url(url)?;
+                git_stdout(&root, &["remote", "add", &name, &url])?;
                 Ok(format!("Added remote {name}."))
             }
             "remove" => {
@@ -777,7 +1084,7 @@ impl Host {
             ));
         }
         let resolved_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-        let has_head = git_output(&root, &["rev-parse", "--verify", "HEAD"])
+        let has_head = git_read_output(&root, &["rev-parse", "--verify", "HEAD"], false)
             .is_some_and(|output| output.status.success());
         let requested: Vec<String> = paths
             .iter()
@@ -870,9 +1177,16 @@ struct Numstat {
 }
 
 fn status_entries(root: &Path) -> Result<Vec<StatusEntry>, HostError> {
-    let output = git_output(
+    let output = git_read_output(
         root,
-        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=dirty",
+        ],
+        true,
     )
     .ok_or_else(|| HostError::message("failed to run git status."))?;
     if !output.status.success() {
@@ -912,11 +1226,18 @@ fn lookup_status<'a>(entries: &'a [StatusEntry], path: &str) -> Option<&'a Statu
 }
 
 fn numstat_map(root: &Path, staged: bool) -> HashMap<String, Numstat> {
-    let mut args = vec!["diff", "--numstat", "-z", "--no-ext-diff"];
+    let mut args = vec![
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=dirty",
+    ];
     if staged {
         args.push("--cached");
     }
-    let Some(output) = git_output(root, &args) else {
+    let Some(output) = git_read_output(root, &args, true) else {
         return HashMap::new();
     };
     if !output.status.success() {
@@ -973,6 +1294,281 @@ fn parse_numstat(stdout: &[u8]) -> HashMap<String, Numstat> {
         }
     }
     map
+}
+
+fn parse_numstat_list(stdout: &[u8]) -> Vec<GitCommitFile> {
+    let fields: Vec<&[u8]> = stdout.split(|byte| *byte == 0).collect();
+    let mut files = Vec::new();
+    let mut index = 0;
+    while index < fields.len() {
+        let field = fields[index];
+        if field.is_empty() {
+            index += 1;
+            continue;
+        }
+        let mut parts = field.splitn(3, |byte| *byte == b'\t');
+        let (Some(added_raw), Some(removed_raw)) = (parts.next(), parts.next()) else {
+            index += 1;
+            continue;
+        };
+        let path_part = parts.next().unwrap_or(&[]);
+        let mut consumed = 1;
+        let path = if path_part.is_empty() {
+            if index + 2 < fields.len() {
+                consumed = 3;
+                String::from_utf8_lossy(fields[index + 2]).into_owned()
+            } else {
+                index += 1;
+                continue;
+            }
+        } else {
+            String::from_utf8_lossy(path_part).into_owned()
+        };
+        index += consumed;
+        let added = String::from_utf8_lossy(added_raw).parse::<u32>();
+        let removed = String::from_utf8_lossy(removed_raw).parse::<u32>();
+        let (added, removed, binary) = match (added, removed) {
+            (Ok(added), Ok(removed)) => (added, removed, false),
+            _ => (0, 0, true),
+        };
+        if !path.is_empty() {
+            files.push(GitCommitFile {
+                path,
+                added,
+                removed,
+                binary,
+            });
+        }
+    }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files
+}
+
+fn slice_text_chunk(text: &str, offset: u64, limit: usize) -> (String, u64, bool) {
+    let len = text.len();
+    let mut start = offset.min(len as u64) as usize;
+    while start < len && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let limit = limit.max(1);
+    let mut end = (start + limit).min(len);
+    while end > start && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let next = end as u64;
+    (text[start..end].to_string(), next, next >= len as u64)
+}
+
+fn remote_raw_url(root: &Path, remote: &str) -> Option<String> {
+    git_read_output(root, &["remote", "get-url", remote], false)
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn default_branch(root: &Path, remote: &str) -> String {
+    if !remote.is_empty() {
+        let reference = format!("refs/remotes/{remote}/HEAD");
+        if let Ok(head) = git_read_stdout(
+            root,
+            &["symbolic-ref", "--quiet", "--short", &reference],
+            false,
+        ) {
+            let head = head.trim();
+            if !head.is_empty() {
+                return head
+                    .strip_prefix(&format!("{remote}/"))
+                    .unwrap_or(head)
+                    .to_string();
+            }
+        }
+    }
+    let branches = git_read_output(
+        root,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        false,
+    )
+    .filter(|output| output.status.success())
+    .map(|output| {
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    ["main", "master", "trunk"]
+        .into_iter()
+        .find(|name| branches.iter().any(|branch| branch == name))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn remote_web_url(remote: &str) -> Option<String> {
+    let remote = remote.trim();
+    if remote.is_empty() {
+        return None;
+    }
+    let allowed_host = |host: &str| {
+        !host.is_empty()
+            && host.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+            })
+    };
+    let allowed_path = |path: &str| {
+        !path.is_empty()
+            && path.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '/')
+            })
+    };
+    let clean = |path: &str| {
+        let path = path.trim_matches('/');
+        path.strip_suffix(".git").unwrap_or(path).to_string()
+    };
+    if let Some((_, rest)) = remote.split_once('@') {
+        if let Some((host, path)) = rest.split_once(':') {
+            let path = clean(path);
+            if allowed_host(host) && allowed_path(&path) {
+                return Some(format!("https://{host}/{path}"));
+            }
+        }
+    }
+    for scheme in ["https://", "ssh://"] {
+        if let Some(rest) = remote.strip_prefix(scheme) {
+            if let Some((authority, path)) = rest.split_once('/') {
+                let host = authority.rsplit('@').next().unwrap_or(authority);
+                let host = host.split(':').next().unwrap_or(host);
+                let path = clean(path);
+                if allowed_host(host) && allowed_path(&path) {
+                    return Some(format!("https://{host}/{path}"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(*byte as char);
+        } else {
+            encoded.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    encoded
+}
+
+fn compare_url(remote: &str, default_branch: &str, branch: &str) -> Result<String, HostError> {
+    let web = remote_web_url(remote).ok_or_else(|| {
+        HostError::message(
+            "Install the GitHub CLI (gh), or add a GitHub remote, to open a pull request from here.",
+        )
+    })?;
+    let base = if default_branch.is_empty() {
+        "main"
+    } else {
+        default_branch
+    };
+    Ok(format!(
+        "{web}/compare/{}...{}?expand=1",
+        percent_encode(base),
+        percent_encode(branch)
+    ))
+}
+
+fn command_in_path(name: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&paths).any(|directory| {
+        let candidate = directory.join(name);
+        if cfg!(windows) {
+            candidate.is_file()
+                || candidate.with_extension("cmd").is_file()
+                || candidate.with_extension("exe").is_file()
+        } else {
+            candidate.is_file()
+        }
+    })
+}
+
+fn gh_pr_create(
+    root: &Path,
+    branch: &str,
+    default_branch: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, HostError> {
+    let mut command = Command::new("gh");
+    command.arg("pr").arg("create").arg("--head").arg(branch);
+    if !default_branch.is_empty() {
+        command.arg("--base").arg(default_branch);
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        command.arg("--fill");
+    } else {
+        let title: String = title.chars().take(300).collect();
+        let body: String = body.trim().chars().take(20_000).collect();
+        command.arg("--title").arg(title).arg("--body").arg(body);
+    }
+    command
+        .current_dir(root)
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null());
+    let output = command
+        .output()
+        .map_err(|error| HostError::message(format!("Could not run GitHub CLI (gh): {error}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let message = [stderr.as_str(), stdout.as_str()]
+            .into_iter()
+            .flat_map(str::lines)
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("gh pr create failed");
+        return Err(HostError::message(message.to_string()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn push_ref(
+    root: &Path,
+    remote: &str,
+    branch: &str,
+    into: &str,
+    set_upstream: bool,
+) -> Result<String, HostError> {
+    let mut command = Command::new("git");
+    command
+        .args([
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "core.fileMode=false",
+            "-C",
+        ])
+        .arg(root)
+        .args(["push", "--receive-pack=git-receive-pack"]);
+    if set_upstream {
+        command.arg("--set-upstream");
+    }
+    command
+        .arg("--")
+        .arg(remote)
+        .arg(format!("refs/heads/{branch}:refs/heads/{into}"));
+    prepare_git_command(&mut command);
+    let output = command
+        .output()
+        .map_err(|error| HostError::message(format!("failed to run git push: {error}")))?;
+    if !output.status.success() {
+        return Err(HostError::message(git_error(&output)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn untracked_stats(path: &Path) -> Option<(u32, bool)> {
@@ -1081,8 +1677,25 @@ fn git_switch_create(root: &Path, branch: &str) -> Result<(), HostError> {
 }
 
 fn synthetic_new_file_patch(root: &Path, relative: &str) -> GitDiff {
+    let path = root.join(relative);
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return GitDiff::default();
+    };
+    if metadata.file_type().is_symlink() {
+        let Ok(target) = fs::read_link(&path) else {
+            return GitDiff::default();
+        };
+        let target = target.to_string_lossy();
+        let patch = format!(
+            "diff --git a/{relative} b/{relative}\nnew file mode 120000\n--- /dev/null\n+++ b/{relative}\n@@ -0,0 +1 @@\n+{target}\n\\ No newline at end of file\n"
+        );
+        return GitDiff { patch, cut: false };
+    }
+    if !metadata.is_file() || metadata.len() > MAX_UNTRACKED_BYTES {
+        return GitDiff::default();
+    }
     let mut bytes = Vec::new();
-    let Some(file) = fs::File::open(root.join(relative)).ok() else {
+    let Some(file) = fs::File::open(&path).ok() else {
         return GitDiff::default();
     };
     if file
@@ -1163,8 +1776,70 @@ fn sanitize_remote_url(url: &str) -> String {
     format!("{}://{}", &url[..scheme_end], &authority[at + 1..])
 }
 
+fn validate_remote_url(raw: &str) -> Result<String, HostError> {
+    let url = raw.trim();
+    if url.is_empty()
+        || url.contains('\0')
+        || url.chars().any(char::is_control)
+        || url.chars().any(char::is_whitespace)
+    {
+        return Err(HostError::message("Remote URL is invalid."));
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        let path = rest.strip_prefix(authority).unwrap_or("");
+        if authority.is_empty()
+            || authority.contains('@')
+            || url.contains('?')
+            || url.contains('#')
+            || path.is_empty()
+            || path == "/"
+        {
+            return Err(HostError::message(
+                "Use an HTTPS URL without credentials, query parameters or fragments.",
+            ));
+        }
+        return Ok(url.to_string());
+    }
+    let Some((user, rest)) = url.split_once('@') else {
+        return Err(HostError::message(
+            "Use an HTTPS or user@host:repository Git URL.",
+        ));
+    };
+    let Some((host, path)) = rest.split_once(':') else {
+        return Err(HostError::message(
+            "Use an HTTPS or user@host:repository Git URL.",
+        ));
+    };
+    let allowed = |value: &str, extra: &str| {
+        !value.is_empty()
+            && value.chars().all(|character| {
+                character.is_ascii_alphanumeric()
+                    || matches!(character, '_' | '.' | '-')
+                    || extra.contains(character)
+            })
+    };
+    if !allowed(user, "") || !allowed(host, "") || !allowed(path, "/") {
+        return Err(HostError::message(
+            "Use an HTTPS or user@host:repository Git URL.",
+        ));
+    }
+    Ok(url.to_string())
+}
+
 fn staged_numstat(root: &Path) -> (u32, u32, u32) {
-    let Some(output) = git_output(root, &["diff", "--cached", "--numstat"]) else {
+    let Some(output) = git_read_output(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--numstat",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=dirty",
+        ],
+        true,
+    ) else {
         return (0, 0, 0);
     };
     if !output.status.success() {
@@ -1193,9 +1868,10 @@ fn staged_numstat(root: &Path) -> (u32, u32, u32) {
 }
 
 fn head_commit(root: &Path) -> Option<CommitInfo> {
-    let output = git_output(
+    let output = git_read_output(
         root,
         &["log", "-1", "--format=%H%x00%h%x00%s%x00%an%x00%ct"],
+        false,
     )?;
     if !output.status.success() {
         return None;
@@ -1227,7 +1903,7 @@ fn undo_availability(root: &Path, commit: Option<&CommitInfo>) -> (bool, bool, O
             Some("There is no commit to undo.".to_string()),
         );
     };
-    let parent = git_output(root, &["rev-parse", "--verify", "HEAD~1"])
+    let parent = git_read_output(root, &["rev-parse", "--verify", "HEAD~1"], false)
         .is_some_and(|output| output.status.success());
     if !parent {
         return (
@@ -1236,7 +1912,7 @@ fn undo_availability(root: &Path, commit: Option<&CommitInfo>) -> (bool, bool, O
             Some("The initial commit cannot be undone with a soft reset.".to_string()),
         );
     }
-    let parents = git_output(root, &["rev-list", "--parents", "-n", "1", "HEAD"])
+    let parents = git_read_output(root, &["rev-list", "--parents", "-n", "1", "HEAD"], false)
         .filter(|output| output.status.success())
         .map(|output| {
             String::from_utf8_lossy(&output.stdout)
@@ -1263,7 +1939,7 @@ fn undo_availability(root: &Path, commit: Option<&CommitInfo>) -> (bool, bool, O
             Some("Undo is only available for 10 minutes after committing.".to_string()),
         );
     }
-    let upstream = git_output(
+    let upstream = git_read_output(
         root,
         &[
             "rev-parse",
@@ -1271,11 +1947,12 @@ fn undo_availability(root: &Path, commit: Option<&CommitInfo>) -> (bool, bool, O
             "--symbolic-full-name",
             "@{upstream}",
         ],
+        false,
     )
     .filter(|output| output.status.success());
     if let Some(upstream) = upstream {
         let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_string();
-        let counts = git_output(
+        let counts = git_read_output(
             root,
             &[
                 "rev-list",
@@ -1283,6 +1960,7 @@ fn undo_availability(root: &Path, commit: Option<&CommitInfo>) -> (bool, bool, O
                 "--count",
                 &format!("HEAD...{upstream}"),
             ],
+            false,
         )
         .filter(|output| output.status.success())
         .and_then(|output| parse_ahead_behind(&String::from_utf8_lossy(&output.stdout)));
@@ -1632,6 +2310,25 @@ mod tests {
         assert!(host
             .git_remote_action(repo.path(), "add", "-bad", Some("https://x"))
             .is_err());
+        assert!(host
+            .git_remote_action(
+                repo.path(),
+                "add",
+                "bad",
+                Some("http://example.com/org/repo.git")
+            )
+            .is_err());
+        assert!(host
+            .git_remote_action(
+                repo.path(),
+                "add",
+                "bad",
+                Some("https://user:pw@example.com/org/repo.git")
+            )
+            .is_err());
+        assert!(host
+            .git_remote_action(repo.path(), "add", "bad", Some("not a url"))
+            .is_err());
         host.git_remote_action(repo.path(), "remove", "origin", None)
             .unwrap();
         assert!(host.git_remotes(repo.path()).unwrap().is_empty());
@@ -1661,5 +2358,159 @@ mod tests {
         );
         assert_eq!(host.git_status(repo.path()).stash_count, 0);
         assert!(host.git_action(repo.path(), GitAction::StashPop).is_err());
+    }
+
+    #[test]
+    fn commit_inspection_pages_patch_and_lists_files() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = repo();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        fs::write(repo.path().join("b.txt"), "added\n").unwrap();
+        git(repo.path(), &["add", "a.txt", "b.txt"]);
+        git(repo.path(), &["commit", "-m", "second"]);
+        let hash = host.git_log(repo.path(), 1).unwrap()[0].hash.clone();
+        let first = host.git_show(repo.path(), &hash, 0, 20).unwrap();
+        assert_eq!(first.subject, "second");
+        assert_eq!(first.author, "Test User");
+        assert_eq!(first.files.len(), 2);
+        assert!(first
+            .files
+            .iter()
+            .any(|file| file.path == "a.txt" && file.added == 1 && file.removed == 1));
+        assert!(first
+            .files
+            .iter()
+            .any(|file| file.path == "b.txt" && file.added == 1));
+        assert!(!first.eof);
+        let mut patch = first.patch.clone();
+        let mut offset = first.next_offset;
+        let mut eof = first.eof;
+        let mut rounds = 0;
+        while !eof {
+            let chunk = host.git_show(repo.path(), &hash, offset, 32).unwrap();
+            assert_eq!(chunk.hash, hash);
+            patch.push_str(&chunk.patch);
+            offset = chunk.next_offset;
+            eof = chunk.eof;
+            rounds += 1;
+            assert!(rounds < 1000);
+        }
+        assert_eq!(patch.len() as u64, first.size);
+        assert!(patch.contains("-hello"));
+        assert!(patch.contains("+changed"));
+        assert!(host.git_show(repo.path(), "HEAD", 0, 32).is_err());
+        assert!(host.git_show(repo.path(), "../a.txt", 0, 32).is_err());
+    }
+
+    #[cfg(unix)]
+    fn marker_script(repo: &Path, marker: &Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = repo.join("evil.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf ran >> '{}'\ncat \"$1\" 2>/dev/null || cat\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn configure_evil(repo: &Path, script: &Path) {
+        let script = script.to_string_lossy();
+        for (key, value) in [
+            ("diff.evil.textconv", script.as_ref()),
+            ("filter.evil.clean", script.as_ref()),
+            ("filter.evil.smudge", script.as_ref()),
+            ("filter.evil.process", script.as_ref()),
+        ] {
+            git(repo, &["config", key, value]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diff_and_status_do_not_run_textconv_or_filters() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = repo();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let marker = repo.path().join("ran.marker");
+        let script = marker_script(repo.path(), &marker);
+        fs::write(
+            repo.path().join(".gitattributes"),
+            "*.txt diff=evil filter=evil\n",
+        )
+        .unwrap();
+        configure_evil(repo.path(), &script);
+        fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        let diff = host.git_diff(repo.path(), "a.txt", false).unwrap();
+        assert!(diff.patch.contains("+changed"));
+        assert!(!marker.exists(), "textconv or filter ran during diff");
+        let files = host.git_files(repo.path()).unwrap();
+        assert!(files.iter().any(|file| file.path == "a.txt"));
+        let _ = host.commit_summary(repo.path());
+        assert!(!marker.exists(), "textconv or filter ran during status");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_inspection_does_not_run_textconv_or_filters() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = repo();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        fs::write(
+            repo.path().join(".gitattributes"),
+            "*.txt diff=evil filter=evil\n",
+        )
+        .unwrap();
+        fs::write(repo.path().join("a.txt"), "changed\n").unwrap();
+        git(repo.path(), &["add", "a.txt", ".gitattributes"]);
+        git(repo.path(), &["commit", "-m", "attributes"]);
+        let hash = host.git_log(repo.path(), 1).unwrap()[0].hash.clone();
+        let marker = repo.path().join("ran.marker");
+        let script = marker_script(repo.path(), &marker);
+        configure_evil(repo.path(), &script);
+        let detail = host.git_show(repo.path(), &hash, 0, 65_536).unwrap();
+        assert!(detail.patch.contains("+changed"));
+        assert!(!detail.patch.contains("ran"));
+        assert!(!marker.exists(), "textconv or filter ran during git show");
+    }
+
+    #[test]
+    fn pull_request_compare_urls_encode_branch_names() {
+        let remote = "git@github.com:owner/repo.git";
+        assert_eq!(
+            remote_web_url(remote).as_deref(),
+            Some("https://github.com/owner/repo")
+        );
+        assert_eq!(
+            compare_url(remote, "main", "feature/a#b%c").unwrap(),
+            "https://github.com/owner/repo/compare/main...feature%2Fa%23b%25c?expand=1"
+        );
+        assert_eq!(
+            compare_url("https://github.com/owner/repo.git", "main", "feature/x").unwrap(),
+            "https://github.com/owner/repo/compare/main...feature%2Fx?expand=1"
+        );
+        assert!(compare_url("not-a-remote", "main", "feature/x").is_err());
+
+        let home = tempfile::tempdir().unwrap();
+        let repo = repo();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        assert!(host.create_pr(repo.path(), "", "").is_err());
+        host.git_remote_action(
+            repo.path(),
+            "add",
+            "origin",
+            Some("git@github.com:owner/repo.git"),
+        )
+        .unwrap();
+        let error = host.create_pr(repo.path(), "", "").unwrap_err();
+        assert!(error.to_string().contains("Create a branch"));
     }
 }

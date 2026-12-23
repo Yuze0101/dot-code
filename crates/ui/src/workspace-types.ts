@@ -1033,6 +1033,36 @@ export interface GitLogEntryRow {
   date: string;
 }
 
+export interface GitCommitFileRow {
+  path: string;
+  added: number;
+  removed: number;
+  binary: boolean;
+}
+
+export interface GitCommitDetailRow {
+  ok?: boolean;
+  error?: string;
+  hash: string;
+  shortHash: string;
+  subject: string;
+  author: string;
+  date: string;
+  files: GitCommitFileRow[];
+  patch: string;
+  nextOffset: number;
+  eof: boolean;
+  size: number;
+}
+
+export interface PullRequestResultRow {
+  ok?: boolean;
+  error?: string;
+  url: string | null;
+  created: boolean;
+  output: string;
+}
+
 export interface GitBranchRow {
   name: string;
   current: boolean;
@@ -1184,7 +1214,7 @@ export interface WorkbenchClient {
   inspectAttachment?(path: string): string;
   stageAttachment?(name: string, dataBase64: string): string;
   discardAttachment?(path: string): string;
-  fileAction?(root: "work" | "session", path: string, action: string, editor: string | null): string;
+  fileAction?(root: "work" | "session", path: string, action: string, editor: string | null, line?: number | null): string;
   listTrash?(): string;
   restoreTrash?(id: string): string;
   purgeTrash?(id: string): string;
@@ -1206,6 +1236,8 @@ export interface WorkbenchClient {
   stagePaths?(cwd: string, paths: string[]): string;
   discardPaths?(cwd: string, paths: string[], confirmed: boolean): string;
   gitLog?(cwd: string, limit: number): string;
+  gitCommit?(cwd: string, revision: string, offset: number, limit: number): string;
+  createPr?(cwd: string, title: string, body: string): string;
   gitBranches?(cwd: string): string;
   gitBranchAction?(cwd: string, action: string, branch: string): string;
   gitRemotes?(cwd: string): string;
