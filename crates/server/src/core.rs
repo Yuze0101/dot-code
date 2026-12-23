@@ -1473,10 +1473,25 @@ impl Core {
         if let Some(info) = state.project_meta.get(&state.current_project).cloned() {
             apply_project(&mut state, info);
         } else if state.current_project.is_empty() {
-            state.cwd.clear();
-            state.project_root.clear();
-            state.trusted = false;
-            state.active = None;
+            let active_workspace = state
+                .active
+                .as_deref()
+                .and_then(|id| state.sessions.iter().find(|meta| meta.id == id))
+                .filter(|meta| meta.no_project)
+                .map(|meta| meta.cwd.clone());
+            match active_workspace {
+                Some(cwd) => {
+                    state.cwd = cwd;
+                    state.project_root.clear();
+                    state.trusted = false;
+                }
+                None => {
+                    state.cwd.clear();
+                    state.project_root.clear();
+                    state.trusted = false;
+                    state.active = None;
+                }
+            }
         }
         refresh_capabilities(&host, &mut state);
         state.error = None;
@@ -3033,6 +3048,8 @@ impl Core {
             .and_then(|id| sessions.iter().find(|meta| meta.id == id));
         let active_cwd = active_meta.map(|meta| meta.cwd.clone());
         let active_no_project = active_meta.is_some_and(|meta| meta.no_project);
+        let projectless =
+            active_no_project || (initialized && previous_project.is_empty() && active.is_none());
         let mut current_project = if initialized {
             previous_project
         } else {
@@ -3041,10 +3058,10 @@ impl Core {
         if active_no_project || host.is_workspace_dir(Path::new(&current_project)) {
             current_project.clear();
         }
-        if current_project.is_empty() && !active_no_project {
+        if current_project.is_empty() && !projectless {
             current_project = active_cwd.clone().unwrap_or_default();
         }
-        if current_project.is_empty() {
+        if current_project.is_empty() && !projectless {
             current_project = host
                 .recent_dirs()
                 .unwrap_or_default()
@@ -3052,7 +3069,7 @@ impl Core {
                 .next()
                 .unwrap_or_default();
         }
-        if current_project.is_empty() {
+        if current_project.is_empty() && !projectless {
             current_project = sessions
                 .iter()
                 .find(|meta| !meta.no_project)
@@ -3767,6 +3784,98 @@ mod tests {
         assert_eq!(after_create["conversations"].as_array().unwrap().len(), 1);
         assert!(after_create["projects"].as_array().unwrap().is_empty());
         assert!(after_create["recentDirs"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn projectless_draft_and_conversation_stay_projectless_after_refresh_switch_and_delete() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        workbench.refresh();
+        let project_cwd = project.path().canonicalize().unwrap().display().to_string();
+        let added: Value =
+            serde_json::from_str(&workbench.add_project(project_cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        assert_eq!(
+            read_snapshot(&workbench)["currentProject"]["cwd"],
+            project_cwd
+        );
+
+        assert!(workbench.new_chat(String::new()));
+        let draft = read_snapshot(&workbench);
+        assert!(draft["activeId"].is_null());
+        assert_eq!(draft["currentProject"]["cwd"], "");
+        assert_eq!(draft["currentProject"]["name"], "");
+        assert_eq!(draft["cwd"], "");
+        assert!(
+            draft["recentDirs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|dir| dir == project_cwd.as_str())
+        );
+
+        workbench.refresh();
+        let refreshed = read_snapshot(&workbench);
+        assert!(refreshed["activeId"].is_null());
+        assert_eq!(refreshed["currentProject"]["cwd"], "");
+        assert_eq!(refreshed["cwd"], "");
+        assert!(workbench.set_all_sessions(true));
+        let with_projects = read_snapshot(&workbench);
+        assert_eq!(with_projects["currentProject"]["cwd"], "");
+        assert!(
+            with_projects["projects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|project| project["cwd"] == project_cwd.as_str())
+        );
+
+        let raw = workbench.create_session(String::new());
+        let created: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(created["ok"], true);
+        let id = created["id"].as_str().unwrap().to_string();
+        workbench.refresh();
+        let active = read_snapshot(&workbench);
+        assert_eq!(active["activeId"], id);
+        assert_eq!(active["currentProject"]["cwd"], "");
+        assert_eq!(active["conversations"][0]["id"], id);
+        assert_eq!(active["conversations"][0]["noProject"], true);
+
+        assert!(workbench.new_chat(project_cwd.clone()));
+        let project_draft = read_snapshot(&workbench);
+        assert!(project_draft["activeId"].is_null());
+        assert_eq!(project_draft["currentProject"]["cwd"], project_cwd);
+        assert!(workbench.new_chat(String::new()));
+        workbench.refresh();
+        let draft_again = read_snapshot(&workbench);
+        assert!(draft_again["activeId"].is_null());
+        assert_eq!(draft_again["currentProject"]["cwd"], "");
+
+        assert!(workbench.select(id.clone()));
+        workbench.refresh();
+        let selected = read_snapshot(&workbench);
+        assert_eq!(selected["activeId"], id);
+        assert_eq!(selected["currentProject"]["cwd"], "");
+        assert_eq!(selected["conversations"][0]["id"], id);
+        let workspace_cwd = selected["cwd"].as_str().unwrap().to_string();
+
+        let forgotten: Value =
+            serde_json::from_str(&workbench.forget_project(project_cwd.clone())).unwrap();
+        assert_eq!(forgotten["ok"], true);
+        let after_forget = read_snapshot(&workbench);
+        assert_eq!(after_forget["activeId"], id);
+        assert_eq!(after_forget["currentProject"]["cwd"], "");
+        assert_eq!(after_forget["cwd"], workspace_cwd);
+
+        assert!(workbench.delete_session(id.clone()));
+        workbench.refresh();
+        let after_delete = read_snapshot(&workbench);
+        assert!(after_delete["activeId"].is_null());
+        assert_eq!(after_delete["currentProject"]["cwd"], "");
+        assert_eq!(after_delete["cwd"], "");
+        assert!(after_delete["conversations"].as_array().unwrap().is_empty());
     }
 
     #[test]

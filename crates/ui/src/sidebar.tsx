@@ -294,6 +294,13 @@ export function SidebarView(props: { model: AppModel }) {
         icon: "plus-box",
         onPress: () => model.newChat(project.cwd),
       });
+      if (!project.trusted) {
+        actions.push({
+          label: t("sidebar.trust_project"),
+          icon: "check",
+          onPress: () => model.trustProject(project.cwd),
+        });
+      }
     }
     actions.push(
       {
@@ -845,7 +852,7 @@ export function SidebarView(props: { model: AppModel }) {
                       label={t("sidebar.new_conversation_no_project")}
                       tooltipPlacement="top"
                       tooltipAlign="end"
-                      onPress={() => model.newChat("")}
+                      onPress={() => model.newChat()}
                     />
                   </View>
                 </View>

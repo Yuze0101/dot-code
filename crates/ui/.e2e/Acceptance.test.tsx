@@ -51,12 +51,38 @@ test("acceptance: coding flow against fake server and isolated host", async () =
 
   await app.waitFor("id:welcome", { timeout: 15000 });
   await app.waitFor("id:composer-input", { timeout: 15000 });
+  expect(app.shows("label:Choose a project")).toBe(false);
+  expect(contains(app, "Work in")).toBe(false);
+  await app.press("New conversation");
+  await app.waitFor("id:composer-input");
+  expect(contains(app, "No project")).toBe(true);
 
-  await app.press("label:Choose a project");
-  await app.press("Add project by path…");
-  await app.waitFor("text:Add project");
+  await app.type("id:composer-input", "Start projectless chat");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => contains(app, "Projectless reply."), {
+    timeout: 20000,
+  });
+  await app.waitUntil(() => app.shows("label:Stop") === false, { timeout: 10000 });
+  expect(contains(app, "No project")).toBe(true);
+  await shot("00-projectless");
+
+  if (terminal) {
+    await app.press("label:Add a project");
+    await app.waitFor("text:Absolute path to the project folder.", {
+      timeout: 10000,
+    });
+  } else {
+    await app.keyboard.press("mod+k");
+    await app.waitFor("text:Go anywhere");
+    await app.type("label:Go anywhere", "Add project by path");
+    await app.waitFor("label:Add project by path…");
+    await app.press("label:Add project by path…");
+    await app.waitFor("text:Absolute path to the project folder.", {
+      timeout: 10000,
+    });
+  }
   await app.type("label:Add project", project);
-  await app.press("Add project");
+  await app.press("id:prompt-confirm");
   await app.waitFor("label:Add project", { state: "gone", timeout: 10000 });
   await app.waitUntil(() => app.shows("label:Trust project and continue"), {
     timeout: 10000,

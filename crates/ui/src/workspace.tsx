@@ -863,14 +863,12 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
   };
 
-  const newChat = (cwd?: string) => {
+  const newChat = (cwd = "") => {
     if (state().busy) {
       notice.set(t("workspace.notice.stop_before_new_chat"));
       return;
     }
-    const target = (
-      cwd !== undefined ? cwd : (state().currentProject.cwd ?? "")
-    ).trim();
+    const target = cwd.trim();
     if (props.client.newChat(target)) {
       notice.set(null);
       refresh();

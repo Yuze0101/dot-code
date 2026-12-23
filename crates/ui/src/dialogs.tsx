@@ -168,6 +168,7 @@ export function GlobalDialogs(props: { model: AppModel }) {
               onPress={() => model.promptRequest.set(null)}
             />
             <Button
+              testID="prompt-confirm"
               label={localizeHostMessage(prompt()?.confirmLabel, t("dialogs.global.save"))}
               size="sm"
               disabled={promptValue().trim().length === 0}

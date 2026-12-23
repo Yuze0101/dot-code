@@ -966,6 +966,45 @@ mod tests {
         drop(server);
     }
 
+    #[test]
+    fn projectless_draft_stays_projectless_per_client_across_refreshes() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let mut first = client_for(home.path(), "ui-first");
+        let mut second = client_for(home.path(), "ui-second");
+        snapshot(&mut first);
+        snapshot(&mut second);
+        let project_cwd = project.path().canonicalize().unwrap().display().to_string();
+        let added: Value = serde_json::from_str(&second.add_project(project_cwd.clone())).unwrap();
+        assert_eq!(added["ok"], true);
+        assert_eq!(snapshot(&mut second)["currentProject"]["cwd"], project_cwd);
+
+        assert!(first.new_chat(String::new()));
+        let draft = snapshot(&mut first);
+        assert!(draft["activeId"].is_null());
+        assert_eq!(draft["currentProject"]["cwd"], "");
+        assert_eq!(draft["cwd"], "");
+        assert!(
+            draft["recentDirs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|dir| dir == project_cwd.as_str())
+        );
+        let refreshed = snapshot(&mut first);
+        assert!(refreshed["activeId"].is_null());
+        assert_eq!(refreshed["currentProject"]["cwd"], "");
+        assert_eq!(refreshed["cwd"], "");
+
+        let second_view = snapshot(&mut second);
+        assert_eq!(second_view["currentProject"]["cwd"], project_cwd);
+        let first_again = snapshot(&mut first);
+        assert_eq!(first_again["currentProject"]["cwd"], "");
+        assert!(first_again["activeId"].is_null());
+        drop(server);
+    }
+
     #[derive(Default)]
     struct TestCallback {
         posts: std::rc::Rc<std::cell::Cell<usize>>,
