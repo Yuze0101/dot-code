@@ -1,4 +1,4 @@
-import { effect, signal, Storage, Text, View } from "nsh";
+import { effect, Scroll, signal, Storage, Text, View } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { Badge, Button, DiffView, Spinner, type DiffLine, type DiffLineRange } from "nsh-glyph";
 import type { AppModel } from "./app-model";
@@ -314,31 +314,35 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
   };
 
   return (
-    <View class="flex w-full min-w-0 flex-col">
+    <View testID="changes-panel" class="flex min-h-0 w-full min-w-0 flex-1 flex-col">
       <If when={!model.activeId()}>
-        <EmptyState
-          icon="pencil"
-          title={t("drawer.changes.empty.no_conversation_title")}
-          description={t("drawer.changes.empty.no_conversation_description")}
-        >
-          <Button
-            label={t("drawer.changes.empty.start_conversation")}
-            variant="outline"
-            size="sm"
-            onPress={() => model.newChat()}
-          />
-        </EmptyState>
+        <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col justify-center">
+          <EmptyState
+            icon="pencil"
+            title={t("drawer.changes.empty.no_conversation_title")}
+            description={t("drawer.changes.empty.no_conversation_description")}
+          >
+            <Button
+              label={t("drawer.changes.empty.start_conversation")}
+              variant="outline"
+              size="sm"
+              onPress={() => model.newChat()}
+            />
+          </EmptyState>
+        </View>
       </If>
       <If when={model.activeId() !== null && checkpoint() === null}>
-        <EmptyState
-          icon="pencil"
-          title={t("drawer.changes.empty.no_changes_title")}
-          description={t("drawer.changes.empty.no_changes_description")}
-        />
+        <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col justify-center">
+          <EmptyState
+            icon="pencil"
+            title={t("drawer.changes.empty.no_changes_title")}
+            description={t("drawer.changes.empty.no_changes_description")}
+          />
+        </View>
       </If>
       <If when={model.activeId() !== null && checkpoint() !== null}>
-        <View testID="changes-panel" class="flex w-full min-w-0 flex-col gap-2">
-          <View class="flex w-full min-w-0 flex-col gap-1.5">
+        <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-2">
+          <View class="flex w-full min-w-0 shrink-0 flex-col gap-1.5">
             <Text class="min-w-0 font-mono text-xs text-foreground">
               {t(
                 files().length === 1
@@ -379,7 +383,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           </View>
 
           <If when={stagedOverlap().length > 0}>
-            <View class="flex w-full min-w-0 flex-col gap-0.5 border border-primary bg-background px-2 py-1.5">
+            <View class="flex w-full min-w-0 shrink-0 flex-col gap-0.5 border border-primary bg-background px-2 py-1.5">
               <Text class="font-mono text-[11px] text-foreground">
                 {t(
                   stagedOverlap().length === 1
@@ -395,97 +399,102 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           </If>
 
           <If when={files().length > 0}>
-            <View class="flex w-full min-w-0 flex-col border border-border bg-background">
-              {files().map((file) => {
-                const active = currentFile() === file.path;
-                const line = active ? currentLine() : null;
-                return (
-                  <View
-                    class={`flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0 ${
-                      active ? "border-l-2 border-l-primary bg-secondary" : ""
-                    }`}
-                  >
+            <Scroll
+              testID="changes-file-list"
+              class="flex max-h-[40%] min-h-0 w-full min-w-0 flex-col border border-border bg-background"
+            >
+              <View class="flex w-full min-w-0 flex-col">
+                {files().map((file) => {
+                  const active = currentFile() === file.path;
+                  const line = active ? currentLine() : null;
+                  return (
                     <View
-                      role="button"
-                      focusable
-                      accessibilityLabel={t("drawer.changes.open_file_accessibility", {
-                        path: file.path,
-                      })}
-                      onPress={() => {
-                        currentFile.set(file.path);
-                        model.openDrawer("files", {
-                          root: "work",
-                          path: file.path,
-                          name: baseName(file.path),
-                        });
-                      }}
-                      class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                      class={`flex min-h-8 w-full min-w-0 flex-row flex-wrap items-center gap-1.5 border-b border-border px-2 py-1 last:border-b-0 ${
+                        active ? "border-l-2 border-l-primary bg-secondary" : ""
+                      }`}
                     >
-                      <Badge
-                        label={
-                          STATUS_LABEL[file.status] ? t(STATUS_LABEL[file.status]) : file.status
-                        }
-                        variant={
-                          file.status === "added"
-                            ? "accent"
-                            : file.status === "deleted"
-                              ? "destructive"
-                              : "secondary"
-                        }
-                      />
-                      <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
-                        {file.path}
-                      </Text>
-                      <If when={active}>
-                        <Badge label={t("drawer.changes.current_file")} variant="accent" />
-                      </If>
-                      <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
-                      <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
+                      <View
+                        role="button"
+                        focusable
+                        accessibilityLabel={t("drawer.changes.open_file_accessibility", {
+                          path: file.path,
+                        })}
+                        onPress={() => {
+                          currentFile.set(file.path);
+                          model.openDrawer("files", {
+                            root: "work",
+                            path: file.path,
+                            name: baseName(file.path),
+                          });
+                        }}
+                        class="flex min-w-[210px] flex-1 cursor-pointer flex-row items-center gap-2 hover:bg-secondary"
+                      >
+                        <Badge
+                          label={
+                            STATUS_LABEL[file.status] ? t(STATUS_LABEL[file.status]) : file.status
+                          }
+                          variant={
+                            file.status === "added"
+                              ? "accent"
+                              : file.status === "deleted"
+                                ? "destructive"
+                                : "secondary"
+                          }
+                        />
+                        <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
+                          {file.path}
+                        </Text>
+                        <If when={active}>
+                          <Badge label={t("drawer.changes.current_file")} variant="accent" />
+                        </If>
+                        <Text class="shrink-0 font-mono text-[11px] text-primary">{`+${file.added}`}</Text>
+                        <Text class="shrink-0 font-mono text-[11px] text-destructive">{`−${file.removed}`}</Text>
+                      </View>
+                      <View class="flex shrink-0 flex-row items-center gap-1">
+                        <Button
+                          label={t("drawer.changes.action.editor")}
+                          variant="ghost"
+                          size="xs"
+                          accessibilityLabel={t("drawer.changes.editor_accessibility", {
+                            path: file.path,
+                          })}
+                          onPress={() => void openEditor(file.path, active ? line : null)}
+                        />
+                        <Button
+                          label={t("drawer.changes.action.revert")}
+                          variant="ghost"
+                          size="xs"
+                          accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
+                            path: file.path,
+                          })}
+                          disabled={snapshot().running}
+                          onPress={() => model.revertFiles([file.path])}
+                        />
+                        <Button
+                          label={t("drawer.changes.action.comment")}
+                          variant="ghost"
+                          size="xs"
+                          accessibilityLabel={t("drawer.changes.comment_accessibility", {
+                            path: file.path,
+                          })}
+                          onPress={() =>
+                            promptFeedback(
+                              file.path,
+                              t("drawer.changes.feedback.title_file", { path: file.path }),
+                              "",
+                            )
+                          }
+                        />
+                      </View>
                     </View>
-                    <View class="flex shrink-0 flex-row items-center gap-1">
-                      <Button
-                        label={t("drawer.changes.action.editor")}
-                        variant="ghost"
-                        size="xs"
-                        accessibilityLabel={t("drawer.changes.editor_accessibility", {
-                          path: file.path,
-                        })}
-                        onPress={() => void openEditor(file.path, active ? line : null)}
-                      />
-                      <Button
-                        label={t("drawer.changes.action.revert")}
-                        variant="ghost"
-                        size="xs"
-                        accessibilityLabel={t("drawer.changes.revert_file_accessibility", {
-                          path: file.path,
-                        })}
-                        disabled={snapshot().running}
-                        onPress={() => model.revertFiles([file.path])}
-                      />
-                      <Button
-                        label={t("drawer.changes.action.comment")}
-                        variant="ghost"
-                        size="xs"
-                        accessibilityLabel={t("drawer.changes.comment_accessibility", {
-                          path: file.path,
-                        })}
-                        onPress={() =>
-                          promptFeedback(
-                            file.path,
-                            t("drawer.changes.feedback.title_file", { path: file.path }),
-                            "",
-                          )
-                        }
-                      />
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
+                  );
+                })}
+              </View>
+            </Scroll>
           </If>
 
           <If when={selection() !== null && selectedQuote() !== null}>
-            <View class="flex w-full min-w-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
+            <View class="flex w-full min-w-0 shrink-0 flex-row flex-wrap items-center gap-2 border border-border bg-secondary px-2 py-1">
               <Text class="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground">
                 {quoteTarget(selectedQuote()!)}
               </Text>
@@ -517,7 +526,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
           </If>
 
           <If when={loading() && patchText().length === 0}>
-            <View class="flex flex-row items-center gap-2">
+            <View class="flex shrink-0 flex-row items-center gap-2">
               <Spinner
                 variant="matrix"
                 size="sm"
@@ -529,7 +538,7 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
             </View>
           </If>
           <If when={error() !== null}>
-            <View class="flex flex-col gap-1 border border-destructive bg-background p-2">
+            <View class="flex w-full min-w-0 shrink-0 flex-col gap-1 border border-destructive bg-background p-2">
               <Text class="font-mono text-[11px] text-destructive">{error() ?? ""}</Text>
               <Button
                 label={t("drawer.changes.action.try_again")}
@@ -546,37 +555,44 @@ export function ChangesPanel(props: { model: AppModel; tick: () => number }) {
             </View>
           </If>
           <If when={patchText().length > 0}>
-            <DiffView
-              patch={patchText()}
-              layout={layout()}
-              inline="word"
-              indicators="classic"
-              contextLines={3}
-              maxHeight={320}
-              softWrap={wrap()}
-              selectLineOnPress
-              onLineNumberPress={(event) => lineFeedback(event.line)}
-              onLineSelectionChange={(event) => onSelectionChange(event.range)}
-              class="w-full"
-            />
-            <View class="flex w-full flex-row items-center gap-2">
-              <Text class="font-mono text-[11px] text-muted-foreground">
-                {truncated()
-                  ? t("drawer.changes.diff.size_truncated", {
-                      size: formatBytes(patchSize() || patchText().length),
-                    })
-                  : t("drawer.changes.diff.size", {
-                      size: formatBytes(patchSize() || patchText().length),
-                    })}
-              </Text>
+            <View
+              testID="changes-diff"
+              class="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-2"
+            >
+              <DiffView
+                testID="changes-diff-view"
+                patch={patchText()}
+                layout={layout()}
+                inline="word"
+                indicators="classic"
+                contextLines={3}
+                softWrap={wrap()}
+                selectLineOnPress
+                onLineNumberPress={(event) => lineFeedback(event.line)}
+                onLineSelectionChange={(event) => onSelectionChange(event.range)}
+                class="min-h-0 w-full flex-1"
+              />
+              <View class="flex w-full shrink-0 flex-row items-center gap-2">
+                <Text class="font-mono text-[11px] text-muted-foreground">
+                  {truncated()
+                    ? t("drawer.changes.diff.size_truncated", {
+                        size: formatBytes(patchSize() || patchText().length),
+                      })
+                    : t("drawer.changes.diff.size", {
+                        size: formatBytes(patchSize() || patchText().length),
+                      })}
+                </Text>
+              </View>
             </View>
           </If>
           <If when={patchText().length === 0 && !loading() && error() === null}>
-            <Text class="font-mono text-[11px] text-muted-foreground">
-              {(checkpoint()?.steps.length ?? 0) === 0 || files().length === 0
-                ? t("drawer.changes.empty_diff.no_tracked")
-                : t("drawer.changes.empty_diff.no_textual")}
-            </Text>
+            <View class="flex min-h-0 w-full min-w-0 flex-1 flex-col">
+              <Text class="font-mono text-[11px] text-muted-foreground">
+                {(checkpoint()?.steps.length ?? 0) === 0 || files().length === 0
+                  ? t("drawer.changes.empty_diff.no_tracked")
+                  : t("drawer.changes.empty_diff.no_textual")}
+              </Text>
+            </View>
           </If>
         </View>
       </If>
