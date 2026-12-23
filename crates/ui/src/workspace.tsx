@@ -18,7 +18,9 @@ import {
 } from "nsh";
 import { t } from "nsh/i18n";
 import { Window } from "nsh/desktop";
-import { ResizablePanel, ResizablePanelGroup, showToast } from "nsh-glyph";
+import { ResizablePanel } from "nsh/base";
+import { showToast } from "nsh-glyph";
+import { WorkspaceResizableGroup } from "./resizable-group";
 import type {
   AppModel,
   AppearancePrefs,
@@ -276,6 +278,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const drawerWidth = signal(
     platform.idiom === "terminal" ? DRAWER_DEFAULT_TERMINAL : DRAWER_DEFAULT_DESKTOP,
   );
+  const sidebarLiveWidth = signal(sidebarWidth());
+  const drawerLiveWidth = signal(drawerWidth());
   const sidebarFilterOpen = signal(false);
   const sidebarFilter = signal("");
   const drawer = signal<DrawerKind | null>(null);
@@ -659,9 +663,28 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const drawerMaxWidth = () =>
     platform.idiom === "terminal" ? DRAWER_MAX_TERMINAL : DRAWER_MAX_DESKTOP;
 
+  const sidebarMaxEffective = () =>
+    Math.max(
+      SIDEBAR_MIN,
+      Math.min(SIDEBAR_MAX, windowSize().width - dividerWidth() - 280),
+    );
+
+  const drawerMaxEffective = () =>
+    Math.max(
+      drawerMinWidth(),
+      Math.min(
+        drawerMaxWidth(),
+        windowSize().width -
+          (showSidebar() ? sidebarWidth() : 0) -
+          dividerWidth() * 2 -
+          280,
+      ),
+    );
+
   const setSidebarWidth = (size: number) => {
     const next = clampPanelWidth(size, SIDEBAR_MIN, SIDEBAR_MAX);
     sidebarWidth.set(next);
+    sidebarLiveWidth.set(next);
     Promise.resolve(Storage.setItem(SIDEBAR_WIDTH_KEY, String(next))).catch(() => {});
     pushPreference("sidebarWidth", String(next));
   };
@@ -669,6 +692,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
   const setDrawerWidth = (size: number) => {
     const next = clampPanelWidth(size, drawerMinWidth(), drawerMaxWidth());
     drawerWidth.set(next);
+    drawerLiveWidth.set(next);
     Promise.resolve(Storage.setItem(DRAWER_WIDTH_KEY, String(next))).catch(() => {});
     pushPreference("drawerWidth", String(next));
   };
@@ -2966,24 +2990,45 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       testID={platform.idiom === "terminal" ? "terminal-shell" : "app-shell"}
       class="flex h-full min-h-0 w-full flex-1 flex-col bg-background text-foreground"
     >
-      <ResizablePanelGroup
-        orientation="horizontal"
-        withHandle
+      <WorkspaceResizableGroup
+        label={t("workspace.resize.sidebar")}
         step={20}
-        resetOnDoubleClick
-        handleAccessibilityLabel={t("workspace.resize.sidebar")}
+        width={() => sidebarLiveWidth()}
+        enabled={() => showSidebar()}
+        onStep={(delta) =>
+          setSidebarWidth(
+            clampPanelWidth(
+              sidebarWidth() + delta,
+              SIDEBAR_MIN,
+              sidebarMaxEffective(),
+            ),
+          )
+        }
+        onEdge={(start) => setSidebarWidth(start ? SIDEBAR_MIN : sidebarMaxEffective())}
         class="min-h-0 min-w-0 w-full flex-1"
       >
         <ResizablePanel
+          class="min-h-0 min-w-0 overflow-hidden"
           visible={showSidebar()}
           size={sidebarWidth()}
           minSize={SIDEBAR_MIN}
           maxSize={SIDEBAR_MAX}
           onResize={({ size }) => setSidebarWidth(size)}
         >
-          <SidebarView model={model} />
+          <View
+            class="flex h-full min-h-0 min-w-0 w-full"
+            onLayout={(event) => {
+              const width = event.bounds.size.width;
+              if (width > 0 && width !== sidebarLiveWidth()) {
+                sidebarLiveWidth.set(width);
+              }
+            }}
+          >
+            <SidebarView model={model} />
+          </View>
         </ResizablePanel>
         <ResizablePanel
+          class="min-h-0 min-w-0 overflow-hidden"
           minSize={280}
           size={Math.max(
             280,
@@ -2995,15 +3040,27 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             <If when={model.findOpen()}>
               <FindBar model={model} />
             </If>
-            <ResizablePanelGroup
-              orientation="horizontal"
-              withHandle
+            <WorkspaceResizableGroup
+              label={t("workspace.resize.side_panel")}
               step={20}
-              resetOnDoubleClick
-              handleAccessibilityLabel={t("workspace.resize.side_panel")}
+              width={() => drawerLiveWidth()}
+              enabled={() => model.drawer() !== null}
+              onStep={(delta) =>
+                setDrawerWidth(
+                  clampPanelWidth(
+                    drawerWidth() - delta,
+                    drawerMinWidth(),
+                    drawerMaxEffective(),
+                  ),
+                )
+              }
+              onEdge={(start) =>
+                setDrawerWidth(start ? drawerMaxEffective() : drawerMinWidth())
+              }
               class="min-h-0 min-w-0 w-full flex-1"
             >
               <ResizablePanel
+                class="min-h-0 min-w-0 overflow-hidden"
                 minSize={280}
                 size={Math.max(
                   280,
@@ -3020,18 +3077,29 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
                 </View>
               </ResizablePanel>
               <ResizablePanel
+                class="min-h-0 min-w-0 overflow-hidden"
                 visible={model.drawer() !== null}
                 size={drawerWidth()}
                 minSize={drawerMinWidth()}
                 maxSize={drawerMaxWidth()}
                 onResize={({ size }) => setDrawerWidth(size)}
               >
-                <SideDrawer model={model} />
+                <View
+                  class="flex h-full min-h-0 min-w-0 w-full"
+                  onLayout={(event) => {
+                    const width = event.bounds.size.width;
+                    if (width > 0 && width !== drawerLiveWidth()) {
+                      drawerLiveWidth.set(width);
+                    }
+                  }}
+                >
+                  <SideDrawer model={model} />
+                </View>
               </ResizablePanel>
-            </ResizablePanelGroup>
+            </WorkspaceResizableGroup>
           </View>
         </ResizablePanel>
-      </ResizablePanelGroup>
+      </WorkspaceResizableGroup>
       <SettingsDialog model={model} />
       <QuickSwitcher model={model} />
       <GlobalDialogs model={model} />

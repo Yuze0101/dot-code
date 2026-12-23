@@ -7889,6 +7889,244 @@ test("find expands a folded thinking block automatically", async () => {
   expect(app.accessibility("id:thinking-toggle")?.expanded).toBe(true);
 });
 
+test("resize handle readout tracks live width through drag, clamp and reopen", async () => {
+  const app = await openHarness(activeFixture());
+  await app.waitFor("id:sidebar");
+  const isTerminal = app.shows("id:terminal-shell");
+  const labelFor = (width: number) => `⟨ ${Math.round(width)}px ⟩`;
+  const dragWidth = async (selector: string, x: number, layoutID: string) => {
+    if (isTerminal) {
+      await app.drag(selector, { x, y: 0 });
+      return app.layout(layoutID)!.width;
+    }
+    await app.dragAndHold(selector, { x, y: 0 });
+    const width = app.layout(layoutID)!.width;
+    await app.waitUntil(() => app.texts().includes(labelFor(width)));
+    await app.drop();
+    return width;
+  };
+
+  const initialSidebar = app.layout("id:sidebar")!.width;
+  const grownSidebar = await dragWidth(
+    "role:adjustable[Resize sidebar]",
+    48,
+    "id:sidebar",
+  );
+  expect(grownSidebar).toBeGreaterThan(initialSidebar + 20);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - grownSidebar) <= 1,
+  );
+
+  const maxSidebar = await dragWidth(
+    "role:adjustable[Resize sidebar]",
+    500,
+    "id:sidebar",
+  );
+  if (isTerminal) {
+    expect(maxSidebar).toBeLessThanOrEqual(420);
+    expect(Number(app.storage()["dotcode.sidebar.width"])).toBeLessThanOrEqual(420);
+  } else {
+    expect(maxSidebar).toBe(420);
+    await app.waitUntil(() =>
+      Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - maxSidebar) <= 1,
+    );
+  }
+
+  const minSidebar = await dragWidth(
+    "role:adjustable[Resize sidebar]",
+    -500,
+    "id:sidebar",
+  );
+  if (isTerminal) {
+    expect(minSidebar).toBeGreaterThanOrEqual(200);
+  } else {
+    expect(minSidebar).toBe(200);
+  }
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - minSidebar) <= 1,
+  );
+
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => app.shows("id:sidebar") === false);
+  await app.keyboard.press("mod+b");
+  await app.waitFor("id:sidebar");
+  await app.waitUntil(() =>
+    Math.abs(app.layout("id:sidebar")!.width - minSidebar) <= 1,
+  );
+  const reopenedSidebar = await dragWidth(
+    "role:adjustable[Resize sidebar]",
+    40,
+    "id:sidebar",
+  );
+  expect(reopenedSidebar).toBeGreaterThan(minSidebar);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - reopenedSidebar) <= 1,
+  );
+
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:side-drawer");
+  const initialDrawer = app.layout("id:side-drawer")!.width;
+  const grownDrawer = await dragWidth(
+    "role:adjustable[Resize side panel]",
+    -40,
+    "id:side-drawer",
+  );
+  expect(grownDrawer).toBeGreaterThan(initialDrawer + 20);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.drawer.width"]) - grownDrawer) <= 1,
+  );
+
+  const maxDrawer = await dragWidth(
+    "role:adjustable[Resize side panel]",
+    -500,
+    "id:side-drawer",
+  );
+  if (isTerminal) {
+    expect(maxDrawer).toBeLessThanOrEqual(520);
+    expect(Number(app.storage()["dotcode.drawer.width"])).toBeLessThanOrEqual(520);
+  } else {
+    expect(maxDrawer).toBe(720);
+    await app.waitUntil(() =>
+      Math.abs(Number(app.storage()["dotcode.drawer.width"]) - maxDrawer) <= 1,
+    );
+  }
+
+  await app.press("label:Hide the side panel");
+  await app.waitUntil(() => app.shows("id:side-drawer") === false);
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:side-drawer");
+  await app.waitUntil(() =>
+    Math.abs(app.layout("id:side-drawer")!.width - maxDrawer) <= 1,
+  );
+  const shrunkDrawer = await dragWidth(
+    "role:adjustable[Resize side panel]",
+    40,
+    "id:side-drawer",
+  );
+  expect(shrunkDrawer).toBeLessThan(maxDrawer);
+});
+
+test("side panel handle readout follows keyboard steps", async () => {
+  const app = await openHarness(activeFixture(), { width: 1280, height: 800 }, {
+    platform: "linux",
+  });
+  await app.waitFor("id:sidebar");
+  if (app.shows("id:terminal-shell")) {
+    return;
+  }
+  await app.press("label:Show the side panel");
+  await app.waitFor("id:side-drawer");
+  await app.drag("role:adjustable[Resize side panel]", { x: -40, y: 0 });
+  await app.waitUntil(() => app.layout("id:side-drawer")!.width > 440);
+  const start = Math.round(app.layout("id:side-drawer")!.width);
+  expect(app.texts()).not.toContain(`⟨ ${start}px ⟩`);
+
+  let focused = false;
+  for (let index = 0; index < 80; index += 1) {
+    await app.keyboard.press("tab");
+    if (app.texts().includes(`⟨ ${start}px ⟩`)) {
+      focused = true;
+      break;
+    }
+  }
+  expect(focused).toBe(true);
+
+  await app.keyboard.press("left");
+  await app.waitUntil(() =>
+    Math.round(app.layout("id:side-drawer")!.width) === start + 20,
+  );
+  await app.waitUntil(() => app.texts().includes(`⟨ ${start + 20}px ⟩`));
+
+  await app.keyboard.press("right");
+  await app.waitUntil(() =>
+    Math.round(app.layout("id:side-drawer")!.width) === start,
+  );
+  await app.waitUntil(() => app.texts().includes(`⟨ ${start}px ⟩`));
+
+  await app.keyboard.press("end");
+  await app.waitUntil(() =>
+    Math.round(app.layout("id:side-drawer")!.width) === 300,
+  );
+  await app.waitUntil(() => app.texts().includes("⟨ 300px ⟩"));
+
+  await app.keyboard.press("home");
+  await app.waitUntil(() =>
+    Math.round(app.layout("id:side-drawer")!.width) === 720,
+  );
+  await app.waitUntil(() => app.texts().includes("⟨ 720px ⟩"));
+});
+
+test("resize handle readout follows keyboard steps and stays correct after reset", async () => {
+  const app = await openHarness(activeFixture(), { width: 1280, height: 800 }, {
+    platform: "linux",
+  });
+  await app.waitFor("id:sidebar");
+  const isTerminal = app.shows("id:terminal-shell");
+  const labelFor = (width: number) => `⟨ ${Math.round(width)}px ⟩`;
+  const start = app.layout("id:sidebar")!.width;
+
+  await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.waitUntil(() => {
+    const width = app.layout("id:sidebar")!.width;
+    return isTerminal ? width > start : width === start + 20;
+  });
+  const stepped = app.layout("id:sidebar")!.width;
+  if (!isTerminal) {
+    await app.waitUntil(() => app.texts().includes(labelFor(stepped)));
+  }
+
+  await app.keyboard.press("end");
+  await app.waitUntil(() => {
+    const width = app.layout("id:sidebar")!.width;
+    return isTerminal ? width > stepped : width === 420;
+  });
+  const widened = app.layout("id:sidebar")!.width;
+  if (!isTerminal) {
+    await app.waitUntil(() => app.texts().includes(labelFor(widened)));
+  }
+
+  await app.keyboard.press("home");
+  await app.waitUntil(() => {
+    const width = app.layout("id:sidebar")!.width;
+    return isTerminal ? width < start : width === 200;
+  });
+  const narrowed = app.layout("id:sidebar")!.width;
+  if (!isTerminal) {
+    await app.waitUntil(() => app.texts().includes(labelFor(narrowed)));
+  }
+
+  if (isTerminal) {
+    await app.drag("role:adjustable[Resize sidebar]", { x: 60, y: 0 });
+  } else {
+    await app.dragAndHold("role:adjustable[Resize sidebar]", { x: 60, y: 0 });
+    await app.waitUntil(() =>
+      app.texts().includes(labelFor(app.layout("id:sidebar")!.width)),
+    );
+    await app.drop();
+  }
+  const dragged = app.layout("id:sidebar")!.width;
+  expect(dragged).toBeGreaterThan(narrowed);
+  await app.waitUntil(() =>
+    Math.abs(Number(app.storage()["dotcode.sidebar.width"]) - dragged) <= 1,
+  );
+
+  const handle = "role:adjustable[Resize sidebar]";
+  await app.press(handle);
+  await app.press(handle);
+  await app.waitUntil(() => Math.abs(app.layout("id:sidebar")!.width - dragged) <= 1);
+
+  if (isTerminal) {
+    await app.drag(handle, { x: -20, y: 0 });
+  } else {
+    await app.dragAndHold(handle, { x: -20, y: 0 });
+    const resetDrag = app.layout("id:sidebar")!.width;
+    await app.waitUntil(() => app.texts().includes(labelFor(resetDrag)));
+    await app.drop();
+  }
+  expect(app.layout("id:sidebar")!.width).toBeLessThan(dragged);
+});
+
 test("resizable separators step with the keyboard", async () => {
   const app = await openHarness(
     activeFixture(),
