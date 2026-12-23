@@ -442,6 +442,79 @@ mod tests {
     }
 
     #[test]
+    fn chat_reasoning_content_and_reasoning_stream_as_deltas() {
+        use crate::cancel::CancelToken;
+        use crate::provider::ProviderKind;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::thread;
+        use std::time::Duration;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Alpha \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning\":\"Beta\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Answer\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+        let config = ProviderConfig {
+            kind: ProviderKind::Chat,
+            model: "test-model".to_string(),
+            api_base: format!("http://{address}/v1"),
+            api_key: None,
+            headers: BTreeMap::new(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            request_timeout: Duration::from_secs(2),
+            stream_timeout: Duration::from_secs(2),
+            extra: None,
+        };
+        let cancel = CancelToken::new();
+        let mut events = Vec::new();
+        let output = ChatProvider::new(config)
+            .complete(
+                &ProviderRequest {
+                    instructions: "",
+                    items: &[],
+                    tool: None,
+                    trace: None,
+                    cancel: &cancel,
+                },
+                &mut |event| events.push(event),
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(output.text, "Answer");
+        let reasoning: Vec<String> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                StreamEvent::ReasoningDelta(delta) => Some(delta),
+                StreamEvent::TextDelta(_) => None,
+            })
+            .collect();
+        assert_eq!(reasoning, vec!["Alpha ", "Beta"]);
+    }
+
+    #[test]
     fn canonical_images_become_chat_image_url_parts() {
         let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
         let messages = to_chat_messages(

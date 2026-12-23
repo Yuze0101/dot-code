@@ -4774,6 +4774,11 @@ class FakeWorkbench implements WorkbenchClient {
 
 const fixture = readFixture();
 const client = new FakeWorkbench(fixture);
+host.on("fixture:push", (payload) => {
+  client.applyPushTimeline(
+    payload as unknown as Parameters<FakeWorkbench["applyPushTimeline"]>[0],
+  );
+});
 
 function UnmountProbe() {
   const mounted = signal(true);
