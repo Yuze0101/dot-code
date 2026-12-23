@@ -25,6 +25,9 @@ use std::time::{Duration, Instant};
 
 const SOCKET_NAME: &str = "server.sock";
 const LOCK_NAME: &str = "server.lock";
+pub const BUILD_NAME: &str = "server.build";
+pub const RELOAD_LOCK_NAME: &str = "server.reload.lock";
+pub const SERVER_BUILD_ID: &str = env!("DOT_CODE_SERVER_BUILD_ID");
 const PREFS_NAME: &str = "ui.json";
 const DEFAULT_IDLE_MS: u64 = 600_000;
 const DRAFTS_NAME: &str = "drafts.json";
@@ -34,6 +37,29 @@ const MAX_DRAFTS_BYTES: usize = 96_000_000;
 
 pub fn socket_path(root: &Path) -> PathBuf {
     root.join(SOCKET_NAME)
+}
+
+pub fn build_file(root: &Path) -> PathBuf {
+    root.join(BUILD_NAME)
+}
+
+fn write_server_build(root: &Path) -> Result<(), String> {
+    let record = json!({
+        "buildId": SERVER_BUILD_ID,
+        "pid": std::process::id(),
+        "started": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0),
+        "version": env!("CARGO_PKG_VERSION"),
+        "binary": std::env::current_exe().ok().map(|path| path.display().to_string()),
+    });
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
+    write_private_atomic(root, "server-build", &build_file(root), &bytes)
+}
+
+fn remove_server_build(root: &Path) {
+    let _ = fs::remove_file(build_file(root));
 }
 
 fn lock_core(core: &Mutex<Core>) -> MutexGuard<'_, Core> {
@@ -316,6 +342,8 @@ pub struct Server {
     root: PathBuf,
     connections: AtomicUsize,
     stopping: AtomicBool,
+    shutdown_requested: AtomicBool,
+    work_gate: Mutex<()>,
     started: u64,
 }
 
@@ -339,6 +367,8 @@ impl Server {
             root,
             connections: AtomicUsize::new(0),
             stopping: AtomicBool::new(false),
+            shutdown_requested: AtomicBool::new(false),
+            work_gate: Mutex::new(()),
             started,
         })
     }
@@ -352,7 +382,94 @@ impl Server {
         state.bump();
     }
 
+    fn lock_work(&self) -> MutexGuard<'_, ()> {
+        self.work_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn busy_reason(&self) -> Option<String> {
+        if self
+            .cli_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .any(|token| !token.is_cancelled())
+        {
+            return Some("CLI task running".to_string());
+        }
+        let core = lock_core(&self.core);
+        let state = lock_state(&core.state);
+        if let Some(session_id) = state.running.as_deref() {
+            return Some(format!("session {session_id} is running"));
+        }
+        if state.shell.is_some() {
+            return Some("shell command running".to_string());
+        }
+        None
+    }
+
+    fn server_info(&self) -> Result<Value, String> {
+        let busy = self.busy_reason();
+        Ok(json!({
+            "buildId": SERVER_BUILD_ID,
+            "pid": std::process::id(),
+            "started": self.started,
+            "version": env!("CARGO_PKG_VERSION"),
+            "busy": busy.is_some(),
+            "busyReason": busy,
+            "stopping": self.stopping.load(Ordering::SeqCst),
+            "shutdownRequested": self.shutdown_requested.load(Ordering::SeqCst),
+            "connections": self.connections.load(Ordering::Relaxed),
+        }))
+    }
+
+    fn shutdown_if_idle(&self) -> Result<Value, String> {
+        let _gate = self.lock_work();
+        if self.stopping.load(Ordering::SeqCst) || self.shutdown_requested.load(Ordering::SeqCst) {
+            return Err("server is already shutting down".to_string());
+        }
+        if let Some(reason) = self.busy_reason() {
+            return Err(format!("server is busy: {reason}"));
+        }
+        self.shutdown_requested.store(true, Ordering::SeqCst);
+        Ok(json!({
+            "requested": true,
+            "buildId": SERVER_BUILD_ID,
+            "pid": std::process::id(),
+        }))
+    }
+
+    fn finalize_shutdown_if_idle(&self) -> bool {
+        let _gate = self.lock_work();
+        if self.stopping.load(Ordering::SeqCst) {
+            return true;
+        }
+        if self.busy_reason().is_none() {
+            self.stopping.store(true, Ordering::SeqCst);
+            return true;
+        }
+        self.shutdown_requested.store(false, Ordering::SeqCst);
+        false
+    }
+
     fn dispatch(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
+        match method {
+            "server_info" => return self.server_info(),
+            "shutdown_if_idle" => return self.shutdown_if_idle(),
+            "send" | "retry" | "run_shell" | "steer" => {
+                let _gate = self.lock_work();
+                if self.stopping.load(Ordering::SeqCst) {
+                    return Err("server is shutting down".to_string());
+                }
+                return self.dispatch_ungated(client, method, params);
+            }
+            _ => {}
+        }
+        self.dispatch_ungated(client, method, params)
+    }
+
+    fn dispatch_ungated(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
         match method {
             "cancel_cli" => {
                 let mut cancels = self
@@ -485,6 +602,8 @@ impl Server {
                 "server".to_string(),
                 json!({
                     "version": env!("CARGO_PKG_VERSION"),
+                    "buildId": SERVER_BUILD_ID,
+                    "pid": std::process::id(),
                     "started": self.started,
                     "status": if busy { "busy" } else { "idle" },
                     "busy": busy,
@@ -501,6 +620,9 @@ impl Server {
 
     fn dispatch_core(&self, client: &str, method: &str, params: Value) -> Result<Value, String> {
         let mut core = lock_core(&self.core);
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("server is shutting down".to_string());
+        }
         core.request_client = Some(client.to_string());
         let view = lock_views(&self.views)
             .get(client)
@@ -879,10 +1001,16 @@ impl Server {
             Arc::clone(&core.state)
         };
         let cancel = CancelToken::new();
-        self.cli_cancels
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(cancel.clone());
+        {
+            let _gate = self.lock_work();
+            if self.stopping.load(Ordering::SeqCst) {
+                return Err("server is shutting down".to_string());
+            }
+            self.cli_cancels
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(cancel.clone());
+        }
         let options = RunOptions {
             task,
             images: images.into_iter().map(PathBuf::from).collect(),
@@ -1215,6 +1343,7 @@ impl RunningServer {
             }
             let _ = notifier.join();
         }
+        remove_server_build(&self.server.root);
         let _ = fs::remove_file(&self.socket);
         if let Some(lock) = self.lock.take() {
             let _ = FileExt::unlock(&lock);
@@ -1259,6 +1388,10 @@ fn start_server(root: PathBuf, idle: Option<Duration>) -> Result<RunningServer, 
     let _ = host.ensure_detected_default();
     let server_root = host.home().root().to_path_buf();
     let server = Server::from_host(host, server_root);
+    if let Err(error) = write_server_build(server.root()) {
+        let _ = fs::remove_file(&socket);
+        return Err(error);
+    }
     let signal = {
         let core = lock_core(&server.core);
         let state = lock_state(&core.state);
@@ -1273,10 +1406,22 @@ fn start_server(root: PathBuf, idle: Option<Duration>) -> Result<RunningServer, 
     let accept_stop = Arc::clone(&stop);
     let accept = thread::spawn(move || {
         let mut idle_since: Option<Instant> = None;
+        let mut shutdown_since: Option<Instant> = None;
         loop {
             if accept_stop.load(Ordering::Relaxed) || accept_server.stopping.load(Ordering::Relaxed)
             {
                 break;
+            }
+            if accept_server.shutdown_requested.load(Ordering::SeqCst) {
+                let since = shutdown_since.get_or_insert_with(Instant::now);
+                if since.elapsed() >= Duration::from_millis(120) {
+                    shutdown_since = None;
+                    if accept_server.finalize_shutdown_if_idle() {
+                        break;
+                    }
+                }
+            } else {
+                shutdown_since = None;
             }
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -1387,7 +1532,39 @@ fn find_binary_in_ancestors(mut dir: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
-pub fn ensure_server(root: &Path) -> Result<(), String> {
+pub struct ReloadLock {
+    file: File,
+}
+
+impl ReloadLock {
+    pub fn acquire(root: &Path) -> Result<Self, String> {
+        fs::create_dir_all(root).map_err(|error| error.to_string())?;
+        let path = root.join(RELOAD_LOCK_NAME);
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| format!("cannot open server reload lock: {error}"))?;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        file.lock_exclusive()
+            .map_err(|error| format!("cannot lock server reload: {error}"))?;
+        Ok(Self { file })
+    }
+
+    pub fn ensure_server(&self, root: &Path, binary: &Path) -> Result<(), String> {
+        ensure_server_with_binary(root, binary)
+    }
+}
+
+impl Drop for ReloadLock {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.file);
+    }
+}
+
+fn ensure_server_with_binary(root: &Path, binary: &Path) -> Result<(), String> {
     let socket = socket_path(root);
     if UnixStream::connect(&socket).is_ok() {
         return Ok(());
@@ -1399,8 +1576,9 @@ pub fn ensure_server(root: &Path) -> Result<(), String> {
     {
         let _ = fs::remove_file(&socket);
     }
-    let binary = find_server_binary()
-        .ok_or_else(|| "dot-code server binary was not found; run `dot-code serve`".to_string())?;
+    if !binary.is_file() {
+        return Err(format!("server binary {} does not exist", binary.display()));
+    }
     fs::create_dir_all(root).map_err(|error| error.to_string())?;
     Command::new(binary)
         .arg("serve")
@@ -1424,6 +1602,35 @@ pub fn ensure_server(root: &Path) -> Result<(), String> {
     }
 }
 
+pub fn ensure_server(root: &Path) -> Result<(), String> {
+    if UnixStream::connect(socket_path(root)).is_ok() {
+        return Ok(());
+    }
+    let _lock = ReloadLock::acquire(root)?;
+    if UnixStream::connect(socket_path(root)).is_ok() {
+        return Ok(());
+    }
+    let binary = find_server_binary()
+        .ok_or_else(|| "dot-code server binary was not found; run `dot-code serve`".to_string())?;
+    ensure_server_with_binary(root, &binary)
+}
+
+fn send_request_existing(
+    root: &Path,
+    client: &str,
+    id: u64,
+    method: &str,
+    params: &Value,
+) -> Result<BufReader<UnixStream>, String> {
+    let mut stream = UnixStream::connect(socket_path(root)).map_err(|error| error.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    let request = json!({"id": id, "method": method, "client": client, "params": params});
+    writeln!(stream, "{request}").map_err(|error| error.to_string())?;
+    stream.flush().map_err(|error| error.to_string())?;
+    Ok(BufReader::new(stream))
+}
+
 fn send_request(
     root: &Path,
     client: &str,
@@ -1432,13 +1639,7 @@ fn send_request(
     params: &Value,
 ) -> Result<BufReader<UnixStream>, String> {
     ensure_server(root)?;
-    let mut stream = UnixStream::connect(socket_path(root)).map_err(|error| error.to_string())?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-    let request = json!({"id": id, "method": method, "client": client, "params": params});
-    writeln!(stream, "{request}").map_err(|error| error.to_string())?;
-    stream.flush().map_err(|error| error.to_string())?;
-    Ok(BufReader::new(stream))
+    send_request_existing(root, client, id, method, params)
 }
 
 fn read_response(
@@ -1510,12 +1711,22 @@ impl Client {
             };
             match read_response(&mut reader, id) {
                 Ok(Ok(value)) => return Ok(value),
+                Ok(Err(error)) if attempt == 0 && error.contains("server is shutting down") => {
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
                 Ok(Err(error)) => return Err(error),
                 Err(_error) if attempt == 0 => continue,
                 Err(error) => return Err(error),
             }
         }
         Err("server request failed".to_string())
+    }
+
+    pub fn call_existing(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut reader = send_request_existing(&self.root, &self.client_id, id, method, &params)?;
+        read_response(&mut reader, id)?
     }
 
     pub fn call_with_events(
@@ -1665,6 +1876,7 @@ pub fn data_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_id::source_fingerprint;
 
     #[test]
     fn drafts_reject_oversized_values_without_keeping_them() {
@@ -1762,5 +1974,164 @@ mod tests {
         let raw = client.call("refresh", json!([])).unwrap();
         assert!(raw.as_str().unwrap().contains("sessions"));
         drop(second);
+    }
+
+    #[test]
+    fn subscription_reconnects_after_server_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let first = RunningServer::start(root.clone()).unwrap();
+        let mut subscription = Subscription::connect(root.clone(), "sub".to_string()).unwrap();
+        let initial = subscription.next_line().unwrap();
+        assert!(initial.contains("\"type\":\"snapshot\""));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            if let Some(line) = subscription.next_line() {
+                let _ = sender.send(line);
+            }
+        });
+        first.stop();
+        let second = RunningServer::start(root).unwrap();
+        let line = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("subscription did not reconnect");
+        assert!(line.contains("\"type\":\"snapshot\""));
+        drop(second);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn source_fingerprint_is_stable_and_tracks_source_changes() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        for dir in [
+            "crates/core/src",
+            "crates/host/src",
+            "crates/server/src",
+            "crates/cli/src",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("lib.rs"), "pub fn value() {}\n").unwrap();
+        }
+        for manifest in [
+            "Cargo.toml",
+            "crates/core/Cargo.toml",
+            "crates/host/Cargo.toml",
+            "crates/server/Cargo.toml",
+            "crates/cli/Cargo.toml",
+        ] {
+            fs::write(root.join(manifest), "[package]\nname = \"x\"\n").unwrap();
+        }
+        let first = source_fingerprint(root).unwrap();
+        assert_eq!(first, source_fingerprint(root).unwrap());
+        fs::write(
+            root.join("crates/core/src/lib.rs"),
+            "pub fn value() { 1 }\n",
+        )
+        .unwrap();
+        let changed = source_fingerprint(root).unwrap();
+        assert_ne!(first, changed);
+        fs::write(
+            root.join("crates/server/src/extra.rs"),
+            "pub fn extra() {}\n",
+        )
+        .unwrap();
+        let added = source_fingerprint(root).unwrap();
+        assert_ne!(changed, added);
+        fs::write(
+            root.join("crates/cli/Cargo.toml"),
+            "[package]\nname = \"y\"\n",
+        )
+        .unwrap();
+        assert_ne!(added, source_fingerprint(root).unwrap());
+        fs::remove_dir_all(root.join("crates/cli/src")).unwrap();
+        assert!(source_fingerprint(root).is_err());
+    }
+
+    #[test]
+    fn compiled_server_build_id_matches_repository_sources() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest.parent().and_then(Path::parent).unwrap();
+        assert_eq!(source_fingerprint(repo_root).unwrap(), SERVER_BUILD_ID);
+    }
+
+    #[test]
+    fn server_info_reports_build_and_build_file_lifecycle() {
+        let home = tempfile::tempdir().unwrap();
+        let running = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let client = Client::new(home.path().to_path_buf(), "info");
+        let info = client.call("server_info", json!([])).unwrap();
+        assert_eq!(info["buildId"], SERVER_BUILD_ID);
+        assert_eq!(info["pid"], std::process::id());
+        assert_eq!(info["busy"], false);
+        assert_eq!(info["stopping"], false);
+        let record: Value =
+            serde_json::from_str(&fs::read_to_string(build_file(home.path())).unwrap()).unwrap();
+        assert_eq!(record["buildId"], SERVER_BUILD_ID);
+        assert_eq!(record["pid"], std::process::id());
+        running.stop();
+        assert!(!build_file(home.path()).exists());
+        assert!(!socket_path(home.path()).exists());
+    }
+
+    #[test]
+    fn shutdown_if_idle_refuses_busy_server_and_keeps_it_alive() {
+        let home = tempfile::tempdir().unwrap();
+        let running = RunningServer::start(home.path().to_path_buf()).unwrap();
+        let client = Client::new(home.path().to_path_buf(), "busy");
+        {
+            let core = lock_core(&running.server().core);
+            let mut state = lock_state(&core.state);
+            state.running = Some("active-session".to_string());
+        }
+        let error = client.call("shutdown_if_idle", json!([])).unwrap_err();
+        assert!(error.contains("busy"));
+        assert!(error.contains("active-session"));
+        assert!(!running.server().stopping.load(Ordering::Relaxed));
+        let info = client.call("server_info", json!([])).unwrap();
+        assert_eq!(info["busy"], true);
+        {
+            let core = lock_core(&running.server().core);
+            let mut state = lock_state(&core.state);
+            state.running = None;
+        }
+        let response = client.call("shutdown_if_idle", json!([])).unwrap();
+        assert_eq!(response["requested"], true);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !running.server().stopping.load(Ordering::Relaxed) {
+            assert!(Instant::now() < deadline, "server did not stop when idle");
+            thread::sleep(Duration::from_millis(20));
+        }
+        running.stop();
+    }
+
+    #[test]
+    fn shutdown_if_idle_stops_served_process_and_releases_socket_and_build_file() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serve_root = root.clone();
+        let serve_stop = Arc::clone(&stop);
+        let handle = thread::spawn(move || serve_with_stop(serve_root, Some(600_000), serve_stop));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while UnixStream::connect(socket_path(&root)).is_err() {
+            assert!(Instant::now() < deadline, "server did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let client = Client::new(root.clone(), "shutdown");
+        let info = client.call("server_info", json!([])).unwrap();
+        assert_eq!(info["buildId"], SERVER_BUILD_ID);
+        assert!(build_file(&root).exists());
+        let response = client.call("shutdown_if_idle", json!([])).unwrap();
+        assert_eq!(response["requested"], true);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while socket_path(&root).exists() || build_file(&root).exists() {
+            assert!(
+                Instant::now() < deadline,
+                "server did not release socket and build file"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(handle.join().unwrap().is_ok());
     }
 }
