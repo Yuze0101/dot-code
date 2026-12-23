@@ -1968,6 +1968,137 @@ test("activity panel lists unread conversations and marks them reviewed", async 
   expect(app.texts()).not.toContain("Finished summary");
 });
 
+test("activity opens as a side panel tab and stays in sync with the sidebar", async () => {
+  const app = await openHarness(activeFixture(), undefined, { platform: "linux" });
+  await app.waitFor("id:sidebar");
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-panel");
+  for (const label of [
+    "Changes panel",
+    "Files panel",
+    "Git panel",
+    "Preview panel",
+    "Activity panel",
+  ]) {
+    expect(app.shows(`label:${label}`)).toBe(true);
+  }
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+
+  await app.press("label:Files panel");
+  await app.waitFor("id:files-panel");
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).not.toBe(
+    "true",
+  );
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).not.toBe("true");
+
+  await app.press("label:Files panel");
+  await app.keyboard.press("right");
+  await app.waitUntil(
+    () => String(app.accessibility("label:Git panel")?.selected) === "true",
+  );
+  expect(String(app.accessibility("label:Git panel")?.selected)).toBe("true");
+  await app.keyboard.press("end");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+  await app.keyboard.press("right");
+  await app.waitFor("id:changes-panel");
+  expect(String(app.accessibility("label:Changes panel")?.selected)).toBe(
+    "true",
+  );
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).not.toBe("true");
+  await app.keyboard.press("left");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  expect(
+    String(
+      app.accessibility(
+        "label:Activity: running and unread conversations",
+      )?.selected,
+    ),
+  ).toBe("true");
+});
+
+test("activity tab hides during file preview and returns when browsing files", async () => {
+  const app = await openHarness(filesPreviewFixture());
+  await app.waitFor("id:composer-dock");
+  await app.press("label:Workspace menu");
+  await app.press("Files");
+  await app.waitFor("id:files-tree");
+  expect(app.shows("label:Activity panel")).toBe(true);
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+
+  await app.press("main.rs");
+  await app.waitFor("id:file-preview");
+  expect(app.shows("label:Activity panel")).toBe(false);
+  expect(app.shows("label:Browse files")).toBe(true);
+
+  await app.press("label:Browse files");
+  await app.waitFor("id:files-tree");
+  expect(app.shows("label:Activity panel")).toBe(true);
+  expect(String(app.accessibility("label:Files panel")?.selected)).toBe("true");
+});
+
+test("activity side panel tabs fit an 80x24 terminal", async () => {
+  const app = await openHarness(activeFixture(), { width: 640, height: 384 });
+  await app.waitFor("id:composer-dock");
+  const terminal = app.shows("id:terminal-shell");
+  if (terminal) {
+    expect(app.shows("id:sidebar")).toBe(false);
+  }
+  await app.keyboard.press("mod+k");
+  await app.waitFor("text:Go anywhere");
+  await app.type("label:Go anywhere", "Activity");
+  await app.press("label:Activity");
+  await app.waitFor("id:activity-panel");
+  expect(String(app.accessibility("label:Activity panel")?.selected)).toBe("true");
+  if (terminal) {
+    const drawer = app.layout("id:side-drawer")!;
+    const right = drawer.x + drawer.width;
+    for (const label of [
+      "Changes panel",
+      "Files panel",
+      "Git panel",
+      "Preview panel",
+      "Activity panel",
+    ]) {
+      const frame = app.layout(`label:${label}`);
+      expect(frame).not.toBeNull();
+      expect(frame!.x).toBeGreaterThanOrEqual(drawer.x);
+      expect(frame!.x + frame!.width).toBeLessThanOrEqual(right + 1);
+    }
+    const refresh = app.layout("label:Refresh panel");
+    expect(refresh).not.toBeNull();
+    expect(refresh!.x + refresh!.width).toBeLessThanOrEqual(right + 1);
+  }
+});
+
 test("context panel shows readings and file, preview validates its address", async () => {
   const app = await openHarness(
     activeFixture(
