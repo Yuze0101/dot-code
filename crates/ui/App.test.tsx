@@ -7161,6 +7161,24 @@ test("activity stops whichever conversation is running", async () => {
   expect(app.texts()).not.toContain("Session B running");
 });
 
+test("attention sessions stay visible in activity outside the current scope", async () => {
+  const hidden = session(
+    "s-hidden",
+    "Background elsewhere",
+    true,
+    "gpt-test",
+    "running",
+    { cwd: "/work/other", branch: "main" },
+  );
+  const app = await openHarness(activeFixture({ attentionSessions: [hidden] }));
+  await app.waitFor("id:sidebar");
+  await app.press("label:Activity: running and unread conversations");
+  await app.waitFor("id:activity-card-s-hidden");
+  expect(app.texts()).toContain("Background elsewhere");
+  expect(app.texts()).toContain("other · main · gpt-test");
+  expect(app.shows("id:activity-stop-s-hidden")).toBe(true);
+});
+
 test("archived conversations are reachable from the palette and search hits", async () => {
   const archived = session(
     "c-arch",

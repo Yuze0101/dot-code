@@ -1802,9 +1802,10 @@ impl Core {
                 .map(|meta| meta.cwd.clone());
             state.running.iter().any(|running_id| {
                 running_id == &session_id
-                    || state.sessions.iter().any(|meta| {
-                        meta.id == *running_id && Some(meta.cwd.clone()) == cwd
-                    })
+                    || state
+                        .sessions
+                        .iter()
+                        .any(|meta| meta.id == *running_id && Some(meta.cwd.clone()) == cwd)
             })
         };
         if blocked {
@@ -2804,8 +2805,7 @@ impl Core {
             let run = lock_run(&self.active_run);
             run.iter()
                 .filter(|(_, run)| {
-                    run.owner.is_none()
-                        || run.owner.as_deref() == self.request_client.as_deref()
+                    run.owner.is_none() || run.owner.as_deref() == self.request_client.as_deref()
                 })
                 .map(|(session_id, run)| (session_id.clone(), run.cancel.clone()))
                 .collect()
@@ -5562,6 +5562,57 @@ mod tests {
                 .iter()
                 .any(|session| session["id"] == second_id && session["status"] == "cancelled")
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn running_session_stays_in_snapshot_when_scope_hides_its_project() {
+        let (api_base, server) = start_sleep_server(1);
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let host = Host::at(home.path().to_path_buf()).unwrap();
+        host.login_api(ApiLogin {
+            service: "local".to_string(),
+            api_key: "test-key".to_string(),
+            default: true,
+            provider: Some(ProviderKind::Responses),
+            api_base: Some(api_base),
+            model: Some("test-model".to_string()),
+            api_key_env: None,
+        })
+        .unwrap();
+        let mut workbench = Core::with_host(Ok(host));
+        assert!(workbench.refresh().starts_with('{'));
+        assert!(workbench.new_chat(work.path().display().to_string()));
+        assert!(workbench.send("background task".to_string(), Vec::new()));
+        let started = wait_for(&workbench, |snapshot| {
+            snapshot["running"] == true
+                && snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["kind"] == "tool" && event["running"] == true)
+        });
+        let session_id = started["activeId"].as_str().unwrap().to_string();
+
+        assert!(workbench.new_chat(String::new()));
+        let hidden = read_snapshot(&workbench);
+        assert!(
+            hidden["attentionSessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|session| session["id"] == session_id && session["running"] == true)
+        );
+        assert!(
+            hidden["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|session| session["id"] != session_id)
+        );
+        assert!(workbench.cancel_session(session_id));
+        wait_for(&workbench, |snapshot| snapshot["busy"] == false);
         server.join().unwrap();
     }
 

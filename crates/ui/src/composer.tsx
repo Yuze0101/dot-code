@@ -480,7 +480,7 @@ function BranchChip(props: { model: AppModel }) {
   const branch = () => snapshot().git.branch ?? "";
   const workspaceRunning = () =>
     snapshot().running ||
-    snapshot().sessions.some(
+    [...snapshot().sessions, ...(snapshot().attentionSessions ?? [])].some(
       (session) => session.running && session.cwd === snapshot().cwd,
     );
   const close = () => open.set(false);
@@ -950,7 +950,8 @@ export function ComposerDock(props: { model: AppModel }) {
     snapshot().questions.some((question) => question.response === null);
   const activeQueued = () =>
     model.queued().filter((entry) => entry.sessionId === snapshot().activeId);
-  const canStop = () => snapshot().running || snapshot().shellRunning !== null;
+  const canStop = () =>
+    snapshot().running || snapshot().shellRunning?.sessionId === snapshot().activeId;
   const shellMode = () => {
     const text = model.draft();
     return !/^\s/.test(text) && text.startsWith("!");
@@ -1926,7 +1927,7 @@ export function ComposerDock(props: { model: AppModel }) {
       }
       return t("composer.hint_running_idle", { mod });
     }
-    if (snapshot().shellRunning) {
+    if (snapshot().shellRunning?.sessionId === snapshot().activeId) {
       return t("composer.hint_shell_running");
     }
     return mod === "⌘"

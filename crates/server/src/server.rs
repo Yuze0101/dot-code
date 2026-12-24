@@ -332,6 +332,11 @@ struct Subscriber {
     writer: Arc<Mutex<UnixStream>>,
 }
 
+struct CliRun {
+    session_id: Mutex<Option<String>>,
+    token: CancelToken,
+}
+
 pub struct Server {
     core: Mutex<Core>,
     views: Mutex<BTreeMap<String, ClientView>>,
@@ -339,7 +344,7 @@ pub struct Server {
     next_subscriber: AtomicU64,
     ui_prefs: Mutex<UiPrefs>,
     drafts: Mutex<DraftsFile>,
-    cli_cancels: Mutex<Vec<CancelToken>>,
+    cli_cancels: Mutex<Vec<Arc<CliRun>>>,
     root: PathBuf,
     connections: AtomicUsize,
     stopping: AtomicBool,
@@ -395,7 +400,7 @@ impl Server {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .any(|token| !token.is_cancelled())
+            .any(|run| !run.token.is_cancelled())
         {
             return Some("CLI task running".to_string());
         }
@@ -485,11 +490,22 @@ impl Server {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let mut any = false;
-                for token in cancels.drain(..) {
-                    token.cancel();
+                for run in cancels.drain(..) {
+                    run.token.cancel();
                     any = true;
                 }
                 Ok(json!(any))
+            }
+            "cancel" | "cancel_session" => {
+                let target = if method == "cancel_session" {
+                    Some(arg::<String>(&params, 0)?)
+                } else {
+                    arg::<Option<String>>(&params, 0)?
+                };
+                let target = target.filter(|id| !id.trim().is_empty());
+                let cli = self.cancel_cli_session(target.as_deref());
+                let result = self.dispatch_core(client, method, params)?;
+                Ok(json!(result.as_bool().unwrap_or(false) || cli))
             }
             "get_ui_preferences" => {
                 let prefs = self
@@ -556,6 +572,48 @@ impl Server {
         }
     }
 
+    fn cancel_cli_session(&self, target: Option<&str>) -> bool {
+        let runs = self
+            .cli_cancels
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let mut cancelled = false;
+        let mut sessions = Vec::new();
+        for run in runs {
+            let session_id = run
+                .session_id
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let matches = match target {
+                Some(target) => session_id.as_deref() == Some(target),
+                None => true,
+            };
+            if matches && !run.token.is_cancelled() {
+                run.token.cancel();
+                cancelled = true;
+                if let Some(session_id) = session_id {
+                    sessions.push(session_id);
+                }
+            }
+        }
+        if !sessions.is_empty() {
+            let core = lock_core(&self.core);
+            let mut state = lock_state(&core.state);
+            let mut changed = false;
+            for session_id in sessions {
+                if state.running.contains(&session_id) {
+                    changed |= state.cancelling.insert(session_id);
+                }
+            }
+            if changed {
+                state.bump();
+            }
+        }
+        cancelled
+    }
+
     fn has_running_work(&self) -> bool {
         if !lock_subscribers(&self.subscribers).is_empty() {
             return true;
@@ -565,7 +623,7 @@ impl Server {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .any(|token| !token.is_cancelled())
+            .any(|run| !run.token.is_cancelled())
         {
             return true;
         }
@@ -1025,6 +1083,10 @@ impl Server {
             Arc::clone(&core.state)
         };
         let cancel = CancelToken::new();
+        let cli_run = Arc::new(CliRun {
+            session_id: Mutex::new(None),
+            token: cancel.clone(),
+        });
         {
             let _gate = self.lock_work();
             if self.stopping.load(Ordering::SeqCst) {
@@ -1033,7 +1095,7 @@ impl Server {
             self.cli_cancels
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .push(cancel.clone());
+                .push(Arc::clone(&cli_run));
         }
         let options = RunOptions {
             task,
@@ -1058,6 +1120,11 @@ impl Server {
         let result = host.run(options, &mut |stored| {
             let session_id = stored.event.session_id().to_string();
             run_session = Some(session_id.clone());
+            if let Ok(mut slot) = cli_run.session_id.lock()
+                && slot.is_none()
+            {
+                *slot = Some(session_id.clone());
+            }
             {
                 let mut current = lock_state(&state);
                 if !loaded_session {
@@ -1126,7 +1193,7 @@ impl Server {
         self.cli_cancels
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|token| !token.is_cancelled());
+            .retain(|run| !run.token.is_cancelled());
         match result {
             Ok(outcome) => Ok(json!({
                 "sessionId": outcome.session_id,

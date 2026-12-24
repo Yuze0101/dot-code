@@ -162,6 +162,12 @@ export function SidebarView(props: { model: AppModel }) {
         rows.push(session);
       }
     }
+    for (const session of snapshot().attentionSessions ?? []) {
+      if (!seen.has(session.id)) {
+        seen.add(session.id);
+        rows.push(session);
+      }
+    }
     return rows;
   };
   const runningCount = () =>
@@ -307,25 +313,31 @@ export function SidebarView(props: { model: AppModel }) {
       return action.dividerBefore ? [<ContextMenuSeparator />, row] : [row];
     });
 
-  const sessionActions = (session: SessionRow): SidebarMenuAction[] => [
-    {
-      label: t("sidebar.rename_title"),
-      icon: "pencil",
-      onPress: () => renameWithPrompt(session),
-    },
-    {
-      label: session.pinned ? t("sidebar.unpin") : t("sidebar.pin_to_top"),
-      icon: "bookmark",
-      onPress: () => model.pinSession(session.id, !session.pinned),
-    },
-    {
-      label: t("sidebar.delete"),
-      icon: "trash",
-      danger: true,
-      dividerBefore: true,
-      onPress: () => model.deleteSession(session.id),
-    },
-  ];
+  const sessionActions = (session: SessionRow): SidebarMenuAction[] => {
+    const running = isRunningSession(session);
+    return [
+      {
+        label: t("sidebar.rename_title"),
+        icon: "pencil",
+        disabled: running,
+        onPress: () => renameWithPrompt(session),
+      },
+      {
+        label: session.pinned ? t("sidebar.unpin") : t("sidebar.pin_to_top"),
+        icon: "bookmark",
+        disabled: running,
+        onPress: () => model.pinSession(session.id, !session.pinned),
+      },
+      {
+        label: t("sidebar.delete"),
+        icon: "trash",
+        danger: true,
+        disabled: running,
+        dividerBefore: true,
+        onPress: () => model.deleteSession(session.id),
+      },
+    ];
+  };
 
   const projectActions = (
     project: Snapshot["projects"][number],
@@ -447,6 +459,7 @@ export function SidebarView(props: { model: AppModel }) {
               terminalGlyph="▣"
               compact
               testID={`session-quick-archive-${session.id}`}
+              disabled={isRunningSession(session)}
               label={
                 session.archived
                   ? t("sidebar.unarchive_conversation")

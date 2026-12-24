@@ -660,6 +660,7 @@ impl State {
             status: meta.status.clone(),
             updated_at: meta.updated_at.clone(),
             running: self.running.contains(&meta.id),
+            cancelling: self.cancelling.contains(&meta.id),
             cwd: meta.cwd.clone(),
             branch: branch_for(&meta.cwd),
             archived: meta.archived,
@@ -728,6 +729,24 @@ impl State {
             .flat_map(|project| project.sessions.iter().cloned())
             .collect::<Vec<_>>();
         sessions.extend(conversations.iter().cloned());
+        let visible_ids = sessions
+            .iter()
+            .map(|session| session.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let attention_sessions = self
+            .sessions
+            .iter()
+            .filter(|meta| !visible_ids.contains(meta.id.as_str()))
+            .filter(|meta| {
+                self.running.contains(&meta.id)
+                    || (meta.archived == self.archived_view
+                        && matches!(
+                            meta.status.as_str(),
+                            "error" | "failed" | "interrupted" | "cancelled" | "stopped"
+                        ))
+            })
+            .map(&session_row)
+            .collect::<Vec<_>>();
         let current_project = if self.current_project.is_empty()
             || is_conversation_cwd(&self.current_project)
             || ignored_dir(&self.current_project)
@@ -859,6 +878,7 @@ impl State {
             cancelling: active_cancelling,
             sessions,
             conversations,
+            attention_sessions,
             total_sessions: self.sessions.len(),
             query: self.query.clone(),
             active_id: self.active.clone(),
@@ -1037,6 +1057,7 @@ pub(crate) struct Snapshot {
     cancelling: bool,
     sessions: Vec<SessionRow>,
     conversations: Vec<SessionRow>,
+    attention_sessions: Vec<SessionRow>,
     total_sessions: usize,
     query: String,
     active_id: Option<String>,
@@ -1101,6 +1122,7 @@ struct SessionRow {
     status: String,
     updated_at: String,
     running: bool,
+    cancelling: bool,
     cwd: String,
     branch: String,
     archived: bool,

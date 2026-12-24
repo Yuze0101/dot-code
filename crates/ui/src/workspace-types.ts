@@ -55,6 +55,7 @@ export interface SessionRow {
   status: string;
   updatedAt: string;
   running: boolean;
+  cancelling?: boolean;
   cwd: string;
   branch: string;
   archived: boolean;
@@ -645,6 +646,7 @@ export interface Snapshot {
   cancelling: boolean;
   sessions: SessionRow[];
   conversations: SessionRow[];
+  attentionSessions?: SessionRow[];
   totalSessions: number;
   query: string;
   activeId: string | null;

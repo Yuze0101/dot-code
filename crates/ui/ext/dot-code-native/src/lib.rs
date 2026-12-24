@@ -3,7 +3,6 @@ mod terminal;
 
 use base64::Engine as _;
 use dot_code_server::{Client, Subscription, data_root};
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
 use nsh_core::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -963,17 +962,13 @@ impl Workbench {
 
     pub async fn choose_folder(this: Instance<Self>, initial: String) -> String {
         let _ = &this;
-        let mut dialog =
-            OpenDialog::folders().button_label(nsh_core::t!("host.adapter.choose_folder"));
+        let mut dialog = file_dialog().button_label(nsh_core::t!("host.adapter.choose_folder"));
         let initial = initial.trim();
         if !initial.is_empty() && Path::new(initial).is_dir() {
             dialog = dialog.directory(initial);
         }
-        match pick_paths(dialog).await {
-            Ok(Some(paths)) => match paths.first() {
-                Some(path) => json!({"ok": true, "cwd": path.display().to_string()}).to_string(),
-                None => json!({"ok": true, "cancelled": true}).to_string(),
-            },
+        match dialog.open_folder().await {
+            Ok(Some(path)) => json!({"ok": true, "cwd": path.display().to_string()}).to_string(),
             Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
             Err(error) => error_json(error),
         }
@@ -981,8 +976,7 @@ impl Workbench {
 
     pub async fn choose_images(this: Instance<Self>, initial: String) -> String {
         let _ = &this;
-        let mut dialog = OpenDialog::files()
-            .multiple(true)
+        let mut dialog = file_dialog()
             .button_label(nsh_core::t!("host.adapter.attach"))
             .title(nsh_core::t!("host.adapter.attach_images"))
             .filter(FileFilter::new(
@@ -993,15 +987,15 @@ impl Workbench {
         if !initial.is_empty() && Path::new(initial).is_dir() {
             dialog = dialog.directory(initial);
         }
-        match pick_paths(dialog).await {
-            Ok(Some(paths)) => {
+        match dialog.open_files().await {
+            Ok(paths) if paths.is_empty() => json!({"ok": true, "cancelled": true}).to_string(),
+            Ok(paths) => {
                 let paths: Vec<String> = paths
                     .into_iter()
                     .map(|path| path.display().to_string())
                     .collect();
                 json!({"ok": true, "paths": paths}).to_string()
             }
-            Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
             Err(error) => error_json(error),
         }
     }
@@ -1014,7 +1008,7 @@ impl Workbench {
         initial: String,
     ) -> String {
         let _ = &this;
-        let mut dialog = SaveDialog::new();
+        let mut dialog = file_dialog();
         let file_name = file_name.trim();
         if !file_name.is_empty() {
             dialog = dialog.file_name(file_name);
@@ -1031,7 +1025,7 @@ impl Workbench {
         if !initial.is_empty() && Path::new(initial).is_dir() {
             dialog = dialog.directory(initial);
         }
-        match pick_save_path(dialog).await {
+        match dialog.save_file().await {
             Ok(Some(path)) => json!({"ok": true, "path": path.display().to_string()}).to_string(),
             Ok(None) => json!({"ok": true, "cancelled": true}).to_string(),
             Err(error) => error_json(error),

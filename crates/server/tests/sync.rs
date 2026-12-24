@@ -98,6 +98,36 @@ fn start_text_server(text: &str) -> (String, thread::JoinHandle<()>) {
     (format!("http://{address}/v1"), handle)
 }
 
+fn start_gated_text_server(
+    text: &str,
+) -> (
+    String,
+    mpsc::Receiver<()>,
+    mpsc::Sender<()>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let text = text.to_string();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        read_request(&mut stream);
+        let _ = started_tx.send(());
+        let _ = release_rx.recv();
+        write_sse(&mut stream, &sse_text_body(&text));
+    });
+    (
+        format!("http://{address}/v1"),
+        started_rx,
+        release_tx,
+        handle,
+    )
+}
+
 fn start_gated_title_server(
     title: &str,
 ) -> (
@@ -466,6 +496,83 @@ fn cli_run_task_streams_through_the_shared_server() {
             .as_array()
             .is_some_and(|sessions| !sessions.is_empty())
     });
+    server.stop();
+}
+
+#[test]
+fn another_client_cancels_a_cli_run_by_session() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let server = RunningServer::start(home.path().to_path_buf()).unwrap();
+    let (api_base, started, release, _handle) = start_gated_text_server("CLI reply.");
+    let cli = Client::new(home.path().to_path_buf(), "cli-test");
+    cli.call("refresh", json!([])).unwrap();
+    login_local(&cli, &api_base);
+    let observer = Client::new(home.path().to_path_buf(), "observer");
+    observer.call("refresh", json!([])).unwrap();
+    let cwd = work.path().display().to_string();
+    assert_eq!(
+        parse_snapshot(&parse_result_string(
+            observer.call("add_project", json!([cwd.clone()])).unwrap()
+        ))["ok"],
+        true
+    );
+    let mut waiter = Waiter::subscribe(home.path().to_path_buf(), "observer");
+    waiter.wait_for(Duration::from_secs(3), |value| value["type"] == "snapshot");
+    let environment: Vec<(String, String)> = std::env::vars().collect();
+    let cli_thread = thread::spawn(move || {
+        cli.call_with_events(
+            "run_task",
+            json!([
+                "blocked cli",
+                [],
+                cwd,
+                false,
+                null,
+                false,
+                null,
+                "openai-responses",
+                api_base,
+                null,
+                null,
+                null,
+                environment,
+            ]),
+            |_| {},
+        )
+    });
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let running = waiter.wait_for(Duration::from_secs(5), |value| {
+        value["snapshot"]["sessions"]
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().any(|session| session["running"] == true))
+    });
+    let session_id = running["snapshot"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["running"] == true)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        observer
+            .call("cancel", json!([session_id.clone()]))
+            .unwrap(),
+        json!(true)
+    );
+    waiter.wait_for(Duration::from_secs(5), |value| {
+        value["snapshot"]["sessions"]
+            .as_array()
+            .is_some_and(|sessions| {
+                sessions.iter().any(|session| {
+                    session["id"] == session_id.as_str() && session["cancelling"] == true
+                })
+            })
+    });
+    let _ = release.send(());
+    let _ = cli_thread.join().unwrap();
     server.stop();
 }
 

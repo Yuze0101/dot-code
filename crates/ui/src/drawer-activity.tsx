@@ -94,6 +94,12 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
         rows.push(session);
       }
     }
+    for (const session of snapshot().attentionSessions ?? []) {
+      if (!found.has(session.id)) {
+        found.add(session.id);
+        rows.push(session);
+      }
+    }
     return rows;
   };
 
@@ -143,7 +149,12 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
         return project.name || project.cwd;
       }
     }
-    return "";
+    for (const project of snapshot().projectCatalog) {
+      if (project.cwd === session.cwd) {
+        return project.name || project.cwd;
+      }
+    }
+    return session.cwd.split("/").filter(Boolean).pop() ?? session.cwd;
   };
 
   const sinceFor = (session: SessionRow) => {
@@ -387,7 +398,7 @@ export function ActivityPanel(props: { model: AppModel; tick: () => number }) {
                       icon="close"
                       variant="outline"
                       size="xs"
-                      disabled={snapshot().cancelling}
+                      disabled={session.cancelling === true}
                       onPress={() => model.cancelRun(session.id)}
                     />
                   </If>

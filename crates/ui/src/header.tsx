@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, effect, keymap, openUrl, platform, signal, Storage, Text, View, windowSize } from "nsh";
-import { pickSavePath } from "nsh/desktop";
+import { FileDialog } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
   Button,
@@ -46,7 +46,7 @@ export async function exportSessionFile(
   const fileName = `${title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || fallbackTitle}.${format}`;
   let destination: string | null = null;
   try {
-    destination = await pickSavePath({
+    destination = await FileDialog.saveFile({
       fileName,
       title: t("header.export_dialog_title"),
       buttonLabel: t("header.export_button"),
@@ -227,7 +227,7 @@ export function MainHeader(props: { model: AppModel }) {
   });
 
   const startEdit = () => {
-    if (!active()) {
+    if (!active() || snapshot().running) {
       return;
     }
     editValue.set(title());
@@ -692,11 +692,11 @@ export function MainHeader(props: { model: AppModel }) {
           <If when={!editing()}>
             <View
               role="button"
-              focusable={active()}
+              focusable={active() && !snapshot().running}
               accessibilityLabel={t("header.rename_session")}
               onPress={startEdit}
               class={`min-w-0 truncate ${
-                active() ? "cursor-text hover:bg-secondary" : ""
+                active() && !snapshot().running ? "cursor-text hover:bg-secondary" : ""
               } p-1`}
             >
               <Text
@@ -811,7 +811,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuRow
                   label={t("header.rename")}
                   icon="pencil"
-                  disabled={!active()}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     closeMenus();
                     startEdit();
@@ -820,7 +820,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuRow
                   label={currentSession()?.pinned ? t("header.unpin") : t("header.pin_to_top")}
                   icon="bookmark"
-                  disabled={!active()}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     const id = model.activeId();
                     closeMenus();
@@ -832,7 +832,7 @@ export function MainHeader(props: { model: AppModel }) {
                 <MenuRow
                   label={currentSession()?.archived ? t("header.unarchive") : t("header.archive")}
                   icon="archive"
-                  disabled={!active()}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     const id = model.activeId();
                     closeMenus();
@@ -864,7 +864,7 @@ export function MainHeader(props: { model: AppModel }) {
                   label={t("header.delete")}
                   icon="trash"
                   danger
-                  disabled={!active()}
+                  disabled={!active() || snapshot().running}
                   onPress={() => {
                     const id = model.activeId();
                     closeMenus();

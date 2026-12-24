@@ -225,6 +225,10 @@ function failedTurn(status: string | null | undefined): boolean {
   return FAILED_TURN_STATUSES.includes((status ?? "").trim());
 }
 
+function activeShellRunning(snapshot: Snapshot): boolean {
+  return snapshot.shellRunning?.sessionId === snapshot.activeId;
+}
+
 function allSnapshotSessions(snapshot: Snapshot): Snapshot["sessions"] {
   const seen = new Set<string>();
   const rows: Snapshot["sessions"] = [];
@@ -243,6 +247,9 @@ function allSnapshotSessions(snapshot: Snapshot): Snapshot["sessions"] {
     add(session);
   }
   for (const session of snapshot.sessions) {
+    add(session);
+  }
+  for (const session of snapshot.attentionSessions ?? []) {
     add(session);
   }
   return rows;
@@ -1042,6 +1049,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     state().questions.some((question) => question.response === null);
 
   let queueFlushTimer = 0;
+  let lastQueueFlushKey = "";
   let stopArmedAt = 0;
 
   const flushQueue = () => {
@@ -1074,6 +1082,30 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       notice.set(null);
       pruneOwnedTempFiles(true);
     }
+  };
+
+  const scheduleQueueFlush = () => {
+    const current = state();
+    const sid = current.activeId;
+    if (!sid || current.running || activeShellRunning(current) || waiting()) {
+      return;
+    }
+    const entry = queued().find((item) => item.sessionId === sid);
+    if (!entry) {
+      return;
+    }
+    const key = `${sid}:${entry.id}`;
+    if (key === lastQueueFlushKey) {
+      return;
+    }
+    lastQueueFlushKey = key;
+    clearTimeout(queueFlushTimer);
+    queueFlushTimer = setTimeout(() => {
+      const latest = state();
+      if (!latest.running && !activeShellRunning(latest)) {
+        flushQueue();
+      }
+    }, 40);
   };
 
   const notifySessionDone = (sessionId: string, title: string, failed: boolean) => {
@@ -1184,9 +1216,14 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     if (previous.activeId !== next.activeId) {
       fileTabs.set([]);
       filePreview.set(null);
+      lastQueueFlushKey = "";
     }
+    if ((previous.shellRunning !== null) !== (next.shellRunning !== null)) {
+      lastQueueFlushKey = "";
+    }
+    const previousRows = allSnapshotSessions(previous);
     const previousRunning = new Set(
-      allSnapshotSessions(previous)
+      previousRows
         .filter(isRunningSession)
         .map((session) => session.id),
     );
@@ -1217,18 +1254,21 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     }
     const rows = allSnapshotSessions(next);
     for (const id of finished) {
-      const row = rows.find((session) => session.id === id);
+      const row =
+        rows.find((session) => session.id === id) ??
+        previousRows.find((session) => session.id === id);
       const status = id === next.activeId ? next.status || row?.status || "" : row?.status ?? "";
       const failed = failedTurn(status);
       const title = row?.title || (id === next.activeId ? next.title : "") || "Dot Code";
       notifySessionDone(id, title, failed);
       if (failed) {
         restoreQueuedForSession(id, title);
-      } else if (id === next.activeId && queued().some((item) => item.sessionId === id)) {
-        clearTimeout(queueFlushTimer);
-        queueFlushTimer = setTimeout(flushQueue, 40);
       }
     }
+    if (finished.length > 0) {
+      lastQueueFlushKey = "";
+    }
+    scheduleQueueFlush();
   };
 
   const refresh = () => {
@@ -2278,7 +2318,8 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
     const current = state();
     if (sessionId) {
       const activeTarget =
-        sessionId === current.activeId && (current.running || current.shellRunning !== null);
+        sessionId === current.activeId &&
+        (current.running || activeShellRunning(current));
       if (!activeTarget) {
         const ok = props.client.cancelSession
           ? props.client.cancelSession(sessionId)
@@ -2296,7 +2337,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
       notice.set(t("workspace.toast.stop_arming"));
       return;
     }
-    if ((current.running && !current.cancelling) || current.shellRunning) {
+    if ((current.running && !current.cancelling) || activeShellRunning(current)) {
       const ok =
         current.activeId && props.client.cancelSession
           ? props.client.cancelSession(current.activeId)
@@ -2903,7 +2944,7 @@ export function WorkspaceView(props: { client: WorkbenchClient }) {
             closeDrawer();
             return;
           }
-          if ((state().running && !state().cancelling) || state().shellRunning) {
+          if ((state().running && !state().cancelling) || activeShellRunning(state())) {
             lastEscAt = 0;
             cancelRun();
             return;

@@ -592,7 +592,7 @@ function buildUsageBuckets(found: UsageHistoryItemRow[], period: UsagePeriod): U
   return buckets;
 }
 
-function inferSkillName(text: string, fileName: string, relativePath: string): string {
+function inferSkillName(text: string, fileName: string): string {
   const named = text.match(/^name:\s*["']?(.+?)["']?\s*$/m)?.[1]?.trim();
   if (named) {
     return named;
@@ -600,10 +600,6 @@ function inferSkillName(text: string, fileName: string, relativePath: string): s
   const withoutExtension = fileName.replace(/\.md$/i, "").trim();
   if (withoutExtension && !/^skill$/i.test(withoutExtension)) {
     return withoutExtension;
-  }
-  const parts = relativePath.split("/").filter((part) => part.length > 0);
-  if (parts.length >= 2) {
-    return parts[parts.length - 2];
   }
   return "skill";
 }
@@ -2921,7 +2917,7 @@ export function SettingsDialog(props: { model: AppModel }) {
           model.toast(message, undefined, "danger");
           return;
         }
-        const name = inferSkillName(text, first.name, first.relativePath);
+        const name = inferSkillName(text, first.name);
         const error = validateSkillInput(name, text);
         if (error) {
           skillError.set(error);

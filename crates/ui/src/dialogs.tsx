@@ -1,7 +1,7 @@
 import { Clipboard, cleanup, effect, keymap, platform, signal } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { Dialog as ModalDialog } from "nsh/base";
-import { pickSavePath } from "nsh/desktop";
+import { FileDialog } from "nsh/desktop";
 import { writeFile } from "fs/promises";
 import {
   AlertDialog,
@@ -625,7 +625,7 @@ export function ImageLightbox(props: { model: AppModel }) {
           extension = dot[1].toLowerCase();
         }
       }
-      const destination = await pickSavePath({
+      const destination = await FileDialog.saveFile({
         fileName: item.title || `image.${extension}`,
         title: t("dialogs.lightbox.save_title"),
         buttonLabel: t("dialogs.lightbox.save_button"),
