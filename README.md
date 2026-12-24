@@ -139,11 +139,14 @@ transcript of notebook cells, bottom composer, and a toggleable side panel with 
 Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll, `Home/End` move the
 composer cursor, `Ctrl+O` expand/collapse cells, `Ctrl+B` toggle side panel, `Tab` cycle panels,
-`Alt+1..5` jump panels, `F5` refresh.
+`Alt+1..5` jump panels, `F2` model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh.
+Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel,
+`Backspace` edit the filter.
 
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume <id|prefix>`, `/rename <title>`,
-`/rm <id|prefix>`, `/model [list|<id>|refresh]`, `/effort [list|<level>]`,
-`/tool [list|<auto|mode>]`, `/run <tool> <code>` (runs a cell directly in the live notebook),
+`/rm <id|prefix>`, `/model` (opens the model picker; `/model refresh`, `/model <id>`),
+`/effort` (picker; `/effort <level>`), `/tool` (picker; `/tool <auto|mode>`),
+`/run <tool> <code>` (runs a cell directly in the live notebook),
 `/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`, `/say <id> <text>`,
 `/refresh`, `/quit`.
 

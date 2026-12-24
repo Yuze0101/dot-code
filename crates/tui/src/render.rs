@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -108,6 +108,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     draw_composer(frame, chunks[2], app);
     draw_footer(frame, chunks[3], app);
+    if app.picker.is_some() {
+        draw_picker(frame, area, app);
+    }
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
@@ -514,6 +517,103 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(picker) = app.picker.as_ref() else {
+        return;
+    };
+    let width = area.width.saturating_sub(8).clamp(44, 104).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(10, 28).min(area.height);
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let y = area.y + area.height.saturating_sub(height) / 2;
+    let popup = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, popup);
+    let title = format!(" {} · Enter apply · Esc cancel ", picker.kind.title());
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 3 || inner.width == 0 {
+        return;
+    }
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    let dim = Style::default().fg(Color::DarkGray);
+    let filter = Line::from(vec![
+        Span::styled(" Filter: ", dim),
+        Span::styled(
+            picker.query.clone(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("▏", Style::default().fg(Color::Cyan)),
+    ]);
+    frame.render_widget(Paragraph::new(filter), rows[0]);
+
+    let list_height = rows[1].height as usize;
+    let width_inner = inner.width.saturating_sub(1) as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if picker.filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  no matches — Backspace to edit the filter",
+            dim,
+        )));
+    } else {
+        let start = picker
+            .selected
+            .saturating_sub(list_height / 2)
+            .min(picker.filtered.len().saturating_sub(list_height));
+        for rank in start..(start + list_height).min(picker.filtered.len()) {
+            let item = &picker.items[picker.filtered[rank]];
+            let is_selected = rank == picker.selected;
+            let is_current = picker.current.as_deref() == Some(item.value.as_str());
+            let marker = if is_current { "*" } else { " " };
+            let text = if item.detail.is_empty() {
+                format!(" {marker} {}", item.label)
+            } else {
+                format!(" {marker} {}  — {}", item.label, item.detail)
+            };
+            let style = if is_selected {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else if is_current {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_display(&text, width_inner),
+                style,
+            )));
+        }
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), rows[1]);
+    let hint =
+        " ↑↓ / PgUp PgDn select · type to filter · Backspace edit · Enter apply · Esc cancel";
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_display(hint, width_inner),
+            dim,
+        ))),
+        rows[2],
+    );
 }
 
 fn draw_side(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -927,7 +1027,7 @@ fn model_lines(app: &App, width: usize) -> Vec<Line<'static>> {
             .add_modifier(Modifier::BOLD),
     )));
     lines.push(Line::from(Span::styled(
-        "/model <id> · /model refresh · /effort <level>",
+        "/model (picker) · F2 model · F3 effort · /model refresh",
         Style::default().fg(Color::DarkGray),
     )));
     if let Some(error) = &app.model_error {

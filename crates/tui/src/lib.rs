@@ -1,7 +1,7 @@
 pub mod render;
 pub mod state;
 
-use crate::state::{App, CellView, Handle, Item, RunningState, SideTab, TuiMessage};
+use crate::state::{App, CellView, Handle, Item, PickerKind, RunningState, SideTab, TuiMessage};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -156,7 +156,11 @@ fn event_loop(
                     dirty = true;
                 }
                 Event::Paste(text) => {
-                    app.insert_str(&text);
+                    if let Some(picker) = app.picker.as_mut() {
+                        picker.push_str(&text);
+                    } else {
+                        app.insert_str(&text);
+                    }
                     dirty = true;
                 }
                 Event::Resize(_, _) => dirty = true,
@@ -255,6 +259,10 @@ fn start_turn(app: &mut App, text: String) {
 fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    if app.picker.is_some() {
+        handle_picker_key(app, key, ctrl, alt);
+        return Ok(());
+    }
     match key.code {
         KeyCode::Char(c) if alt && ('1'..='5').contains(&c) => {
             app.side_tab = SideTab::ALL[(c as u8 - b'1') as usize];
@@ -348,6 +356,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             app.scroll = app.scroll.saturating_add(10);
             app.auto_scroll = false;
         }
+        KeyCode::F(2) => open_picker_command(app, PickerKind::Model),
+        KeyCode::F(3) => open_picker_command(app, PickerKind::Effort),
+        KeyCode::F(4) => open_picker_command(app, PickerKind::Tool),
         KeyCode::F(5) => {
             app.refresh_models();
             app.refresh_peers();
@@ -357,6 +368,83 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+fn open_picker_command(app: &mut App, kind: PickerKind) {
+    if !require_idle(app) {
+        return;
+    }
+    if let Err(error) = app.open_picker(kind) {
+        app.notice(error);
+    }
+}
+
+fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
+    if ctrl && matches!(key.code, KeyCode::Char('q')) {
+        app.should_quit = true;
+        return;
+    }
+    if ctrl && matches!(key.code, KeyCode::Char('c')) {
+        app.picker = None;
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => app.picker = None,
+        KeyCode::Enter if !ctrl && !alt => {
+            if let Some(picker) = app.picker.take() {
+                let kind = picker.kind;
+                if let Some(item) = picker.selected_item() {
+                    let value = item.value.clone();
+                    let label = item.label.clone();
+                    match app.apply_picker_value(kind, &value) {
+                        Ok(message) => app.notice(message),
+                        Err(error) => app.notice(format!("{error} ({label})")),
+                    }
+                }
+            }
+        }
+        KeyCode::Up => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(-1);
+            }
+        }
+        KeyCode::Down => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(1);
+            }
+        }
+        KeyCode::PageUp => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(-10);
+            }
+        }
+        KeyCode::PageDown => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(10);
+            }
+        }
+        KeyCode::Home => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.select_first();
+            }
+        }
+        KeyCode::End => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.select_last();
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.backspace();
+            }
+        }
+        KeyCode::Char(ch) if !ctrl && !alt => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.push_char(ch);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn submit(app: &mut App) {
@@ -415,9 +503,9 @@ fn help_text() -> String {
         "/resume <id|prefix> · resume a saved session",
         "/rename <title> · rename the current session",
         "/rm <id|prefix> · delete a saved session",
-        "/model [list|<id>|refresh] · choose a magpie model",
-        "/effort [list|<level>] · choose reasoning effort",
-        "/tool [list|<auto|bash|javascript|sql>] · choose code mode",
+        "/model · open the model picker (↑↓/type filter/Enter; /model refresh; /model <id>)",
+        "/effort · open the effort picker (or /effort <level>)",
+        "/tool · open the code mode picker (auto/bash/javascript/sql; /tool <name>)",
         "/run <tool> <code> · run a cell directly in the live notebook",
         "/context · open the Context panel (Ctrl+↑/↓ select, Ctrl+D drop)",
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
@@ -429,7 +517,7 @@ fn help_text() -> String {
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells · Ctrl+B side panel",
         "      Tab cycle panels · Alt+1..5 jump (Env/Context/Peers/Sessions/Models)",
-        "      Ctrl+C cancel or quit · Ctrl+Q quit · F5 refresh",
+        "      Ctrl+C cancel or quit · Ctrl+Q quit · F2 model · F3 effort · F4 tool · F5 refresh",
     ]
     .join("\n")
 }
@@ -619,37 +707,25 @@ fn handle_command(app: &mut App, line: &str) {
         }
         "model" => {
             if rest.is_empty() || rest == "list" {
-                if app.models.is_empty() {
-                    app.refresh_models();
+                if !require_idle(app) {
+                    return;
                 }
-                let current = app.current_model().unwrap_or_default();
-                let list = app
-                    .models
-                    .iter()
-                    .map(|model| {
-                        let marker = if model.id == current { "*" } else { " " };
-                        format!("{marker} {}", model.id)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                app.items.push(Item::Notice(format!(
-                    "Current model: {current}\n{}{}",
-                    if list.is_empty() {
-                        "(no models; magpie may be offline)".to_string()
-                    } else {
-                        list
-                    },
-                    app.model_error
-                        .as_ref()
-                        .map(|error| format!("\n{error}"))
-                        .unwrap_or_default()
-                )));
-                app.auto_scroll = true;
+                if let Err(error) = app.open_picker(PickerKind::Model) {
+                    app.notice(error);
+                }
             } else if rest == "refresh" {
                 app.refresh_models();
                 match &app.model_error {
                     Some(error) => app.notice(error.clone()),
-                    None => app.notice(format!("loaded {} models from magpie", app.models.len())),
+                    None => {
+                        app.notice(format!("loaded {} models from magpie", app.models.len()));
+                        if !require_idle(app) {
+                            return;
+                        }
+                        if let Err(error) = app.open_picker(PickerKind::Model) {
+                            app.notice(error);
+                        }
+                    }
                 }
             } else {
                 if !require_idle(app) {
@@ -659,17 +735,14 @@ fn handle_command(app: &mut App, line: &str) {
                     app.refresh_models();
                 }
                 if !app.models.is_empty() && !app.models.iter().any(|model| model.id == rest) {
-                    app.notice(format!("Unknown model {rest}; use /model list"));
+                    app.notice(format!(
+                        "Unknown model {rest}; press F2 or type /model to pick one"
+                    ));
                     return;
                 }
-                if let Some(handle) = app.active.as_mut() {
-                    match handle.session.set_model(Some(rest)) {
-                        Ok(()) => {
-                            app.sync_info_from_active();
-                            app.notice(format!("model set to {rest}"));
-                        }
-                        Err(error) => app.notice(format!("model change failed: {error}")),
-                    }
+                match app.apply_picker_value(PickerKind::Model, rest) {
+                    Ok(message) => app.notice(message),
+                    Err(error) => app.notice(error),
                 }
             }
         }
@@ -677,6 +750,7 @@ fn handle_command(app: &mut App, line: &str) {
             let supported: Vec<String> = app
                 .current_model_info()
                 .and_then(|info| info.reasoning_efforts.clone())
+                .filter(|levels| !levels.is_empty())
                 .unwrap_or_else(|| {
                     vec![
                         "low".to_string(),
@@ -687,12 +761,12 @@ fn handle_command(app: &mut App, line: &str) {
                     ]
                 });
             if rest.is_empty() || rest == "list" {
-                app.notice(format!(
-                    "effort {} · supported: {}",
-                    app.current_effort()
-                        .unwrap_or_else(|| "default".to_string()),
-                    supported.join(", ")
-                ));
+                if !require_idle(app) {
+                    return;
+                }
+                if let Err(error) = app.open_picker(PickerKind::Effort) {
+                    app.notice(error);
+                }
             } else {
                 if !require_idle(app) {
                     return;
@@ -704,39 +778,20 @@ fn handle_command(app: &mut App, line: &str) {
                     ));
                     return;
                 }
-                if let Some(handle) = app.active.as_mut() {
-                    match handle.session.set_reasoning_effort(Some(rest)) {
-                        Ok(()) => {
-                            app.sync_info_from_active();
-                            app.notice(format!("effort set to {rest}"));
-                        }
-                        Err(error) => app.notice(format!("effort change failed: {error}")),
-                    }
+                match app.apply_picker_value(PickerKind::Effort, rest) {
+                    Ok(message) => app.notice(message),
+                    Err(error) => app.notice(error),
                 }
             }
         }
         "tool" => {
             if rest.is_empty() || rest == "list" {
-                let modes = app
-                    .active
-                    .as_ref()
-                    .map(|handle| {
-                        handle
-                            .runtime
-                            .manifests()
-                            .keys()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                app.notice(format!(
-                    "tool {} · available: auto, {}",
-                    app.info
-                        .as_ref()
-                        .map(|info| info.tool.clone())
-                        .unwrap_or_else(|| "auto".to_string()),
-                    modes.join(", ")
-                ));
+                if !require_idle(app) {
+                    return;
+                }
+                if let Err(error) = app.open_picker(PickerKind::Tool) {
+                    app.notice(error);
+                }
             } else {
                 if !require_idle(app) {
                     return;
@@ -751,14 +806,9 @@ fn handle_command(app: &mut App, line: &str) {
                         return;
                     }
                 }
-                if let Some(handle) = app.active.as_mut() {
-                    match handle.session.set_tool(rest) {
-                        Ok(()) => {
-                            app.sync_info_from_active();
-                            app.notice(format!("tool set to {rest}"));
-                        }
-                        Err(error) => app.notice(format!("tool change failed: {error}")),
-                    }
+                match app.apply_picker_value(PickerKind::Tool, rest) {
+                    Ok(message) => app.notice(message),
+                    Err(error) => app.notice(error),
                 }
             }
         }

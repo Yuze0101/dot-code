@@ -96,6 +96,9 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   - Optional real-magpie manual turn on the user's machine (fake magpie covers protocol paths;
     no real provider spend during development).
   - Optional release build (`cargo build --release --workspace`) and bundle with a niubash binary.
+- 2026-12-24: TUI usability fix: interactive filterable model/effort/tool picker overlay
+  (`/model`, `/effort`, `/tool`, F2/F3/F4) replacing the plain `/model list` transcript dump;
+  2 picker unit tests + PTY check added; live TUI relaunched in hc terminal `dot-code-tui`.
 
 ## Next
 

@@ -109,6 +109,128 @@ pub struct RunningState {
     pub _join: std::thread::JoinHandle<()>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickerKind {
+    Model,
+    Effort,
+    Tool,
+}
+
+impl PickerKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Model => "Select model",
+            Self::Effort => "Select reasoning effort",
+            Self::Tool => "Select code mode",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PickerItem {
+    pub value: String,
+    pub label: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Picker {
+    pub kind: PickerKind,
+    pub items: Vec<PickerItem>,
+    pub filtered: Vec<usize>,
+    pub selected: usize,
+    pub query: String,
+    pub current: Option<String>,
+}
+
+impl Picker {
+    pub fn new(kind: PickerKind, items: Vec<PickerItem>, current: Option<String>) -> Self {
+        let mut picker = Self {
+            kind,
+            items,
+            filtered: Vec::new(),
+            selected: 0,
+            query: String::new(),
+            current,
+        };
+        picker.refilter();
+        picker.selected = picker
+            .filtered
+            .iter()
+            .position(|&index| {
+                picker.current.as_deref() == Some(picker.items[index].value.as_str())
+            })
+            .unwrap_or(0);
+        picker
+    }
+
+    pub fn refilter(&mut self) {
+        let needle = self.query.trim().to_lowercase();
+        self.filtered = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                needle.is_empty()
+                    || item.label.to_lowercase().contains(&needle)
+                    || item.value.to_lowercase().contains(&needle)
+                    || item.detail.to_lowercase().contains(&needle)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.filtered.len() - 1);
+            if !self.query.is_empty() {
+                self.selected = 0;
+            }
+        }
+    }
+
+    pub fn push_char(&mut self, ch: char) {
+        if self.query.chars().count() < 128 {
+            self.query.push(ch);
+            self.refilter();
+        }
+    }
+
+    pub fn push_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.push_char(ch);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.query.pop().is_some() {
+            self.refilter();
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        let max = self.filtered.len() as isize - 1;
+        self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+    }
+
+    pub fn select_first(&mut self) {
+        self.selected = 0;
+    }
+
+    pub fn select_last(&mut self) {
+        self.selected = self.filtered.len().saturating_sub(1);
+    }
+
+    pub fn selected_item(&self) -> Option<&PickerItem> {
+        self.filtered
+            .get(self.selected)
+            .and_then(|&index| self.items.get(index))
+    }
+}
+
 pub struct App {
     pub home: Home,
     pub config: Config,
@@ -146,6 +268,7 @@ pub struct App {
     pub cost_usd: Option<f64>,
     pub last_peer_refresh: Instant,
     pub last_models_refresh: Option<Instant>,
+    pub picker: Option<Picker>,
 }
 
 impl App {
@@ -193,6 +316,7 @@ impl App {
             cost_usd: None,
             last_peer_refresh: Instant::now(),
             last_models_refresh: None,
+            picker: None,
         }
     }
 
@@ -291,6 +415,160 @@ impl App {
                 effort: meta.reasoning_effort.clone(),
                 dir: handle.session.dir.clone(),
             });
+        }
+    }
+
+    pub fn open_picker(&mut self, kind: PickerKind) -> Result<(), String> {
+        match kind {
+            PickerKind::Model => {
+                if self.models.is_empty() {
+                    self.refresh_models();
+                }
+                if self.models.is_empty() {
+                    return Err(self
+                        .model_error
+                        .clone()
+                        .unwrap_or_else(|| "No models loaded from magpie".to_string()));
+                }
+                let items = self
+                    .models
+                    .iter()
+                    .map(|model| {
+                        let mut detail = String::new();
+                        if let Some(window) = model.context_window {
+                            detail.push_str(&format!("ctx {window}"));
+                        }
+                        if let Some(efforts) = &model.reasoning_efforts {
+                            if !efforts.is_empty() {
+                                if !detail.is_empty() {
+                                    detail.push_str(" · ");
+                                }
+                                detail.push_str(&format!("effort {}", efforts.join("/")));
+                            }
+                        }
+                        PickerItem {
+                            value: model.id.clone(),
+                            label: model.id.clone(),
+                            detail,
+                        }
+                    })
+                    .collect();
+                let current = self.current_model();
+                self.picker = Some(Picker::new(PickerKind::Model, items, current));
+                Ok(())
+            }
+            PickerKind::Effort => {
+                let supported: Vec<String> = self
+                    .current_model_info()
+                    .and_then(|info| info.reasoning_efforts.clone())
+                    .filter(|levels| !levels.is_empty())
+                    .unwrap_or_else(|| {
+                        vec![
+                            "low".to_string(),
+                            "medium".to_string(),
+                            "high".to_string(),
+                            "xhigh".to_string(),
+                            "max".to_string(),
+                        ]
+                    });
+                let mut items = vec![PickerItem {
+                    value: String::new(),
+                    label: "(default / auto)".to_string(),
+                    detail: "let the provider choose".to_string(),
+                }];
+                items.extend(supported.into_iter().map(|level| PickerItem {
+                    value: level.clone(),
+                    label: level,
+                    detail: "reasoning effort".to_string(),
+                }));
+                let current = self.current_effort().unwrap_or_default();
+                self.picker = Some(Picker::new(PickerKind::Effort, items, Some(current)));
+                Ok(())
+            }
+            PickerKind::Tool => {
+                if self.active.is_none() && self.running.is_none() {
+                    return Err("No active session".to_string());
+                }
+                let mut names = vec!["auto".to_string()];
+                for name in &self.available_tools {
+                    if !names.contains(name) {
+                        names.push(name.clone());
+                    }
+                }
+                let items = names
+                    .into_iter()
+                    .map(|name| PickerItem {
+                        value: name.clone(),
+                        label: if name == "auto" {
+                            "auto".to_string()
+                        } else {
+                            name.clone()
+                        },
+                        detail: if name == "auto" {
+                            "let the model choose a mode per call".to_string()
+                        } else {
+                            "code mode".to_string()
+                        },
+                    })
+                    .collect();
+                let current = self
+                    .info
+                    .as_ref()
+                    .map(|info| info.tool.clone())
+                    .unwrap_or_else(|| "auto".to_string());
+                self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn apply_picker_value(&mut self, kind: PickerKind, value: &str) -> Result<String, String> {
+        match kind {
+            PickerKind::Model => {
+                let handle = self.active.as_mut().ok_or_else(|| {
+                    "Wait for the current turn to finish before changing model".to_string()
+                })?;
+                handle
+                    .session
+                    .set_model(Some(value))
+                    .map_err(|error| format!("model change failed: {error}"))?;
+                self.sync_info_from_active();
+                Ok(format!("model set to {value}"))
+            }
+            PickerKind::Effort => {
+                let handle = self.active.as_mut().ok_or_else(|| {
+                    "Wait for the current turn to finish before changing effort".to_string()
+                })?;
+                let effort = if value.trim().is_empty() {
+                    None
+                } else {
+                    Some(value)
+                };
+                handle
+                    .session
+                    .set_reasoning_effort(effort)
+                    .map_err(|error| format!("effort change failed: {error}"))?;
+                self.sync_info_from_active();
+                Ok(if value.trim().is_empty() {
+                    "effort reset to provider default".to_string()
+                } else {
+                    format!("effort set to {value}")
+                })
+            }
+            PickerKind::Tool => {
+                if value != "auto" && !self.available_tools.iter().any(|name| name == value) {
+                    return Err(format!("Unknown code mode {value}"));
+                }
+                let handle = self.active.as_mut().ok_or_else(|| {
+                    "Wait for the current turn to finish before changing tool".to_string()
+                })?;
+                handle
+                    .session
+                    .set_tool(value)
+                    .map_err(|error| format!("tool change failed: {error}"))?;
+                self.sync_info_from_active();
+                Ok(format!("tool set to {value}"))
+            }
         }
     }
 
@@ -697,4 +975,69 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
         }
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picker() -> Picker {
+        Picker::new(
+            PickerKind::Model,
+            vec![
+                PickerItem {
+                    value: "a/model-one".into(),
+                    label: "a/model-one".into(),
+                    detail: "ctx 100".into(),
+                },
+                PickerItem {
+                    value: "b/model-two".into(),
+                    label: "b/model-two".into(),
+                    detail: "ctx 200".into(),
+                },
+                PickerItem {
+                    value: "a/model-three".into(),
+                    label: "a/model-three".into(),
+                    detail: "ctx 300".into(),
+                },
+            ],
+            Some("b/model-two".into()),
+        )
+    }
+
+    #[test]
+    fn picker_starts_on_current_and_filters_by_query() {
+        let mut picker = picker();
+        assert_eq!(picker.selected_item().unwrap().value, "b/model-two");
+        picker.push_str("model");
+        assert_eq!(picker.filtered.len(), 3);
+        for _ in 0..5 {
+            picker.backspace();
+        }
+        assert_eq!(picker.query, "");
+        picker.push_str("a/");
+        assert_eq!(picker.filtered.len(), 2);
+        assert_eq!(picker.selected_item().unwrap().value, "a/model-one");
+        picker.query.clear();
+        picker.refilter();
+        picker.push_str("three");
+        assert_eq!(picker.selected_item().unwrap().value, "a/model-three");
+        picker.push_str("zzz");
+        assert!(picker.selected_item().is_none());
+        picker.move_selection(-1);
+        assert_eq!(picker.selected, 0);
+    }
+
+    #[test]
+    fn picker_selection_clamps_and_select_last() {
+        let mut picker = picker();
+        picker.move_selection(99);
+        assert_eq!(picker.selected_item().unwrap().value, "a/model-three");
+        picker.select_first();
+        assert_eq!(picker.selected_item().unwrap().value, "a/model-one");
+        picker.select_last();
+        assert_eq!(picker.selected_item().unwrap().value, "a/model-three");
+        let empty = Picker::new(PickerKind::Model, Vec::new(), None);
+        assert!(empty.selected_item().is_none());
+    }
 }
