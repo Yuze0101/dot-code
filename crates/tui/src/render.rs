@@ -1,3 +1,4 @@
+use crate::markdown::render_markdown;
 use crate::state::{App, CellView, Item, SlashCommand};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -203,17 +204,16 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                 );
             }
             Item::Assistant(text) => {
-                push_text_lines(
-                    &mut lines,
+                lines.extend(render_markdown(
                     text,
                     width,
                     "● ",
                     "  ",
-                    normal,
                     Style::default()
                         .fg(Color::Green)
                         .add_modifier(Modifier::BOLD),
-                );
+                    normal,
+                ));
             }
             Item::Reasoning(text) => {
                 let style = Style::default()

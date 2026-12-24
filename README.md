@@ -127,7 +127,10 @@ No private snapshots or cross-peer undo are kept; use Git for history. Invalid p
 
 `dot-code` opens a full-screen Ratatui TUI styled after Claude Code: a header, streaming
 transcript of notebook cells, a two-line info strip directly above the composer, the composer,
-and a footer. There is no side tab panel; the info strip keeps the essentials visible:
+and a footer. Assistant replies are rendered as Markdown: headings, bold/italic/strikethrough,
+inline code, fenced code blocks with a gutter, bullet/ordered lists with task markers, block
+quotes, links and horizontal rules (tables stay as readable pipe text). There is no side tab
+panel; the info strip keeps the essentials visible:
 
 - line 1: current model, reasoning effort, code mode, context tokens/window and cost
 - line 2: live bindings summary per notebook, cell count, peer presence/plan summary and a

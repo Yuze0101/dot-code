@@ -112,6 +112,10 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   double-confirm delete removes session dir). The `/sessions` and `/context` overlays now stay
   open after archive/unarchive/delete (list refreshes in place, selection moves to a neighbor)
   and the active session cannot be deleted.
+- 2026-12-25: TUI assistant Markdown rendering (`crates/tui/src/markdown.rs`, pulldown-cmark):
+  headings, bold/italic/strikethrough, inline code, fenced code blocks with gutter, bullet/ordered
+  lists, task markers, block quotes, links, horizontal rules, width-aware wrapping; 3 markdown
+  unit tests + PTY visual check.
 
 ## Next
 

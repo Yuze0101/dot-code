@@ -181,7 +181,9 @@ return through an mpsc channel while the UI stays responsive, supports cancel (`
 queues follow-ups until `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 The layout has no side tab panel: header, transcript (user/assistant/reasoning/cells with
-expandable code/output/tables), a two-line near-composer info strip (model/effort/mode/context/
+expandable code/output/tables; assistant Markdown rendered by `markdown.rs` using
+`pulldown-cmark` into styled Ratatui lines with wrapping, headings, emphasis, inline/block code,
+lists, quotes, links, rules and task markers), a two-line near-composer info strip (model/effort/mode/context/
 cost on line 1; live bindings summary, cell count, peer presence/plan and conflict marker on
 line 2), composer and footer. Secondary content moved into centered filterable overlays:
 `/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
