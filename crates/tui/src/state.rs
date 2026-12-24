@@ -198,9 +198,9 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "resume",
-        usage: "/resume <id|prefix>",
-        description: "resume a saved session",
-        takes_arg: true,
+        usage: "/resume [id|prefix]",
+        description: "pick a saved session to resume (or /resume <id>)",
+        takes_arg: false,
     },
     SlashCommand {
         name: "rename",
@@ -233,6 +233,7 @@ pub enum PickerKind {
     Model,
     Effort,
     Tool,
+    Session,
 }
 
 impl PickerKind {
@@ -241,6 +242,7 @@ impl PickerKind {
             Self::Model => "Select model",
             Self::Effort => "Select reasoning effort",
             Self::Tool => "Select code mode",
+            Self::Session => "Resume session",
         }
     }
 }
@@ -679,6 +681,35 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
                 Ok(())
             }
+            PickerKind::Session => {
+                self.refresh_sessions();
+                let current_id = self.info.as_ref().map(|info| info.session_id.clone());
+                let items: Vec<PickerItem> = self
+                    .sessions
+                    .iter()
+                    .filter(|meta| Some(&meta.id) != current_id.as_ref())
+                    .map(|meta| {
+                        let short = meta.id.chars().take(8).collect::<String>();
+                        let mut detail = format!("{short} · {}", meta.tool);
+                        if !meta.cwd.is_empty() {
+                            detail.push_str(&format!(" · {}", meta.cwd));
+                        }
+                        if let Some(model) = &meta.model {
+                            detail.push_str(&format!(" · {model}"));
+                        }
+                        PickerItem {
+                            value: meta.id.clone(),
+                            label: meta.title.clone(),
+                            detail,
+                        }
+                    })
+                    .collect();
+                if items.is_empty() {
+                    return Err("No other saved sessions to resume".to_string());
+                }
+                self.picker = Some(Picker::new(PickerKind::Session, items, None));
+                Ok(())
+            }
         }
     }
 
@@ -728,6 +759,41 @@ impl App {
                     .map_err(|error| format!("tool change failed: {error}"))?;
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
+            }
+            PickerKind::Session => {
+                if self.active.is_none() {
+                    return Err(
+                        "Wait for the current turn to finish before switching sessions".to_string(),
+                    );
+                }
+                if self
+                    .info
+                    .as_ref()
+                    .is_some_and(|info| info.session_id == value)
+                {
+                    return Ok("Already in this session".to_string());
+                }
+                let session = Session::open(&self.home, value)
+                    .map_err(|error| format!("cannot open session: {error}"))?;
+                let runtime = session
+                    .runtime(&self.extra_dirs)
+                    .map_err(|error| format!("cannot start runtime: {error}"))?;
+                let peer = session
+                    .open_peer(&self.home)
+                    .map_err(|error| format!("cannot join peers: {error}"))?;
+                let title = session.meta.title.clone();
+                self.install_session(
+                    Handle {
+                        session,
+                        runtime,
+                        peer,
+                    },
+                    true,
+                )?;
+                Ok(format!(
+                    "resumed {title} ({})",
+                    value.chars().take(8).collect::<String>()
+                ))
             }
         }
     }
@@ -1246,12 +1312,17 @@ mod slash_tests {
             .unwrap();
         app.complete_slash_command(model);
         assert_eq!(app.composer_text(), "/model");
+        let run = SLASH_COMMANDS
+            .iter()
+            .find(|command| command.name == "run")
+            .unwrap();
+        app.complete_slash_command(run);
+        assert_eq!(app.composer_text(), "/run ");
+        assert!(app.slash_palette().is_none());
         let resume = SLASH_COMMANDS
             .iter()
             .find(|command| command.name == "resume")
             .unwrap();
-        app.complete_slash_command(resume);
-        assert_eq!(app.composer_text(), "/resume ");
-        assert!(app.slash_palette().is_none());
+        assert!(!resume.takes_arg);
     }
 }

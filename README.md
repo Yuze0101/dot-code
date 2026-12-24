@@ -149,7 +149,7 @@ Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply,
 `Backspace` edit the filter.
 
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume <id|prefix>`, `/rename <title>`,
-`/rm <id|prefix>`, `/model` (opens the model picker; `/model refresh`, `/model <id>`),
+`/rm <id|prefix>`, `/model` (opens the model picker; `/model refresh`, `/model <id>`), `/resume` (opens a filterable session picker; `/resume <id|prefix>` also works),
 `/effort` (picker; `/effort <level>`), `/tool` (picker; `/tool <auto|mode>`),
 `/run <tool> <code>` (runs a cell directly in the live notebook),
 `/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`, `/say <id> <text>`,

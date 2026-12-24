@@ -557,7 +557,7 @@ fn help_text() -> String {
         "/help · show this help",
         "/new [title] · start a new session in this workspace",
         "/sessions · list sessions (side panel)",
-        "/resume <id|prefix> · resume a saved session",
+        "/resume · pick a saved session to resume (or /resume <id|prefix>)",
         "/rename <title> · rename the current session",
         "/rm <id|prefix> · delete a saved session",
         "/model · open the model picker (↑↓/type filter/Enter; /model refresh; /model <id>)",
@@ -676,7 +676,9 @@ fn handle_command(app: &mut App, line: &str) {
                 return;
             }
             if rest.is_empty() {
-                app.notice("Usage: /resume <session-id or prefix>");
+                if let Err(error) = app.open_picker(PickerKind::Session) {
+                    app.notice(error);
+                }
                 return;
             }
             app.refresh_sessions();

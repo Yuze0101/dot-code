@@ -184,7 +184,7 @@ Views: transcript (user/assistant/reasoning/cells with expandable code/output/ta
 Environment (tools, latest bindings, cells outline), Context (`transcript.json` items from disk,
 select/drop/restore), Peers (presence, plans, edits, messages, alerts), Sessions, Models.
 Slash commands handle session CRUD, model/effort/tool changes, `/run` user cells, peer `/plan`
-and `/say`. `/model`, `/effort` and `/tool` (also F2/F3/F4) open a centered filterable picker
+and `/say`. `/model`, `/effort`, `/tool` (also F2/F3/F4) and `/resume` open a centered filterable picker
 overlay with type-to-filter, arrow/PgUp/PgDn selection, Enter apply and Esc cancel; direct
 `/model <id>` and `/effort <level>` forms remain available. Typing `/` at the start of the
 composer opens a live slash-command palette above the composer (usage + description, substring

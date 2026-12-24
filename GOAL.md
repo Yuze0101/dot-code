@@ -101,6 +101,8 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   2 picker unit tests + PTY check added; live TUI relaunched in hc terminal `dot-code-tui`.
 - 2026-12-25: TUI slash command palette (type `/`, filter, ↑/↓, Tab complete, Enter run, Esc
   clear) with command list descriptions; 2 slash unit tests + PTY check; docs updated.
+- 2026-12-25: `/resume` now opens a filterable saved-session picker (title, id prefix, tool,
+  cwd, model) instead of requiring a known session ID; `/resume <id|prefix>` still works.
 
 ## Next
 
