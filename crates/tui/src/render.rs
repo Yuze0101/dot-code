@@ -1,4 +1,4 @@
-use crate::state::{App, CellView, Item, SideTab};
+use crate::state::{App, CellView, Item, SideTab, SlashCommand};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -110,6 +110,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, chunks[3], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
+    } else if let Some(matches) = app.slash_palette() {
+        if !matches.is_empty() {
+            draw_slash_palette(frame, chunks[2], area, app, &matches);
+        }
     }
 }
 
@@ -473,7 +477,7 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
         let placeholder = if app.running.is_some() {
             "turn running… type a follow-up or Esc/Ctrl+C to interrupt"
         } else {
-            "Ask the agent, or /help for commands"
+            "Ask the agent, or type / for commands"
         };
         lines = vec![Line::from(Span::styled(
             format!(" {placeholder}"),
@@ -503,7 +507,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         format!(" · queued:{}", app.followups.len())
     };
     let mut spans = vec![Span::styled(
-        " Enter send · Ctrl+J newline · Tab panels · Ctrl+O cells · Esc/Ctrl+C interrupt · Ctrl+Q quit",
+        " Enter send · / commands · Ctrl+J newline · Tab panels · F2 model · Ctrl+O cells · Esc/Ctrl+C interrupt · Ctrl+Q quit",
         Style::default().fg(Color::DarkGray),
     )];
     if !queued.is_empty() {
@@ -519,6 +523,82 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+fn draw_slash_palette(
+    frame: &mut Frame,
+    composer_area: Rect,
+    area: Rect,
+    app: &App,
+    matches: &[&'static SlashCommand],
+) {
+    let available_height = composer_area.y.saturating_sub(area.y.saturating_add(2)) as usize;
+    let height = (matches.len() + 2).min(20).min(available_height);
+    if height < 3 {
+        return;
+    }
+    let selected = app.slash_selected.min(matches.len() - 1);
+    let width = area.width.saturating_sub(4).clamp(44, 104).min(area.width);
+    let x = area.x + 2.min(area.width.saturating_sub(width));
+    let y = composer_area.y.saturating_sub(height as u16);
+    let popup = Rect::new(x, y, width, height as u16);
+    frame.render_widget(Clear, popup);
+    let title = format!(
+        " Commands {}/{} · ↑↓ select · Tab complete · Enter run · Esc clear ",
+        selected + 1,
+        matches.len()
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let list_height = inner.height as usize;
+    let start = selected
+        .saturating_sub(list_height / 2)
+        .min(matches.len().saturating_sub(list_height));
+    let width_inner = inner.width.saturating_sub(1) as usize;
+    let usage_width = 24usize.min(width_inner / 2);
+    let mut lines: Vec<Line> = Vec::new();
+    for (rank, command) in matches.iter().enumerate().skip(start).take(list_height) {
+        let is_selected = rank == selected;
+        let usage = format!(
+            " {:<usage_width$}",
+            truncate_display(command.usage, usage_width)
+        );
+        let desc_width = width_inner.saturating_sub(usage_width + 2);
+        let description = truncate_display(command.description, desc_width);
+        let (usage_style, desc_style) = if is_selected {
+            (
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(Color::Black).bg(Color::Cyan),
+            )
+        } else {
+            (
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(Color::Gray),
+            )
+        };
+        lines.push(Line::from(vec![
+            Span::styled(usage, usage_style),
+            Span::styled(format!("  {description}"), desc_style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+}
+
 fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
     let Some(picker) = app.picker.as_ref() else {
         return;
@@ -527,7 +607,7 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
     let height = area.height.saturating_sub(4).clamp(10, 28).min(area.height);
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
-    let popup = Rect::new(x, y, width, height);
+    let popup = Rect::new(x, y, width, height as u16);
     frame.render_widget(Clear, popup);
     let title = format!(" {} · Enter apply · Esc cancel ", picker.kind.title());
     let block = Block::default()

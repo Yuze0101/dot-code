@@ -136,6 +136,11 @@ transcript of notebook cells, bottom composer, and a toggleable side panel with 
 | Sessions (`Alt+4`) | saved sessions; `/resume <id or prefix>`, `/new`, `/rm` |
 | Models (`Alt+5`) | magpie model catalog, context window and reasoning efforts; `/model`, `/effort`, `/tool` |
 
+Typing `/` in the composer opens the live **slash command palette** with usage and descriptions
+for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
+`Enter` runs it (argument-taking commands are completed with a trailing space), and `Esc` clears
+the input. The palette stays open while the command name has no whitespace.
+
 Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll, `Home/End` move the
 composer cursor, `Ctrl+O` expand/collapse cells, `Ctrl+B` toggle side panel, `Tab` cycle panels,

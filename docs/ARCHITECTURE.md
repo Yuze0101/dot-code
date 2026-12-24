@@ -186,7 +186,11 @@ select/drop/restore), Peers (presence, plans, edits, messages, alerts), Sessions
 Slash commands handle session CRUD, model/effort/tool changes, `/run` user cells, peer `/plan`
 and `/say`. `/model`, `/effort` and `/tool` (also F2/F3/F4) open a centered filterable picker
 overlay with type-to-filter, arrow/PgUp/PgDn selection, Enter apply and Esc cancel; direct
-`/model <id>` and `/effort <level>` forms remain available. The PTY smoke check exercised rendering, a streamed JS turn, `/run bash`, help and
+`/model <id>` and `/effort <level>` forms remain available. Typing `/` at the start of the
+composer opens a live slash-command palette above the composer (usage + description, substring
+filter on name/usage, ↑/↓ wrapping selection, Tab completion with a trailing space for
+argument-taking commands, Enter run, Esc clear); the palette hides once whitespace introduces
+arguments and reopens automatically as the text is edited back to a bare command name. The PTY smoke check exercised rendering, a streamed JS turn, `/run bash`, help and
 panel switching.
 
 ### ACP (`crates/acp`)

@@ -109,6 +109,125 @@ pub struct RunningState {
     pub _join: std::thread::JoinHandle<()>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct SlashCommand {
+    pub name: &'static str,
+    pub usage: &'static str,
+    pub description: &'static str,
+    pub takes_arg: bool,
+}
+
+pub const SLASH_COMMANDS: &[SlashCommand] = &[
+    SlashCommand {
+        name: "help",
+        usage: "/help",
+        description: "show all commands and key bindings",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "model",
+        usage: "/model",
+        description: "pick a magpie model (also F2)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "effort",
+        usage: "/effort",
+        description: "pick reasoning effort (also F3)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "tool",
+        usage: "/tool",
+        description: "pick code mode auto/bash/javascript/sql (also F4)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "run",
+        usage: "/run <tool> <code>",
+        description: "run a cell directly in the live notebook",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "context",
+        usage: "/context",
+        description: "open Context panel (view/drop transcript items)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "drop",
+        usage: "/drop <n>",
+        description: "remove transcript item n from transcript.json",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "restore",
+        usage: "/restore",
+        description: "restore transcript.json from last_good.json",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "peers",
+        usage: "/peers",
+        description: "open Peers panel (presence, plans, edits, messages)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "plan",
+        usage: "/plan <text>",
+        description: "publish your outbox plan to peers",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "say",
+        usage: "/say <id> <text>",
+        description: "send a message to a peer session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "sessions",
+        usage: "/sessions",
+        description: "open Sessions panel",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "new",
+        usage: "/new [title]",
+        description: "start a new session in this workspace",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "resume",
+        usage: "/resume <id|prefix>",
+        description: "resume a saved session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "rename",
+        usage: "/rename <title>",
+        description: "rename the current session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "rm",
+        usage: "/rm <id|prefix>",
+        description: "delete a saved session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "refresh",
+        usage: "/refresh",
+        description: "refresh models, sessions, peers and context",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "quit",
+        usage: "/quit",
+        description: "leave the TUI",
+        takes_arg: false,
+    },
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickerKind {
     Model,
@@ -269,6 +388,7 @@ pub struct App {
     pub last_peer_refresh: Instant,
     pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
+    pub slash_selected: usize,
 }
 
 impl App {
@@ -317,6 +437,7 @@ impl App {
             last_peer_refresh: Instant::now(),
             last_models_refresh: None,
             picker: None,
+            slash_selected: 0,
         }
     }
 
@@ -327,12 +448,14 @@ impl App {
     pub fn clear_composer(&mut self) {
         self.composer.clear();
         self.composer_cursor = 0;
+        self.slash_selected = 0;
     }
 
     pub fn insert_char(&mut self, ch: char) {
         let at = self.composer_cursor.min(self.composer.len());
         self.composer.insert(at, ch);
         self.composer_cursor = at + 1;
+        self.slash_selected = 0;
     }
 
     pub fn insert_str(&mut self, text: &str) {
@@ -341,18 +464,21 @@ impl App {
         let count = chars.len();
         self.composer.splice(at..at, chars);
         self.composer_cursor = at + count;
+        self.slash_selected = 0;
     }
 
     pub fn backspace(&mut self) {
         if self.composer_cursor > 0 && !self.composer.is_empty() {
             self.composer_cursor -= 1;
             self.composer.remove(self.composer_cursor);
+            self.slash_selected = 0;
         }
     }
 
     pub fn delete(&mut self) {
         if self.composer_cursor < self.composer.len() {
             self.composer.remove(self.composer_cursor);
+            self.slash_selected = 0;
         }
     }
 
@@ -416,6 +542,40 @@ impl App {
                 dir: handle.session.dir.clone(),
             });
         }
+    }
+
+    /// Return matching slash commands when the composer is still typing a bare
+    /// `/command` (no whitespace yet). `None` hides the command palette.
+    pub fn slash_palette(&self) -> Option<Vec<&'static SlashCommand>> {
+        if self.picker.is_some() {
+            return None;
+        }
+        let text = self.composer_text();
+        let rest = text.strip_prefix('/')?;
+        if rest.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let needle = rest.to_lowercase();
+        Some(
+            SLASH_COMMANDS
+                .iter()
+                .filter(|command| {
+                    needle.is_empty()
+                        || command.name.to_lowercase().contains(&needle)
+                        || command.usage.to_lowercase().contains(&needle)
+                })
+                .collect(),
+        )
+    }
+
+    pub fn complete_slash_command(&mut self, command: &SlashCommand) {
+        self.composer.clear();
+        self.composer.extend(format!("/{}", command.name).chars());
+        if command.takes_arg {
+            self.composer.push(' ');
+        }
+        self.composer_cursor = self.composer.len();
+        self.slash_selected = 0;
     }
 
     pub fn open_picker(&mut self, kind: PickerKind) -> Result<(), String> {
@@ -1039,5 +1199,59 @@ mod tests {
         assert_eq!(picker.selected_item().unwrap().value, "a/model-three");
         let empty = Picker::new(PickerKind::Model, Vec::new(), None);
         assert!(empty.selected_item().is_none());
+    }
+}
+
+#[cfg(test)]
+mod slash_tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    fn app() -> App {
+        let (tx, _rx) = channel();
+        App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        )
+    }
+
+    #[test]
+    fn slash_palette_filters_and_hides_after_arguments() {
+        let mut app = app();
+        assert!(app.slash_palette().is_none());
+        app.insert_char('/');
+        let all = app.slash_palette().unwrap();
+        assert_eq!(all.len(), SLASH_COMMANDS.len());
+        app.insert_str("mod");
+        let matches = app.slash_palette().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "model");
+        app.clear_composer();
+        app.insert_str("/run bash echo hi");
+        assert!(app.slash_palette().is_none());
+    }
+
+    #[test]
+    fn slash_completion_keeps_args_space_only_when_needed() {
+        let mut app = app();
+        app.insert_str("/mod");
+        let model = app
+            .slash_palette()
+            .unwrap()
+            .into_iter()
+            .find(|command| command.name == "model")
+            .unwrap();
+        app.complete_slash_command(model);
+        assert_eq!(app.composer_text(), "/model");
+        let resume = SLASH_COMMANDS
+            .iter()
+            .find(|command| command.name == "resume")
+            .unwrap();
+        app.complete_slash_command(resume);
+        assert_eq!(app.composer_text(), "/resume ");
+        assert!(app.slash_palette().is_none());
     }
 }

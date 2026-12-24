@@ -263,6 +263,44 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         handle_picker_key(app, key, ctrl, alt);
         return Ok(());
     }
+    if let Some(matches) = app.slash_palette() {
+        if !matches.is_empty() {
+            match key.code {
+                KeyCode::Up => {
+                    let last = matches.len().saturating_sub(1);
+                    app.slash_selected = if app.slash_selected == 0 {
+                        last
+                    } else {
+                        app.slash_selected - 1
+                    };
+                    return Ok(());
+                }
+                KeyCode::Down => {
+                    let last = matches.len().saturating_sub(1);
+                    app.slash_selected = if app.slash_selected >= last {
+                        0
+                    } else {
+                        app.slash_selected + 1
+                    };
+                    return Ok(());
+                }
+                KeyCode::Tab => {
+                    let index = app.slash_selected.min(matches.len() - 1);
+                    app.complete_slash_command(matches[index]);
+                    return Ok(());
+                }
+                KeyCode::Enter if !ctrl && !alt => {
+                    submit_slash(app);
+                    return Ok(());
+                }
+                KeyCode::Esc => {
+                    app.clear_composer();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
     match key.code {
         KeyCode::Char(c) if alt && ('1'..='5').contains(&c) => {
             app.side_tab = SideTab::ALL[(c as u8 - b'1') as usize];
@@ -447,6 +485,25 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     }
 }
 
+fn submit_slash(app: &mut App) {
+    let Some(matches) = app.slash_palette() else {
+        submit(app);
+        return;
+    };
+    if matches.is_empty() {
+        submit(app);
+        return;
+    }
+    let index = app.slash_selected.min(matches.len() - 1);
+    let command = matches[index];
+    if command.takes_arg {
+        app.complete_slash_command(command);
+    } else {
+        app.clear_composer();
+        handle_command(app, &format!("/{}", command.name));
+    }
+}
+
 fn submit(app: &mut App) {
     let text = app.composer_text().trim().to_string();
     if text.is_empty() {
@@ -496,7 +553,7 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 
 fn help_text() -> String {
     [
-        "Commands:",
+        "Commands (type / in the composer for the live palette):",
         "/help · show this help",
         "/new [title] · start a new session in this workspace",
         "/sessions · list sessions (side panel)",

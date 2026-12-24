@@ -99,6 +99,8 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
 - 2026-12-24: TUI usability fix: interactive filterable model/effort/tool picker overlay
   (`/model`, `/effort`, `/tool`, F2/F3/F4) replacing the plain `/model list` transcript dump;
   2 picker unit tests + PTY check added; live TUI relaunched in hc terminal `dot-code-tui`.
+- 2026-12-25: TUI slash command palette (type `/`, filter, ↑/↓, Tab complete, Enter run, Esc
+  clear) with command list descriptions; 2 slash unit tests + PTY check; docs updated.
 
 ## Next
 
