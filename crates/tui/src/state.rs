@@ -386,6 +386,7 @@ pub struct App {
     pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
+    pub ctrl_c_at: Option<Instant>,
     pub slash_selected: usize,
 }
 
@@ -433,6 +434,7 @@ impl App {
             last_models_refresh: None,
             picker: None,
             pending_delete: None,
+            ctrl_c_at: None,
             slash_selected: 0,
         }
     }

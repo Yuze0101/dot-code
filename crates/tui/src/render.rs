@@ -459,7 +459,7 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         format!(" · queued:{}", app.followups.len())
     };
     let mut spans = vec![Span::styled(
-        " Enter send · / commands · Ctrl+J newline · F2 model · F3 effort · F4 tool · Ctrl+O cells · Esc/Ctrl+C interrupt · Ctrl+Q quit",
+        " Enter send · / commands · Ctrl+J newline · F2 model · F3 effort · F4 tool · Ctrl+O cells · Esc interrupt · double Ctrl+C quit · Ctrl+Q quit",
         Style::default().fg(Color::DarkGray),
     )];
     if !queued.is_empty() {

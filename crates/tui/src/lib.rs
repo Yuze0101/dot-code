@@ -301,13 +301,24 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
         }
     }
+    if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
+        app.ctrl_c_at = None;
+    }
     match key.code {
         KeyCode::Char('c') if ctrl => {
             if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
-            } else {
+            } else if !app.composer.is_empty() {
+                app.clear_composer();
+            } else if app
+                .ctrl_c_at
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
+            {
                 app.should_quit = true;
+            } else {
+                app.ctrl_c_at = Some(Instant::now());
+                app.notice("Press Ctrl+C again within 2s to quit (or use /quit, Ctrl+Q)");
             }
         }
         KeyCode::Char('q') if ctrl => {
@@ -671,7 +682,7 @@ fn help_text() -> String {
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
-        "      Ctrl+C cancel or quit · Ctrl+Q quit",
+        "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
         "Info above the composer shows model, effort, mode, context, cost, bindings, cells and peers.",
     ]
     .join("\n")
