@@ -154,6 +154,12 @@ fn peering_rejects_stale_edit_and_agent_replans() {
             .any(|text| text.contains("retry edit after conflict")),
         "expected the agent to retry after the conflict"
     );
+    let log = provider.log.lock().unwrap();
+    assert!(log.iter().any(|request| {
+        request["instructions"]
+            .as_str()
+            .is_some_and(|text| text.contains("peer say --session"))
+    }));
 }
 
 #[test]

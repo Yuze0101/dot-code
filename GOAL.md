@@ -122,6 +122,9 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   rebuilds the provider when changed, emits `EffortChanged` (TUI updates displayed effort); user
   `/effort`/ACP changes clear the file. ACP effort default display fixed to `auto`; e2e test proves
   a Bash cell writing `effort=high` makes the next request send `reasoning.effort=high`.
+- 2026-12-25: Peering now tells the model (wire-only instructions when peering is active) its
+  session ID, outbox path, and the existing `peer say --session` command, so two agents can
+  negotiate plans/edits asynchronously with their ordinary code tool; no new tool/lock/wait.
 
 ## Next
 

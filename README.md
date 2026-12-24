@@ -127,6 +127,12 @@ shared memory:
   `[peer conflict]` warning to both sides so the agent re-reads.
 - **Peer messages**: `dot-code peer say` (or `/say` in the TUI) writes a bounded message file to
   the recipient's inbox; delivery is tracked and shown once in the peer digest.
+- **Agent negotiation without new tools**: when peering is active the prompt gives the model its
+  session ID, the `$SESSION/outbox.md` path and the exact `$DOT_CODE_EXE peer say --session ...`
+  command. Agents use their normal Bash/JS file/command helpers to publish plans, message peers
+  and reply, then declare `editing` paths; peering supplies the conflict rejection / overlap
+  warnings. Negotiation is cooperative and asynchronous (messages arrive on the peer's next model
+  request); there are no locks, waits, reservations or automatic merge resolution.
 
 No private snapshots or cross-peer undo are kept; use Git for history. Invalid paths (absolute,
 `..`, etc.) are rejected. Separate `DOT_CODE_HOME` directories do not discover each other.

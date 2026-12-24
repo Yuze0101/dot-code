@@ -164,7 +164,7 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
-    fn instructions(&mut self, peer_digest: &str) -> Result<String, String> {
+    fn instructions(&mut self, peer_digest: &str, peering_enabled: bool) -> Result<String, String> {
         let manifests = self.manifests();
         let tool_section = if self.config.auto {
             let names = manifests
@@ -206,6 +206,19 @@ impl<'a> Agent<'a> {
             "\n\nYou can change the reasoning effort used for your next model request by writing {levels_text} to {}. The file is re-read before every request; a user effort change clears it. Use your existing file tools; no extra tool is needed.",
             effort_path.display()
         ));
+        if peering_enabled {
+            let session_id = self
+                .runtime
+                .session_dir()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            let outbox_path = self.runtime.session_dir().join("outbox.md");
+            instructions.push_str(&format!(
+                "\n\nPeering is active in this workspace. Your session ID is {session_id}. `$DOT_CODE_EXE` is available to Bash cells. To coordinate edits with peers using your existing code tool: message a peer with `\"$DOT_CODE_EXE\" peer say --session {session_id} --to <peer-id-prefix> \"short message\"` (the peer sees it on its next model request; reply when you receive messages, and agree who edits overlapping paths first); publish or update your plan by writing at most 1 KiB to {} (peers see it on their next request; delete/clear it to withdraw); declare every deliberately edited relative path in `editing` on eval calls. A stale overlapping write is rejected with `[conflict]` and a diff; simultaneous overlaps produce a `[peer conflict]` warning. After either, re-read the affected files and replan.",
+                outbox_path.display()
+            ));
+        }
         if !peer_digest.trim().is_empty() {
             instructions.push_str("\n\n");
             instructions.push_str(peer_digest);
@@ -270,6 +283,7 @@ impl<'a> Agent<'a> {
         let mut total_usage = Usage::default();
         let mut rolled_back = false;
         let mut outcome = TurnOutcome::default();
+        let peering_enabled = peers.is_some();
 
         for step in 1..=self.config.max_steps.max(1) {
             if cancel.is_cancelled() {
@@ -325,7 +339,7 @@ impl<'a> Agent<'a> {
                 }
                 None => (String::new(), None),
             };
-            let instructions = self.instructions(&peer_digest)?;
+            let instructions = self.instructions(&peer_digest, peering_enabled)?;
             self.apply_effort_knob(emit)?;
             let request_items = transcript.items.clone();
 
