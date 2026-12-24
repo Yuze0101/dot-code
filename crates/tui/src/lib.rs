@@ -437,10 +437,19 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                 .iter()
                 .find(|meta| meta.id == id)
                 .is_some_and(|meta| meta.archived);
-            app.picker = None;
+            let query = app
+                .picker
+                .as_ref()
+                .map(|picker| picker.query.clone())
+                .unwrap_or_default();
             app.pending_delete = None;
             match app.archive_session(&id, !currently_archived) {
-                Ok(message) => app.notice(format!("{message} ({label})")),
+                Ok(message) => {
+                    app.notice(format!("{message} ({label})"));
+                    if let Err(error) = app.refresh_sessions_picker(query, Some(id)) {
+                        app.notice(error);
+                    }
+                }
                 Err(error) => app.notice(error),
             }
         }
@@ -454,13 +463,24 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                 else {
                     return;
                 };
-                app.picker = None;
+                let query = app
+                    .picker
+                    .as_ref()
+                    .map(|picker| picker.query.clone())
+                    .unwrap_or_default();
                 app.pending_delete = None;
                 match app.drop_context_item(index) {
-                    Ok(()) => app.notice(format!(
-                        "removed transcript item {} (use /restore to undo)",
-                        index + 1
-                    )),
+                    Ok(()) => {
+                        app.notice(format!(
+                            "removed transcript item {} (use /restore to undo)",
+                            index + 1
+                        ));
+                        let max = app.context_items.len().saturating_sub(1);
+                        if let Err(error) = app.refresh_context_picker(query, Some(index.min(max)))
+                        {
+                            app.notice(error);
+                        }
+                    }
                     Err(error) => app.notice(error),
                 }
             }
@@ -473,11 +493,39 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                 else {
                     return;
                 };
+                if app.info.as_ref().is_some_and(|info| info.session_id == id) {
+                    app.pending_delete = None;
+                    app.notice(
+                        "Cannot delete the active session; switch with /new or /resume first",
+                    );
+                    return;
+                }
                 if app.pending_delete.as_deref() == Some(id.as_str()) {
-                    app.picker = None;
+                    let query = app
+                        .picker
+                        .as_ref()
+                        .map(|picker| picker.query.clone())
+                        .unwrap_or_default();
+                    let next = app.picker.as_ref().and_then(|picker| {
+                        picker
+                            .filtered
+                            .get(picker.selected + 1)
+                            .or_else(|| {
+                                picker
+                                    .selected
+                                    .checked_sub(1)
+                                    .and_then(|index| picker.filtered.get(index))
+                            })
+                            .map(|&index| picker.items[index].value.clone())
+                    });
                     app.pending_delete = None;
                     match app.delete_session(&id) {
-                        Ok(message) => app.notice(message),
+                        Ok(message) => {
+                            app.notice(message);
+                            if let Err(error) = app.refresh_sessions_picker(query, next) {
+                                app.notice(error);
+                            }
+                        }
                         Err(error) => app.notice(error),
                     }
                 } else {

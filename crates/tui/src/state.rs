@@ -696,20 +696,7 @@ impl App {
             PickerKind::Sessions => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let items: Vec<PickerItem> = self
-                    .sessions
-                    .iter()
-                    .map(|meta| {
-                        let mut item = session_picker_item(meta);
-                        if meta.archived {
-                            item.label.push_str("  [archived]");
-                        }
-                        if Some(&meta.id) == current_id.as_ref() {
-                            item.label.push_str("  (current)");
-                        }
-                        item
-                    })
-                    .collect();
+                let items = session_manager_items(&self.sessions, current_id.as_deref());
                 if items.is_empty() {
                     return Err("No saved sessions yet".to_string());
                 }
@@ -718,54 +705,7 @@ impl App {
             }
             PickerKind::Context => {
                 self.refresh_context();
-                let items: Vec<PickerItem> = self
-                    .context_items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| {
-                        let kind = item
-                            .get("type")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("?");
-                        let label = match kind {
-                            "message" => format!(
-                                "#{} message[{}]",
-                                index + 1,
-                                item.get("role")
-                                    .and_then(|value| value.as_str())
-                                    .unwrap_or("?")
-                            ),
-                            "function_call" => format!(
-                                "#{} call {}",
-                                index + 1,
-                                item.get("name")
-                                    .and_then(|value| value.as_str())
-                                    .unwrap_or("?")
-                            ),
-                            "function_call_output" => format!("#{} output", index + 1),
-                            other => format!("#{} {other}", index + 1),
-                        };
-                        let preview = if kind == "message" {
-                            context::item_text(item)
-                        } else if kind == "function_call" {
-                            item.get("arguments")
-                                .and_then(|value| value.as_str())
-                                .unwrap_or("")
-                                .to_string()
-                        } else {
-                            item.get("output")
-                                .and_then(|value| value.as_str())
-                                .unwrap_or("")
-                                .to_string()
-                        };
-                        let tokens = context::estimate_tokens(std::slice::from_ref(item));
-                        PickerItem {
-                            value: index.to_string(),
-                            label,
-                            detail: format!("{tokens} tok · {}", preview.replace('\n', " ⏎ ")),
-                        }
-                    })
-                    .collect();
+                let items = context_picker_items(&self.context_items);
                 if items.is_empty() {
                     return Err(self
                         .context_error
@@ -838,6 +778,64 @@ impl App {
                 Ok(())
             }
         }
+    }
+
+    /// Rebuild the open `/sessions` overlay in place after archive/delete.
+    pub fn refresh_sessions_picker(
+        &mut self,
+        query: String,
+        prefer: Option<String>,
+    ) -> Result<(), String> {
+        self.refresh_sessions();
+        let current_id = self.info.as_ref().map(|info| info.session_id.clone());
+        let items = session_manager_items(&self.sessions, current_id.as_deref());
+        if items.is_empty() {
+            self.picker = None;
+            return Err("No saved sessions left".to_string());
+        }
+        let mut picker = Picker::new(PickerKind::Sessions, items, None);
+        picker.query = query;
+        picker.refilter();
+        if let Some(prefer) = prefer {
+            if let Some(position) = picker
+                .filtered
+                .iter()
+                .position(|&index| picker.items[index].value == prefer)
+            {
+                picker.selected = position;
+            }
+        }
+        self.picker = Some(picker);
+        Ok(())
+    }
+
+    /// Rebuild the open `/context` overlay in place after removing an item.
+    pub fn refresh_context_picker(
+        &mut self,
+        query: String,
+        prefer: Option<usize>,
+    ) -> Result<(), String> {
+        self.refresh_context();
+        let items = context_picker_items(&self.context_items);
+        if items.is_empty() {
+            self.picker = None;
+            return Err("Transcript has no items left".to_string());
+        }
+        let mut picker = Picker::new(PickerKind::Context, items, None);
+        picker.query = query;
+        picker.refilter();
+        if let Some(prefer) = prefer {
+            let value = prefer.to_string();
+            if let Some(position) = picker
+                .filtered
+                .iter()
+                .position(|&index| picker.items[index].value == value)
+            {
+                picker.selected = position;
+            }
+        }
+        self.picker = Some(picker);
+        Ok(())
     }
 
     pub fn archive_session(&mut self, id: &str, archived: bool) -> Result<String, String> {
@@ -1264,6 +1262,72 @@ impl App {
         self.refresh_context();
         Ok(())
     }
+}
+
+fn session_manager_items(sessions: &[SessionMeta], current_id: Option<&str>) -> Vec<PickerItem> {
+    sessions
+        .iter()
+        .map(|meta| {
+            let mut item = session_picker_item(meta);
+            if meta.archived {
+                item.label.push_str("  [archived]");
+            }
+            if current_id == Some(meta.id.as_str()) {
+                item.label.push_str("  (current)");
+            }
+            item
+        })
+        .collect()
+}
+
+fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<PickerItem> {
+    context_items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let kind = item
+                .get("type")
+                .and_then(|value| value.as_str())
+                .unwrap_or("?");
+            let label = match kind {
+                "message" => format!(
+                    "#{} message[{}]",
+                    index + 1,
+                    item.get("role")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("?")
+                ),
+                "function_call" => format!(
+                    "#{} call {}",
+                    index + 1,
+                    item.get("name")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("?")
+                ),
+                "function_call_output" => format!("#{} output", index + 1),
+                other => format!("#{} {other}", index + 1),
+            };
+            let preview = if kind == "message" {
+                context::item_text(item)
+            } else if kind == "function_call" {
+                item.get("arguments")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            } else {
+                item.get("output")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string()
+            };
+            let tokens = context::estimate_tokens(std::slice::from_ref(item));
+            PickerItem {
+                value: index.to_string(),
+                label,
+                detail: format!("{tokens} tok · {}", preview.replace('\n', " ⏎ ")),
+            }
+        })
+        .collect()
 }
 
 fn session_picker_item(meta: &SessionMeta) -> PickerItem {

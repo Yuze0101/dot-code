@@ -109,7 +109,9 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   archive: `SessionMeta.archived`, CLI `sessions archive|unarchive`, TUI `/archive`,
   `/unarchive`, `/sessions` manager picker (Enter resume, Ctrl+A archive toggle, Ctrl+D/Delete
   twice delete), `/resume` hides archived; verified with PTY smoke (archive hides from resume,
-  double-confirm delete removes session dir).
+  double-confirm delete removes session dir). The `/sessions` and `/context` overlays now stay
+  open after archive/unarchive/delete (list refreshes in place, selection moves to a neighbor)
+  and the active session cannot be deleted.
 
 ## Next
 
