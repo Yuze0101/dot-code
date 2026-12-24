@@ -662,12 +662,16 @@ impl<'a> Agent<'a> {
                 }
 
                 let editable = args.action != CellAction::Inspect;
-                let before_snapshot = if peers.is_some() && editable {
+                // Only declared `editing` paths are pre-snapshotted/published.
+                // This avoids attributing a peer's concurrent edit during a long
+                // read/notify cell to this session.
+                let track_edits = peers.is_some() && editable && !args.editing.is_empty();
+                let before_snapshot = if track_edits {
                     snapshot_workspace(self.runtime.workspace())
                 } else {
                     None
                 };
-                let before_contents = if peers.is_some() && editable {
+                let before_contents = if track_edits {
                     read_declared_contents(self.runtime.workspace(), &args.editing)
                 } else {
                     BTreeMap::new()
@@ -677,7 +681,7 @@ impl<'a> Agent<'a> {
                 let mut extra_notice = String::new();
 
                 if let (Some(session), Some(wm), true) =
-                    (peers.as_deref_mut(), watermark.as_mut(), editable)
+                    (peers.as_deref_mut(), watermark.as_mut(), track_edits)
                 {
                     if let Some(warning) = publish_changes(
                         session,
@@ -872,6 +876,12 @@ fn normalize_edit_path(raw: &str) -> Option<String> {
     }
 }
 
+fn declared_path_matches(declared: &[String], changed: &str) -> bool {
+    declared
+        .iter()
+        .any(|path| path == "." || changed == path || changed.starts_with(&format!("{path}/")))
+}
+
 fn unified_diff(path: &str, old: &str, new: &str) -> String {
     if old == new {
         return String::new();
@@ -895,9 +905,17 @@ fn publish_changes(
 ) -> Option<String> {
     let workspace = session.workspace().to_path_buf();
     let mut changed: Vec<dot_code_peering::PathChange> = Vec::new();
+    let declared: Vec<String> = args
+        .editing
+        .iter()
+        .filter_map(|raw| normalize_edit_path(raw))
+        .collect();
     if let Some(before) = before_snapshot {
         if let Some(after) = snapshot_workspace(&workspace) {
-            changed = diff_snapshots(before, &after);
+            changed = diff_snapshots(before, &after)
+                .into_iter()
+                .filter(|change| declared_path_matches(&declared, &change.path))
+                .collect();
         }
     }
     if changed.is_empty() && before_snapshot.is_none() {
