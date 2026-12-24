@@ -81,6 +81,9 @@ pub enum AgentEvent {
     Notice {
         message: String,
     },
+    EffortChanged {
+        effort: Option<String>,
+    },
     Error {
         message: String,
     },
@@ -121,6 +124,8 @@ pub struct Agent<'a> {
     runtime: &'a mut CodeModeRuntime,
     config: AgentConfig,
     provider: Box<dyn Provider>,
+    base_effort: Option<String>,
+    applied_effort: Option<String>,
 }
 
 impl<'a> Agent<'a> {
@@ -139,11 +144,15 @@ impl<'a> Agent<'a> {
                 return Err(format!("Unknown code mode {tool}"));
             }
         }
+        let base_effort = config.connection.reasoning_effort.clone();
+        let applied_effort = config.connection.effective_reasoning_effort();
         Ok(Self {
             store,
             runtime,
             config,
             provider,
+            base_effort,
+            applied_effort,
         })
     }
 
@@ -179,11 +188,65 @@ impl<'a> Agent<'a> {
             "\n\n<environment>\nworking directory: {workspace}\nplatform: {}\n</environment>",
             std::env::consts::OS
         ));
+        let model = &self.config.connection.model;
+        let levels = self
+            .config
+            .connection
+            .model_metadata
+            .get(model)
+            .and_then(|metadata| metadata.reasoning_efforts.clone())
+            .unwrap_or_default();
+        let levels_text = if levels.is_empty() {
+            "auto".to_string()
+        } else {
+            format!("auto or one of {}", levels.join(", "))
+        };
+        let effort_path = self.runtime.session_dir().join("effort");
+        instructions.push_str(&format!(
+            "\n\nYou can change the reasoning effort used for your next model request by writing {levels_text} to {}. The file is re-read before every request; a user effort change clears it. Use your existing file tools; no extra tool is needed.",
+            effort_path.display()
+        ));
         if !peer_digest.trim().is_empty() {
             instructions.push_str("\n\n");
             instructions.push_str(peer_digest);
         }
         Ok(instructions)
+    }
+
+    /// Re-read the model-managed `$SESSION/effort` knob before each request.
+    /// No new tool is introduced: the model writes this file with its code mode.
+    fn apply_effort_knob(&mut self, emit: &mut dyn FnMut(AgentEvent)) -> Result<(), String> {
+        let knob_path = self.runtime.session_dir().join("effort");
+        let knob: Option<Option<String>> =
+            std::fs::read_to_string(&knob_path).ok().and_then(|text| {
+                let raw = text
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if raw.is_empty() || matches!(raw.as_str(), "auto" | "default" | "unset") {
+                    Some(None)
+                } else {
+                    crate::provider::normalize_reasoning_effort(&raw).map(Some)
+                }
+            });
+        let requested = match knob {
+            Some(value) => value,
+            None => self.base_effort.clone(),
+        };
+        let mut connection = self.config.connection.clone();
+        connection.reasoning_effort = requested;
+        let effective = connection.effective_reasoning_effort();
+        if effective == self.applied_effort {
+            return Ok(());
+        }
+        let provider =
+            build_provider(&connection.provider_config()).map_err(|error| error.message)?;
+        self.provider = provider;
+        self.applied_effort = effective.clone();
+        emit(AgentEvent::EffortChanged { effort: effective });
+        Ok(())
     }
 
     pub fn run_turn(
@@ -263,6 +326,7 @@ impl<'a> Agent<'a> {
                 None => (String::new(), None),
             };
             let instructions = self.instructions(&peer_digest)?;
+            self.apply_effort_knob(emit)?;
             let request_items = transcript.items.clone();
 
             // Complete with bounded retries for pre-stream transient errors.

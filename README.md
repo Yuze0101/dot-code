@@ -87,8 +87,16 @@ pending.json       checkpoint written before running tool calls
 journal.jsonl      append-only audit events
 outputs/           full cell output files and job logs
 outbox.md          optional shared plan for peers
+effort             optional model-managed reasoning effort knob (auto/low/medium/high/...)
 .lock              per-session exclusive lock (not a peering lock)
 ```
+
+Reasoning effort `auto` in the TUI means "omit the reasoning field and use the provider/model
+default" — it is not a meta-tool. Without adding any new tool, the model can change its own effort
+for the next request using its existing code-mode file helpers: the prompt tells it the
+`$SESSION/effort` file path and supported levels; it writes `auto` or a level there, and the agent
+re-reads the file before every model request and rebuilds the provider config if it changed.
+A user `/effort` / ACP effort change removes that file and takes precedence.
 
 The harness writes the transcript after each step. If you edit `transcript.json` externally,
 the next request reloads it, validates it, and uses your version. An invalid edit is reported

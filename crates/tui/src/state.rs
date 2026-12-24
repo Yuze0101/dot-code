@@ -382,6 +382,7 @@ pub struct App {
     pub context_tokens: u64,
     pub context_window: Option<u64>,
     pub cost_usd: Option<f64>,
+    pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
     pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
@@ -430,6 +431,7 @@ impl App {
             context_tokens: 0,
             context_window: None,
             cost_usd: None,
+            model_effort: None,
             last_peer_refresh: Instant::now(),
             last_models_refresh: None,
             picker: None,
@@ -913,6 +915,7 @@ impl App {
                     .session
                     .set_reasoning_effort(effort)
                     .map_err(|error| format!("effort change failed: {error}"))?;
+                self.model_effort = None;
                 self.sync_info_from_active();
                 Ok(if value.trim().is_empty() {
                     "effort reset to provider default".to_string()
@@ -1041,10 +1044,12 @@ impl App {
     }
 
     pub fn current_effort(&self) -> Option<String> {
-        self.info
-            .as_ref()
-            .and_then(|info| info.effort.clone())
-            .or_else(|| self.config.reasoning_effort.clone())
+        self.model_effort.clone().or_else(|| {
+            self.info
+                .as_ref()
+                .and_then(|info| info.effort.clone())
+                .or_else(|| self.config.reasoning_effort.clone())
+        })
     }
 
     pub fn current_model_info(&self) -> Option<&ModelInfo> {
@@ -1187,6 +1192,13 @@ impl App {
                 self.items.push(Item::Notice(message.clone()));
                 self.notice(message);
                 self.auto_scroll = true;
+            }
+            AgentEvent::EffortChanged { effort } => {
+                let label = effort.unwrap_or_else(|| "auto".to_string());
+                self.model_effort = Some(label.clone());
+                self.notice(format!(
+                    "model changed reasoning effort to {label} for the next request"
+                ));
             }
             AgentEvent::Error { message } => {
                 self.items.push(Item::Error(message.clone()));

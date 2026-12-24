@@ -54,7 +54,11 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
 2. Before every model request: reload external edits to `transcript.json` (valid → adopt and emit
    `ContextEdited`; invalid → keep memory + report), optionally capture a peer digest + watermark,
    then build wire-only instructions: Freehand prompt + guidance + mode instructions/Auto guide +
-   `<environment>` + `<peers>`.
+   `<environment>` + `<effort knob path/levels>` + `<peers>`. `apply_effort_knob()` re-reads
+   `$SESSION/effort` (written with the model's existing code-mode tools; `auto`/`default`/`unset`
+   or a level), clamps against the model metadata, rebuilds the provider when it changes, and
+   emits `EffortChanged`. Missing file falls back to the user/session effort; a user effort change
+   clears the file.
 3. Call the provider with the selected tools. Append `output.items` to the transcript
    (`message`, `function_call`, `reasoning` items are carried verbatim).
 4. If there are no tool calls: append the `[harness] step …` meter developer message, save

@@ -116,6 +116,12 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   headings, bold/italic/strikethrough, inline code, fenced code blocks with gutter, bullet/ordered
   lists, task markers, block quotes, links, horizontal rules, width-aware wrapping; 3 markdown
   unit tests + PTY visual check.
+- 2026-12-25: Model-managed reasoning effort without adding any tool: instructions expose the
+  per-session `$SESSION/effort` knob path and supported levels (written with existing Bash/JS file
+  helpers; `auto`/`default`/`unset` or a level). Agent re-reads it before every model request,
+  rebuilds the provider when changed, emits `EffortChanged` (TUI updates displayed effort); user
+  `/effort`/ACP changes clear the file. ACP effort default display fixed to `auto`; e2e test proves
+  a Bash cell writing `effort=high` makes the next request send `reasoning.effort=high`.
 
 ## Next
 

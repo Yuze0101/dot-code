@@ -103,6 +103,31 @@ fn respond(body: &Value) -> String {
     if prompt.contains("rollback task") {
         return text_reply("Recovered.");
     }
+    if prompt.contains("effort task") {
+        if outputs.is_empty() {
+            let dictation = body
+                .get("instructions")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let path = dictation
+                .split_whitespace()
+                .find(|word| word.trim_end_matches('.').ends_with("/effort"))
+                .map(|word| word.trim_end_matches('.').to_string())
+                .unwrap_or_default();
+            if !path.is_empty() {
+                return call_reply(
+                    "call_effort",
+                    "bash",
+                    json!({
+                        "action":"eval",
+                        "code": format!("printf 'high' > {}", path.replace('"', "")),
+                        "description":"set model-managed reasoning effort"
+                    }),
+                );
+            }
+        }
+        return text_reply("Effort set.");
+    }
     if prompt.contains("stale task") {
         if outputs.is_empty() {
             thread::sleep(Duration::from_millis(1500));

@@ -291,3 +291,41 @@ fn valid_external_transcript_edits_are_adopted() {
         "provider request should include the externally added context"
     );
 }
+
+#[test]
+fn model_can_manage_effort_knob_file_without_new_tools() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let output = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "effort task",
+    ]);
+    assert!(
+        output.status.success(),
+        "effort exec failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "Effort set."
+    );
+    // The tool wrote $SESSION/effort=high; the next request must carry it.
+    let log = provider.log.lock().unwrap();
+    let last = log.last().expect("second provider request");
+    assert_eq!(
+        last.get("reasoning")
+            .and_then(|reasoning| reasoning.get("effort"))
+            .and_then(Value::as_str),
+        Some("high"),
+        "request: {last}"
+    );
+    assert!(log.iter().any(|request| {
+        request["input"]
+            .to_string()
+            .contains("model-managed reasoning effort")
+    }));
+}

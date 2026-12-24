@@ -183,6 +183,8 @@ impl Session {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(ToString::to_string);
+        // An explicit user effort change overrides any model-managed knob file.
+        let _ = std::fs::remove_file(self.dir.join("effort"));
         self.save_meta()
     }
 

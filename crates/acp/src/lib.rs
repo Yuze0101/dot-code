@@ -526,7 +526,7 @@ fn config_options(config: &Config, meta: &SessionMeta) -> Value {
         .reasoning_effort
         .clone()
         .or_else(|| config.reasoning_effort.clone())
-        .unwrap_or_else(|| "high".to_string());
+        .unwrap_or_else(|| "auto".to_string());
     let models = dot_code_host::provider::list_models(config)
         .map(|models| models.into_iter().map(|model| model.id).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -538,7 +538,7 @@ fn config_options(config: &Config, meta: &SessionMeta) -> Value {
         .iter()
         .map(|value| json!({"value": value, "name": value}))
         .collect();
-    let efforts = ["low", "medium", "high", "xhigh", "max"];
+    let efforts = ["auto", "low", "medium", "high", "xhigh", "max"];
     let effort_options: Vec<Value> = efforts
         .iter()
         .map(|value| json!({"value": value, "name": value}))
@@ -592,12 +592,17 @@ fn handle_set_config(
                     .map_err(|error| error.to_string())
             }
             "effort" => {
-                let allowed = ["low", "medium", "high", "xhigh", "max", "ultra"];
+                let allowed = ["auto", "low", "medium", "high", "xhigh", "max", "ultra"];
                 if !allowed.contains(&value.as_str()) {
                     return Err(format!("Unsupported effort {value}"));
                 }
+                let effort = if value == "auto" {
+                    None
+                } else {
+                    Some(value.as_str())
+                };
                 session
-                    .set_reasoning_effort(Some(&value))
+                    .set_reasoning_effort(effort)
                     .map_err(|error| error.to_string())
             }
             _ => Err(format!("Unknown config option {config_id}")),
@@ -734,6 +739,16 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
                 }),
             );
         }
+        AgentEvent::EffortChanged { effort } => output.update(
+            session_id,
+            json!({
+                "sessionUpdate":"agent_message_chunk",
+                "content":{"type":"text","text":format!(
+                    "\n[harness] next request reasoning effort: {}\n",
+                    effort.unwrap_or_else(|| "auto".to_string())
+                )}
+            }),
+        ),
         AgentEvent::TurnStarted
         | AgentEvent::UserMessage { .. }
         | AgentEvent::AssistantMessage { .. }

@@ -337,6 +337,9 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
                 );
             }
             AgentEvent::Notice { message } => eprintln!("[notice] {message}"),
+            AgentEvent::EffortChanged { effort } => {
+                eprintln!("[effort] {}", effort.unwrap_or_else(|| "auto".to_string()))
+            }
             AgentEvent::ContextEdited {
                 accepted, error, ..
             } => {
@@ -439,6 +442,7 @@ fn event_json(event: &AgentEvent) -> Value {
         }),
         AgentEvent::PeerConflict { message } => json!({"type":"peer_conflict","message":message}),
         AgentEvent::Notice { message } => json!({"type":"notice","message":message}),
+        AgentEvent::EffortChanged { effort } => json!({"type":"effort_changed","effort":effort}),
         AgentEvent::Error { message } => json!({"type":"error","message":message}),
         AgentEvent::TurnFinished { status } => json!({"type":"turn_finished","status":status}),
     }
