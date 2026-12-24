@@ -103,6 +103,13 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   clear) with command list descriptions; 2 slash unit tests + PTY check; docs updated.
 - 2026-12-25: `/resume` now opens a filterable saved-session picker (title, id prefix, tool,
   cwd, model) instead of requiring a known session ID; `/resume <id|prefix>` still works.
+- 2026-12-25: TUI layout simplified: removed the Tab/Alt side panel and replaced it with a
+  two-line info strip near the composer (model/effort/mode/context/cost; bindings/cells/peers/
+  conflict). Context and Peers moved into `/context` and `/peers` overlays. Added session
+  archive: `SessionMeta.archived`, CLI `sessions archive|unarchive`, TUI `/archive`,
+  `/unarchive`, `/sessions` manager picker (Enter resume, Ctrl+A archive toggle, Ctrl+D/Delete
+  twice delete), `/resume` hides archived; verified with PTY smoke (archive hides from resume,
+  double-confirm delete removes session dir).
 
 ## Next
 

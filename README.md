@@ -125,35 +125,46 @@ No private snapshots or cross-peer undo are kept; use Git for history. Invalid p
 
 ## TUI
 
-`dot-code` opens a full-screen Ratatui TUI styled after Claude Code: header, streaming
-transcript of notebook cells, bottom composer, and a toggleable side panel with five tabs:
+`dot-code` opens a full-screen Ratatui TUI styled after Claude Code: a header, streaming
+transcript of notebook cells, a two-line info strip directly above the composer, the composer,
+and a footer. There is no side tab panel; the info strip keeps the essentials visible:
 
-| Tab | What it shows |
-|---|---|
-| Environment (`Alt+1`) | tools, live bindings per notebook, cells outline, `/run` hint |
-| Context (`Alt+2`) | `transcript.json` items, token estimate; select with `Ctrl+↑/↓`, drop with `Ctrl+D`, restore with `/restore` |
-| Peers (`Alt+3`) | peers, presence, plans, recent edits, messages, conflict alerts |
-| Sessions (`Alt+4`) | saved sessions; `/resume <id or prefix>`, `/new`, `/rm` |
-| Models (`Alt+5`) | magpie model catalog, context window and reasoning efforts; `/model`, `/effort`, `/tool` |
+- line 1: current model, reasoning effort, code mode, context tokens/window and cost
+- line 2: live bindings summary per notebook, cell count, peer presence/plan summary and a
+  conflict marker when needed
 
 Typing `/` in the composer opens the live **slash command palette** with usage and descriptions
 for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
 `Enter` runs it (argument-taking commands are completed with a trailing space), and `Esc` clears
 the input. The palette stays open while the command name has no whitespace.
 
+Interactive overlays (also reachable from the slash palette):
+
+- `/model`, `/effort`, `/tool` (F2/F3/F4): centered filterable pickers with `↑/↓`, `PgUp/PgDn`,
+  type-to-filter, `Enter` apply, `Esc` cancel. Current item is marked `*`.
+- `/resume` (picker) or `/resume <id|prefix>`: resume a non-archived saved session.
+- `/sessions`: session manager picker showing all sessions with `[archived]`/`(current)` markers.
+  `Enter` resumes selected, `Ctrl+A` archives/unarchives selected, `Ctrl+D` or `Delete` twice
+  deletes selected (active session cannot be deleted).
+- `/context`: browse `transcript.json` items; `Ctrl+D` or `Delete` removes the selected item
+  (undo with `/restore` from `last_good.json`).
+- `/peers`: browse peers, recent edits/plans, inbox messages and conflict alerts.
+
+Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives current session),
+`/unarchive <id|prefix>`, `/rm [id|prefix]` (no id opens the sessions manager), and headless CLI
+`sessions archive <id>`, `sessions unarchive <id>`, `sessions rm <id> --yes`.
+
 Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll, `Home/End` move the
-composer cursor, `Ctrl+O` expand/collapse cells, `Ctrl+B` toggle side panel, `Tab` cycle panels,
-`Alt+1..5` jump panels, `F2` model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh.
-Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel,
-`Backspace` edit the filter.
+composer cursor, `Ctrl+O` expand/collapse cells, `F2` model picker, `F3` effort picker,
+`F4` code mode picker, `F5` refresh. Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn`
+select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.
 
-Commands: `/help`, `/new [title]`, `/sessions`, `/resume <id|prefix>`, `/rename <title>`,
-`/rm <id|prefix>`, `/model` (opens the model picker; `/model refresh`, `/model <id>`), `/resume` (opens a filterable session picker; `/resume <id|prefix>` also works),
-`/effort` (picker; `/effort <level>`), `/tool` (picker; `/tool <auto|mode>`),
-`/run <tool> <code>` (runs a cell directly in the live notebook),
-`/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`, `/say <id> <text>`,
-`/refresh`, `/quit`.
+Commands: `/help`, `/new [title]`, `/sessions`, `/resume [id|prefix]`, `/rename <title>`,
+`/rm [id|prefix]`, `/archive [id|prefix]`, `/unarchive <id|prefix>`, `/model` (or `/model refresh`,
+`/model <id>`), `/effort` (or `/effort <level>`), `/tool` (or `/tool <auto|mode>`),
+`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`,
+`/say <id> <text>`, `/refresh`, `/quit`.
 
 ## ACP v1
 

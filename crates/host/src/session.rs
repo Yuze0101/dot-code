@@ -32,6 +32,8 @@ pub struct SessionMeta {
     pub turns: u32,
     #[serde(default)]
     pub calls: u64,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 fn default_tool() -> String {
@@ -106,6 +108,7 @@ impl Session {
             reasoning_effort: None,
             turns: 0,
             calls: 0,
+            archived: false,
         };
         let mut store = FileTranscriptStore::new(&dir);
         store.load().map_err(anyhow::Error::msg)?;
@@ -186,6 +189,18 @@ impl Session {
     pub fn set_tool(&mut self, tool: &str) -> Result<()> {
         self.meta.tool = tool.to_string();
         self.save_meta()
+    }
+
+    pub fn set_archived(&mut self, archived: bool) -> Result<()> {
+        self.meta.archived = archived;
+        self.save_meta()
+    }
+
+    /// Archive or unarchive a saved session by opening it (takes its lock).
+    pub fn set_archived_by_id(home: &Home, id: &str, archived: bool) -> Result<SessionMeta> {
+        let mut session = Session::open(home, id)?;
+        session.set_archived(archived)?;
+        Ok(session.meta.clone())
     }
 
     pub fn journal(&self, entry: serde_json::Value) {

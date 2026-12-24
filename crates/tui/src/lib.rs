@@ -1,7 +1,7 @@
 pub mod render;
 pub mod state;
 
-use crate::state::{App, CellView, Handle, Item, PickerKind, RunningState, SideTab, TuiMessage};
+use crate::state::{App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::execute;
@@ -302,10 +302,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
     }
     match key.code {
-        KeyCode::Char(c) if alt && ('1'..='5').contains(&c) => {
-            app.side_tab = SideTab::ALL[(c as u8 - b'1') as usize];
-            app.show_side = true;
-        }
         KeyCode::Char('c') if ctrl => {
             if let Some(running) = &app.running {
                 running.cancel.cancel();
@@ -321,18 +317,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             app.should_quit = true;
         }
         KeyCode::Char('o') if ctrl => app.toggle_cells(),
-        KeyCode::Char('b') if ctrl => app.show_side = !app.show_side,
-        KeyCode::Char('d') if ctrl => {
-            if app.side_tab == SideTab::Context && app.show_side {
-                let index = app.context_selected;
-                match app.drop_context_item(index) {
-                    Ok(()) => app.notice(format!("removed transcript item {}", index + 1)),
-                    Err(error) => app.notice(error),
-                }
-            } else {
-                app.notice("Ctrl+D drops the selected Context item when the Context panel is open");
-            }
-        }
         KeyCode::Char('j') if ctrl => app.insert_char('\n'),
         KeyCode::Char(c) if ctrl => {
             let _ = c;
@@ -346,36 +330,12 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Home => app.composer_cursor = 0,
         KeyCode::End => app.composer_cursor = app.composer.len(),
         KeyCode::Char(c) if !ctrl => app.insert_char(c),
-        KeyCode::Tab => {
-            app.side_tab = app.side_tab.next();
-            app.show_side = true;
-        }
-        KeyCode::BackTab => {
-            app.side_tab = SideTab::ALL[(SideTab::ALL
-                .iter()
-                .position(|tab| *tab == app.side_tab)
-                .unwrap_or(0)
-                + SideTab::ALL.len()
-                - 1)
-                % SideTab::ALL.len()];
-            app.show_side = true;
-        }
         KeyCode::Esc => {
             if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
             } else if !app.composer.is_empty() {
                 app.clear_composer();
-            } else {
-                app.show_side = false;
-            }
-        }
-        KeyCode::Up if ctrl && app.side_tab == SideTab::Context && app.show_side => {
-            app.context_selected = app.context_selected.saturating_sub(1);
-        }
-        KeyCode::Down if ctrl && app.side_tab == SideTab::Context && app.show_side => {
-            if !app.context_items.is_empty() {
-                app.context_selected = (app.context_selected + 1).min(app.context_items.len() - 1);
             }
         }
         KeyCode::Up => {
@@ -424,23 +384,111 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     }
     if ctrl && matches!(key.code, KeyCode::Char('c')) {
         app.picker = None;
+        app.pending_delete = None;
         return;
     }
+    let delete_key =
+        matches!(key.code, KeyCode::Delete) || (ctrl && matches!(key.code, KeyCode::Char('d')));
+    let archive_key = ctrl && matches!(key.code, KeyCode::Char('a'));
+    if !delete_key && !archive_key {
+        app.pending_delete = None;
+    }
+    let kind = app.picker.as_ref().map(|picker| picker.kind);
     match key.code {
-        KeyCode::Esc => app.picker = None,
+        KeyCode::Esc => {
+            app.picker = None;
+            app.pending_delete = None;
+        }
         KeyCode::Enter if !ctrl && !alt => {
-            if let Some(picker) = app.picker.take() {
-                let kind = picker.kind;
-                if let Some(item) = picker.selected_item() {
-                    let value = item.value.clone();
-                    let label = item.label.clone();
-                    match app.apply_picker_value(kind, &value) {
-                        Ok(message) => app.notice(message),
-                        Err(error) => app.notice(format!("{error} ({label})")),
+            let Some(picker) = app.picker.take() else {
+                return;
+            };
+            let kind = picker.kind;
+            if matches!(kind, PickerKind::Context | PickerKind::Peers) {
+                return;
+            }
+            if let Some(item) = picker.selected_item() {
+                let value = item.value.clone();
+                let label = item.label.clone();
+                match app.apply_picker_value(kind, &value) {
+                    Ok(message) => {
+                        if !message.is_empty() {
+                            app.notice(message);
+                        }
                     }
+                    Err(error) => app.notice(format!("{error} ({label})")),
                 }
             }
         }
+        KeyCode::Char('a') if archive_key => {
+            if kind != Some(PickerKind::Sessions) {
+                return;
+            }
+            let Some((id, label)) = app
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.selected_item())
+                .map(|item| (item.value.clone(), item.label.clone()))
+            else {
+                return;
+            };
+            let currently_archived = app
+                .sessions
+                .iter()
+                .find(|meta| meta.id == id)
+                .is_some_and(|meta| meta.archived);
+            app.picker = None;
+            app.pending_delete = None;
+            match app.archive_session(&id, !currently_archived) {
+                Ok(message) => app.notice(format!("{message} ({label})")),
+                Err(error) => app.notice(error),
+            }
+        }
+        KeyCode::Delete | KeyCode::Char('d') if delete_key => match kind {
+            Some(PickerKind::Context) => {
+                let Some(index) = app
+                    .picker
+                    .as_ref()
+                    .and_then(|picker| picker.selected_item())
+                    .and_then(|item| item.value.parse::<usize>().ok())
+                else {
+                    return;
+                };
+                app.picker = None;
+                app.pending_delete = None;
+                match app.drop_context_item(index) {
+                    Ok(()) => app.notice(format!(
+                        "removed transcript item {} (use /restore to undo)",
+                        index + 1
+                    )),
+                    Err(error) => app.notice(error),
+                }
+            }
+            Some(PickerKind::Sessions) => {
+                let Some((id, label)) = app
+                    .picker
+                    .as_ref()
+                    .and_then(|picker| picker.selected_item())
+                    .map(|item| (item.value.clone(), item.label.clone()))
+                else {
+                    return;
+                };
+                if app.pending_delete.as_deref() == Some(id.as_str()) {
+                    app.picker = None;
+                    app.pending_delete = None;
+                    match app.delete_session(&id) {
+                        Ok(message) => app.notice(message),
+                        Err(error) => app.notice(error),
+                    }
+                } else {
+                    app.pending_delete = Some(id);
+                    app.notice(format!(
+                        "Press Ctrl+D or Delete again to permanently delete {label}"
+                    ));
+                }
+            }
+            _ => {}
+        },
         KeyCode::Up => {
             if let Some(picker) = app.picker.as_mut() {
                 picker.move_selection(-1);
@@ -554,27 +602,29 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 fn help_text() -> String {
     [
         "Commands (type / in the composer for the live palette):",
-        "/help · show this help",
-        "/new [title] · start a new session in this workspace",
-        "/sessions · list sessions (side panel)",
-        "/resume · pick a saved session to resume (or /resume <id|prefix>)",
-        "/rename <title> · rename the current session",
-        "/rm <id|prefix> · delete a saved session",
-        "/model · open the model picker (↑↓/type filter/Enter; /model refresh; /model <id>)",
-        "/effort · open the effort picker (or /effort <level>)",
-        "/tool · open the code mode picker (auto/bash/javascript/sql; /tool <name>)",
+        "/help · show this help and key bindings",
+        "/model · pick a magpie model (also F2)",
+        "/effort · pick reasoning effort (also F3)",
+        "/tool · pick code mode (also F4)",
         "/run <tool> <code> · run a cell directly in the live notebook",
-        "/context · open the Context panel (Ctrl+↑/↓ select, Ctrl+D drop)",
+        "/context · browse transcript items; Ctrl+D/Delete removes one",
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
-        "/peers · open Peers panel · /plan <text> · publish outbox plan",
-        "/say <id|prefix> <text> · message a peer session",
-        "/refresh · refresh models, sessions and peers",
+        "/peers · browse peers, messages and conflict alerts",
+        "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
+        "/sessions · manage saved sessions (archive/delete/resume)",
+        "/resume · pick a non-archived session to resume (/resume <id> also works)",
+        "/archive [id] · archive current or named session",
+        "/unarchive <id> · show an archived session again",
+        "/rm [id] · delete a session (no id opens the sessions picker; needs double confirm)",
+        "/new [title] · start a new session · /rename <title> · rename current",
+        "/refresh · refresh models, sessions, peers and context",
         "/quit · leave the TUI",
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells · Ctrl+B side panel",
-        "      Tab cycle panels · Alt+1..5 jump (Env/Context/Peers/Sessions/Models)",
-        "      Ctrl+C cancel or quit · Ctrl+Q quit · F2 model · F3 effort · F4 tool · F5 refresh",
+        "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells",
+        "      F2 model · F3 effort · F4 tool · F5 refresh",
+        "      Ctrl+C cancel or quit · Ctrl+Q quit",
+        "Info above the composer shows model, effort, mode, context, cost, bindings, cells and peers.",
     ]
     .join("\n")
 }
@@ -667,9 +717,12 @@ fn handle_command(app: &mut App, line: &str) {
             ));
         }
         "sessions" | "ls" => {
-            app.refresh_sessions();
-            app.side_tab = SideTab::Sessions;
-            app.show_side = true;
+            if !require_idle(app) {
+                return;
+            }
+            if let Err(error) = app.open_picker(PickerKind::Sessions) {
+                app.notice(error);
+            }
         }
         "resume" => {
             if !require_idle(app) {
@@ -744,7 +797,11 @@ fn handle_command(app: &mut App, line: &str) {
                 return;
             }
             if rest.is_empty() {
-                app.notice("Usage: /rm <session-id or prefix>");
+                if let Err(error) = app.open_picker(PickerKind::Sessions) {
+                    app.notice(error);
+                } else {
+                    app.notice("Select a session; press Ctrl+D or Delete twice to delete it");
+                }
                 return;
             }
             app.refresh_sessions();
@@ -752,16 +809,56 @@ fn handle_command(app: &mut App, line: &str) {
                 app.notice(format!("No unique session matches {rest:?}"));
                 return;
             };
-            if app.info.as_ref().is_some_and(|info| info.session_id == id) {
-                app.notice("Cannot delete the active session; switch first with /new or /resume");
+            match app.delete_session(&id) {
+                Ok(message) => app.notice(message),
+                Err(error) => app.notice(error),
+            }
+        }
+        "archive" => {
+            if !require_idle(app) {
                 return;
             }
-            match Session::remove(&app.home, &id) {
-                Ok(()) => {
-                    app.refresh_sessions();
-                    app.notice(format!("deleted {id}"));
+            let Some(info) = app.info.clone() else {
+                app.notice("No active session");
+                return;
+            };
+            let id = if rest.is_empty() {
+                info.session_id
+            } else {
+                app.refresh_sessions();
+                match resolve_session_id(app, rest) {
+                    Some(id) => id,
+                    None => {
+                        app.notice(format!("No unique session matches {rest:?}"));
+                        return;
+                    }
                 }
-                Err(error) => app.notice(format!("delete failed: {error}")),
+            };
+            match app.archive_session(&id, true) {
+                Ok(message) => app.notice(message),
+                Err(error) => app.notice(error),
+            }
+        }
+        "unarchive" => {
+            if !require_idle(app) {
+                return;
+            }
+            if rest.is_empty() {
+                if let Err(error) = app.open_picker(PickerKind::Sessions) {
+                    app.notice(error);
+                } else {
+                    app.notice("Select a session; Ctrl+A toggles archive/unarchive");
+                }
+                return;
+            }
+            app.refresh_sessions();
+            let Some(id) = resolve_session_id(app, rest) else {
+                app.notice(format!("No unique session matches {rest:?}"));
+                return;
+            };
+            match app.archive_session(&id, false) {
+                Ok(message) => app.notice(message),
+                Err(error) => app.notice(error),
             }
         }
         "model" => {
@@ -872,9 +969,12 @@ fn handle_command(app: &mut App, line: &str) {
             }
         }
         "context" => {
-            app.side_tab = SideTab::Context;
-            app.show_side = true;
-            app.refresh_context();
+            if !require_idle(app) {
+                return;
+            }
+            if let Err(error) = app.open_picker(PickerKind::Context) {
+                app.notice(error);
+            }
         }
         "drop" => {
             if !require_idle(app) {
@@ -963,9 +1063,9 @@ fn handle_command(app: &mut App, line: &str) {
             ));
         }
         "peers" => {
-            app.side_tab = SideTab::Peers;
-            app.show_side = true;
-            app.refresh_peers();
+            if let Err(error) = app.open_picker(PickerKind::Peers) {
+                app.notice(error);
+            }
         }
         "plan" | "outbox" => {
             if !require_idle(app) {

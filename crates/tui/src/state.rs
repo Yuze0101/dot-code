@@ -25,43 +25,6 @@ pub enum TuiMessage {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideTab {
-    Env,
-    Context,
-    Peers,
-    Sessions,
-    Models,
-}
-
-impl SideTab {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Env => "Environment",
-            Self::Context => "Context",
-            Self::Peers => "Peers",
-            Self::Sessions => "Sessions",
-            Self::Models => "Models",
-        }
-    }
-    pub fn next(self) -> Self {
-        match self {
-            Self::Env => Self::Context,
-            Self::Context => Self::Peers,
-            Self::Peers => Self::Sessions,
-            Self::Sessions => Self::Models,
-            Self::Models => Self::Env,
-        }
-    }
-    pub const ALL: [SideTab; 5] = [
-        SideTab::Env,
-        SideTab::Context,
-        SideTab::Peers,
-        SideTab::Sessions,
-        SideTab::Models,
-    ];
-}
-
 #[derive(Clone, Debug)]
 pub struct CellView {
     pub call_id: String,
@@ -151,7 +114,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "context",
         usage: "/context",
-        description: "open Context panel (view/drop transcript items)",
+        description: "browse transcript items; Ctrl+D/Delete removes one",
         takes_arg: false,
     },
     SlashCommand {
@@ -169,7 +132,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "peers",
         usage: "/peers",
-        description: "open Peers panel (presence, plans, edits, messages)",
+        description: "browse peers, messages and conflict alerts",
         takes_arg: false,
     },
     SlashCommand {
@@ -187,7 +150,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "sessions",
         usage: "/sessions",
-        description: "open Sessions panel",
+        description: "manage saved sessions (archive/delete/resume)",
         takes_arg: false,
     },
     SlashCommand {
@@ -199,7 +162,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "resume",
         usage: "/resume [id|prefix]",
-        description: "pick a saved session to resume (or /resume <id>)",
+        description: "pick a non-archived session to resume (or /resume <id>)",
         takes_arg: false,
     },
     SlashCommand {
@@ -212,6 +175,18 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         name: "rm",
         usage: "/rm <id|prefix>",
         description: "delete a saved session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "archive",
+        usage: "/archive [id]",
+        description: "archive the current or a named session",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "unarchive",
+        usage: "/unarchive <id>",
+        description: "show an archived session again",
         takes_arg: true,
     },
     SlashCommand {
@@ -234,6 +209,9 @@ pub enum PickerKind {
     Effort,
     Tool,
     Session,
+    Sessions,
+    Context,
+    Peers,
 }
 
 impl PickerKind {
@@ -243,6 +221,26 @@ impl PickerKind {
             Self::Effort => "Select reasoning effort",
             Self::Tool => "Select code mode",
             Self::Session => "Resume session",
+            Self::Sessions => "Sessions",
+            Self::Context => "Context",
+            Self::Peers => "Peers",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Sessions => {
+                " ↑↓ select · Enter resume · Ctrl+A archive/unarchive · Ctrl+D or Delete twice to delete · Esc close"
+            }
+            Self::Context => {
+                " ↑↓ select · Ctrl+D or Delete removes the item · /restore restores last_good.json · Esc close"
+            }
+            Self::Peers => {
+                " ↑↓ select · /say <id> <text> sends · /plan <text> publishes · Esc close"
+            }
+            _ => {
+                " ↑↓ / PgUp PgDn select · type to filter · Backspace edit · Enter apply · Esc cancel"
+            }
         }
     }
 }
@@ -366,8 +364,6 @@ pub struct App {
     pub composer: Vec<char>,
     pub composer_cursor: usize,
     pub followups: Vec<String>,
-    pub show_side: bool,
-    pub side_tab: SideTab,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
     pub peers: Vec<MemberInfo>,
@@ -375,7 +371,6 @@ pub struct App {
     pub peer_alerts: Vec<String>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
-    pub context_selected: usize,
     pub context_error: Option<String>,
     pub notices: Vec<String>,
     pub status: String,
@@ -390,6 +385,7 @@ pub struct App {
     pub last_peer_refresh: Instant,
     pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
+    pub pending_delete: Option<String>,
     pub slash_selected: usize,
 }
 
@@ -415,8 +411,6 @@ impl App {
             composer: Vec::new(),
             composer_cursor: 0,
             followups: Vec::new(),
-            show_side: true,
-            side_tab: SideTab::Env,
             models: Vec::new(),
             model_error: None,
             peers: Vec::new(),
@@ -424,7 +418,6 @@ impl App {
             peer_alerts: Vec::new(),
             sessions: Vec::new(),
             context_items: Vec::new(),
-            context_selected: 0,
             context_error: None,
             notices: Vec::new(),
             status: "idle".to_string(),
@@ -439,6 +432,7 @@ impl App {
             last_peer_refresh: Instant::now(),
             last_models_refresh: None,
             picker: None,
+            pending_delete: None,
             slash_selected: 0,
         }
     }
@@ -687,30 +681,210 @@ impl App {
                 let items: Vec<PickerItem> = self
                     .sessions
                     .iter()
-                    .filter(|meta| Some(&meta.id) != current_id.as_ref())
-                    .map(|meta| {
-                        let short = meta.id.chars().take(8).collect::<String>();
-                        let mut detail = format!("{short} · {}", meta.tool);
-                        if !meta.cwd.is_empty() {
-                            detail.push_str(&format!(" · {}", meta.cwd));
-                        }
-                        if let Some(model) = &meta.model {
-                            detail.push_str(&format!(" · {model}"));
-                        }
-                        PickerItem {
-                            value: meta.id.clone(),
-                            label: meta.title.clone(),
-                            detail,
-                        }
-                    })
+                    .filter(|meta| !meta.archived && Some(&meta.id) != current_id.as_ref())
+                    .map(session_picker_item)
                     .collect();
                 if items.is_empty() {
-                    return Err("No other saved sessions to resume".to_string());
+                    return Err(
+                        "No other saved sessions to resume (use /sessions to manage archived ones)"
+                            .to_string(),
+                    );
                 }
                 self.picker = Some(Picker::new(PickerKind::Session, items, None));
                 Ok(())
             }
+            PickerKind::Sessions => {
+                self.refresh_sessions();
+                let current_id = self.info.as_ref().map(|info| info.session_id.clone());
+                let items: Vec<PickerItem> = self
+                    .sessions
+                    .iter()
+                    .map(|meta| {
+                        let mut item = session_picker_item(meta);
+                        if meta.archived {
+                            item.label.push_str("  [archived]");
+                        }
+                        if Some(&meta.id) == current_id.as_ref() {
+                            item.label.push_str("  (current)");
+                        }
+                        item
+                    })
+                    .collect();
+                if items.is_empty() {
+                    return Err("No saved sessions yet".to_string());
+                }
+                self.picker = Some(Picker::new(PickerKind::Sessions, items, None));
+                Ok(())
+            }
+            PickerKind::Context => {
+                self.refresh_context();
+                let items: Vec<PickerItem> = self
+                    .context_items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| {
+                        let kind = item
+                            .get("type")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("?");
+                        let label = match kind {
+                            "message" => format!(
+                                "#{} message[{}]",
+                                index + 1,
+                                item.get("role")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("?")
+                            ),
+                            "function_call" => format!(
+                                "#{} call {}",
+                                index + 1,
+                                item.get("name")
+                                    .and_then(|value| value.as_str())
+                                    .unwrap_or("?")
+                            ),
+                            "function_call_output" => format!("#{} output", index + 1),
+                            other => format!("#{} {other}", index + 1),
+                        };
+                        let preview = if kind == "message" {
+                            context::item_text(item)
+                        } else if kind == "function_call" {
+                            item.get("arguments")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        } else {
+                            item.get("output")
+                                .and_then(|value| value.as_str())
+                                .unwrap_or("")
+                                .to_string()
+                        };
+                        let tokens = context::estimate_tokens(std::slice::from_ref(item));
+                        PickerItem {
+                            value: index.to_string(),
+                            label,
+                            detail: format!("{tokens} tok · {}", preview.replace('\n', " ⏎ ")),
+                        }
+                    })
+                    .collect();
+                if items.is_empty() {
+                    return Err(self
+                        .context_error
+                        .clone()
+                        .unwrap_or_else(|| "Transcript has no items yet".to_string()));
+                }
+                self.picker = Some(Picker::new(PickerKind::Context, items, None));
+                Ok(())
+            }
+            PickerKind::Peers => {
+                self.refresh_peers();
+                let now = dot_code_peering::now_ms();
+                let self_id = self.info.as_ref().map(|info| info.session_id.clone());
+                let mut items = Vec::new();
+                for member in &self.peers {
+                    if Some(&member.session_id) == self_id.as_ref() {
+                        continue;
+                    }
+                    let online = member.status != "offline"
+                        && now.saturating_sub(member.updated_at_ms) < 30_000;
+                    let short = member.session_id.chars().take(8).collect::<String>();
+                    let mut detail = String::new();
+                    if !member.plan.trim().is_empty() {
+                        detail.push_str(&format!("plan: {} · ", member.plan.replace('\n', " ")));
+                    }
+                    if let Some(change) = member.changes.first() {
+                        let paths = change
+                            .paths
+                            .iter()
+                            .map(|path| path.path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        detail.push_str(&format!("edited {paths} · "));
+                    }
+                    detail.push_str(&format!("gen {}", member.generation));
+                    items.push(PickerItem {
+                        value: member.session_id.clone(),
+                        label: format!(
+                            "{short} · {}",
+                            if online {
+                                member.status.as_str()
+                            } else {
+                                "offline"
+                            }
+                        ),
+                        detail,
+                    });
+                }
+                for message in self.messages.iter().rev().take(8) {
+                    let short = message.from.chars().take(8).collect::<String>();
+                    items.push(PickerItem {
+                        value: format!("msg-{}", message.id),
+                        label: format!("message from {short}"),
+                        detail: message.text.clone(),
+                    });
+                }
+                for (index, alert) in self.peer_alerts.iter().rev().take(4).enumerate() {
+                    items.push(PickerItem {
+                        value: format!("alert-{index}"),
+                        label: "conflict alert".to_string(),
+                        detail: alert.clone(),
+                    });
+                }
+                if items.is_empty() {
+                    return Err(
+                        "No peers, messages or conflict alerts in this workspace".to_string()
+                    );
+                }
+                self.picker = Some(Picker::new(PickerKind::Peers, items, None));
+                Ok(())
+            }
         }
+    }
+
+    pub fn archive_session(&mut self, id: &str, archived: bool) -> Result<String, String> {
+        let short = id.chars().take(8).collect::<String>();
+        let is_current = self.info.as_ref().is_some_and(|info| info.session_id == id);
+        if is_current {
+            let handle = self
+                .active
+                .as_mut()
+                .ok_or_else(|| "Wait for the current turn to finish".to_string())?;
+            handle
+                .session
+                .set_archived(archived)
+                .map_err(|error| format!("archive failed: {error}"))?;
+        } else {
+            let mut session = Session::open(&self.home, id)
+                .map_err(|error| format!("cannot open session: {error}"))?;
+            session
+                .set_archived(archived)
+                .map_err(|error| format!("archive failed: {error}"))?;
+        }
+        self.refresh_sessions();
+        Ok(format!(
+            "{} {short}{}",
+            if archived { "archived" } else { "unarchived" },
+            if is_current { " (current)" } else { "" }
+        ))
+    }
+
+    pub fn delete_session(&mut self, id: &str) -> Result<String, String> {
+        if self.info.as_ref().is_some_and(|info| info.session_id == id) {
+            return Err(
+                "Cannot delete the active session; switch with /new or /resume first".to_string(),
+            );
+        }
+        let title = self
+            .sessions
+            .iter()
+            .find(|meta| meta.id == id)
+            .map(|meta| meta.title.clone())
+            .unwrap_or_else(|| "session".to_string());
+        Session::remove(&self.home, id).map_err(|error| format!("delete failed: {error}"))?;
+        self.refresh_sessions();
+        Ok(format!(
+            "deleted {title} ({})",
+            id.chars().take(8).collect::<String>()
+        ))
     }
 
     pub fn apply_picker_value(&mut self, kind: PickerKind, value: &str) -> Result<String, String> {
@@ -760,7 +934,7 @@ impl App {
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
-            PickerKind::Session => {
+            PickerKind::Session | PickerKind::Sessions => {
                 if self.active.is_none() {
                     return Err(
                         "Wait for the current turn to finish before switching sessions".to_string(),
@@ -773,8 +947,13 @@ impl App {
                 {
                     return Ok("Already in this session".to_string());
                 }
-                let session = Session::open(&self.home, value)
+                let mut session = Session::open(&self.home, value)
                     .map_err(|error| format!("cannot open session: {error}"))?;
+                if session.meta.archived {
+                    session
+                        .set_archived(false)
+                        .map_err(|error| format!("unarchive failed: {error}"))?;
+                }
                 let runtime = session
                     .runtime(&self.extra_dirs)
                     .map_err(|error| format!("cannot start runtime: {error}"))?;
@@ -795,6 +974,7 @@ impl App {
                     value.chars().take(8).collect::<String>()
                 ))
             }
+            PickerKind::Context | PickerKind::Peers => Ok(String::new()),
         }
     }
 
@@ -841,9 +1021,6 @@ impl App {
             Some(Ok(context)) => {
                 self.context_items = context.items;
                 self.context_error = None;
-                if self.context_selected >= self.context_items.len() {
-                    self.context_selected = self.context_items.len().saturating_sub(1);
-                }
             }
             Some(Err(error)) => {
                 self.context_error = Some(error);
@@ -1086,6 +1263,25 @@ impl App {
         self.items = history;
         self.refresh_context();
         Ok(())
+    }
+}
+
+fn session_picker_item(meta: &SessionMeta) -> PickerItem {
+    let short = meta.id.chars().take(8).collect::<String>();
+    let mut detail = format!("{short} · {}", meta.tool);
+    if !meta.cwd.is_empty() {
+        detail.push_str(&format!(" · {}", meta.cwd));
+    }
+    if let Some(model) = &meta.model {
+        detail.push_str(&format!(" · {model}"));
+    }
+    if let Some(effort) = &meta.reasoning_effort {
+        detail.push_str(&format!(" · effort {effort}"));
+    }
+    PickerItem {
+        value: meta.id.clone(),
+        label: meta.title.clone(),
+        detail,
     }
 }
 

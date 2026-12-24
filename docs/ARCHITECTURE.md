@@ -180,18 +180,21 @@ PeerSession }`. On submit the handle moves to a worker thread running `Session::
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
 queues follow-ups until `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Views: transcript (user/assistant/reasoning/cells with expandable code/output/tables),
-Environment (tools, latest bindings, cells outline), Context (`transcript.json` items from disk,
-select/drop/restore), Peers (presence, plans, edits, messages, alerts), Sessions, Models.
-Slash commands handle session CRUD, model/effort/tool changes, `/run` user cells, peer `/plan`
-and `/say`. `/model`, `/effort`, `/tool` (also F2/F3/F4) and `/resume` open a centered filterable picker
-overlay with type-to-filter, arrow/PgUp/PgDn selection, Enter apply and Esc cancel; direct
-`/model <id>` and `/effort <level>` forms remain available. Typing `/` at the start of the
-composer opens a live slash-command palette above the composer (usage + description, substring
-filter on name/usage, ↑/↓ wrapping selection, Tab completion with a trailing space for
-argument-taking commands, Enter run, Esc clear); the palette hides once whitespace introduces
-arguments and reopens automatically as the text is edited back to a bare command name. The PTY smoke check exercised rendering, a streamed JS turn, `/run bash`, help and
-panel switching.
+The layout has no side tab panel: header, transcript (user/assistant/reasoning/cells with
+expandable code/output/tables), a two-line near-composer info strip (model/effort/mode/context/
+cost on line 1; live bindings summary, cell count, peer presence/plan and conflict marker on
+line 2), composer and footer. Secondary content moved into centered filterable overlays:
+`/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
+sessions; Enter resume, Ctrl+A archive/unarchive, Ctrl+D/Delete twice delete), `/context`
+(view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (members,
+plans, edits, messages, alerts). SESSION metadata has `archived: bool`; archived sessions are
+hidden from `/resume` and can be managed/unarchived from `/sessions` or the CLI.
+Slash commands handle session CRUD, archive/delete, model/effort/tool changes, `/run` user cells,
+peer `/plan` and `/say`. Typing `/` opens a live slash-command palette above the composer
+(usage + description, substring filter on name/usage, ↑/↓ wrapping selection, Tab completion with
+a trailing space for argument-taking commands, Enter run, Esc clear); the palette hides once
+whitespace introduces arguments. PTY smoke checks exercised rendering, pickers, slash palette,
+session archive/delete, a streamed JS turn, `/run bash` and help.
 
 ### ACP (`crates/acp`)
 

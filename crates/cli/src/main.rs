@@ -129,6 +129,10 @@ enum SessionsCommand {
         #[arg(long)]
         yes: bool,
     },
+    /// Hide a saved session from /resume pickers.
+    Archive { id: String },
+    /// Show an archived session again.
+    Unarchive { id: String },
     /// Print a session transcript JSON.
     Export {
         id: String,
@@ -449,11 +453,12 @@ fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {
             }
             for meta in sessions {
                 println!(
-                    "{}\t{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}",
                     meta.id,
                     meta.title,
                     meta.tool,
                     meta.model.unwrap_or_default(),
+                    if meta.archived { "archived" } else { "active" },
                     meta.cwd
                 );
             }
@@ -485,6 +490,18 @@ fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {
             let mut session = Session::open(&home, &full)?;
             session.set_title(&title.join(" "))?;
             println!("renamed {full}");
+            Ok(0)
+        }
+        SessionsCommand::Archive { id } => {
+            let full = resolve_session_id(&home, &id)?;
+            Session::set_archived_by_id(&home, &full, true)?;
+            println!("archived {full}");
+            Ok(0)
+        }
+        SessionsCommand::Unarchive { id } => {
+            let full = resolve_session_id(&home, &id)?;
+            Session::set_archived_by_id(&home, &full, false)?;
+            println!("unarchived {full}");
             Ok(0)
         }
         SessionsCommand::Rm { id, yes } => {
