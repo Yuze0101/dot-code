@@ -1,0 +1,214 @@
+//! Synchronous host helpers. No JavaScript value is implicitly coerced to a
+//! command or a path. In particular, don't serialize arbitrary objects to JSON.
+use anyhow::{Context, Result, bail, ensure};
+use dot_code_protocol::worker;
+use std::{
+    fs::{self, File},
+    io::{self, Write},
+};
+use v8::{FunctionCallbackArguments, Local, PinScope, Value};
+
+use worker::{OUTPUT_LIMIT, TEXT_LIMIT};
+pub struct Io {
+    pub out: File,
+    pub env: Vec<(String, String)>,
+    pub written: usize,
+}
+
+impl Write for Io {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > OUTPUT_LIMIT - self.written {
+            return Err(io::Error::other("Cell output exceeds 4 MiB"));
+        }
+        let n = self.out.write(buf)?;
+        self.written += n;
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn text(scope: &PinScope, value: Local<Value>) -> Result<String> {
+    let s = Local::<v8::String>::try_from(value).context("Expected a string")?;
+    ensure!(s.utf8_length(scope) <= TEXT_LIMIT, "String exceeds 16 MiB");
+    if s.is_onebyte() {
+        return Ok(s.to_rust_string_lossy(scope));
+    }
+    // Never silently replace an unpaired JS surrogate in a file or argument.
+    let mut units = vec![0; s.length()];
+    s.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
+    String::from_utf16(&units).context("Expected valid Unicode (unpaired surrogate)")
+}
+fn integer(value: Local<Value>) -> Result<u64> {
+    let n = Local::<v8::Number>::try_from(value)
+        .context("Expected a number")?
+        .value();
+    ensure!(
+        n.fract() == 0. && (0.0..=9_007_199_254_740_991.).contains(&n),
+        "Expected a non-negative safe integer"
+    );
+    Ok(n as u64)
+}
+fn string<'s>(scope: &PinScope<'s, '_>, text: &str) -> Result<Local<'s, Value>> {
+    Ok(v8::String::new(scope, text)
+        .context("String too large")?
+        .into())
+}
+fn output<'s>(
+    scope: &PinScope<'s, '_>,
+    code: i32,
+    fields: &[(&str, &str)],
+) -> Result<Local<'s, Value>> {
+    let object = v8::Object::new(scope);
+    let put = |name: &str, value| -> Result<()> {
+        let key = v8::String::new(scope, name).context("Missing output field")?;
+        ensure!(
+            object.create_data_property(scope, key.into(), value) == Some(true),
+            "Cannot create output field"
+        );
+        Ok(())
+    };
+    put("code", v8::Integer::new(scope, code).into())?;
+    for (name, value) in fields {
+        put(name, string(scope, value)?)?;
+    }
+    Ok(object.into())
+}
+
+fn strings(scope: &mut PinScope, value: Local<Value>, bytes: &mut usize) -> Result<Vec<String>> {
+    let argv = Local::<v8::Array>::try_from(value).context("Expected an array of strings")?;
+    let len = argv.length();
+    ensure!(len <= 16384, "Too many arguments");
+    let mut values = Vec::new();
+    for i in 0..len {
+        let value = argv.get_index(scope, i).context("Missing argument")?;
+        let arg = text(scope, value)?;
+        // Count empty arguments too so arrays cannot bypass the budget.
+        *bytes += arg.len() + size_of::<String>();
+        ensure!(*bytes <= TEXT_LIMIT, "Arguments exceed 16 MiB");
+        values.push(arg);
+    }
+    Ok(values)
+}
+
+fn invoke<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: FunctionCallbackArguments,
+) -> Result<Local<'s, Value>> {
+    let op = text(scope, args.get(0))?;
+    match op.as_str() {
+        "print" => {
+            let value = text(scope, args.get(1))?;
+            let io = scope.get_slot_mut::<Io>().context("Outside a cell")?;
+            writeln!(io, "{value}")?;
+        }
+        "read" => {
+            let path = text(scope, args.get(1))?;
+            let result = worker::read_text(&path)?;
+            return string(scope, &result);
+        }
+        "write" => fs::write(text(scope, args.get(1))?, text(scope, args.get(2))?)?,
+        "count_matches" | "replace_once" => {
+            let source = text(scope, args.get(1))?;
+            let pattern = text(scope, args.get(2))?;
+            if op == "count_matches" {
+                return Ok(v8::Number::new(
+                    scope,
+                    worker::count_matches(&source, &pattern)? as f64,
+                )
+                .into());
+            }
+            let replacement = text(scope, args.get(3))?;
+            return string(
+                scope,
+                &worker::replace_once(&source, &pattern, &replacement)?,
+            );
+        }
+        "read_lines" => {
+            let path = text(scope, args.get(1))?;
+            let start = integer(args.get(2))?.try_into()?;
+            let count = integer(args.get(3))?.try_into()?;
+            return string(scope, &worker::read_lines(&path, start, count)?);
+        }
+        "read_many" => {
+            let paths = strings(scope, args.get(1), &mut 0)?;
+            let io = scope.get_slot_mut::<Io>().context("Outside a cell")?;
+            worker::read_many(&paths, io)?;
+        }
+        "parallel" | "parallel_capture" => {
+            let list = Local::<v8::Array>::try_from(args.get(1))
+                .context("Expected an array of commands")?;
+            let n = list.length();
+            // The shared scheduler runs waves of eight, just like Starlark.
+            ensure!(n <= 16384, "Too many commands");
+            let mut bytes = 0;
+            let mut commands = Vec::new();
+            for i in 0..n {
+                let row = list.get_index(scope, i).context("Missing command")?;
+                commands.push(strings(scope, row, &mut bytes)?);
+            }
+            let io = scope.get_slot_mut::<Io>().context("Outside a cell")?;
+            if op == "parallel" {
+                worker::parallel(commands, &io.env.clone(), io)?;
+            } else {
+                let results = worker::parallel_capture(commands, &io.env)?;
+                let mut rows = Vec::new();
+                for (code, combined) in results {
+                    let fields = [
+                        v8::Integer::new(scope, code).into(),
+                        string(scope, &combined)?,
+                    ];
+                    rows.push(v8::Array::new_with_elements(scope, &fields).into());
+                }
+                return Ok(v8::Array::new_with_elements(scope, &rows).into());
+            }
+        }
+        "run" | "spawn" => {
+            let program = text(scope, args.get(1))?;
+            let values = strings(scope, args.get(2), &mut program.len())?;
+            if op == "run" {
+                let io = scope.get_slot::<Io>().context("Outside a cell")?;
+                let (code, stdout, stderr) = worker::run(&program, values, &io.env)?;
+                return output(scope, code, &[("stdout", &stdout), ("stderr", &stderr)]);
+            }
+            let timeout_s = integer(args.get(3))?;
+            let id = worker::jobs().spawn(&program, values, timeout_s)?;
+            return Ok(v8::Number::new(scope, id as f64).into());
+        }
+        "poll" => {
+            let done = worker::jobs().poll(integer(args.get(1))?)?;
+            return Ok(v8::Boolean::new(scope, done).into());
+        }
+        "wait" => {
+            let (code, combined) = worker::jobs().wait(integer(args.get(1))?)?;
+            return output(scope, code, &[("output", &combined)]);
+        }
+        "cancel" => worker::jobs().cancel(integer(args.get(1))?)?,
+        _ => bail!("Unknown helper"),
+    }
+    Ok(v8::undefined(scope).into())
+}
+
+pub fn native(scope: &mut PinScope, args: FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    // Reading argument arrays may invoke a JS getter. Preserve the thrown
+    // value (including its identity) rather than synthesizing a Rust error.
+    let message = {
+        v8::tc_scope!(let tc, scope);
+        match invoke(tc, args) {
+            Ok(value) => {
+                rv.set(value);
+                return;
+            }
+            Err(_) if tc.has_caught() => {
+                tc.rethrow();
+                return;
+            }
+            Err(err) => format!("{err:#}"),
+        }
+    };
+    if let Some(msg) = v8::String::new(scope, &message[..message.floor_char_boundary(4096)]) {
+        let e = v8::Exception::error(scope, msg);
+        scope.throw_exception(e);
+    }
+}

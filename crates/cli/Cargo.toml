@@ -1,0 +1,27 @@
+[package]
+name = "dot-code-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dot-code"
+path = "src/main.rs"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc = "3.4"
+dot-code-acp.workspace = true
+dot-code-core.workspace = true
+dot-code-host.workspace = true
+dot-code-peering.workspace = true
+dot-code-tui.workspace = true
+globset = "0.4"
+ignore.workspace = true
+regex.workspace = true
+serde_json.workspace = true

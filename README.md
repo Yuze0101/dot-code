@@ -1,0 +1,213 @@
+# Dot Code
+
+Dot Code is a token-efficient coding agent harness built around the ideas of Microsoft
+[Freehand](https://arxiv.org/abs/2612.02442) and
+[Freehands](https://github.com/zachgrayio/freehands):
+
+- the model works through pluggable **code modes** (Bash, JavaScript, SQL) instead of a pile
+  of single-purpose JSON tools,
+- **self-managed context**: `transcript.json` is editable on disk and is the source of truth,
+- a small **meter** appended to context after each step,
+- **lock-free peering** for several sessions sharing one checkout without Git worktrees,
+- a Claude-Code-style terminal UI, headless `exec`, and an **ACP v1** stdio server.
+
+The rewrite targets Linux, macOS and Windows with Cargo only. See `GOAL.md` for the locked v1
+scope and anti-drift rules.
+
+## Quick start
+
+Requirements: Rust stable and Cargo, plus a running local magpie gateway for real model calls. Dot Code itself does not manage
+provider logins or API keys: it talks to magpie at `http://127.0.0.1:3425/v1` by default.
+
+```sh
+# build everything, including the three code-mode workers
+cargo build --workspace
+
+# stage worker manifests beside the debug binaries for local development
+cargo run -p dot-code-xtask -- stage --profile debug
+
+# verify code-mode handshakes
+target/debug/dot-code code-mode check
+target/debug/dot-code code-mode list
+
+# TUI (default command)
+target/debug/dot-code
+# or: target/debug/dot-code tui [--session ID] [--cwd PATH] [--tool auto] [--model ID]
+
+# one headless turn
+target/debug/dot-code exec "Inspect this repository and summarize the architecture"
+target/debug/dot-code exec --tool javascript "Parse data.json and print the largest entries"
+
+# sessions and peers
+target/debug/dot-code sessions list
+target/debug/dot-code sessions show <id>
+target/debug/dot-code sessions export <id>
+target/debug/dot-code peer list
+target/debug/dot-code peer say --to <session-id> "please keep off src/parser.rs"
+```
+
+`DOT_CODE_HOME` overrides the data directory (default `~/.dot-code`). `MAGPIE_GATEWAY`,
+`MAGPIE_ADDR`, or `config.json`'s `gateway` override the gateway URL. `DOT_CODE_CODE_MODES_DIR`
+adds extra directories containing `*.toml` manifests or `<id>/plugin.toml` bundles.
+
+## Code modes
+
+| Mode | Runtime | Notes |
+|---|---|---|
+| `bash` | system Bash, plus bundled **niubash** (`niu`) when present | fresh shell per call; syntax diagnostics; `rg` fallback via `dot-code rg` |
+| `javascript` | embedded **V8** + `oxc` | persistent notebook, `bindings`, `stack`/`pop`, `diagnostics`, managed jobs; JavaScript only (no TypeScript) |
+| `sql` | embedded **DuckDB** | persistent in-memory database, 512 MB cap, no disk spill, table previews/table cache; no `pop` |
+
+Workers are separate executables speaking **protocol v1** (4-byte big-endian length + UTF-8 JSON
+over stdin/stdout, program output in a separate file). A worker is described by
+`plugin.toml` (`name`, `protocol`, `command`, `capabilities`, `editor`, …). The host starts
+workers as their own process group on Unix and kills the whole group on timeout/reset/exit. Code
+runs as your user without a sandbox or confirmation prompt.
+
+Each tool call is `{action, code, description, editing, timeout_s}`:
+`eval` (live state/edits), `inspect` (read-only disposable worker), `stack`/`pop` (notebook
+history where supported), and `help` (host-side full instructions). In Auto mode the model gets
+one tool per discovered code mode plus the short selection guide; a single mode exposes just
+that tool and includes its instructions up front.
+
+On Windows, `niubash` is the preferred shell when bundled under `<bundle>/shell/niu.exe` (the
+packager copies it if `DOT_CODE_NIU` or `PATH` provides it). Set `DOT_CODE_NIU` or
+`DOT_CODE_BASH` to override; otherwise the worker falls back to Git Bash (WSL stubs are
+rejected).
+
+## Self-managed context (SELF)
+
+Each session lives in `$DOT_CODE_HOME/sessions/<uuid>/`:
+
+```text
+meta.json          session metadata (cwd, title, tool, model, effort)
+transcript.json    editable model working transcript — the source of truth
+last_good.json     last provider-accepted/valid transcript for rollback
+pending.json       checkpoint written before running tool calls
+journal.jsonl      append-only audit events
+outputs/           full cell output files and job logs
+outbox.md          optional shared plan for peers
+.lock              per-session exclusive lock (not a peering lock)
+```
+
+The harness writes the transcript after each step. If you edit `transcript.json` externally,
+the next request reloads it, validates it, and uses your version. An invalid edit is reported
+and ignored; if the provider rejects a request with 400/422 or an unpaired-tool error, the
+harness restores `last_good.json`, keeps the current user turn, and retries once. Harness
+instructions, the working directory environment, the token meter and the peer digest are added
+only on the wire — never written into `transcript.json` except the short `[harness] step …` meter
+line the prompt describes.
+
+## Lock-free peering
+
+Several sessions in the same checkout coordinate through plain files under
+`$DOT_CODE_HOME/peers/<workspace-hash>/`, with no daemon, no reservations, no waits and no
+shared memory:
+
+- **Presence and plans**: each session atomically rewrites its own member record (status,
+  `outbox.md` plan, recent change summaries, generation) and periodically refreshes it. Peer
+  digests are injected as untrusted wire-only context.
+- **Verified changes**: after an editing cell the host compares workspace metadata snapshots
+  (or declared paths for large workspaces), hashes changed files, builds a bounded unified diff
+  for declared paths, bumps the session generation, and publishes a change record.
+- **Optimistic stale-write rejection**: before an editing call with `editing: [...]` the host
+  checks (1) current file fingerprints against the snapshot captured before the model request
+  and (2) peer generations/changes newer than that watermark. Stale calls do not run; the model
+  receives `[conflict]` with a diff and can re-read/replan.
+- **After-the-fact overlap notice**: because there is no lock, two sessions can pass the check
+  at the same instant. Publishing then detects overlapping peer changes and returns/append a
+  `[peer conflict]` warning to both sides so the agent re-reads.
+- **Peer messages**: `dot-code peer say` (or `/say` in the TUI) writes a bounded message file to
+  the recipient's inbox; delivery is tracked and shown once in the peer digest.
+
+No private snapshots or cross-peer undo are kept; use Git for history. Invalid paths (absolute,
+`..`, etc.) are rejected. Separate `DOT_CODE_HOME` directories do not discover each other.
+
+## TUI
+
+`dot-code` opens a full-screen Ratatui TUI styled after Claude Code: header, streaming
+transcript of notebook cells, bottom composer, and a toggleable side panel with five tabs:
+
+| Tab | What it shows |
+|---|---|
+| Environment (`Alt+1`) | tools, live bindings per notebook, cells outline, `/run` hint |
+| Context (`Alt+2`) | `transcript.json` items, token estimate; select with `Ctrl+↑/↓`, drop with `Ctrl+D`, restore with `/restore` |
+| Peers (`Alt+3`) | peers, presence, plans, recent edits, messages, conflict alerts |
+| Sessions (`Alt+4`) | saved sessions; `/resume <id or prefix>`, `/new`, `/rm` |
+| Models (`Alt+5`) | magpie model catalog, context window and reasoning efforts; `/model`, `/effort`, `/tool` |
+
+Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
+`Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll, `Home/End` move the
+composer cursor, `Ctrl+O` expand/collapse cells, `Ctrl+B` toggle side panel, `Tab` cycle panels,
+`Alt+1..5` jump panels, `F5` refresh.
+
+Commands: `/help`, `/new [title]`, `/sessions`, `/resume <id|prefix>`, `/rename <title>`,
+`/rm <id|prefix>`, `/model [list|<id>|refresh]`, `/effort [list|<level>]`,
+`/tool [list|<auto|mode>]`, `/run <tool> <code>` (runs a cell directly in the live notebook),
+`/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`, `/say <id> <text>`,
+`/refresh`, `/quit`.
+
+## ACP v1
+
+`dot-code acp [--tool auto] [--model ID] [--effort LEVEL]` serves Agent Client Protocol v1 over
+newline-delimited JSON-RPC on stdin/stdout. Example editor registration:
+
+```json
+{
+  "agent_servers": {
+    "Dot Code": { "command": "/path/to/dot-code", "args": ["acp"], "env": {} }
+  }
+}
+```
+
+Supported methods: `initialize`, `auth/status`, `session/new`, `session/load`,
+`session/resume`, `session/list`, `session/set_title`, `session/set_config_option`
+(`model`, `effort`), `session/prompt`, `session/cancel`, `session/close`, `session/delete`.
+Updates stream `agent_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update`
+(with output and path locations), and `usage_update`. Not in v1: MCP server bridge, image
+prompt parts, replaying historical updates on `session/load`.
+
+## Repository layout
+
+```text
+crates/protocol            code-mode v1 wire types, framing, manifest metadata
+crates/workers/{bash,javascript,sql}   worker executables
+crates/core                agent loop, SELF transcript, provider clients, code-mode host
+crates/host                sessions, config, magpie discovery, mode selection
+crates/peering             lock-free file peering, snapshots/diffs, messages
+crates/acp                 ACP v1 stdio server
+crates/tui                 Claude-style Ratatui TUI
+crates/cli                 `dot-code` binary (exec / tui / sessions / peer / acp / code-mode / rg)
+crates/xtask               staging and release bundle helper
+docs/ARCHITECTURE.md       detailed design
+GOAL.md                    locked v1 scope and milestone tracker
+```
+
+## Development and tests
+
+```sh
+cargo fmt --all -- --check
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets   # optional
+```
+
+The end-to-end tests in `crates/cli/tests` start an in-process fake magpie server and drive the
+real `dot-code` binary and real worker executables (no network or real credentials). Build the
+workspace first so worker binaries exist. They cover Bash/JavaScript/SQL turns, SELF external
+edits and provider-rejection rollback, two-process peering stale rejection + replan, and the ACP
+lifecycle. Windows uses Git Bash or bundled niubash for the Bash worker.
+
+Release packaging:
+
+```sh
+cargo build --release --workspace
+DOT_CODE_NIU=/path/to/niu cargo run -p dot-code-xtask -- bundle --profile release --out dist/dot-code
+```
+
+The bundle contains `dot-code`, `dot-code-{bash,javascript,sql}`, `code_modes/*.toml`,
+`shell/niu` (when provided), `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/`.
+
+## License
+
+MIT. See `LICENSE`, `licenses/` and `THIRD_PARTY_NOTICES.md`.

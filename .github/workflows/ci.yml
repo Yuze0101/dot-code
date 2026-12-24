@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Build workspace (workers + binaries)
+        run: cargo build --workspace
+      - name: Stage code-mode manifests
+        run: cargo run -p dot-code-xtask -- stage --profile debug
+      - name: Check code-mode handshakes
+        run: cargo run -p dot-code-cli -- code-mode check
+      - name: Workspace tests (unit + protocol + e2e + ACP)
+        run: cargo test --workspace

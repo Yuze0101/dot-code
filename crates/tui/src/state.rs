@@ -1,0 +1,700 @@
+use dot_code_core::agent::{AgentEvent, TurnOutcome};
+use dot_code_core::cancel::CancelToken;
+use dot_code_core::code_mode::CodeModeRuntime;
+use dot_code_core::context::{self, ContextFile};
+use dot_code_core::provider::ModelInfo;
+use dot_code_core::session::TranscriptStore;
+use dot_code_host::{Config, Home, Session, SessionMeta};
+use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+pub struct Handle {
+    pub session: Session,
+    pub runtime: CodeModeRuntime,
+    pub peer: PeerSession,
+}
+
+pub enum TuiMessage {
+    Agent(AgentEvent),
+    Done {
+        handle: Box<Handle>,
+        result: Result<TurnOutcome, String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideTab {
+    Env,
+    Context,
+    Peers,
+    Sessions,
+    Models,
+}
+
+impl SideTab {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Env => "Environment",
+            Self::Context => "Context",
+            Self::Peers => "Peers",
+            Self::Sessions => "Sessions",
+            Self::Models => "Models",
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Env => Self::Context,
+            Self::Context => Self::Peers,
+            Self::Peers => Self::Sessions,
+            Self::Sessions => Self::Models,
+            Self::Models => Self::Env,
+        }
+    }
+    pub const ALL: [SideTab; 5] = [
+        SideTab::Env,
+        SideTab::Context,
+        SideTab::Peers,
+        SideTab::Sessions,
+        SideTab::Models,
+    ];
+}
+
+#[derive(Clone, Debug)]
+pub struct CellView {
+    pub call_id: String,
+    pub tool: String,
+    pub action: String,
+    pub description: String,
+    pub code: String,
+    pub running: bool,
+    pub status: i32,
+    pub output: String,
+    pub output_path: String,
+    pub duration_ms: u64,
+    pub bindings: Vec<dot_code_protocol::Binding>,
+    pub table: Option<dot_code_protocol::TablePreview>,
+    pub conflict: bool,
+    pub expanded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Item {
+    User(String),
+    Assistant(String),
+    Reasoning(String),
+    Cell(CellView),
+    Notice(String),
+    Error(String),
+    PeerConflict(String),
+    ContextEdited { accepted: bool, text: String },
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveInfo {
+    pub session_id: String,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub tool: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub dir: PathBuf,
+}
+
+pub struct RunningState {
+    pub cancel: CancelToken,
+    pub started: Instant,
+    pub _join: std::thread::JoinHandle<()>,
+}
+
+pub struct App {
+    pub home: Home,
+    pub config: Config,
+    pub extra_dirs: Vec<PathBuf>,
+    pub tx: Sender<TuiMessage>,
+    pub active: Option<Handle>,
+    pub info: Option<ActiveInfo>,
+    pub running: Option<RunningState>,
+    pub items: Vec<Item>,
+    pub scroll: usize,
+    pub auto_scroll: bool,
+    pub composer: Vec<char>,
+    pub composer_cursor: usize,
+    pub followups: Vec<String>,
+    pub show_side: bool,
+    pub side_tab: SideTab,
+    pub models: Vec<ModelInfo>,
+    pub model_error: Option<String>,
+    pub peers: Vec<MemberInfo>,
+    pub messages: Vec<Message>,
+    pub peer_alerts: Vec<String>,
+    pub sessions: Vec<SessionMeta>,
+    pub context_items: Vec<serde_json::Value>,
+    pub context_selected: usize,
+    pub context_error: Option<String>,
+    pub notices: Vec<String>,
+    pub status: String,
+    pub ticket: u64,
+    pub tick: u64,
+    pub should_quit: bool,
+    pub cwd_for_new: PathBuf,
+    pub available_tools: Vec<String>,
+    pub context_tokens: u64,
+    pub context_window: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub last_peer_refresh: Instant,
+    pub last_models_refresh: Option<Instant>,
+}
+
+impl App {
+    pub fn new(
+        home: Home,
+        config: Config,
+        extra_dirs: Vec<PathBuf>,
+        tx: Sender<TuiMessage>,
+        cwd: PathBuf,
+    ) -> Self {
+        Self {
+            home,
+            config,
+            extra_dirs,
+            tx,
+            active: None,
+            info: None,
+            running: None,
+            items: Vec::new(),
+            scroll: 0,
+            auto_scroll: true,
+            composer: Vec::new(),
+            composer_cursor: 0,
+            followups: Vec::new(),
+            show_side: true,
+            side_tab: SideTab::Env,
+            models: Vec::new(),
+            model_error: None,
+            peers: Vec::new(),
+            messages: Vec::new(),
+            peer_alerts: Vec::new(),
+            sessions: Vec::new(),
+            context_items: Vec::new(),
+            context_selected: 0,
+            context_error: None,
+            notices: Vec::new(),
+            status: "idle".to_string(),
+            ticket: 0,
+            tick: 0,
+            should_quit: false,
+            cwd_for_new: cwd,
+            available_tools: Vec::new(),
+            context_tokens: 0,
+            context_window: None,
+            cost_usd: None,
+            last_peer_refresh: Instant::now(),
+            last_models_refresh: None,
+        }
+    }
+
+    pub fn composer_text(&self) -> String {
+        self.composer.iter().collect()
+    }
+
+    pub fn clear_composer(&mut self) {
+        self.composer.clear();
+        self.composer_cursor = 0;
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        let at = self.composer_cursor.min(self.composer.len());
+        self.composer.insert(at, ch);
+        self.composer_cursor = at + 1;
+    }
+
+    pub fn insert_str(&mut self, text: &str) {
+        let at = self.composer_cursor.min(self.composer.len());
+        let chars: Vec<char> = text.chars().collect();
+        let count = chars.len();
+        self.composer.splice(at..at, chars);
+        self.composer_cursor = at + count;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.composer_cursor > 0 && !self.composer.is_empty() {
+            self.composer_cursor -= 1;
+            self.composer.remove(self.composer_cursor);
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.composer_cursor < self.composer.len() {
+            self.composer.remove(self.composer_cursor);
+        }
+    }
+
+    pub fn move_left(&mut self) {
+        self.composer_cursor = self.composer_cursor.saturating_sub(1);
+    }
+
+    pub fn move_right(&mut self) {
+        if self.composer_cursor < self.composer.len() {
+            self.composer_cursor += 1;
+        }
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.notices.push(text.into());
+        if self.notices.len() > 50 {
+            self.notices.remove(0);
+        }
+    }
+
+    pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
+        let meta = handle.session.meta.clone();
+        self.info = Some(ActiveInfo {
+            session_id: meta.id.clone(),
+            title: meta.title.clone(),
+            cwd: PathBuf::from(&meta.cwd),
+            tool: meta.tool.clone(),
+            model: meta.model.clone(),
+            effort: meta.reasoning_effort.clone(),
+            dir: handle.session.dir.clone(),
+        });
+        self.cwd_for_new = PathBuf::from(&meta.cwd);
+        if reload_history {
+            self.items = history_from_session(&handle.session);
+            self.scroll = 0;
+            self.auto_scroll = true;
+        }
+        self.available_tools = handle
+            .runtime
+            .manifests()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        self.active = Some(handle);
+        self.refresh_context();
+        self.refresh_peers();
+        self.refresh_sessions();
+        Ok(())
+    }
+
+    pub fn sync_info_from_active(&mut self) {
+        if let Some(handle) = &self.active {
+            let meta = &handle.session.meta;
+            self.info = Some(ActiveInfo {
+                session_id: meta.id.clone(),
+                title: meta.title.clone(),
+                cwd: PathBuf::from(&meta.cwd),
+                tool: meta.tool.clone(),
+                model: meta.model.clone(),
+                effort: meta.reasoning_effort.clone(),
+                dir: handle.session.dir.clone(),
+            });
+        }
+    }
+
+    pub fn refresh_models(&mut self) {
+        match dot_code_host::provider::list_models(&self.config) {
+            Ok(models) => {
+                self.models = models;
+                self.model_error = None;
+                self.last_models_refresh = Some(Instant::now());
+            }
+            Err(error) => {
+                self.model_error = Some(error.clone());
+                self.models.clear();
+            }
+        }
+    }
+
+    pub fn refresh_peers(&mut self) {
+        let Some(info) = &self.info else {
+            self.peers.clear();
+            self.messages.clear();
+            return;
+        };
+        let root = peers_root(self.home.root(), &info.cwd);
+        self.peers = read_members_in(&root);
+        self.messages = read_inbox(self.home.root(), &info.cwd, &info.session_id);
+        self.last_peer_refresh = Instant::now();
+    }
+
+    pub fn refresh_sessions(&mut self) {
+        self.sessions = Session::list(&self.home).unwrap_or_default();
+    }
+
+    pub fn refresh_context(&mut self) {
+        let Some(info) = &self.info else {
+            self.context_items.clear();
+            return;
+        };
+        let path = info.dir.join("transcript.json");
+        match std::fs::read(&path)
+            .ok()
+            .map(|bytes| ContextFile::parse(&bytes))
+        {
+            Some(Ok(context)) => {
+                self.context_items = context.items;
+                self.context_error = None;
+                if self.context_selected >= self.context_items.len() {
+                    self.context_selected = self.context_items.len().saturating_sub(1);
+                }
+            }
+            Some(Err(error)) => {
+                self.context_error = Some(error);
+            }
+            None => {
+                self.context_items.clear();
+                self.context_error = Some("transcript.json has not been written yet".to_string());
+            }
+        }
+    }
+
+    pub fn current_model(&self) -> Option<String> {
+        self.info
+            .as_ref()
+            .and_then(|info| info.model.clone())
+            .or_else(|| self.config.default_model.clone())
+            .or_else(|| self.models.first().map(|model| model.id.clone()))
+    }
+
+    pub fn current_effort(&self) -> Option<String> {
+        self.info
+            .as_ref()
+            .and_then(|info| info.effort.clone())
+            .or_else(|| self.config.reasoning_effort.clone())
+    }
+
+    pub fn current_model_info(&self) -> Option<&ModelInfo> {
+        let model = self.current_model()?;
+        self.models.iter().find(|info| info.id == model)
+    }
+
+    pub fn apply_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::TurnStarted => {
+                self.status = "thinking".to_string();
+                self.ticket = 0;
+            }
+            AgentEvent::UserMessage { .. } => {}
+            AgentEvent::TextDelta { delta } => {
+                if let Some(Item::Assistant(text)) = self.items.last_mut() {
+                    text.push_str(&delta);
+                } else {
+                    self.items.push(Item::Assistant(delta));
+                }
+                self.auto_scroll = true;
+            }
+            AgentEvent::ReasoningDelta { delta } => {
+                if let Some(Item::Reasoning(text)) = self.items.last_mut() {
+                    text.push_str(&delta);
+                } else {
+                    self.items.push(Item::Reasoning(delta));
+                }
+                self.auto_scroll = true;
+            }
+            AgentEvent::AssistantMessage { text } => {
+                if let Some(Item::Assistant(existing)) = self.items.last_mut() {
+                    if existing.is_empty() {
+                        *existing = text;
+                    }
+                } else if !text.is_empty() {
+                    self.items.push(Item::Assistant(text));
+                }
+            }
+            AgentEvent::ToolStarted {
+                call_id,
+                tool,
+                action,
+                description,
+                code,
+            } => {
+                self.status = format!("{tool} {action}");
+                self.ticket = 0;
+                self.items.push(Item::Cell(CellView {
+                    call_id,
+                    tool,
+                    action,
+                    description,
+                    code,
+                    running: true,
+                    status: 0,
+                    output: String::new(),
+                    output_path: String::new(),
+                    duration_ms: 0,
+                    bindings: Vec::new(),
+                    table: None,
+                    conflict: false,
+                    expanded: false,
+                }));
+                self.auto_scroll = true;
+            }
+            AgentEvent::ToolFinished {
+                call_id,
+                tool,
+                action,
+                status,
+                duration_ms,
+                output_path,
+                output_preview,
+                bindings,
+                table,
+                conflict,
+            } => {
+                if let Some(cell) = self.cells_mut().rev().find(|cell| cell.call_id == call_id) {
+                    cell.running = false;
+                    cell.status = status;
+                    cell.duration_ms = duration_ms;
+                    cell.output_path = output_path;
+                    cell.output = output_preview;
+                    cell.bindings = bindings;
+                    cell.table = table;
+                    cell.conflict = conflict;
+                    cell.action = action;
+                    cell.tool = tool;
+                }
+                self.refresh_context();
+                self.status = "thinking".to_string();
+            }
+            AgentEvent::UsageUpdated {
+                usage,
+                context_tokens,
+                context_window,
+                cost_usd,
+            } => {
+                let _ = usage;
+                self.context_tokens = context_tokens;
+                self.context_window = context_window;
+                self.cost_usd = cost_usd;
+            }
+            AgentEvent::ContextEdited {
+                accepted,
+                before_items,
+                after_items,
+                before_tokens,
+                after_tokens,
+                error,
+            } => {
+                let text = if accepted {
+                    format!(
+                        "transcript.json reloaded: {before_items}→{after_items} items, ~{before_tokens}→{after_tokens} tokens"
+                    )
+                } else {
+                    format!(
+                        "transcript edit rejected: {}",
+                        error.unwrap_or_else(|| "invalid transcript".to_string())
+                    )
+                };
+                self.items.push(Item::ContextEdited {
+                    accepted,
+                    text: text.clone(),
+                });
+                self.notice(text);
+                self.refresh_context();
+            }
+            AgentEvent::PeerConflict { message } => {
+                self.peer_alerts.push(message.clone());
+                if self.peer_alerts.len() > 20 {
+                    self.peer_alerts.remove(0);
+                }
+                self.items.push(Item::PeerConflict(message));
+                self.auto_scroll = true;
+                self.refresh_peers();
+            }
+            AgentEvent::Notice { message } => {
+                self.items.push(Item::Notice(message.clone()));
+                self.notice(message);
+                self.auto_scroll = true;
+            }
+            AgentEvent::Error { message } => {
+                self.items.push(Item::Error(message.clone()));
+                self.notice(format!("error: {message}"));
+                self.auto_scroll = true;
+            }
+            AgentEvent::TurnFinished { status } => {
+                self.status = status;
+            }
+        }
+    }
+
+    pub fn cells_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut CellView> {
+        self.items.iter_mut().filter_map(|item| match item {
+            Item::Cell(cell) => Some(cell),
+            _ => None,
+        })
+    }
+
+    pub fn toggle_cells(&mut self) {
+        let any_expanded = self
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Cell(cell) if cell.expanded));
+        let target = !any_expanded;
+        for item in &mut self.items {
+            if let Item::Cell(cell) = item {
+                cell.expanded = target;
+            }
+        }
+    }
+
+    pub fn latest_bindings(&self) -> BTreeMap<String, Vec<dot_code_protocol::Binding>> {
+        let mut bindings: BTreeMap<String, Vec<dot_code_protocol::Binding>> = BTreeMap::new();
+        for item in &self.items {
+            if let Item::Cell(cell) = item {
+                if !cell.bindings.is_empty() {
+                    bindings.insert(cell.tool.clone(), cell.bindings.clone());
+                }
+            }
+        }
+        for name in &self.available_tools {
+            bindings.entry(name.clone()).or_default();
+        }
+        bindings
+    }
+
+    pub fn drop_context_item(&mut self, index: usize) -> Result<(), String> {
+        let Some(handle) = self.active.as_mut() else {
+            return Err("Wait for the current turn to finish before editing context".to_string());
+        };
+        let mut transcript = handle.session.store.load()?;
+        if index >= transcript.items.len() {
+            return Err(format!("No transcript item at index {}", index + 1));
+        }
+        let removed = transcript.items.remove(index);
+        transcript.validate()?;
+        handle.session.store.save(&transcript)?;
+        handle.session.journal(serde_json::json!({
+            "event": "context_item_removed",
+            "index": index,
+            "type": removed.get("type").and_then(|value| value.as_str()),
+        }));
+        self.refresh_context();
+        Ok(())
+    }
+
+    pub fn restore_context(&mut self) -> Result<(), String> {
+        let Some(handle) = self.active.as_mut() else {
+            return Err("Wait for the current turn to finish before restoring context".to_string());
+        };
+        handle.session.store.restore_last_good()?;
+        let history = history_from_session(&handle.session);
+        self.items = history;
+        self.refresh_context();
+        Ok(())
+    }
+}
+
+pub fn history_from_session(session: &Session) -> Vec<Item> {
+    let text = match std::fs::read_to_string(session.dir.join("transcript.json")) {
+        Ok(text) => text,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(context) = serde_json::from_str::<ContextFile>(&text) else {
+        return Vec::new();
+    };
+    let mut items: Vec<Item> = Vec::new();
+    let mut calls: Vec<(String, String, String)> = Vec::new();
+    for item in &context.items {
+        let kind = item
+            .get("type")
+            .and_then(|value| value.as_str())
+            .unwrap_or("");
+        match kind {
+            "message" => {
+                let role = item
+                    .get("role")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let text = context::item_text(item);
+                if role == "user" && !text.trim().is_empty() {
+                    items.push(Item::User(text));
+                } else if role == "assistant" && !text.trim().is_empty() {
+                    if let Some(Item::Assistant(existing)) = items.last_mut() {
+                        existing.push_str(&text);
+                    } else {
+                        items.push(Item::Assistant(text));
+                    }
+                }
+            }
+            "function_call" => {
+                let call_id = item
+                    .get("call_id")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let tool = item
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let arguments = item
+                    .get("arguments")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("{}");
+                let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
+                let action = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("action"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("eval")
+                    .to_string();
+                let description = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("description"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let code = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("code"))
+                    .and_then(|value| value.as_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| arguments.to_string());
+                calls.push((call_id.clone(), tool.clone(), action.clone()));
+                items.push(Item::Cell(CellView {
+                    call_id,
+                    tool,
+                    action,
+                    description,
+                    code,
+                    running: false,
+                    status: 0,
+                    output: String::new(),
+                    output_path: String::new(),
+                    duration_ms: 0,
+                    bindings: Vec::new(),
+                    table: None,
+                    conflict: false,
+                    expanded: false,
+                }));
+            }
+            "function_call_output" => {
+                let call_id = item
+                    .get("call_id")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let output = item
+                    .get("output")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let failed = output.starts_with("[exit status")
+                    || output.starts_with("[conflict]")
+                    || output.starts_with("[worker error]")
+                    || output.starts_with("[invalid editing paths]");
+                if let Some(Item::Cell(cell)) = items
+                    .iter_mut()
+                    .rev()
+                    .find(|item| matches!(item, Item::Cell(cell) if cell.call_id == call_id))
+                {
+                    cell.status = if failed { 1 } else { 0 };
+                    cell.output = output;
+                    cell.conflict = cell.output.starts_with("[conflict]");
+                }
+            }
+            _ => {}
+        }
+    }
+    items
+}

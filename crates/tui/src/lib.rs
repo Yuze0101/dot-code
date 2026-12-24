@@ -1,0 +1,914 @@
+pub mod render;
+pub mod state;
+
+use crate::state::{App, CellView, Handle, Item, RunningState, SideTab, TuiMessage};
+use anyhow::Result;
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use dot_code_core::agent::AgentEvent;
+use dot_code_core::cancel::CancelToken;
+use dot_code_core::code_mode::{CellAction, CellArgs};
+use dot_code_host::{Config, Home, Session};
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default)]
+pub struct TuiOptions {
+    pub session: Option<String>,
+    pub cwd: Option<PathBuf>,
+    pub tool: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub extra_dirs: Vec<PathBuf>,
+}
+
+struct TermGuard;
+impl Drop for TermGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(
+            io::stdout(),
+            LeaveAlternateScreen,
+            crossterm::event::DisableBracketedPaste,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
+    home.ensure()?;
+    let cwd = match &options.cwd {
+        Some(cwd) => cwd.clone(),
+        None => std::env::current_dir()?,
+    };
+    let mut session = match &options.session {
+        Some(id) => Session::open(&home, id)?,
+        None => Session::create(
+            &home,
+            &cwd,
+            None,
+            options.tool.as_deref().or(config.tool.as_deref()),
+            options.model.as_deref(),
+        )?,
+    };
+    if options.session.is_some() {
+        if let Some(tool) = &options.tool {
+            session.set_tool(tool)?;
+        }
+        if let Some(model) = &options.model {
+            session.set_model(Some(model))?;
+        }
+    }
+    if let Some(effort) = &options.effort {
+        session.set_reasoning_effort(Some(effort))?;
+    }
+    let mode_warnings = dot_code_host::available_modes(&options.extra_dirs).warnings;
+    let runtime = session.runtime(&options.extra_dirs)?;
+    let peer = session.open_peer(&home)?;
+    let handle = Handle {
+        session,
+        runtime,
+        peer,
+    };
+    let (tx, rx) = channel::<TuiMessage>();
+    let mut app = App::new(
+        home,
+        config,
+        options.extra_dirs,
+        tx,
+        PathBuf::from(&handle.session.meta.cwd),
+    );
+    app.install_session(handle, true)
+        .map_err(anyhow::Error::msg)?;
+    for warning in mode_warnings {
+        app.notice(format!("code mode warning: {warning}"));
+    }
+    app.refresh_models();
+    app.refresh_sessions();
+    app.refresh_context();
+    app.refresh_peers();
+    if app
+        .info
+        .as_ref()
+        .is_some_and(|info| info.session_id.is_empty())
+    {
+        anyhow::bail!("TUI requires an active session");
+    }
+
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        crossterm::event::EnableBracketedPaste
+    )?;
+    let _guard = TermGuard;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+    let result = event_loop(&mut terminal, &mut app, rx);
+    drop(terminal);
+    result
+}
+
+fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+    rx: std::sync::mpsc::Receiver<TuiMessage>,
+) -> Result<()> {
+    let mut dirty = true;
+    let mut last_tick = Instant::now();
+    loop {
+        while let Ok(message) = rx.try_recv() {
+            handle_message(app, message);
+            dirty = true;
+        }
+        if app.last_peer_refresh.elapsed() > Duration::from_millis(500) {
+            app.refresh_peers();
+            dirty = true;
+        }
+        if app.should_quit {
+            break;
+        }
+        if dirty {
+            terminal.draw(|frame| render::draw(frame, app))?;
+            dirty = false;
+        }
+        if last_tick.elapsed() >= Duration::from_millis(100) {
+            app.tick = app.tick.wrapping_add(1);
+            last_tick = Instant::now();
+            if app.running.is_some() {
+                terminal.draw(|frame| render::draw(frame, app))?;
+            }
+        }
+        if event::poll(Duration::from_millis(50))? {
+            match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    handle_key(app, key)?;
+                    dirty = true;
+                }
+                Event::Paste(text) => {
+                    app.insert_str(&text);
+                    dirty = true;
+                }
+                Event::Resize(_, _) => dirty = true,
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_message(app: &mut App, message: TuiMessage) {
+    match message {
+        TuiMessage::Agent(event) => app.apply_event(event),
+        TuiMessage::Done { handle, result } => {
+            app.running = None;
+            let handle = *handle;
+            if let Err(error) = app.install_session(handle, false) {
+                app.notice(format!("failed to restore session: {error}"));
+            }
+            match result {
+                Ok(outcome) => {
+                    if outcome.cancelled {
+                        app.status = "cancelled".to_string();
+                        app.notice("turn cancelled");
+                    } else {
+                        app.status = "idle".to_string();
+                    }
+                }
+                Err(error) => {
+                    app.status = "error".to_string();
+                    app.items.push(Item::Error(error.clone()));
+                    app.notice(format!("turn failed: {error}"));
+                }
+            }
+            app.refresh_context();
+            app.refresh_peers();
+            if let Some(next) = app.followups.first().cloned() {
+                app.followups.remove(0);
+                start_turn(app, next);
+            }
+        }
+    }
+}
+
+fn start_turn(app: &mut App, text: String) {
+    let Some(handle) = app.active.take() else {
+        app.notice("No active session");
+        return;
+    };
+    let cancel = CancelToken::new();
+    let cancel_thread = cancel.clone();
+    let tx = app.tx.clone();
+    let home = app.home.clone();
+    let config = app.config.clone();
+    let user_text = text.clone();
+    app.items.push(Item::User(text));
+    app.auto_scroll = true;
+    app.status = "thinking".to_string();
+    app.ticket = 0;
+    let join = thread::spawn(move || {
+        let Handle {
+            mut session,
+            mut runtime,
+            mut peer,
+        } = handle;
+        let model_override = session.meta.model.clone();
+        let mut emit = |event: AgentEvent| {
+            let _ = tx.send(TuiMessage::Agent(event));
+        };
+        let result = session.run_turn(
+            &home,
+            &mut runtime,
+            Some(&mut peer),
+            &config,
+            model_override.as_deref(),
+            &user_text,
+            &cancel_thread,
+            &mut emit,
+        );
+        let _ = tx.send(TuiMessage::Done {
+            handle: Box::new(Handle {
+                session,
+                runtime,
+                peer,
+            }),
+            result,
+        });
+    });
+    app.running = Some(RunningState {
+        cancel,
+        started: Instant::now(),
+        _join: join,
+    });
+}
+
+fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    match key.code {
+        KeyCode::Char(c) if alt && ('1'..='5').contains(&c) => {
+            app.side_tab = SideTab::ALL[(c as u8 - b'1') as usize];
+            app.show_side = true;
+        }
+        KeyCode::Char('c') if ctrl => {
+            if let Some(running) = &app.running {
+                running.cancel.cancel();
+                app.notice("cancelling turn…");
+            } else {
+                app.should_quit = true;
+            }
+        }
+        KeyCode::Char('q') if ctrl => {
+            if let Some(running) = &app.running {
+                running.cancel.cancel();
+            }
+            app.should_quit = true;
+        }
+        KeyCode::Char('o') if ctrl => app.toggle_cells(),
+        KeyCode::Char('b') if ctrl => app.show_side = !app.show_side,
+        KeyCode::Char('d') if ctrl => {
+            if app.side_tab == SideTab::Context && app.show_side {
+                let index = app.context_selected;
+                match app.drop_context_item(index) {
+                    Ok(()) => app.notice(format!("removed transcript item {}", index + 1)),
+                    Err(error) => app.notice(error),
+                }
+            } else {
+                app.notice("Ctrl+D drops the selected Context item when the Context panel is open");
+            }
+        }
+        KeyCode::Char('j') if ctrl => app.insert_char('\n'),
+        KeyCode::Char(c) if ctrl => {
+            let _ = c;
+        }
+        KeyCode::Enter if ctrl || alt => app.insert_char('\n'),
+        KeyCode::Enter => submit(app),
+        KeyCode::Backspace => app.backspace(),
+        KeyCode::Delete => app.delete(),
+        KeyCode::Left => app.move_left(),
+        KeyCode::Right => app.move_right(),
+        KeyCode::Home => app.composer_cursor = 0,
+        KeyCode::End => app.composer_cursor = app.composer.len(),
+        KeyCode::Char(c) if !ctrl => app.insert_char(c),
+        KeyCode::Tab => {
+            app.side_tab = app.side_tab.next();
+            app.show_side = true;
+        }
+        KeyCode::BackTab => {
+            app.side_tab = SideTab::ALL[(SideTab::ALL
+                .iter()
+                .position(|tab| *tab == app.side_tab)
+                .unwrap_or(0)
+                + SideTab::ALL.len()
+                - 1)
+                % SideTab::ALL.len()];
+            app.show_side = true;
+        }
+        KeyCode::Esc => {
+            if let Some(running) = &app.running {
+                running.cancel.cancel();
+                app.notice("cancelling turn…");
+            } else if !app.composer.is_empty() {
+                app.clear_composer();
+            } else {
+                app.show_side = false;
+            }
+        }
+        KeyCode::Up if ctrl && app.side_tab == SideTab::Context && app.show_side => {
+            app.context_selected = app.context_selected.saturating_sub(1);
+        }
+        KeyCode::Down if ctrl && app.side_tab == SideTab::Context && app.show_side => {
+            if !app.context_items.is_empty() {
+                app.context_selected = (app.context_selected + 1).min(app.context_items.len() - 1);
+            }
+        }
+        KeyCode::Up => {
+            app.scroll = app.scroll.saturating_sub(1);
+            app.auto_scroll = false;
+        }
+        KeyCode::Down => {
+            app.scroll = app.scroll.saturating_add(1);
+            app.auto_scroll = false;
+        }
+        KeyCode::PageUp => {
+            app.scroll = app.scroll.saturating_sub(10);
+            app.auto_scroll = false;
+        }
+        KeyCode::PageDown => {
+            app.scroll = app.scroll.saturating_add(10);
+            app.auto_scroll = false;
+        }
+        KeyCode::F(5) => {
+            app.refresh_models();
+            app.refresh_peers();
+            app.refresh_sessions();
+            app.refresh_context();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn submit(app: &mut App) {
+    let text = app.composer_text().trim().to_string();
+    if text.is_empty() {
+        return;
+    }
+    app.clear_composer();
+    if text.starts_with('/') {
+        handle_command(app, &text);
+        return;
+    }
+    if app.running.is_some() {
+        app.followups.push(text);
+        app.notice("queued follow-up for after the current turn");
+    } else {
+        start_turn(app, text);
+    }
+}
+
+fn require_idle(app: &mut App) -> bool {
+    if app.running.is_some() {
+        app.notice("Wait for the current turn to finish (Esc/Ctrl+C cancels)");
+        false
+    } else if app.active.is_none() {
+        app.notice("No active session");
+        false
+    } else {
+        true
+    }
+}
+
+fn resolve_session_id(app: &App, value: &str) -> Option<String> {
+    if app.sessions.iter().any(|meta| meta.id == value) {
+        return Some(value.to_string());
+    }
+    let matches: Vec<&String> = app
+        .sessions
+        .iter()
+        .filter(|meta| meta.id.starts_with(value))
+        .map(|meta| &meta.id)
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0].clone())
+    } else {
+        None
+    }
+}
+
+fn help_text() -> String {
+    [
+        "Commands:",
+        "/help · show this help",
+        "/new [title] · start a new session in this workspace",
+        "/sessions · list sessions (side panel)",
+        "/resume <id|prefix> · resume a saved session",
+        "/rename <title> · rename the current session",
+        "/rm <id|prefix> · delete a saved session",
+        "/model [list|<id>|refresh] · choose a magpie model",
+        "/effort [list|<level>] · choose reasoning effort",
+        "/tool [list|<auto|bash|javascript|sql>] · choose code mode",
+        "/run <tool> <code> · run a cell directly in the live notebook",
+        "/context · open the Context panel (Ctrl+↑/↓ select, Ctrl+D drop)",
+        "/drop <n> · remove transcript item n · /restore · restore last_good.json",
+        "/peers · open Peers panel · /plan <text> · publish outbox plan",
+        "/say <id|prefix> <text> · message a peer session",
+        "/refresh · refresh models, sessions and peers",
+        "/quit · leave the TUI",
+        "",
+        "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
+        "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells · Ctrl+B side panel",
+        "      Tab cycle panels · Alt+1..5 jump (Env/Context/Peers/Sessions/Models)",
+        "      Ctrl+C cancel or quit · Ctrl+Q quit · F5 refresh",
+    ]
+    .join("\n")
+}
+
+fn handle_command(app: &mut App, line: &str) {
+    let body = line.trim_start_matches('/');
+    let (command, rest) = match body.split_once(char::is_whitespace) {
+        Some((command, rest)) => (command, rest.trim()),
+        None => (body, ""),
+    };
+    match command {
+        "help" | "?" => {
+            app.items.push(Item::Notice(help_text()));
+            app.auto_scroll = true;
+        }
+        "quit" | "exit" | "q" => {
+            if let Some(running) = &app.running {
+                running.cancel.cancel();
+            }
+            app.should_quit = true;
+        }
+        "new" => {
+            if !require_idle(app) {
+                return;
+            }
+            let cwd = app
+                .info
+                .as_ref()
+                .map(|info| info.cwd.clone())
+                .unwrap_or_else(|| app.cwd_for_new.clone());
+            let current_model = app.current_model();
+            let tool = app
+                .info
+                .as_ref()
+                .map(|info| info.tool.clone())
+                .unwrap_or_else(|| {
+                    app.config
+                        .tool
+                        .clone()
+                        .unwrap_or_else(|| "auto".to_string())
+                });
+            let title = (!rest.is_empty()).then_some(rest);
+            let mut session = match Session::create(
+                &app.home,
+                &cwd,
+                title,
+                Some(&tool),
+                current_model.as_deref(),
+            ) {
+                Ok(session) => session,
+                Err(error) => {
+                    app.notice(format!("cannot create session: {error}"));
+                    return;
+                }
+            };
+            if let Some(effort) = app.current_effort() {
+                let _ = session.set_reasoning_effort(Some(&effort));
+            }
+            let runtime = match session.runtime(&app.extra_dirs) {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    app.notice(format!("cannot start runtime: {error}"));
+                    return;
+                }
+            };
+            let peer = match session.open_peer(&app.home) {
+                Ok(peer) => peer,
+                Err(error) => {
+                    app.notice(format!("cannot join peers: {error}"));
+                    return;
+                }
+            };
+            app.items.clear();
+            if let Err(error) = app.install_session(
+                Handle {
+                    session,
+                    runtime,
+                    peer,
+                },
+                true,
+            ) {
+                app.notice(error);
+            }
+            app.notice(format!(
+                "new session {}",
+                app.info
+                    .as_ref()
+                    .map(|info| info.session_id.clone())
+                    .unwrap_or_default()
+            ));
+        }
+        "sessions" | "ls" => {
+            app.refresh_sessions();
+            app.side_tab = SideTab::Sessions;
+            app.show_side = true;
+        }
+        "resume" => {
+            if !require_idle(app) {
+                return;
+            }
+            if rest.is_empty() {
+                app.notice("Usage: /resume <session-id or prefix>");
+                return;
+            }
+            app.refresh_sessions();
+            let Some(id) = resolve_session_id(app, rest) else {
+                app.notice(format!("No unique session matches {rest:?}"));
+                return;
+            };
+            let session = match Session::open(&app.home, &id) {
+                Ok(session) => session,
+                Err(error) => {
+                    app.notice(format!("cannot open session: {error}"));
+                    return;
+                }
+            };
+            let runtime = match session.runtime(&app.extra_dirs) {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    app.notice(format!("cannot start runtime: {error}"));
+                    return;
+                }
+            };
+            let peer = match session.open_peer(&app.home) {
+                Ok(peer) => peer,
+                Err(error) => {
+                    app.notice(format!("cannot join peers: {error}"));
+                    return;
+                }
+            };
+            if let Err(error) = app.install_session(
+                Handle {
+                    session,
+                    runtime,
+                    peer,
+                },
+                true,
+            ) {
+                app.notice(error);
+            } else {
+                app.notice(format!("resumed {id}"));
+            }
+        }
+        "rename" => {
+            if !require_idle(app) {
+                return;
+            }
+            if rest.is_empty() {
+                app.notice("Usage: /rename <title>");
+                return;
+            }
+            if let Some(handle) = app.active.as_mut() {
+                match handle.session.set_title(rest) {
+                    Ok(()) => {
+                        app.sync_info_from_active();
+                        app.refresh_sessions();
+                        app.notice(format!("renamed to {rest}"));
+                    }
+                    Err(error) => app.notice(format!("rename failed: {error}")),
+                }
+            }
+        }
+        "rm" | "delete" => {
+            if !require_idle(app) {
+                return;
+            }
+            if rest.is_empty() {
+                app.notice("Usage: /rm <session-id or prefix>");
+                return;
+            }
+            app.refresh_sessions();
+            let Some(id) = resolve_session_id(app, rest) else {
+                app.notice(format!("No unique session matches {rest:?}"));
+                return;
+            };
+            if app.info.as_ref().is_some_and(|info| info.session_id == id) {
+                app.notice("Cannot delete the active session; switch first with /new or /resume");
+                return;
+            }
+            match Session::remove(&app.home, &id) {
+                Ok(()) => {
+                    app.refresh_sessions();
+                    app.notice(format!("deleted {id}"));
+                }
+                Err(error) => app.notice(format!("delete failed: {error}")),
+            }
+        }
+        "model" => {
+            if rest.is_empty() || rest == "list" {
+                if app.models.is_empty() {
+                    app.refresh_models();
+                }
+                let current = app.current_model().unwrap_or_default();
+                let list = app
+                    .models
+                    .iter()
+                    .map(|model| {
+                        let marker = if model.id == current { "*" } else { " " };
+                        format!("{marker} {}", model.id)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                app.items.push(Item::Notice(format!(
+                    "Current model: {current}\n{}{}",
+                    if list.is_empty() {
+                        "(no models; magpie may be offline)".to_string()
+                    } else {
+                        list
+                    },
+                    app.model_error
+                        .as_ref()
+                        .map(|error| format!("\n{error}"))
+                        .unwrap_or_default()
+                )));
+                app.auto_scroll = true;
+            } else if rest == "refresh" {
+                app.refresh_models();
+                match &app.model_error {
+                    Some(error) => app.notice(error.clone()),
+                    None => app.notice(format!("loaded {} models from magpie", app.models.len())),
+                }
+            } else {
+                if !require_idle(app) {
+                    return;
+                }
+                if app.models.is_empty() {
+                    app.refresh_models();
+                }
+                if !app.models.is_empty() && !app.models.iter().any(|model| model.id == rest) {
+                    app.notice(format!("Unknown model {rest}; use /model list"));
+                    return;
+                }
+                if let Some(handle) = app.active.as_mut() {
+                    match handle.session.set_model(Some(rest)) {
+                        Ok(()) => {
+                            app.sync_info_from_active();
+                            app.notice(format!("model set to {rest}"));
+                        }
+                        Err(error) => app.notice(format!("model change failed: {error}")),
+                    }
+                }
+            }
+        }
+        "effort" => {
+            let supported: Vec<String> = app
+                .current_model_info()
+                .and_then(|info| info.reasoning_efforts.clone())
+                .unwrap_or_else(|| {
+                    vec![
+                        "low".to_string(),
+                        "medium".to_string(),
+                        "high".to_string(),
+                        "xhigh".to_string(),
+                        "max".to_string(),
+                    ]
+                });
+            if rest.is_empty() || rest == "list" {
+                app.notice(format!(
+                    "effort {} · supported: {}",
+                    app.current_effort()
+                        .unwrap_or_else(|| "default".to_string()),
+                    supported.join(", ")
+                ));
+            } else {
+                if !require_idle(app) {
+                    return;
+                }
+                if !supported.iter().any(|level| level == rest) {
+                    app.notice(format!(
+                        "Unsupported effort {rest}; supported: {}",
+                        supported.join(", ")
+                    ));
+                    return;
+                }
+                if let Some(handle) = app.active.as_mut() {
+                    match handle.session.set_reasoning_effort(Some(rest)) {
+                        Ok(()) => {
+                            app.sync_info_from_active();
+                            app.notice(format!("effort set to {rest}"));
+                        }
+                        Err(error) => app.notice(format!("effort change failed: {error}")),
+                    }
+                }
+            }
+        }
+        "tool" => {
+            if rest.is_empty() || rest == "list" {
+                let modes = app
+                    .active
+                    .as_ref()
+                    .map(|handle| {
+                        handle
+                            .runtime
+                            .manifests()
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                app.notice(format!(
+                    "tool {} · available: auto, {}",
+                    app.info
+                        .as_ref()
+                        .map(|info| info.tool.clone())
+                        .unwrap_or_else(|| "auto".to_string()),
+                    modes.join(", ")
+                ));
+            } else {
+                if !require_idle(app) {
+                    return;
+                }
+                if rest != "auto" {
+                    let exists = app
+                        .active
+                        .as_ref()
+                        .is_some_and(|handle| handle.runtime.manifest(rest).is_some());
+                    if !exists {
+                        app.notice(format!("Unknown code mode {rest}; use /tool list"));
+                        return;
+                    }
+                }
+                if let Some(handle) = app.active.as_mut() {
+                    match handle.session.set_tool(rest) {
+                        Ok(()) => {
+                            app.sync_info_from_active();
+                            app.notice(format!("tool set to {rest}"));
+                        }
+                        Err(error) => app.notice(format!("tool change failed: {error}")),
+                    }
+                }
+            }
+        }
+        "context" => {
+            app.side_tab = SideTab::Context;
+            app.show_side = true;
+            app.refresh_context();
+        }
+        "drop" => {
+            if !require_idle(app) {
+                return;
+            }
+            match rest.parse::<usize>() {
+                Ok(number) if number >= 1 => match app.drop_context_item(number - 1) {
+                    Ok(()) => app.notice(format!("removed transcript item {number}")),
+                    Err(error) => app.notice(format!("drop failed: {error}")),
+                },
+                _ => app.notice("Usage: /drop <1-based transcript item index>"),
+            }
+        }
+        "restore" => {
+            if !require_idle(app) {
+                return;
+            }
+            match app.restore_context() {
+                Ok(()) => app.notice("restored transcript.json from last_good.json"),
+                Err(error) => app.notice(format!("restore failed: {error}")),
+            }
+        }
+        "run" => {
+            if !require_idle(app) {
+                return;
+            }
+            let (tool, code) = match rest.split_once(char::is_whitespace) {
+                Some((tool, code)) => (tool, code.trim()),
+                None => {
+                    app.notice("Usage: /run <tool> <code>");
+                    return;
+                }
+            };
+            if code.is_empty() {
+                app.notice("Usage: /run <tool> <code>");
+                return;
+            }
+            let Some(handle) = app.active.as_mut() else {
+                return;
+            };
+            if handle.runtime.manifest(tool).is_none() {
+                app.notice(format!("Unknown code mode {tool}"));
+                return;
+            }
+            let args = CellArgs {
+                action: CellAction::Eval,
+                code: code.to_string(),
+                description: "user cell".to_string(),
+                editing: Vec::new(),
+                timeout_s: None,
+            };
+            let outcome = handle.runtime.execute(tool, &args);
+            handle.session.journal(serde_json::json!({
+                "event": "user_cell",
+                "tool": tool,
+                "status": outcome.status,
+                "duration_ms": outcome.duration_ms,
+            }));
+            let output_preview = if outcome.output.chars().count() > 4000 {
+                let mut preview: String = outcome.output.chars().take(4000).collect();
+                preview.push_str("\n[truncated]");
+                preview
+            } else {
+                outcome.output.clone()
+            };
+            app.items.push(Item::Cell(CellView {
+                call_id: format!("user-{}", app.tick),
+                tool: tool.to_string(),
+                action: "eval".to_string(),
+                description: "user cell".to_string(),
+                code: code.to_string(),
+                running: false,
+                status: outcome.status,
+                output: output_preview,
+                output_path: outcome.output_path.display().to_string(),
+                duration_ms: outcome.duration_ms,
+                bindings: outcome.bindings,
+                table: outcome.table,
+                conflict: false,
+                expanded: true,
+            }));
+            app.auto_scroll = true;
+            app.notice(format!(
+                "user cell {tool} finished with status {}",
+                outcome.status
+            ));
+        }
+        "peers" => {
+            app.side_tab = SideTab::Peers;
+            app.show_side = true;
+            app.refresh_peers();
+        }
+        "plan" | "outbox" => {
+            if !require_idle(app) {
+                return;
+            }
+            let Some(handle) = app.active.as_mut() else {
+                return;
+            };
+            match handle.peer.write_plan(rest) {
+                Ok(()) => {
+                    app.notice("updated outbox plan");
+                    app.refresh_peers();
+                }
+                Err(error) => app.notice(format!("plan update failed: {error}")),
+            }
+        }
+        "say" => {
+            let Some(info) = app.info.clone() else {
+                app.notice("No active session");
+                return;
+            };
+            let (to, text) = match rest.split_once(char::is_whitespace) {
+                Some((to, text)) => (to.trim(), text.trim()),
+                None => {
+                    app.notice("Usage: /say <session-id or prefix> <text>");
+                    return;
+                }
+            };
+            if text.is_empty() {
+                app.notice("Usage: /say <session-id or prefix> <text>");
+                return;
+            }
+            app.refresh_sessions();
+            let target = resolve_session_id(app, to).unwrap_or_else(|| to.to_string());
+            match dot_code_peering::send_message(
+                app.home.root(),
+                &info.cwd,
+                &info.session_id,
+                &target,
+                text,
+            ) {
+                Ok(()) => app.notice(format!("message sent to {target}")),
+                Err(error) => app.notice(format!("send failed: {error}")),
+            }
+        }
+        "refresh" => {
+            app.refresh_models();
+            app.refresh_peers();
+            app.refresh_sessions();
+            app.refresh_context();
+            app.notice("refreshed models, peers and sessions");
+        }
+        other => app.notice(format!("Unknown command /{other}; try /help")),
+    }
+}

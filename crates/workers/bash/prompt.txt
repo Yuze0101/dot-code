@@ -1,0 +1,1 @@
+Tool: bash. Use inspect for independent read-only commands that may run concurrently. Use eval for writes, dependent commands and builds. Each call starts a fresh shell.

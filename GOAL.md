@@ -1,0 +1,103 @@
+# Goal — Dot Code rewrite (v1)
+
+This file is the durable goal and anti-drift anchor for the rewrite branch. Read it before
+every work session; update **Progress** and **Next** at the end of each session.
+
+## Mission
+
+Rebuild Dot Code from scratch as a token-efficient coding agent harness that follows
+Microsoft Freehand's principles (one code tool, model-managed context, meter) and Freehands'
+code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
+
+## Locked stack (do not reopen without the user asking)
+
+- **Language / build:** Rust, Cargo workspace only (edition 2024, no Bazel). Linux, macOS and
+  Windows are first-class via GitHub Actions matrix.
+- **Frontend v1:** Claude-Code-style **Ratatui + Crossterm TUI** and headless CLI. **No desktop
+  GUI / Web / NSH.**
+- **Headless v1:** `exec`, session and peer management, and **ACP v1 stdio server**.
+- **Code modes v1:** **Bash, JavaScript (no TypeScript), SQL**. Port and trim Freehands (MIT)
+  protocol v1 + worker SDK + these three workers. Drop OCaml, Starlark, C++ and TypeScript.
+  Zero-toolchain: V8/oxc, DuckDB and bundled shell ship with the release.
+- **Windows shell:** bundle **niubash** (`niu`) behind a shell adapter; keep fallbacks
+  (Git Bash / env override).
+- **Provider:** **magpie-only**. Port the old `main` provider thin layer (Responses / Chat /
+  Anthropic + `magpie.rs` discovery + model metadata) from git history. Default gateway
+  `http://127.0.0.1:3425/v1`. No provider login UI, no API-key management, no `rig-core`.
+- **SELF context:** editable **`transcript.json` is the source of truth**. Sidecars:
+  `journal.jsonl`, `last_good.json`, `pending.json`, `outputs/`. Wire-only harness prefix and
+  peer digest must never be written into `transcript.json`.
+- **Peering v1 (minimal, no locks):** file-based state/plan broadcast, verified changed paths
+  + summaries, and peer messages. **Optimistic pre-write fingerprint check** that rejects
+  stale writes with a diff; **after-the-fact overlap notification** for same-instant races.
+  No reservations, waits, shared memory (`iceoryx2`), SQLite, private snapshots or peer undo.
+  Only a per-session lock for own `transcript.json` is allowed.
+- **Trust model:** code runs as the user without sandbox/approval gate (Freehand/Freehands
+  parity); errors are surfaced to the agent as fallbacks instead of hard-coded workflows.
+
+## Explicit non-goals for v1 (drift guard)
+
+- Desktop/web GUI, NSH, Electron/Tauri
+- OCaml, Starlark, C++ JIT, TypeScript type stripping/type checking
+- Path reservation locks, wait queues, shared-memory peering, cross-machine peering
+- Private git snapshots / cross-peer undo attribution
+- Provider OAuth / key management in-app, `rig-core`
+- WebSocket SELF continuation / live steering (v1 uses HTTP SSE + queued follow-ups)
+- MCP bridge in ACP, OS sandboxing / approval policies
+
+## Deliverables / Definition of Done
+
+1. `cargo test --workspace` passes on Linux (CI config for macOS/Windows included).
+2. Protocol + three workers build from Cargo and speak protocol v1 to the host.
+3. Provider crate discovers local magpie, lists models with effort metadata, streams
+   Responses/Chat/Anthropic SSE (tested with fake server).
+4. Core agent loop runs a real turn using a code-mode tool, edits `transcript.json` as
+   source of truth, supports external edits + rollback, and executes Bash/JS/SQL cells.
+5. Peering works across two processes in one checkout: presence/plan broadcast, peer
+   messages, pre-write stale rejection with diff, post-hoc conflict notice.
+6. `dot-code` CLI: TUI (notebook stream, environment/bindings, context editor, peers panel,
+   sessions + magpie model picker), `exec`, `sessions`, `peer`, `acp`.
+7. Release staging (`xtask`) bundles workers + niubash + third-party notices.
+8. `README.md` and `docs/ARCHITECTURE.md` reflect the implemented system.
+
+## Milestones
+
+- [x] M0 — Goal, workspace skeleton, CI, docs skeleton
+- [x] M1 — Protocol + worker SDK + Bash/JavaScript/SQL workers ported and tested
+- [x] M2 — Provider crate ported (magpie discovery + 3 API shapes) with fake-server tests
+- [x] M3 — Core agent loop + SELF transcript store + worker pool + change tracking
+- [x] M4 — Lock-free file peering crate + two-process integration tests
+- [x] M5 — CLI, ACP server, Claude-style TUI
+- [ ] M6 — Packaging (`xtask`), docs, e2e smoke, CI matrix verification (Linux local done; macOS/Windows awaiting first CI run)
+
+## Progress
+
+- 2026-12-24: Goal locked.
+- 2026-12-24: M0–M5 implemented and verified on Linux.
+  - Ported Freehands protocol v1 + Bash/JavaScript/SQL workers (Cargo only, V8/oxc 0.163,
+    DuckDB 1.20001); dropped OCaml/Starlark/C++/TypeScript. `code-mode check` passes all three.
+  - Ported provider layer from `main` (Responses/Chat/Anthropic, HTTP SSE, reasoning metadata,
+    magpie discovery); magpie-only default (`/v1/responses`).
+  - Agent loop + `transcript.json` SELF store (`last_good`/`pending`/`journal`/`outputs`),
+    external edit adoption, provider-rejection rollback with current-turn retention, meter.
+  - Lock-free file peering: member records, outbox/plans, change summaries with hash/diff,
+    optimistic pre-write rejection, after-the-fact overlap warnings, peer messages.
+  - CLI (`tui`, `exec`, `sessions`, `peer`, `acp`, `code-mode`, `rg`), ACP v1 stdio server,
+    Claude-style Ratatui TUI with all five side tabs and `/run`, `/context`, `/drop`, `/restore`.
+  - Tests: 42 core (provider/context/provider HTTP), 4 peering, 4 protocol, 2 bash, 14+1 JS,
+    10 SQL, 4 CLI e2e (Bash/JS/SQL via fake magpie, SELF external edit + rollback, two-process
+    peering stale reject + replan), 1 ACP lifecycle. Managed JS jobs verified against a fake
+    provider; TUI verified in a PTY (streamed JS turn, `/run`, help, panels).
+  - `xtask bundle` debug bundle verified; includes workers, manifests, licenses/notices, and
+    optional niubash when `DOT_CODE_NIU`/PATH provides it.
+- Residual before declaring v1 shipped:
+  - First remote CI run on macOS/Windows (workflow is at `.github/workflows/ci.yml`; Bash worker
+    falls back to Git Bash there when niubash is not present).
+  - Optional real-magpie manual turn on the user's machine (fake magpie covers protocol paths;
+    no real provider spend during development).
+  - Optional release build (`cargo build --release --workspace`) and bundle with a niubash binary.
+
+## Next
+
+- Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
+  (e.g. TUI visual polish, docs, more tests), or wait for the user to reopen a non-goal.
