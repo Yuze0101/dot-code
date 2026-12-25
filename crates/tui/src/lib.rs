@@ -1284,6 +1284,15 @@ fn handle_command(app: &mut App, line: &str) {
                 _ => app.notice("Usage: /drop <1-based transcript item index>"),
             }
         }
+        "clear" => {
+            if !require_idle(app) {
+                return;
+            }
+            match app.clear_context() {
+                Ok(()) => app.notice("cleared transcript; context starts fresh"),
+                Err(error) => app.notice(format!("clear failed: {error}")),
+            }
+        }
         "restore" => {
             if !require_idle(app) {
                 return;

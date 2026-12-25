@@ -289,7 +289,7 @@ peer name and role when present.
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume [id|prefix]`, `/rename <title>`,
 `/rm [id|prefix]`, `/archive [id|prefix]`, `/unarchive <id|prefix>`, `/model` (or `/model refresh`,
 `/model <id>`), `/effort` (or `/effort <level>`), `/tool` (or `/tool <auto|mode>`),
-`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`,
+`/run <tool> <code>`, `/context`, `/clear`, `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`,
 `/queue`, `/peers`, `/plan <text>`, `/say <id> <text>`, `/refresh`, `/quit`. `/stats` prints the
 current session's harness metrics summary (model, code modes, actions, durations, tokens) into the
 transcript when given `text`, or opens the stats overlay by default.

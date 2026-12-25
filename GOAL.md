@@ -180,6 +180,10 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   removes its peering member record from every workspace scope via `peering::remove_member`, so
   deleted sessions are no longer counted/shown as peers; e2e test added.
 
+- 2026-12-25: TUI `/clear` command: clears current transcript.json (via save_external so
+  `/restore` can still recover last_good), clears pending checkpoint, journals `context_cleared`,
+  empties visible items/scroll/search/overlays; slash palette + help + README updated; state test.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

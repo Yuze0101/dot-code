@@ -259,6 +259,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: true,
     },
     SlashCommand {
+        name: "clear",
+        usage: "/clear",
+        description: "clear transcript and start a fresh context",
+        takes_arg: false,
+    },
+    SlashCommand {
         name: "restore",
         usage: "/restore",
         description: "restore transcript.json from last_good.json",
@@ -2024,6 +2030,29 @@ last edit: {}",
         self.refresh_context();
         Ok(())
     }
+
+    pub fn clear_context(&mut self) -> Result<(), String> {
+        let Some(handle) = self.active.as_mut() else {
+            return Err("Wait for the current turn to finish before clearing context".to_string());
+        };
+        handle.session.store.save_external(&ContextFile::empty())?;
+        handle.session.store.clear_pending()?;
+        handle
+            .session
+            .journal(serde_json::json!({ "event": "context_cleared" }));
+        self.items.clear();
+        self.scroll = 0;
+        self.max_scroll = 0;
+        self.auto_scroll = true;
+        self.unseen_lines = 0;
+        self.last_total_lines = 0;
+        self.render_cache = RenderCache::default();
+        self.peers_overlay = None;
+        self.stats_overlay = None;
+        self.search = None;
+        self.refresh_context();
+        Ok(())
+    }
 }
 
 fn session_manager_items(
@@ -2457,6 +2486,44 @@ mod slash_tests {
         overlay.backspace();
         overlay.backspace();
         assert_eq!(overlay.filtered.len(), 1);
+    }
+
+    #[test]
+    fn clear_context_empties_transcript_and_view() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let runtime =
+            CodeModeRuntime::new(temp.path(), &session.dir, std::collections::BTreeMap::new())
+                .unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home,
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        app.items.push(Item::User("hello".into()));
+        app.auto_scroll = false;
+        app.clear_context().unwrap();
+        assert!(app.items.is_empty());
+        assert!(app.auto_scroll);
+        let mut handle = app.active.take().unwrap();
+        let transcript = handle.session.store.load().unwrap();
+        assert!(transcript.items.is_empty());
+        let journal = std::fs::read_to_string(handle.session.dir.join("journal.jsonl")).unwrap();
+        assert!(journal.contains("context_cleared"));
     }
 
     #[test]
