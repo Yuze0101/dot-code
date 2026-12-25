@@ -242,7 +242,7 @@ shortcuts, recent sessions). Overlays share thin dim borders, heading titles, re
 bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
 next notice); errors and important events stay in the transcript. Collapsed tool cells render
 as a single dim line (header only); expand with click or `Ctrl+O`; groups of consecutive calls
-collapse into one summary line and expand to indented cells. User messages render as a shaded full-width prompt block with `❯`; successful expandable
+collapse into one summary line and expand to indented cells. User messages render as a softly shaded card (`Indexed 236`) with 1-column side margins, 2-column horizontal padding, 1-line top/bottom padding and a cyan `❯`; successful expandable
 content (code/output/table) is dim; normal user/assistant body text stays at default brightness;
 errors keep semantic red/yellow. The system guidance asks the model to send a brief one/two
 sentence message explaining what it is about to do before its first tool call or extended

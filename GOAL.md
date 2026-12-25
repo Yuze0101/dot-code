@@ -245,6 +245,10 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   make per-call descriptions optional but require a batch description on the first call of each
   batch (up to 5). Tests for grouping, toggling, rendering/cache key.
 
+- 2026-12-25: User-message card polish: softer `Indexed(236)` background (ANSI DarkGray was too
+  bright on dark themes), 1-column side margins, 2-column horizontal padding, 1-line vertical
+  padding around the prompt block; width-budget test added.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

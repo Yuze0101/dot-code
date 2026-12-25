@@ -293,24 +293,46 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
     hasher.finish()
 }
 
+/// Subtle card background for user turns: a fixed dark neutral reads much
+/// softer than ANSI DarkGray (which follows the theme's bright-black slot) on
+/// dark terminals.
+const USER_MESSAGE_BG: Color = Color::Indexed(236);
+
 fn render_user_message(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    let bg = Style::default().bg(Color::DarkGray);
-    let text_style = Style::default().bg(Color::DarkGray);
-    let prefix_style = accent_style().bg(Color::DarkGray);
-    let wrap_width = width.saturating_sub(3).max(8);
+    let bg = Style::default().bg(USER_MESSAGE_BG);
+    let text_style = Style::default().bg(USER_MESSAGE_BG);
+    let prefix_style = accent_style().bg(USER_MESSAGE_BG);
+    let margin = usize::from(width >= 4);
+    let card_width = width.saturating_sub(margin * 2).max(1);
+    let hpad = 2usize.min(card_width.saturating_sub(3));
+    let prefix_width = 2usize;
+    let wrap_width = card_width.saturating_sub(hpad * 2 + prefix_width).max(1);
+    let blank_card_line = || {
+        Line::from(vec![
+            Span::styled(" ".repeat(margin), Style::default()),
+            Span::styled(" ".repeat(card_width), bg),
+            Span::styled(" ".repeat(margin), Style::default()),
+        ])
+    };
+    lines.push(blank_card_line());
     for (index, line) in wrap_text(text, wrap_width).into_iter().enumerate() {
-        let prefix = if index == 0 { " ❯ " } else { "   " };
-        let used = 3 + UnicodeWidthStr::width(line.as_str());
-        let pad = width.saturating_sub(used);
+        let prefix = if index == 0 { "❯ " } else { "  " };
+        let used = hpad * 2 + prefix_width + UnicodeWidthStr::width(line.as_str());
+        let pad = card_width.saturating_sub(used);
         lines.push(Line::from(vec![
+            Span::styled(" ".repeat(margin), Style::default()),
+            Span::styled(" ".repeat(hpad), bg),
             Span::styled(
                 prefix.to_string(),
                 if index == 0 { prefix_style } else { bg },
             ),
             Span::styled(line, text_style),
+            Span::styled(" ".repeat(hpad), bg),
             Span::styled(" ".repeat(pad), bg),
+            Span::styled(" ".repeat(margin), Style::default()),
         ]));
     }
+    lines.push(blank_card_line());
 }
 
 fn render_reasoning(lines: &mut Vec<Line<'static>>, text: &str, expanded: bool, width: usize) {
@@ -2300,6 +2322,41 @@ mod tests {
                 .map(line_text)
                 .any(|line| line.contains("one"))
         );
+    }
+
+    #[test]
+    fn user_message_is_a_padded_soft_card() {
+        let mut lines = Vec::new();
+        render_user_message(&mut lines, "hello world", 40);
+        assert_eq!(lines.len(), 3, "top padding, content, bottom padding");
+        for line in &lines {
+            let total: usize = line
+                .spans
+                .iter()
+                .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+                .sum();
+            assert_eq!(total, 40, "card spans the transcript width");
+        }
+        let text = line_text(&lines[1]);
+        assert!(
+            text.contains("  ❯ hello world"),
+            "horizontal padding + prompt"
+        );
+        let bg_count = lines[1]
+            .spans
+            .iter()
+            .filter(|span| span.style.bg == Some(USER_MESSAGE_BG))
+            .count();
+        assert!(bg_count >= 3, "padded areas share the soft card background");
+        assert!(
+            lines[1]
+                .spans
+                .iter()
+                .all(|span| span.style.bg != Some(Color::DarkGray)),
+            "ANSI DarkGray was too bright"
+        );
+        assert!(line_text(&lines[0]).trim().is_empty());
+        assert!(line_text(&lines[2]).trim().is_empty());
     }
 
     #[test]
