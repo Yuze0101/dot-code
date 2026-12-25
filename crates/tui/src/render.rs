@@ -873,15 +873,9 @@ fn render_activity(
                 header_base,
             ));
             if added > 0 || removed > 0 {
-                parts.push((
-                    format!("+{added}"),
-                    success_style().add_modifier(Modifier::DIM),
-                ));
+                parts.push((format!("+{added}"), success_style()));
                 parts.push((" ".to_string(), dim));
-                parts.push((
-                    format!("-{removed}"),
-                    error_style().add_modifier(Modifier::DIM),
-                ));
+                parts.push((format!("-{removed}"), error_style()));
             }
         }
         ActivityKind::Notebook => {}
@@ -979,15 +973,9 @@ fn render_turn(
                 format!(" · {count} file{} ", if count == 1 { "" } else { "s" }),
                 dim,
             ));
-            parts.push((
-                format!("+{}", turn.lines_added),
-                success_style().add_modifier(Modifier::DIM),
-            ));
+            parts.push((format!("+{}", turn.lines_added), success_style()));
             parts.push((" ".to_string(), dim));
-            parts.push((
-                format!("-{}", turn.lines_removed),
-                error_style().add_modifier(Modifier::DIM),
-            ));
+            parts.push((format!("-{}", turn.lines_removed), error_style()));
         }
         if turn.failures > 0 {
             parts.push((
@@ -2101,29 +2089,17 @@ fn render_cell_header(
             let (added, removed) = edit_totals(&cell.edits);
             if added > 0 || removed > 0 {
                 push_sep(&mut meta_parts);
-                meta_parts.push((
-                    format!("+{added}"),
-                    success_style().add_modifier(Modifier::DIM),
-                ));
+                meta_parts.push((format!("+{added}"), success_style()));
                 meta_parts.push((" ".to_string(), dim));
-                meta_parts.push((
-                    format!("-{removed}"),
-                    error_style().add_modifier(Modifier::DIM),
-                ));
+                meta_parts.push((format!("-{removed}"), error_style()));
             }
         } else if !subtle && widgets::is_diff_output(&cell.output) {
             let (added, removed) = widgets::diff_stats(&cell.output);
             if added > 0 || removed > 0 {
                 push_sep(&mut meta_parts);
-                meta_parts.push((
-                    format!("+{added}"),
-                    success_style().add_modifier(Modifier::DIM),
-                ));
+                meta_parts.push((format!("+{added}"), success_style()));
                 meta_parts.push((" ".to_string(), dim));
-                meta_parts.push((
-                    format!("-{removed}"),
-                    error_style().add_modifier(Modifier::DIM),
-                ));
+                meta_parts.push((format!("-{removed}"), error_style()));
             }
         }
         if !subtle && cell.output.len() >= 1024 {
@@ -3702,6 +3678,21 @@ mod tests {
         assert!(header.contains("1 file"));
         assert!(header.contains("+3"));
         assert!(header.contains("-1"));
+        let plus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("+3"))
+            .expect("+3 span");
+        let minus = lines[0]
+            .spans
+            .iter()
+            .find(|span| span.content.contains("-1"))
+            .expect("-1 span");
+        assert!(
+            !plus.style.add_modifier.contains(Modifier::DIM)
+                && !minus.style.add_modifier.contains(Modifier::DIM),
+            "added/removed counts stay bright instead of dim"
+        );
         assert!(header.contains('▸'));
         assert_eq!(headers, vec![(ClickAction::ToggleTurn(2), 0)]);
         let collapsed_text: String = lines.iter().map(line_text).collect();
