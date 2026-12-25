@@ -150,7 +150,12 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 ## Lock-free peering (`crates/peering`)
 
 Stateless file protocol built around one shared workspace event field; no
-daemon/broker/shared memory/reservations/locks.
+daemon/broker/shared memory/reservations/locks. Modules: `events` (immutable
+bucket storage/queries), `model` (data types + event summaries), `member`
+(profile/seen/member projections, presence, plans, identity), `messages`
+(persistent inbox/broadcast), `digest` (fixed-budget wire snapshot), `conflict`
+(watermark checks, declared-path baselines, edit publication) and `lib`
+(`PeerSession` lifecycle/state facade).
 
 ```text
 $DOT_CODE_HOME/peers/<sha256(canonical workspace)[..16]/

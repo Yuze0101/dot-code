@@ -11,10 +11,7 @@ use crate::provider::{
     build_provider,
 };
 use crate::session::TranscriptStore;
-use dot_code_peering::{ChangeRecord, PathChange, PeerSession, Watermark, hash_file, now_ms};
-use similar::TextDiff;
-use std::collections::BTreeMap;
-use std::path::Path;
+use dot_code_peering::{PeerSession, capture_declared_baseline, publish_declared_changes};
 use std::time::{Duration, Instant};
 
 const PROMPT_TEMPLATE: &str = include_str!("prompt.txt");
@@ -22,7 +19,6 @@ const GUIDANCE: &str = include_str!("guidance.txt");
 const AUTO_PROMPT: &str = include_str!("auto.txt");
 const DEFAULT_MAX_STEPS: usize = 128;
 const MAX_MODEL_OUTPUT_CHARS: usize = 40_000;
-const MAX_DIFF_SOURCE_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
@@ -664,9 +660,9 @@ impl<'a> Agent<'a> {
                 // scales to many agents in one checkout.
                 let track_edits = peers.is_some() && editable && !args.editing.is_empty();
                 let baseline = if track_edits {
-                    read_declared_baseline(self.runtime.workspace(), &args.editing)
+                    capture_declared_baseline(self.runtime.workspace(), &args.editing)
                 } else {
-                    BTreeMap::new()
+                    Default::default()
                 };
 
                 let mut outcome_cells = self.runtime.execute(&call.name, &args);
@@ -675,9 +671,14 @@ impl<'a> Agent<'a> {
                 if let (Some(session), Some(wm), true) =
                     (peers.as_deref_mut(), watermark.as_mut(), track_edits)
                 {
-                    if let Some(warning) =
-                        publish_changes(session, wm, &args, &call.name, &baseline)
-                    {
+                    if let Some(warning) = publish_declared_changes(
+                        session,
+                        wm,
+                        &call.name,
+                        &args.description,
+                        &args.editing,
+                        &baseline,
+                    ) {
                         extra_notice = warning;
                     }
                 }
@@ -814,210 +815,4 @@ fn preview_text(text: &str, max_chars: usize) -> String {
         out.push_str("\n[truncated]");
         out
     }
-}
-
-#[derive(Clone, Debug)]
-struct DeclaredBaseline {
-    existed: bool,
-    contents: Option<String>,
-    mtime_ns: u128,
-    len: u64,
-}
-
-fn file_baseline(full: &Path) -> DeclaredBaseline {
-    let Ok(metadata) = std::fs::metadata(full) else {
-        return DeclaredBaseline {
-            existed: false,
-            contents: None,
-            mtime_ns: 0,
-            len: 0,
-        };
-    };
-    let mtime_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let contents = if metadata.is_file() && metadata.len() <= MAX_DIFF_SOURCE_BYTES as u64 {
-        std::fs::read_to_string(full).ok()
-    } else {
-        None
-    };
-    DeclaredBaseline {
-        existed: true,
-        contents,
-        mtime_ns,
-        len: metadata.len(),
-    }
-}
-
-fn read_declared_baseline(
-    workspace: &Path,
-    paths: &[String],
-) -> BTreeMap<String, DeclaredBaseline> {
-    let mut baselines = BTreeMap::new();
-    for raw in paths {
-        let Some(path) = normalize_edit_path(raw) else {
-            continue;
-        };
-        if path == "." {
-            continue;
-        }
-        let full = workspace.join(&path);
-        baselines.insert(path, file_baseline(&full));
-    }
-    baselines
-}
-
-fn normalize_edit_path(raw: &str) -> Option<String> {
-    let path = raw.trim().replace('\\', "/");
-    if path.is_empty() || path.starts_with('/') || path.contains('\0') {
-        return None;
-    }
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Some(".".to_string());
-    }
-    let mut parts = Vec::new();
-    for component in Path::new(trimmed).components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
-            _ => return None,
-        }
-    }
-    if parts.is_empty() {
-        Some(".".to_string())
-    } else {
-        Some(parts.join("/"))
-    }
-}
-
-fn unified_diff(path: &str, old: &str, new: &str) -> String {
-    if old == new {
-        return String::new();
-    }
-    TextDiff::from_lines(old, new)
-        .unified_diff()
-        .context_radius(3)
-        .header(&format!("a/{path}"), &format!("b/{path}"))
-        .to_string()
-}
-
-/// Publish changed declared paths after a tool call. Returns `Some(warning)`
-/// when an after-the-fact peer overlap was detected.
-fn publish_changes(
-    session: &mut PeerSession,
-    watermark: &mut Watermark,
-    args: &CellArgs,
-    tool: &str,
-    baseline: &BTreeMap<String, DeclaredBaseline>,
-) -> Option<String> {
-    let workspace = session.workspace().to_path_buf();
-    let mut changed: Vec<PathChange> = Vec::new();
-    let mut diffs: BTreeMap<String, String> = BTreeMap::new();
-    let mut declared: Vec<String> = Vec::new();
-    for raw in &args.editing {
-        let Some(path) = normalize_edit_path(raw) else {
-            continue;
-        };
-        if path == "." {
-            continue;
-        }
-        if !declared.contains(&path) {
-            declared.push(path);
-        }
-    }
-    for path in &declared {
-        let full = workspace.join(path);
-        let before = baseline.get(path).cloned().unwrap_or(DeclaredBaseline {
-            existed: false,
-            contents: None,
-            mtime_ns: 0,
-            len: 0,
-        });
-        let now = file_baseline(&full);
-        let status = match (before.existed, now.existed) {
-            (true, false) => Some("deleted"),
-            (false, true) => Some("added"),
-            (true, true) => {
-                if before.contents.is_some() && now.contents.is_some() {
-                    if before.contents == now.contents {
-                        None
-                    } else {
-                        Some("modified")
-                    }
-                } else if before.mtime_ns != now.mtime_ns || before.len != now.len {
-                    Some("modified")
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        let Some(status) = status else {
-            continue;
-        };
-        changed.push(PathChange {
-            path: path.clone(),
-            status: status.to_string(),
-            hash: hash_file(&full),
-        });
-        if status == "modified"
-            && let (Some(old), Some(new)) = (&before.contents, &now.contents)
-        {
-            diffs.insert(path.clone(), unified_diff(path, old, new));
-        } else if status == "added"
-            && let Some(new) = &now.contents
-        {
-            diffs.insert(path.clone(), unified_diff(path, "", new));
-        } else if status == "deleted"
-            && let Some(old) = &before.contents
-        {
-            diffs.insert(path.clone(), unified_diff(path, old, ""));
-        }
-    }
-    if changed.is_empty() {
-        return None;
-    }
-    let mut diff = String::new();
-    for change in &changed {
-        let Some(piece) = diffs.get(&change.path) else {
-            continue;
-        };
-        if diff.len() + piece.len() > 4000 {
-            if diff.is_empty() {
-                diff = piece.chars().take(4000).collect();
-            }
-            break;
-        }
-        diff.push_str(piece);
-    }
-    let path_list = changed
-        .iter()
-        .map(|change| format!("{} ({})", change.path, change.status))
-        .collect::<Vec<_>>();
-    let summary = format!(
-        "{} path{} changed: {}",
-        changed.len(),
-        if changed.len() == 1 { "" } else { "s" },
-        path_list.join(", ")
-    );
-    let record = ChangeRecord {
-        generation: 0,
-        timestamp_ms: now_ms(),
-        paths: changed,
-        summary,
-        diff,
-        tool: tool.to_string(),
-        description: args.description.clone(),
-    };
-    let warning = session.publish_change(watermark, record);
-    // Refresh the watermark for every declared path so later calls in the same
-    // model response do not conflict with our own first edit.
-    if !declared.is_empty() {
-        session.refresh_watermark_paths(watermark, &declared);
-    }
-    warning
 }

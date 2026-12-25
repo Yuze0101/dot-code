@@ -261,7 +261,7 @@ crates/protocol            code-mode v1 wire types, framing, manifest metadata
 crates/workers/{bash,javascript,sql}   worker executables
 crates/core                agent loop, SELF transcript, provider clients, code-mode host
 crates/host                sessions, config, magpie discovery, mode selection
-crates/peering             workspace event field, member snapshots, digest, optimistic conflict checks
+crates/peering             event field, members, messages, digest, optimistic conflicts (modular)
 crates/acp                 ACP v1 stdio server
 crates/tui                 Claude-style Ratatui TUI
 crates/cli                 `dot-code` binary (exec / tui / sessions / peer / acp / code-mode / rg)
