@@ -2,9 +2,14 @@ pub mod markdown;
 pub mod render;
 pub mod state;
 
-use crate::state::{App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage};
+use crate::state::{
+    App, CellView, ClickAction, Handle, Item, PickerKind, RunningState, TuiMessage,
+};
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -41,6 +46,7 @@ impl Drop for TermGuard {
         let _ = execute!(
             io::stdout(),
             LeaveAlternateScreen,
+            DisableMouseCapture,
             crossterm::event::DisableBracketedPaste,
             crossterm::cursor::Show
         );
@@ -115,6 +121,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     execute!(
         stdout,
         EnterAlternateScreen,
+        EnableMouseCapture,
         crossterm::event::EnableBracketedPaste
     )?;
     let _guard = TermGuard;
@@ -174,6 +181,10 @@ fn event_loop(
                     } else {
                         app.insert_str(&text);
                     }
+                    dirty = true;
+                }
+                Event::Mouse(mouse) => {
+                    handle_mouse(app, mouse);
                     dirty = true;
                 }
                 Event::Resize(_, _) => dirty = true,
@@ -269,11 +280,84 @@ fn start_turn(app: &mut App, text: String) {
     });
 }
 
+fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(-1);
+            } else if let Some(overlay) = app.active_overlay_mut() {
+                overlay.move_selection(-1);
+            } else {
+                app.scroll_up(3);
+            }
+        }
+        MouseEventKind::ScrollDown => {
+            if let Some(picker) = app.picker.as_mut() {
+                picker.move_selection(1);
+            } else if let Some(overlay) = app.active_overlay_mut() {
+                overlay.move_selection(1);
+            } else {
+                app.scroll_down(3);
+            }
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            let position = (mouse.column, mouse.row);
+            let action = app
+                .click_regions
+                .iter()
+                .rev()
+                .find(|region| {
+                    let rect = region.rect;
+                    position.0 >= rect.x
+                        && position.0 < rect.x + rect.width
+                        && position.1 >= rect.y
+                        && position.1 < rect.y + rect.height
+                })
+                .map(|region| region.action.clone());
+            match action {
+                Some(ClickAction::ToggleCell(call_id)) => app.toggle_cell(&call_id),
+                Some(ClickAction::FollowBottom) => app.follow_bottom(),
+                Some(ClickAction::PickerRow(rank)) => {
+                    let confirm = app
+                        .picker
+                        .as_ref()
+                        .is_some_and(|picker| picker.selected == rank);
+                    if confirm {
+                        confirm_picker(app);
+                    } else if let Some(picker) = app.picker.as_mut() {
+                        picker.selected = rank.min(picker.filtered.len().saturating_sub(1));
+                    }
+                }
+                Some(ClickAction::OverlayRow(item_index)) => {
+                    if let Some(overlay) = app.active_overlay_mut()
+                        && let Some(position) = overlay
+                            .filtered
+                            .iter()
+                            .position(|&index| index == item_index)
+                    {
+                        overlay.selected = position;
+                    }
+                }
+                None => {}
+            }
+        }
+        _ => {}
+    }
+}
+
 fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     if app.picker.is_some() {
         handle_picker_key(app, key, ctrl, alt);
+        return Ok(());
+    }
+    if app.active_overlay().is_some() {
+        handle_overlay_key(app, key, ctrl, alt);
+        return Ok(());
+    }
+    if app.search.is_some() {
+        handle_search_key(app, key, ctrl, alt);
         return Ok(());
     }
     if let Some(matches) = app.slash_palette() {
@@ -344,6 +428,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char('j') if ctrl => app.insert_char('\n'),
         KeyCode::Char('u') if ctrl => app.clear_composer(),
         KeyCode::Char('w') if ctrl => app.delete_word_back(),
+        KeyCode::Char('f') if ctrl => app.search_open(""),
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
@@ -365,6 +450,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.clear_composer();
             }
         }
+        KeyCode::Up if alt || ctrl => app.history_prev(),
+        KeyCode::Down if alt || ctrl => app.history_next(),
         KeyCode::Up => app.scroll_up(1),
         KeyCode::Down => app.scroll_down(1),
         KeyCode::PageUp => app.scroll_up(10),
@@ -392,6 +479,132 @@ fn open_picker_command(app: &mut App, kind: PickerKind) {
     }
 }
 
+fn handle_overlay_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
+    if ctrl && matches!(key.code, KeyCode::Char('q')) {
+        app.should_quit = true;
+        return;
+    }
+    if (ctrl && matches!(key.code, KeyCode::Char('c'))) || matches!(key.code, KeyCode::Esc) {
+        app.close_overlays();
+        return;
+    }
+    let Some(overlay) = app.active_overlay_mut() else {
+        return;
+    };
+    match key.code {
+        KeyCode::Up => overlay.move_selection(-1),
+        KeyCode::Down => overlay.move_selection(1),
+        KeyCode::PageUp => overlay.move_selection(-10),
+        KeyCode::PageDown => overlay.move_selection(10),
+        KeyCode::Home => overlay.select_first(),
+        KeyCode::End => overlay.select_last(),
+        KeyCode::Backspace => overlay.backspace(),
+        KeyCode::Char('u') if ctrl => {
+            overlay.query.clear();
+            overlay.refilter();
+        }
+        KeyCode::Char(ch) if !ctrl && !alt => overlay.push_char(ch),
+        _ => {}
+    }
+}
+
+fn handle_search_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
+    if ctrl && matches!(key.code, KeyCode::Char('q')) {
+        app.should_quit = true;
+        return;
+    }
+    if ctrl && matches!(key.code, KeyCode::Char('c')) {
+        app.search = None;
+        return;
+    }
+    match key.code {
+        KeyCode::Esc => app.search = None,
+        KeyCode::Enter | KeyCode::Down => app.search_step(1),
+        KeyCode::Up => app.search_step(-1),
+        KeyCode::Backspace => app.search_backspace(),
+        KeyCode::Char(ch) if !ctrl && !alt => app.search_push(ch),
+        _ => {}
+    }
+}
+
+fn confirm_picker(app: &mut App) {
+    let Some(picker) = app.picker.take() else {
+        return;
+    };
+    let kind = picker.kind;
+    if matches!(kind, PickerKind::Context | PickerKind::Peers) {
+        return;
+    }
+    if kind == PickerKind::Queue {
+        if let Some(item) = picker.selected_item()
+            && let Ok(index) = item.value.parse::<usize>()
+            && let Some(text) = app.remove_followup(index)
+        {
+            app.set_composer_text(&text);
+            app.notice(format!("editing queued message #{} in composer", index + 1));
+        }
+        return;
+    }
+    if let Some(item) = picker.selected_item() {
+        let value = item.value.clone();
+        let label = item.label.clone();
+        match app.apply_picker_value(kind, &value) {
+            Ok(message) => {
+                if !message.is_empty() {
+                    app.notice(message);
+                }
+            }
+            Err(error) => app.notice(format!("{error} ({label})")),
+        }
+    }
+}
+
+fn queue_move(app: &mut App, delta: isize) {
+    let Some(index) = app
+        .picker
+        .as_ref()
+        .and_then(|picker| picker.selected_item())
+        .and_then(|item| item.value.parse::<usize>().ok())
+    else {
+        return;
+    };
+    let query = app
+        .picker
+        .as_ref()
+        .map(|picker| picker.query.clone())
+        .unwrap_or_default();
+    let target = app.move_followup(index, delta);
+    if let Err(error) = app.refresh_queue_picker(query, target) {
+        app.notice(error);
+    }
+}
+
+fn queue_reorder_to_front(app: &mut App) {
+    let Some(index) = app
+        .picker
+        .as_ref()
+        .and_then(|picker| picker.selected_item())
+        .and_then(|item| item.value.parse::<usize>().ok())
+    else {
+        return;
+    };
+    if index == 0 {
+        app.notice("already next in queue");
+        return;
+    }
+    let query = app
+        .picker
+        .as_ref()
+        .map(|picker| picker.query.clone())
+        .unwrap_or_default();
+    app.move_followup(index, -(index as isize));
+    if let Err(error) = app.refresh_queue_picker(query, 0) {
+        app.notice(error);
+    } else {
+        app.notice("moved queued message to front (sent next)");
+    }
+}
+
 fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     if ctrl && matches!(key.code, KeyCode::Char('q')) {
         app.should_quit = true;
@@ -414,26 +627,15 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
             app.picker = None;
             app.pending_delete = None;
         }
-        KeyCode::Enter if !ctrl && !alt => {
-            let Some(picker) = app.picker.take() else {
-                return;
-            };
-            let kind = picker.kind;
-            if matches!(kind, PickerKind::Context | PickerKind::Peers) {
-                return;
-            }
-            if let Some(item) = picker.selected_item() {
-                let value = item.value.clone();
-                let label = item.label.clone();
-                match app.apply_picker_value(kind, &value) {
-                    Ok(message) => {
-                        if !message.is_empty() {
-                            app.notice(message);
-                        }
-                    }
-                    Err(error) => app.notice(format!("{error} ({label})")),
-                }
-            }
+        KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
+        KeyCode::Enter if ctrl && kind == Some(PickerKind::Queue) => {
+            queue_reorder_to_front(app);
+        }
+        KeyCode::Up if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
+            queue_move(app, -1);
+        }
+        KeyCode::Down if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
+            queue_move(app, 1);
         }
         KeyCode::Char('a') if archive_key => {
             if kind != Some(PickerKind::Sessions) {
@@ -550,6 +752,29 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                     ));
                 }
             }
+            Some(PickerKind::Queue) => {
+                let Some(index) = app
+                    .picker
+                    .as_ref()
+                    .and_then(|picker| picker.selected_item())
+                    .and_then(|item| item.value.parse::<usize>().ok())
+                else {
+                    return;
+                };
+                let query = app
+                    .picker
+                    .as_ref()
+                    .map(|picker| picker.query.clone())
+                    .unwrap_or_default();
+                app.pending_delete = None;
+                app.remove_followup(index);
+                let prefer = index.min(app.followups.len().saturating_sub(1));
+                if let Err(error) = app.refresh_queue_picker(query, prefer) {
+                    app.notice(error);
+                } else {
+                    app.notice(format!("removed queued message #{}", index + 1));
+                }
+            }
             _ => {}
         },
         KeyCode::Up => {
@@ -625,9 +850,10 @@ fn submit(app: &mut App) {
         handle_command(app, &text);
         return;
     }
+    app.record_history(&text);
     if app.running.is_some() {
         app.followups.push(text);
-        app.notice("queued follow-up for after the current turn");
+        app.notice("queued follow-up for after the current turn (/queue to manage)");
     } else {
         start_turn(app, text);
     }
@@ -672,8 +898,10 @@ fn help_text() -> String {
         "/run <tool> <code> · run a cell directly in the live notebook",
         "/context · browse transcript items; Ctrl+D/Delete removes one",
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
-        "/stats · show harness metrics for this session",
-        "/peers · browse peers, messages and conflict alerts",
+        "/stats · open harness metrics overlay (/stats text prints summary)",
+        "/find <text> · search transcript (Ctrl+F opens the search bar)",
+        "/queue · manage queued follow-up messages (Enter edit, Alt+↑↓ reorder, Ctrl+Enter next, Delete remove)",
+        "/peers · peers/events/messages/alerts overlay with filter and detail",
         "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
         "/resume · pick a non-archived session to resume (/resume <id> also works)",
@@ -686,9 +914,10 @@ fn help_text() -> String {
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand cells",
-        "      Ctrl+U clear line · Ctrl+W delete word",
+        "      Ctrl+U clear line · Ctrl+W delete word · Alt/Ctrl+↑↓ input history · Ctrl+F find",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
+        "Mouse: click a cell header to expand/collapse · wheel scrolls transcript · click picker/overlay rows.",
         "Info above the composer shows model, effort, mode, context, cost, bindings, cells and peers.",
     ]
     .join("\n")
@@ -1128,21 +1357,33 @@ fn handle_command(app: &mut App, line: &str) {
             ));
         }
         "stats" => {
-            let Some(info) = app.info.as_ref() else {
-                app.notice("No active session");
-                return;
-            };
-            let records = read_session_metrics(&info.dir);
-            if records.is_empty() {
-                app.notice("No harness metrics recorded yet for this session");
-            } else {
-                let summary = format_summary(&aggregate(&records));
-                app.items.push(Item::Notice(summary));
-                app.auto_scroll = true;
+            if rest.trim() == "text" {
+                let Some(info) = app.info.as_ref() else {
+                    app.notice("No active session");
+                    return;
+                };
+                let records = read_session_metrics(&info.dir);
+                if records.is_empty() {
+                    app.notice("No harness metrics recorded yet for this session");
+                } else {
+                    let summary = format_summary(&aggregate(&records));
+                    app.items.push(Item::Notice(summary));
+                    app.auto_scroll = true;
+                }
+            } else if let Err(error) = app.open_stats_overlay() {
+                app.notice(error);
+            }
+        }
+        "find" => {
+            app.search_open(rest.trim());
+        }
+        "queue" => {
+            if let Err(error) = app.open_picker(PickerKind::Queue) {
+                app.notice(error);
             }
         }
         "peers" => {
-            if let Err(error) = app.open_picker(PickerKind::Peers) {
+            if let Err(error) = app.open_peers_overlay() {
                 app.notice(error);
             }
         }

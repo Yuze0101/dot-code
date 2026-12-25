@@ -1,10 +1,15 @@
 use crate::markdown::render_markdown;
-use crate::state::{App, CellView, Item, SlashCommand};
+use crate::state::{
+    App, CachedRender, CellView, ClickAction, ClickRegion, Item, ListOverlay, OverlayKind,
+    SlashCommand,
+};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -106,6 +111,208 @@ fn format_tokens(tokens: u64) -> String {
     }
 }
 
+fn line_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect::<String>()
+}
+
+fn highlight_line(line: Line<'static>, query: &str) -> Line<'static> {
+    let needle = query.to_ascii_lowercase();
+    if needle.is_empty() {
+        return line;
+    }
+    let highlight = Style::default()
+        .fg(Color::Black)
+        .bg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let mut spans = Vec::new();
+    for span in line.spans {
+        let text = span.content.as_ref().to_string();
+        let lower = text.to_ascii_lowercase();
+        let mut cursor = 0usize;
+        while cursor < text.len() {
+            let Some(relative) = lower[cursor..].find(&needle) else {
+                break;
+            };
+            let start = cursor + relative;
+            let end = start + needle.len();
+            if start > cursor {
+                spans.push(Span::styled(text[cursor..start].to_string(), span.style));
+            }
+            spans.push(Span::styled(text[start..end].to_string(), highlight));
+            cursor = end;
+        }
+        if cursor < text.len() {
+            spans.push(Span::styled(text[cursor..].to_string(), span.style));
+        }
+    }
+    Line::from(spans)
+}
+
+fn item_key(item: &Item, spinner: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    match item {
+        Item::User(text) => {
+            1u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::Assistant(text) => {
+            2u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::Reasoning(text) => {
+            3u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::Notice(text) => {
+            4u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::Error(text) => {
+            5u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::PeerConflict(text) => {
+            6u8.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::ContextEdited { accepted, text } => {
+            7u8.hash(&mut hasher);
+            accepted.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
+        Item::Cell(cell) => {
+            8u8.hash(&mut hasher);
+            cell.call_id.hash(&mut hasher);
+            cell.tool.hash(&mut hasher);
+            cell.action.hash(&mut hasher);
+            cell.description.hash(&mut hasher);
+            cell.code.hash(&mut hasher);
+            cell.running.hash(&mut hasher);
+            cell.status.hash(&mut hasher);
+            cell.output.hash(&mut hasher);
+            cell.output_path.hash(&mut hasher);
+            cell.duration_ms.hash(&mut hasher);
+            cell.conflict.hash(&mut hasher);
+            cell.expanded.hash(&mut hasher);
+            if cell.running {
+                spinner.hash(&mut hasher);
+            }
+            cell.bindings.hash(&mut hasher);
+            if let Some(table) = &cell.table {
+                table.columns.hash(&mut hasher);
+                table.rows.hash(&mut hasher);
+                table.total_rows.hash(&mut hasher);
+                table.total_columns.hash(&mut hasher);
+                table.cached_rows.hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+fn render_item(
+    item: &Item,
+    width: usize,
+    spinner: &str,
+    lines: &mut Vec<Line<'static>>,
+    cell_headers: &mut Vec<(String, usize)>,
+) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let normal = Style::default();
+    match item {
+        Item::User(text) => push_text_lines(
+            lines,
+            text,
+            width,
+            "› ",
+            "  ",
+            Style::default().fg(Color::Cyan),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Item::Assistant(text) => {
+            lines.extend(render_markdown(
+                text,
+                width,
+                "● ",
+                "  ",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+                normal,
+            ));
+        }
+        Item::Reasoning(text) => {
+            let style = Style::default()
+                .fg(Color::DarkGray)
+                .add_modifier(Modifier::ITALIC);
+            push_text_lines(lines, text, width, "✻ ", "  ", style, style);
+        }
+        Item::Cell(cell) => draw_cell(lines, cell, width, spinner, cell_headers),
+        Item::Notice(text) => {
+            push_text_lines(lines, text, width, "· ", "  ", dim, dim);
+        }
+        Item::Error(text) => {
+            push_text_lines(
+                lines,
+                text,
+                width,
+                "✗ ",
+                "  ",
+                Style::default().fg(Color::Red),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            );
+        }
+        Item::PeerConflict(text) => {
+            push_text_lines(
+                lines,
+                text,
+                width,
+                "! ",
+                "  ",
+                Style::default().fg(Color::Yellow),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            );
+        }
+        Item::ContextEdited { accepted, text } => {
+            let color = if *accepted { Color::Blue } else { Color::Red };
+            push_text_lines(
+                lines,
+                text,
+                width,
+                "[context] ",
+                "          ",
+                Style::default().fg(color),
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+}
+
+fn render_empty_intro() -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            " Dot Code — Freehand-style coding agent",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from(" Type a request and press Enter. Use /help for commands."),
+        Line::from(" The model edits and manages transcript.json; you can edit it too."),
+        Line::from(" Type / for commands (model, sessions, context, stats, peers, queue)."),
+        Line::from(
+            " Mouse: click a cell header to expand/collapse · wheel scrolls the transcript.",
+        ),
+    ]
+}
+
 fn push_text_lines(
     lines: &mut Vec<Line<'static>>,
     text: &str,
@@ -133,6 +340,7 @@ fn push_text_lines(
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    app.click_regions.clear();
     let composer_height = 4;
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -149,6 +357,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_footer(frame, chunks[4], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
+    } else if app.active_overlay().is_some() {
+        draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
             draw_slash_palette(frame, chunks[3], area, app, &matches);
@@ -198,7 +408,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         .saturating_sub(10 + UnicodeWidthStr::width(title.as_str()) + 16)
         .clamp(8, 32);
     let cwd = truncate_display(&cwd, cwd_budget);
-    let parts = vec![
+    let mut parts = vec![
         (
             " dot-code ".to_string(),
             Style::default()
@@ -210,11 +420,23 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
             format!(" {title} "),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        (
-            format!("· {id} · {cwd} "),
-            Style::default().fg(Color::DarkGray),
-        ),
     ];
+    if let Some(name) = info
+        .and_then(|info| info.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        parts.push((
+            format!("@{name} "),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    parts.push((
+        format!("· {id} · {cwd} "),
+        Style::default().fg(Color::DarkGray),
+    ));
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, left_width))),
         cols[0],
@@ -233,114 +455,239 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width.saturating_sub(2) as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let dim = Style::default().fg(Color::DarkGray);
-    let normal = Style::default();
-    if app.items.is_empty() {
-        lines.extend([
-            Line::from(Span::styled(
-                " Dot Code — Freehand-style coding agent",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(""),
-            Line::from(" Type a request and press Enter. Use /help for commands."),
-            Line::from(" The model edits and manages transcript.json; you can edit it too."),
-            Line::from(" Type / for commands (model, sessions, context, peers, archive/delete)."),
-        ]);
-    }
     let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
-    for item in &app.items {
-        match item {
-            Item::User(text) => {
-                push_text_lines(
-                    &mut lines,
-                    text,
-                    width,
-                    "› ",
-                    "  ",
-                    Style::default().fg(Color::Cyan),
-                    Style::default()
-                        .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                );
+
+    let mut old_entries = std::mem::take(&mut app.render_cache.entries);
+    if app.render_cache.width != width {
+        old_entries.clear();
+        app.render_cache.width = width;
+    }
+    let mut old_slots: Vec<Option<CachedRender>> = old_entries.into_iter().map(Some).collect();
+    let mut entries: Vec<CachedRender> = Vec::with_capacity(app.items.len());
+    for (index, item) in app.items.iter().enumerate() {
+        let key = item_key(item, spinner);
+        let reused = old_slots
+            .get_mut(index)
+            .and_then(|slot| slot.take())
+            .filter(|entry| entry.key == key);
+        let entry = match reused {
+            Some(entry) => entry,
+            None => {
+                let mut lines = Vec::new();
+                let mut cell_headers = Vec::new();
+                render_item(item, width, spinner, &mut lines, &mut cell_headers);
+                lines.push(Line::from(""));
+                CachedRender {
+                    key,
+                    lines,
+                    cell_headers,
+                }
             }
-            Item::Assistant(text) => {
-                lines.extend(render_markdown(
-                    text,
-                    width,
-                    "● ",
-                    "  ",
-                    Style::default()
-                        .fg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                    normal,
-                ));
-            }
-            Item::Reasoning(text) => {
-                let style = Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC);
-                push_text_lines(&mut lines, text, width, "✻ ", "  ", style, style);
-            }
-            Item::Cell(cell) => draw_cell(&mut lines, cell, width, spinner),
-            Item::Notice(text) => {
-                push_text_lines(&mut lines, text, width, "· ", "  ", dim, dim);
-            }
-            Item::Error(text) => {
-                push_text_lines(
-                    &mut lines,
-                    text,
-                    width,
-                    "✗ ",
-                    "  ",
-                    Style::default().fg(Color::Red),
-                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-                );
-            }
-            Item::PeerConflict(text) => {
-                push_text_lines(
-                    &mut lines,
-                    text,
-                    width,
-                    "! ",
-                    "  ",
-                    Style::default().fg(Color::Yellow),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                );
-            }
-            Item::ContextEdited { accepted, text } => {
-                let color = if *accepted { Color::Blue } else { Color::Red };
-                push_text_lines(
-                    &mut lines,
-                    text,
-                    width,
-                    "[context] ",
-                    "          ",
-                    Style::default().fg(color),
-                    Style::default().fg(color).add_modifier(Modifier::BOLD),
-                );
-            }
-        }
-        lines.push(Line::from(""));
+        };
+        entries.push(entry);
     }
 
+    let intro = if app.items.is_empty() {
+        render_empty_intro()
+    } else {
+        Vec::new()
+    };
+    let content_lines: usize = if app.items.is_empty() {
+        intro.len()
+    } else {
+        entries.iter().map(|entry| entry.lines.len()).sum()
+    };
+
     let height = area.height as usize;
-    let max_scroll = lines.len().saturating_sub(height);
+    let max_scroll = content_lines.saturating_sub(height);
     app.max_scroll = max_scroll;
     if app.auto_scroll {
         app.scroll = max_scroll;
-    } else if app.scroll > max_scroll {
-        app.scroll = max_scroll;
+        app.unseen_lines = 0;
+    } else {
+        app.scroll = app.scroll.min(max_scroll);
+        if content_lines > app.last_total_lines {
+            app.unseen_lines += content_lines - app.last_total_lines;
+        }
     }
-    let visible: Vec<Line> = lines.into_iter().skip(app.scroll).take(height).collect();
+    app.last_total_lines = content_lines;
+
+    let mut jump_to = None;
+    if let Some(search) = app.search.as_mut() {
+        if search.query.trim().is_empty() {
+            search.matches.clear();
+            search.selected = 0;
+        } else {
+            let needle = search.query.to_ascii_lowercase();
+            search.matches.clear();
+            let mut line_index = 0usize;
+            if app.items.is_empty() {
+                for line in &intro {
+                    if line_text(line).to_ascii_lowercase().contains(&needle) {
+                        search.matches.push(line_index);
+                    }
+                    line_index += 1;
+                }
+            }
+            for entry in &entries {
+                for line in &entry.lines {
+                    if line_text(line).to_ascii_lowercase().contains(&needle) {
+                        search.matches.push(line_index);
+                    }
+                    line_index += 1;
+                }
+            }
+            if search.matches.is_empty() {
+                search.selected = 0;
+            } else {
+                search.selected = search.selected.min(search.matches.len() - 1);
+            }
+            if search.pending_scroll {
+                if let Some(&target) = search.matches.get(search.selected) {
+                    jump_to = Some(target);
+                }
+                search.pending_scroll = false;
+            }
+        }
+    }
+    if let Some(target) = jump_to {
+        app.auto_scroll = false;
+        app.scroll = target.saturating_sub(height / 2).min(max_scroll);
+    }
+
+    let visible_start = app.scroll;
+    let visible_end = (app.scroll + height).min(content_lines);
+    let mut visible: Vec<Line<'static>> = Vec::new();
+    if app.items.is_empty() {
+        for (index, line) in intro.iter().enumerate() {
+            if index >= visible_start && index < visible_end {
+                visible.push(line.clone());
+            }
+        }
+    } else {
+        let mut offset = 0usize;
+        for entry in &entries {
+            let entry_end = offset + entry.lines.len();
+            if entry_end > visible_start && offset < visible_end {
+                for (local_index, line) in entry.lines.iter().enumerate() {
+                    let global = offset + local_index;
+                    if global >= visible_start && global < visible_end {
+                        visible.push(line.clone());
+                    }
+                }
+            }
+            for (call_id, local_index) in &entry.cell_headers {
+                let global = offset + *local_index;
+                if global >= visible_start && global < visible_end {
+                    let y = area.y + (global - visible_start) as u16;
+                    app.click_regions.push(ClickRegion {
+                        rect: Rect::new(area.x, y, area.width.saturating_sub(1), 1),
+                        action: ClickAction::ToggleCell(call_id.clone()),
+                    });
+                }
+            }
+            offset = entry_end;
+            if offset >= visible_end {
+                break;
+            }
+        }
+    }
+
+    let search_query = app
+        .search
+        .as_ref()
+        .map(|search| search.query.clone())
+        .unwrap_or_default();
+    if !search_query.trim().is_empty() {
+        for line in &mut visible {
+            *line = highlight_line(line.clone(), &search_query);
+        }
+    }
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
+    draw_scrollbar(frame, area, app.scroll, app.max_scroll, content_lines);
+    if !app.auto_scroll && app.unseen_lines > 0 {
+        draw_new_output_marker(frame, area, app.unseen_lines, &mut app.click_regions);
+    }
+    app.render_cache.entries = entries;
 }
 
-fn draw_cell(lines: &mut Vec<Line<'static>>, cell: &CellView, width: usize, spinner: &str) {
+fn draw_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    scroll: usize,
+    max_scroll: usize,
+    total_lines: usize,
+) {
+    if max_scroll == 0 || area.height < 2 || area.width == 0 {
+        return;
+    }
+    let height = area.height as usize;
+    let thumb_height = (height * height / total_lines.max(1)).clamp(1, height);
+    let thumb_top = if max_scroll == 0 {
+        0
+    } else {
+        scroll * (height - thumb_height) / max_scroll
+    };
+    let x = area.x + area.width.saturating_sub(1);
+    for row in 0..height {
+        let in_thumb = row >= thumb_top && row < thumb_top + thumb_height;
+        let (glyph, color) = if in_thumb {
+            ("█", Color::Cyan)
+        } else {
+            ("│", Color::DarkGray)
+        };
+        let rect = Rect::new(x, area.y + row as u16, 1, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(glyph, Style::default().fg(color)))),
+            rect,
+        );
+    }
+}
+
+fn draw_new_output_marker(
+    frame: &mut Frame,
+    area: Rect,
+    unseen: usize,
+    click_regions: &mut Vec<ClickRegion>,
+) {
+    if area.width < 22 || area.height == 0 {
+        return;
+    }
+    let label = format!(
+        " ↓ {unseen} new line{} ",
+        if unseen == 1 { "" } else { "s" }
+    );
+    let width = UnicodeWidthStr::width(label.as_str()).min(area.width as usize) as u16;
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width + 1),
+        area.y + area.height.saturating_sub(1),
+        width,
+        1,
+    );
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            label,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        rect,
+    );
+    click_regions.push(ClickRegion {
+        rect,
+        action: ClickAction::FollowBottom,
+    });
+}
+
+fn draw_cell(
+    lines: &mut Vec<Line<'static>>,
+    cell: &CellView,
+    width: usize,
+    spinner: &str,
+    cell_headers: &mut Vec<(String, usize)>,
+) {
     let (marker, color) = if cell.running {
         (spinner.to_string(), Color::Cyan)
     } else if cell.conflict {
@@ -361,6 +708,12 @@ fn draw_cell(lines: &mut Vec<Line<'static>>, cell: &CellView, width: usize, spin
             header.push_str(&format!(" · status {}", cell.status));
         }
     }
+    if !cell.expanded {
+        header.push_str(" · ▸");
+    } else {
+        header.push_str(" · ▾");
+    }
+    cell_headers.push((cell.call_id.clone(), lines.len()));
     lines.push(Line::from(Span::styled(
         truncate_display(&header, width),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -373,17 +726,12 @@ fn draw_cell(lines: &mut Vec<Line<'static>>, cell: &CellView, width: usize, spin
     };
     if cell.expanded {
         if !cell.code.trim().is_empty() {
-            let mut code = cell.code.clone();
-            let code_lines = wrap_text(&code, width.saturating_sub(6).max(8));
-            if code_lines.len() > 80 {
-                code.clear();
-            }
-            for (index, line) in code_lines.into_iter().take(80).enumerate() {
+            let code_lines = wrap_text(&cell.code, width.saturating_sub(6).max(8));
+            for line in code_lines.into_iter().take(80) {
                 lines.push(Line::from(vec![
                     Span::styled("   │ ", Style::default().fg(Color::DarkGray)),
                     Span::styled(line, code_style),
                 ]));
-                let _ = index;
             }
         }
         let output = if cell.output.is_empty() && cell.running {
@@ -463,30 +811,42 @@ fn draw_cell(lines: &mut Vec<Line<'static>>, cell: &CellView, width: usize, spin
 }
 
 fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
+    let text = app.composer_text();
+    let wrap_width = area.width.saturating_sub(1) as usize;
+    let wrapped = wrap_text(&text, wrap_width.max(4));
+    let inner_height = area.height.saturating_sub(1) as usize;
+    let start = wrapped.len().saturating_sub(inner_height);
+    let base_title = if app.running.is_some() {
+        " next message (queued) "
+    } else {
+        " › message "
+    };
+    let title = if !text.is_empty() && wrapped.len() > inner_height {
+        format!(
+            "{} · lines {}-{}/{} ",
+            base_title.trim_end(),
+            start + 1,
+            (start + inner_height).min(wrapped.len()),
+            wrapped.len()
+        )
+    } else {
+        base_title.to_string()
+    };
     let block = Block::default()
         .borders(Borders::TOP)
         .border_style(Style::default().fg(Color::DarkGray))
-        .title(Span::styled(
-            if app.running.is_some() {
-                " next message (queued) "
-            } else {
-                " › message "
-            },
-            Style::default().fg(Color::Cyan),
-        ));
+        .title(Span::styled(title, Style::default().fg(Color::Cyan)));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
         return;
     }
-    let text = app.composer_text();
     let width = inner.width.saturating_sub(1) as usize;
-    let wrapped = wrap_text(&text, width.max(4));
     let height = inner.height as usize;
-    let start = wrapped.len().saturating_sub(height);
     let mut lines: Vec<Line> = wrapped
         .iter()
         .skip(start)
+        .take(height)
         .map(|line| Line::from(Span::styled(format!(" {line}"), Style::default())))
         .collect();
     if app.composer.is_empty() {
@@ -501,7 +861,6 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
         ))];
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
-    // Place the cursor roughly where the composer cursor is.
     let prefix: String = app.composer.iter().take(app.composer_cursor).collect();
     let cursor_lines = wrap_text(&prefix, width.max(4));
     let cursor_row = start + cursor_lines.len().saturating_sub(1);
@@ -511,24 +870,55 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
             .min(inner.width.saturating_sub(1) as usize) as u16;
         frame.set_cursor_position((inner.x + col, inner.y + cursor_row as u16));
     }
-    if app.auto_scroll {
-        // keep cursor visible
-    }
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width as usize;
     let dim = Style::default().fg(Color::DarkGray);
+    if let Some(search) = &app.search {
+        let total = search.matches.len();
+        let current = if total == 0 { 0 } else { search.selected + 1 };
+        let query = truncate_display(&search.query, width.saturating_sub(58).max(10));
+        let parts = vec![
+            (
+                " Find: ".to_string(),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            (
+                format!("{query}▏"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            (
+                format!(" · {current}/{total} matches · "),
+                Style::default().fg(Color::Gray),
+            ),
+            ("↑↓".to_string(), Style::default().fg(Color::Cyan)),
+            (" prev/next · ".to_string(), dim),
+            ("Enter".to_string(), Style::default().fg(Color::Cyan)),
+            (" next · ".to_string(), dim),
+            ("Esc".to_string(), Style::default().fg(Color::Cyan)),
+            (" close".to_string(), dim),
+        ];
+        frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+        return;
+    }
     let mut parts: Vec<(String, Style)> = Vec::new();
     if !app.auto_scroll {
         parts.push((
-            " ↑ scrolled · Ctrl+End follow".to_string(),
+            format!(
+                " ↑ scrolled {}/{} · Ctrl+End follow",
+                app.scroll, app.max_scroll
+            ),
             Style::default().fg(Color::Yellow),
         ));
     }
     if !app.followups.is_empty() {
         parts.push((
-            format!(" · queued:{}", app.followups.len()),
+            format!(" · queued:{} (/queue)", app.followups.len()),
             Style::default().fg(Color::Yellow),
         ));
     }
@@ -541,9 +931,9 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
     let hints = if app.running.is_some() {
         "Enter queue · Esc/Ctrl+C cancel · / commands · F2/F3/F4 after turn"
     } else if width >= 110 {
-        "Enter send · / commands · Ctrl+J newline · F2 model · F3 effort · F4 tool · Ctrl+O cells · Ctrl+Q quit"
+        "Enter send · / commands · Ctrl+J newline · F2/F3/F4 pickers · Ctrl+O cells · Ctrl+F find · Ctrl+Q quit"
     } else {
-        "Enter send · / commands · Ctrl+J newline · F2/F3/F4 pickers · Ctrl+Q quit"
+        "Enter send · / commands · Ctrl+J newline · F2/F3/F4 · Ctrl+F find · Ctrl+Q quit"
     };
     if parts.is_empty() {
         parts.push((format!(" {hints}"), dim));
@@ -630,10 +1020,11 @@ fn draw_slash_palette(
     frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }
 
-fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
+fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
     let Some(picker) = app.picker.as_ref() else {
         return;
     };
+    let click_regions = &mut app.click_regions;
     let width = area.width.saturating_sub(8).clamp(44, 104).min(area.width);
     let height = area.height.saturating_sub(4).clamp(10, 28).min(area.height);
     let x = area.x + area.width.saturating_sub(width) / 2;
@@ -713,6 +1104,11 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
                 truncate_display(&text, width_inner),
                 style,
             )));
+            let row = rows[1].y + (rank - start) as u16;
+            click_regions.push(ClickRegion {
+                rect: Rect::new(rows[1].x, row, rows[1].width, 1),
+                action: ClickAction::PickerRow(rank),
+            });
         }
     }
     frame.render_widget(Paragraph::new(Text::from(lines)), rows[1]);
@@ -724,6 +1120,203 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &App) {
         ))),
         rows[2],
     );
+}
+
+fn draw_list_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
+    let Some(overlay) = app.peers_overlay.as_ref().or(app.stats_overlay.as_ref()) else {
+        return;
+    };
+    let click_regions = &mut app.click_regions;
+    draw_list_overlay_inner(frame, area, overlay, click_regions);
+}
+
+fn draw_list_overlay_inner(
+    frame: &mut Frame,
+    area: Rect,
+    overlay: &ListOverlay,
+    click_regions: &mut Vec<ClickRegion>,
+) {
+    let width = area.width.saturating_sub(6).clamp(60, 120).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(12, 40).min(area.height);
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let y = area.y + area.height.saturating_sub(height) / 2;
+    let popup = Rect::new(x, y, width, height);
+    frame.render_widget(Clear, popup);
+    let title = match overlay.kind {
+        OverlayKind::Peers => " Peers · events · messages · alerts ",
+        OverlayKind::Stats => " Harness stats ",
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height < 4 || inner.width == 0 {
+        return;
+    }
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut cursor_y = inner.y;
+    let filter_rect = Rect::new(inner.x, cursor_y, inner.width, 1);
+    let filter = Line::from(vec![
+        Span::styled(" Filter: ", dim),
+        Span::styled(
+            overlay.query.clone(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("▏", Style::default().fg(Color::Cyan)),
+    ]);
+    frame.render_widget(Paragraph::new(filter), filter_rect);
+    cursor_y += 1;
+
+    if !overlay.header.is_empty() && cursor_y + 2 < inner.y + inner.height {
+        let wrapped = wrap_text(&overlay.header, inner.width as usize);
+        let header_height = (wrapped.len() as u16).min(3);
+        let header_rect = Rect::new(inner.x, cursor_y, inner.width, header_height);
+        let lines: Vec<Line> = wrapped
+            .into_iter()
+            .take(header_height as usize)
+            .map(|line| Line::from(Span::styled(line, Style::default().fg(Color::Gray))))
+            .collect();
+        frame.render_widget(Paragraph::new(Text::from(lines)), header_rect);
+        cursor_y += header_height + 1;
+    }
+
+    let hint_rect = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
+    let hint = match overlay.kind {
+        OverlayKind::Peers => {
+            " type to filter · ↑↓ select · click to select · /say and /plan from composer · Esc close"
+        }
+        OverlayKind::Stats => {
+            " type to filter · ↑↓ select · click to select · /stats text prints · Esc close"
+        }
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate_display(hint, inner.width as usize),
+            dim,
+        ))),
+        hint_rect,
+    );
+    let body_height = hint_rect.y.saturating_sub(cursor_y);
+    if body_height == 0 {
+        return;
+    }
+    let body = Rect::new(inner.x, cursor_y, inner.width, body_height);
+    let (list_area, detail_area) = if body.width >= 76 && body.height >= 4 {
+        let split = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
+            .split(body);
+        (split[0], split[1])
+    } else if body.height >= 8 {
+        let split =
+            Layout::vertical([Constraint::Percentage(55), Constraint::Percentage(45)]).split(body);
+        (split[0], split[1])
+    } else {
+        (body, Rect::new(body.x, body.y, 0, 0))
+    };
+
+    // Build visual rows with section headers for peers.
+    enum Row {
+        Header(&'static str),
+        Item {
+            item_index: usize,
+            filtered_pos: usize,
+        },
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    let mut selected_row = 0usize;
+    let mut last_section: Option<&'static str> = None;
+    for (pos, &item_index) in overlay.filtered.iter().enumerate() {
+        let item = &overlay.items[item_index];
+        if last_section != Some(item.section) {
+            last_section = Some(item.section);
+            rows.push(Row::Header(item.section));
+        }
+        if pos == overlay.selected {
+            selected_row = rows.len();
+        }
+        rows.push(Row::Item {
+            item_index,
+            filtered_pos: pos,
+        });
+    }
+    let list_height = list_area.height as usize;
+    let start_row = selected_row
+        .saturating_sub(list_height / 2)
+        .min(rows.len().saturating_sub(list_height));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if overlay.filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  no matches — Backspace to edit the filter",
+            dim,
+        )));
+    } else {
+        for (offset, row) in rows.iter().skip(start_row).take(list_height).enumerate() {
+            match row {
+                Row::Header(section) => {
+                    lines.push(Line::from(Span::styled(
+                        format!(" ─ {section} ─"),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                }
+                Row::Item {
+                    item_index,
+                    filtered_pos,
+                } => {
+                    let item = &overlay.items[*item_index];
+                    let selected = *filtered_pos == overlay.selected;
+                    let style = if selected {
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(Color::Gray)
+                    };
+                    let text = truncate_display(
+                        &format!("  {}", item.label),
+                        list_area.width.saturating_sub(1) as usize,
+                    );
+                    lines.push(Line::from(Span::styled(text, style)));
+                    click_regions.push(ClickRegion {
+                        rect: Rect::new(
+                            list_area.x,
+                            list_area.y + offset as u16,
+                            list_area.width,
+                            1,
+                        ),
+                        action: ClickAction::OverlayRow(*item_index),
+                    });
+                }
+            }
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)),
+        Rect::new(list_area.x, list_area.y, list_area.width, list_area.height),
+    );
+
+    if detail_area.width > 2 && detail_area.height > 1 {
+        let detail_lines: Vec<Line<'static>> = if let Some(item) = overlay.selected_item() {
+            wrap_text(&item.detail, detail_area.width.saturating_sub(2) as usize)
+                .into_iter()
+                .take(detail_area.height as usize)
+                .map(|line| Line::from(Span::styled(line, Style::default().fg(Color::Gray))))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        frame.render_widget(Paragraph::new(Text::from(detail_lines)), detail_area);
+    }
 }
 
 fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
@@ -883,6 +1476,39 @@ mod tests {
         let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
         assert!(UnicodeWidthStr::width(text.as_str()) <= 10);
         assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn item_cache_key_tracks_cell_visual_state() {
+        let base = CellView {
+            call_id: "c".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "d".into(),
+            code: "echo hi".into(),
+            running: true,
+            status: 0,
+            output: String::new(),
+            output_path: String::new(),
+            duration_ms: 0,
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            expanded: false,
+        };
+        let item = Item::Cell(base.clone());
+        let key1 = item_key(&item, "⠋");
+        let key2 = item_key(&item, "⠙");
+        assert_ne!(key1, key2, "running spinner must invalidate its own cell");
+        let mut expanded = base.clone();
+        expanded.expanded = true;
+        let key3 = item_key(&Item::Cell(expanded), "⠋");
+        assert_ne!(key1, key3);
+        let mut finished = base;
+        finished.running = false;
+        finished.output = "hi".into();
+        let key4 = item_key(&Item::Cell(finished), "⠋");
+        assert_ne!(key1, key4);
     }
 
     #[test]

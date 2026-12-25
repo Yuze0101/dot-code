@@ -1081,6 +1081,7 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "serde_json",
+ "tempfile",
  "unicode-width",
 ]
 

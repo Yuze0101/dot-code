@@ -245,6 +245,11 @@ PeerSession }`. On submit the handle moves to a worker thread running `Session::
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
 queues follow-ups until `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
+The TUI enables mouse capture: cell headers are clickable to toggle expansion, wheel scrolls
+the transcript or moves overlay selection, picker rows select and apply on second click, and
+overlay rows select. Transcript items are rendered through a width-keyed cache in `App`
+(`RenderCache`: per-item fingerprint incl. spinner/expanded state, rendered lines and cell
+header offsets); only changed items re-render, and only the visible line window is cloned/highlighted.
 The layout has no side tab panel: header, transcript (user/assistant/reasoning/cells with
 expandable code/output/tables; assistant Markdown rendered by `markdown.rs` using
 `pulldown-cmark` into styled Ratatui lines with wrapping, headings, emphasis, inline/block code,
@@ -254,8 +259,15 @@ line 2), composer and footer. Header/info/footer lines are width-fitted with sty
 truncation; running header shows a spinner and elapsed seconds; footer shows temporary notices
 (6 s), queue/scroll state, and adaptive key hints. Streaming events keep the user's scroll
 position; `Ctrl+End` follows the bottom again and `Down` at the bottom re-enables auto-scroll.
-Composer supports `Ctrl+U` clear and `Ctrl+W` delete-word; `/stats` prints the session's
-harness metrics summary. Secondary content moved into centered filterable overlays:
+Composer supports `Ctrl+U` clear, `Ctrl+W` delete-word, `Alt/Ctrl+↑/↓` input history, and a
+`lines a-b/n` title for wrapped input. Transcript scroll has a right-side scrollbar, position
+in footer, and clickable `↓ N new lines` marker. Cells auto-expand on failure/conflict (success
+stays collapsed); `Ctrl+O` toggles all and mouse click toggles one. Overlays: `/peers` is a
+sectioned Peers/Events/Messages/Alerts viewer with live filter and detail pane; `/stats` is a
+metrics overlay with aggregate header + recent turns (`/stats text` prints plain summary);
+`/queue` manages follow-ups (edit/reorder/send-next/delete). `Ctrl+F` or `/find` opens a live
+transcript search bar with highlight and match navigation. Session/resume pickers and header
+show peer name/role when present. Secondary content moved into centered filterable overlays:
 `/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
 sessions; Enter resume, Ctrl+A archive/unarchive, Ctrl+D/Delete twice delete), `/context`
 (view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (online peers by name/role +

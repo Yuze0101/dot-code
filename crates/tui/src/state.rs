@@ -2,10 +2,13 @@ use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::CodeModeRuntime;
 use dot_code_core::context::{self, ContextFile};
+use dot_code_core::metrics::{aggregate, read_session_metrics};
 use dot_code_core::provider::ModelInfo;
 use dot_code_core::session::TranscriptStore;
 use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
+use ratatui::layout::Rect;
+use ratatui::text::Line;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -43,6 +46,135 @@ pub struct CellView {
     pub expanded: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClickAction {
+    ToggleCell(String),
+    PickerRow(usize),
+    OverlayRow(usize),
+    FollowBottom,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClickRegion {
+    pub rect: Rect,
+    pub action: ClickAction,
+}
+
+pub struct CachedRender {
+    pub key: u64,
+    pub lines: Vec<Line<'static>>,
+    pub cell_headers: Vec<(String, usize)>,
+}
+
+#[derive(Default)]
+pub struct RenderCache {
+    pub width: usize,
+    pub entries: Vec<CachedRender>,
+}
+
+pub struct SearchState {
+    pub query: String,
+    pub matches: Vec<usize>,
+    pub selected: usize,
+    pub pending_scroll: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayKind {
+    Peers,
+    Stats,
+}
+
+#[derive(Clone, Debug)]
+pub struct OverlayItem {
+    pub section: &'static str,
+    pub label: String,
+    pub detail: String,
+}
+
+pub struct ListOverlay {
+    pub kind: OverlayKind,
+    pub query: String,
+    pub items: Vec<OverlayItem>,
+    pub filtered: Vec<usize>,
+    pub selected: usize,
+    pub header: String,
+}
+
+impl ListOverlay {
+    pub fn new(kind: OverlayKind, items: Vec<OverlayItem>, header: String) -> Self {
+        let mut overlay = Self {
+            kind,
+            query: String::new(),
+            items,
+            filtered: Vec::new(),
+            selected: 0,
+            header,
+        };
+        overlay.refilter();
+        overlay
+    }
+
+    pub fn refilter(&mut self) {
+        let needle = self.query.trim().to_lowercase();
+        self.filtered = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                needle.is_empty()
+                    || item.section.to_lowercase().contains(&needle)
+                    || item.label.to_lowercase().contains(&needle)
+                    || item.detail.to_lowercase().contains(&needle)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.selected = if self.filtered.is_empty() {
+            0
+        } else if self.query.is_empty() {
+            self.selected.min(self.filtered.len() - 1)
+        } else {
+            0
+        };
+    }
+
+    pub fn push_char(&mut self, ch: char) {
+        if self.query.chars().count() < 128 {
+            self.query.push(ch);
+            self.refilter();
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.query.pop().is_some() {
+            self.refilter();
+        }
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        if self.filtered.is_empty() {
+            self.selected = 0;
+            return;
+        }
+        let max = self.filtered.len() as isize - 1;
+        self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+    }
+
+    pub fn select_first(&mut self) {
+        self.selected = 0;
+    }
+
+    pub fn select_last(&mut self) {
+        self.selected = self.filtered.len().saturating_sub(1);
+    }
+
+    pub fn selected_item(&self) -> Option<&OverlayItem> {
+        self.filtered
+            .get(self.selected)
+            .and_then(|&index| self.items.get(index))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
     User(String),
@@ -59,6 +191,8 @@ pub enum Item {
 pub struct ActiveInfo {
     pub session_id: String,
     pub title: String,
+    pub name: Option<String>,
+    pub role: Option<String>,
     pub cwd: PathBuf,
     pub tool: String,
     pub model: Option<String>,
@@ -132,7 +266,19 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "stats",
         usage: "/stats",
-        description: "show harness metrics for this session",
+        description: "open the harness metrics overlay (/stats text prints)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "find",
+        usage: "/find <text>",
+        description: "search transcript; Ctrl+F also opens the search bar",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "queue",
+        usage: "/queue",
+        description: "manage queued follow-up messages",
         takes_arg: false,
     },
     SlashCommand {
@@ -218,6 +364,7 @@ pub enum PickerKind {
     Sessions,
     Context,
     Peers,
+    Queue,
 }
 
 impl PickerKind {
@@ -230,6 +377,7 @@ impl PickerKind {
             Self::Sessions => "Sessions",
             Self::Context => "Context",
             Self::Peers => "Peers",
+            Self::Queue => "Queued messages",
         }
     }
 
@@ -243,6 +391,9 @@ impl PickerKind {
             }
             Self::Peers => {
                 " ↑↓ select · /say <id> <text> sends · /plan <text> publishes · Esc close"
+            }
+            Self::Queue => {
+                " ↑↓ select · Enter edit · Alt+↑↓ reorder · Ctrl+Enter send next · Ctrl+D/Delete remove · Esc close"
             }
             _ => {
                 " ↑↓ / PgUp PgDn select · type to filter · Backspace edit · Enter apply · Esc cancel"
@@ -376,6 +527,9 @@ pub struct App {
     pub peers: Vec<MemberInfo>,
     pub messages: Vec<Message>,
     pub peer_alerts: Vec<String>,
+    pub peers_overlay: Option<ListOverlay>,
+    pub stats_overlay: Option<ListOverlay>,
+    pub search: Option<SearchState>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
     pub context_error: Option<String>,
@@ -397,6 +551,14 @@ pub struct App {
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
     pub slash_selected: usize,
+    pub input_history: Vec<String>,
+    pub history_index: Option<usize>,
+    pub history_draft: String,
+    pub expand_all_cells: bool,
+    pub click_regions: Vec<ClickRegion>,
+    pub render_cache: RenderCache,
+    pub unseen_lines: usize,
+    pub last_total_lines: usize,
 }
 
 impl App {
@@ -427,6 +589,9 @@ impl App {
             peers: Vec::new(),
             messages: Vec::new(),
             peer_alerts: Vec::new(),
+            peers_overlay: None,
+            stats_overlay: None,
+            search: None,
             sessions: Vec::new(),
             context_items: Vec::new(),
             context_error: None,
@@ -448,6 +613,14 @@ impl App {
             pending_delete: None,
             ctrl_c_at: None,
             slash_selected: 0,
+            input_history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
+            expand_all_cells: false,
+            click_regions: Vec::new(),
+            render_cache: RenderCache::default(),
+            unseen_lines: 0,
+            last_total_lines: 0,
         }
     }
 
@@ -459,6 +632,7 @@ impl App {
         self.composer.clear();
         self.composer_cursor = 0;
         self.slash_selected = 0;
+        self.history_index = None;
     }
 
     pub fn insert_char(&mut self, ch: char) {
@@ -466,6 +640,7 @@ impl App {
         self.composer.insert(at, ch);
         self.composer_cursor = at + 1;
         self.slash_selected = 0;
+        self.history_index = None;
     }
 
     pub fn insert_str(&mut self, text: &str) {
@@ -475,6 +650,7 @@ impl App {
         self.composer.splice(at..at, chars);
         self.composer_cursor = at + count;
         self.slash_selected = 0;
+        self.history_index = None;
     }
 
     pub fn backspace(&mut self) {
@@ -482,6 +658,7 @@ impl App {
             self.composer_cursor -= 1;
             self.composer.remove(self.composer_cursor);
             self.slash_selected = 0;
+            self.history_index = None;
         }
     }
 
@@ -489,6 +666,60 @@ impl App {
         if self.composer_cursor < self.composer.len() {
             self.composer.remove(self.composer_cursor);
             self.slash_selected = 0;
+            self.history_index = None;
+        }
+    }
+
+    pub fn record_history(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        if self.input_history.last().map(String::as_str) != Some(text) {
+            self.input_history.push(text.to_string());
+            if self.input_history.len() > 100 {
+                self.input_history.remove(0);
+            }
+        }
+        self.history_index = None;
+        self.history_draft.clear();
+    }
+
+    pub fn set_composer_text(&mut self, text: &str) {
+        self.composer = text.chars().collect();
+        self.composer_cursor = self.composer.len();
+        self.slash_selected = 0;
+    }
+
+    pub fn history_prev(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        if self.history_index.is_none() {
+            self.history_draft = self.composer_text();
+            self.history_index = Some(self.input_history.len());
+        }
+        let index = self.history_index.unwrap_or(0).saturating_sub(1);
+        if let Some(text) = self.input_history.get(index).cloned() {
+            self.history_index = Some(index);
+            self.set_composer_text(&text);
+        }
+    }
+
+    pub fn history_next(&mut self) {
+        let Some(index) = self.history_index else {
+            return;
+        };
+        if index + 1 < self.input_history.len() {
+            let next = index + 1;
+            if let Some(text) = self.input_history.get(next).cloned() {
+                self.history_index = Some(next);
+                self.set_composer_text(&text);
+            }
+        } else {
+            let draft = self.history_draft.clone();
+            self.history_index = None;
+            self.set_composer_text(&draft);
         }
     }
 
@@ -502,6 +733,7 @@ impl App {
             self.composer.remove(self.composer_cursor);
         }
         self.slash_selected = 0;
+        self.history_index = None;
     }
 
     pub fn scroll_up(&mut self, lines: usize) {
@@ -519,11 +751,52 @@ impl App {
         self.scroll = (self.scroll.saturating_add(lines)).min(self.max_scroll);
         if self.scroll >= self.max_scroll {
             self.auto_scroll = true;
+            self.unseen_lines = 0;
         }
     }
 
     pub fn follow_bottom(&mut self) {
         self.auto_scroll = true;
+        self.unseen_lines = 0;
+    }
+
+    pub fn search_open(&mut self, query: &str) {
+        self.search = Some(SearchState {
+            query: query.to_string(),
+            matches: Vec::new(),
+            selected: 0,
+            pending_scroll: true,
+        });
+    }
+
+    pub fn search_push(&mut self, ch: char) {
+        if let Some(search) = self.search.as_mut() {
+            if search.query.chars().count() < 128 {
+                search.query.push(ch);
+                search.selected = 0;
+                search.pending_scroll = true;
+            }
+        }
+    }
+
+    pub fn search_backspace(&mut self) {
+        if let Some(search) = self.search.as_mut() {
+            if search.query.pop().is_some() {
+                search.selected = 0;
+                search.pending_scroll = true;
+            }
+        }
+    }
+
+    pub fn search_step(&mut self, delta: isize) {
+        if let Some(search) = self.search.as_mut() {
+            if search.matches.is_empty() {
+                return;
+            }
+            let len = search.matches.len() as isize;
+            search.selected = ((search.selected as isize + delta).rem_euclid(len)) as usize;
+            search.pending_scroll = true;
+        }
     }
 
     pub fn move_left(&mut self) {
@@ -553,9 +826,12 @@ impl App {
 
     pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
         let meta = handle.session.meta.clone();
+        let profile = dot_code_peering::read_profile(&handle.session.dir);
         self.info = Some(ActiveInfo {
             session_id: meta.id.clone(),
             title: meta.title.clone(),
+            name: profile.name.or_else(|| meta.name.clone()),
+            role: profile.role.or_else(|| meta.role.clone()),
             cwd: PathBuf::from(&meta.cwd),
             tool: meta.tool.clone(),
             model: meta.model.clone(),
@@ -567,6 +843,12 @@ impl App {
             self.items = history_from_session(&handle.session);
             self.scroll = 0;
             self.auto_scroll = true;
+            self.unseen_lines = 0;
+            self.last_total_lines = 0;
+            self.render_cache = RenderCache::default();
+            self.peers_overlay = None;
+            self.stats_overlay = None;
+            self.search = None;
         }
         self.available_tools = handle
             .runtime
@@ -584,9 +866,12 @@ impl App {
     pub fn sync_info_from_active(&mut self) {
         if let Some(handle) = &self.active {
             let meta = &handle.session.meta;
+            let profile = dot_code_peering::read_profile(&handle.session.dir);
             self.info = Some(ActiveInfo {
                 session_id: meta.id.clone(),
                 title: meta.title.clone(),
+                name: profile.name.or_else(|| meta.name.clone()),
+                role: profile.role.or_else(|| meta.role.clone()),
                 cwd: PathBuf::from(&meta.cwd),
                 tool: meta.tool.clone(),
                 model: meta.model.clone(),
@@ -738,7 +1023,7 @@ impl App {
                     .sessions
                     .iter()
                     .filter(|meta| !meta.archived && Some(&meta.id) != current_id.as_ref())
-                    .map(session_picker_item)
+                    .map(|meta| session_picker_item(meta, &self.home))
                     .collect();
                 if items.is_empty() {
                     return Err(
@@ -752,7 +1037,8 @@ impl App {
             PickerKind::Sessions => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let items = session_manager_items(&self.sessions, current_id.as_deref());
+                let items =
+                    session_manager_items(&self.sessions, current_id.as_deref(), &self.home);
                 if items.is_empty() {
                     return Err("No saved sessions yet".to_string());
                 }
@@ -862,6 +1148,363 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Peers, items, None));
                 Ok(())
             }
+            PickerKind::Queue => {
+                if self.followups.is_empty() {
+                    return Err("No queued messages".to_string());
+                }
+                let items = self
+                    .followups
+                    .iter()
+                    .enumerate()
+                    .map(|(index, text)| {
+                        let first = text.lines().next().unwrap_or("").trim();
+                        let preview: String = first.chars().take(72).collect();
+                        PickerItem {
+                            value: index.to_string(),
+                            label: format!("#{} · {preview}", index + 1),
+                            detail: text.clone(),
+                        }
+                    })
+                    .collect();
+                self.picker = Some(Picker::new(PickerKind::Queue, items, None));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn refresh_queue_picker(&mut self, query: String, prefer: usize) -> Result<(), String> {
+        if self.followups.is_empty() {
+            self.picker = None;
+            return Err("No queued messages left".to_string());
+        }
+        let items = self
+            .followups
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let first = text.lines().next().unwrap_or("").trim();
+                let preview: String = first.chars().take(72).collect();
+                PickerItem {
+                    value: index.to_string(),
+                    label: format!("#{} · {preview}", index + 1),
+                    detail: text.clone(),
+                }
+            })
+            .collect();
+        let mut picker = Picker::new(PickerKind::Queue, items, None);
+        picker.query = query;
+        picker.refilter();
+        if !picker.filtered.is_empty() {
+            picker.selected = prefer.min(picker.filtered.len() - 1);
+        }
+        self.picker = Some(picker);
+        Ok(())
+    }
+
+    pub fn remove_followup(&mut self, index: usize) -> Option<String> {
+        if index < self.followups.len() {
+            Some(self.followups.remove(index))
+        } else {
+            None
+        }
+    }
+
+    pub fn move_followup(&mut self, index: usize, delta: isize) -> usize {
+        if self.followups.is_empty() {
+            return 0;
+        }
+        let len = self.followups.len();
+        let index = index.min(len - 1);
+        let target = (index as isize + delta).clamp(0, len as isize - 1) as usize;
+        if target != index {
+            let item = self.followups.remove(index);
+            self.followups.insert(target, item);
+        }
+        target
+    }
+
+    pub fn active_overlay(&self) -> Option<&ListOverlay> {
+        self.peers_overlay.as_ref().or(self.stats_overlay.as_ref())
+    }
+
+    pub fn active_overlay_mut(&mut self) -> Option<&mut ListOverlay> {
+        if self.peers_overlay.is_some() {
+            self.peers_overlay.as_mut()
+        } else {
+            self.stats_overlay.as_mut()
+        }
+    }
+
+    pub fn close_overlays(&mut self) {
+        self.peers_overlay = None;
+        self.stats_overlay = None;
+    }
+
+    pub fn open_peers_overlay(&mut self) -> Result<(), String> {
+        self.refresh_peers();
+        let now = dot_code_peering::now_ms();
+        let self_id = self.info.as_ref().map(|info| info.session_id.clone());
+        let mut items = Vec::new();
+        let mut peers: Vec<&MemberInfo> = self
+            .peers
+            .iter()
+            .filter(|member| Some(&member.session_id) != self_id.as_ref())
+            .collect();
+        peers.sort_by(|a, b| {
+            let online = |member: &MemberInfo| !PeerSession::online(member, now);
+            online(a)
+                .cmp(&online(b))
+                .then_with(|| b.updated_at_ms.cmp(&a.updated_at_ms))
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        for member in peers {
+            let online = PeerSession::online(member, now);
+            let label_name = dot_code_peering::member_label(member);
+            let short: String = member.session_id.chars().take(8).collect();
+            let mut label = format!(
+                "{label_name} ({short}) · {}",
+                if online {
+                    member.status.as_str()
+                } else {
+                    "offline"
+                }
+            );
+            if !member.role.trim().is_empty() {
+                label.push_str(&format!(" · {}", member.role));
+            }
+            let mut detail = format!(
+                "session: {}
+name: {}
+role: {}
+status: {}
+pid: {}
+cwd: {}
+plan: {}
+last edit: {}",
+                member.session_id,
+                member.name,
+                member.role,
+                if online {
+                    member.status.as_str()
+                } else {
+                    "offline"
+                },
+                member.pid,
+                member.cwd,
+                member.plan.replace('\n', " "),
+                member.last_edit_summary
+            );
+            for change in member.changes.iter().take(5) {
+                let paths = change
+                    .paths
+                    .iter()
+                    .map(|path| path.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                detail.push_str(&format!("\n  edit: {paths} — {}", change.summary));
+            }
+            items.push(OverlayItem {
+                section: "Peers",
+                label,
+                detail,
+            });
+        }
+        if let Some(info) = &self.info {
+            let root = peers_root(self.home.root(), &info.cwd);
+            let events = dot_code_peering::query_events(
+                &root,
+                &dot_code_peering::EventQuery {
+                    since: None,
+                    limit: 40,
+                    kind: None,
+                    from: None,
+                },
+            );
+            for event in events.into_iter().rev() {
+                let from = if event.from_name.trim().is_empty() {
+                    event.from.chars().take(8).collect::<String>()
+                } else {
+                    format!(
+                        "{} ({})",
+                        event.from_name,
+                        event.from.chars().take(8).collect::<String>()
+                    )
+                };
+                let summary = dot_code_peering::summarize_event(&event);
+                items.push(OverlayItem {
+                    section: "Events",
+                    label: format!("{} · {from} · {summary}", event.kind),
+                    detail: format!(
+                        "id: {}\ntime_ms: {}\nfrom: {}\nkind: {}\nto: {}\nsummary: {}\ndata:\n{}",
+                        event.id,
+                        event.ts_ms,
+                        from,
+                        event.kind,
+                        event.to.unwrap_or_default(),
+                        summary,
+                        serde_json::to_string_pretty(&event.data).unwrap_or_default()
+                    ),
+                });
+            }
+            for message in self.messages.iter().rev().take(40) {
+                let from = if message.from_name.trim().is_empty() {
+                    message.from.chars().take(8).collect::<String>()
+                } else {
+                    format!(
+                        "{} ({})",
+                        message.from_name,
+                        message.from.chars().take(8).collect::<String>()
+                    )
+                };
+                items.push(OverlayItem {
+                    section: "Messages",
+                    label: format!("from {from} · {}", truncate_inline(&message.text, 64)),
+                    detail: format!(
+                        "id: {}\nfrom: {}\nto: {}\ntime_ms: {}\n\n{}",
+                        message.id, from, message.to, message.timestamp_ms, message.text
+                    ),
+                });
+            }
+        }
+        for (index, alert) in self.peer_alerts.iter().rev().enumerate() {
+            items.push(OverlayItem {
+                section: "Alerts",
+                label: format!("conflict alert #{}", index + 1),
+                detail: alert.clone(),
+            });
+        }
+        if items.is_empty() {
+            return Err(
+                "No peers, events, messages or conflict alerts in this workspace".to_string(),
+            );
+        }
+        self.peers_overlay = Some(ListOverlay::new(OverlayKind::Peers, items, String::new()));
+        Ok(())
+    }
+
+    pub fn open_stats_overlay(&mut self) -> Result<(), String> {
+        let Some(info) = self.info.as_ref() else {
+            return Err("No active session".to_string());
+        };
+        let records = read_session_metrics(&info.dir);
+        if records.is_empty() {
+            return Err("No harness metrics recorded yet for this session".to_string());
+        }
+        let summary = aggregate(&records);
+        let tool_bits = summary
+            .by_tool
+            .iter()
+            .map(|(tool, stats)| format!("{tool} {}", stats.calls))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let header = format!(
+            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}\n{}",
+            summary.turns,
+            summary.completed,
+            summary.cancelled,
+            summary.errors,
+            summary.duration_ms as f64 / 1000.0,
+            summary.model_requests,
+            summary.tool_calls,
+            summary.input_tokens,
+            summary.output_tokens,
+            summary.cached_tokens,
+            summary.stale_conflicts,
+            summary.posthoc_conflicts,
+            if tool_bits.is_empty() {
+                "tools: -".to_string()
+            } else {
+                format!("tools: {tool_bits}")
+            }
+        );
+        let mut items = Vec::new();
+        for record in records.iter().rev() {
+            let label = format!(
+                "turn #{} · {} · {} steps · {:.2}s · {} tool calls · stale {} · posthoc {}",
+                record.turn,
+                record.status,
+                record.steps,
+                record.duration_ms as f64 / 1000.0,
+                record.tool_calls.len(),
+                record.stale_conflicts,
+                record.posthoc_conflicts
+            );
+            let mut detail = format!(
+                "session: {}\nmodel: {}\ntools: {} ({})\neffort: {}\ntime: {}ms · steps {}\nusage: in {} · out {} · cached {} · cost {}\nconflicts: stale {} · posthoc {} · retries {} · provider errors {} · context reloads {} · rollbacks {} · effort changes {}\nrequests ({}):",
+                record.session_id,
+                record.model,
+                record.tools_enabled.join(", "),
+                if record.auto_tools { "auto" } else { "fixed" },
+                record.effort.as_deref().unwrap_or("auto"),
+                record.duration_ms,
+                record.steps,
+                record.usage.input_tokens,
+                record.usage.output_tokens,
+                record.usage.cached_tokens,
+                record
+                    .cost_usd
+                    .map(|cost| format!("${cost:.4}"))
+                    .unwrap_or_else(|| "-".to_string()),
+                record.stale_conflicts,
+                record.posthoc_conflicts,
+                record.provider_retries,
+                record.provider_errors,
+                record.context_reloads,
+                record.context_rollbacks,
+                record.effort_changes,
+                record.requests.len()
+            );
+            for request in &record.requests {
+                detail.push_str(&format!(
+                    "\n  step {} attempt {} · {}ms · first delta {} · calls {} · in {} out {} cached {} · text {}c · reasoning {}c",
+                    request.step,
+                    request.attempt,
+                    request.duration_ms,
+                    request.first_delta_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "-".to_string()),
+                    request.tool_calls,
+                    request.input_tokens,
+                    request.output_tokens,
+                    request.cached_tokens,
+                    request.text_chars,
+                    request.reasoning_chars
+                ));
+            }
+            for call in &record.tool_calls {
+                detail.push_str(&format!(
+                    "\n  {}:{} · {} · {}ms · desc: {} · code {}c/{}l · out {}c · edit {} · timeout {} · conflict {} · posthoc {} · bindings {} · table {}",
+                    call.tool,
+                    call.action,
+                    if call.status == 0 && !call.conflict { "ok" } else { "failed" },
+                    call.duration_ms,
+                    if call.description.is_empty() { "-" } else { &call.description },
+                    call.code_chars,
+                    call.code_lines,
+                    call.output_chars,
+                    call.editing_count,
+                    call.timeout_s.map(|value| value.to_string()).unwrap_or_else(|| "-".to_string()),
+                    call.conflict,
+                    call.posthoc_conflict,
+                    call.bindings_count,
+                    call.has_table
+                ));
+            }
+            items.push(OverlayItem {
+                section: "Turns",
+                label,
+                detail,
+            });
+        }
+        self.stats_overlay = Some(ListOverlay::new(OverlayKind::Stats, items, header));
+        Ok(())
+    }
+
+    pub fn toggle_cell(&mut self, call_id: &str) {
+        for item in &mut self.items {
+            if let Item::Cell(cell) = item
+                && cell.call_id == call_id
+            {
+                cell.expanded = !cell.expanded;
+            }
         }
     }
 
@@ -873,7 +1516,7 @@ impl App {
     ) -> Result<(), String> {
         self.refresh_sessions();
         let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-        let items = session_manager_items(&self.sessions, current_id.as_deref());
+        let items = session_manager_items(&self.sessions, current_id.as_deref(), &self.home);
         if items.is_empty() {
             self.picker = None;
             return Err("No saved sessions left".to_string());
@@ -1058,7 +1701,7 @@ impl App {
                     value.chars().take(8).collect::<String>()
                 ))
             }
-            PickerKind::Context | PickerKind::Peers => Ok(String::new()),
+            PickerKind::Context | PickerKind::Peers | PickerKind::Queue => Ok(String::new()),
         }
     }
 
@@ -1191,7 +1834,7 @@ impl App {
                     bindings: Vec::new(),
                     table: None,
                     conflict: false,
-                    expanded: false,
+                    expanded: self.expand_all_cells,
                 }));
             }
             AgentEvent::ToolFinished {
@@ -1217,6 +1860,9 @@ impl App {
                     cell.conflict = conflict;
                     cell.action = action;
                     cell.tool = tool;
+                    if status != 0 || conflict {
+                        cell.expanded = true;
+                    }
                 }
                 self.refresh_context();
                 self.status = "thinking".to_string();
@@ -1299,6 +1945,7 @@ impl App {
             .iter()
             .any(|item| matches!(item, Item::Cell(cell) if cell.expanded));
         let target = !any_expanded;
+        self.expand_all_cells = target;
         for item in &mut self.items {
             if let Item::Cell(cell) = item {
                 cell.expanded = target;
@@ -1353,11 +2000,15 @@ impl App {
     }
 }
 
-fn session_manager_items(sessions: &[SessionMeta], current_id: Option<&str>) -> Vec<PickerItem> {
+fn session_manager_items(
+    sessions: &[SessionMeta],
+    current_id: Option<&str>,
+    home: &Home,
+) -> Vec<PickerItem> {
     sessions
         .iter()
         .map(|meta| {
-            let mut item = session_picker_item(meta);
+            let mut item = session_picker_item(meta, home);
             if meta.archived {
                 item.label.push_str("  [archived]");
             }
@@ -1419,9 +2070,27 @@ fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<PickerItem> 
         .collect()
 }
 
-fn session_picker_item(meta: &SessionMeta) -> PickerItem {
+fn session_picker_item(meta: &SessionMeta, home: &Home) -> PickerItem {
     let short = meta.id.chars().take(8).collect::<String>();
-    let mut detail = format!("{short} · {}", meta.tool);
+    let mut detail = format!("{short}");
+    let profile = dot_code_peering::read_profile(&home.session_dir(&meta.id));
+    let name = profile.name.or_else(|| meta.name.clone());
+    let role = profile.role.or_else(|| meta.role.clone());
+    if let Some(name) = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        detail.push_str(&format!(" · name {name}"));
+    }
+    if let Some(role) = role
+        .as_deref()
+        .map(str::trim)
+        .filter(|role| !role.is_empty())
+    {
+        detail.push_str(&format!(" · role {role}"));
+    }
+    detail.push_str(&format!(" · {}", meta.tool));
     if !meta.cwd.is_empty() {
         detail.push_str(&format!(" · {}", meta.cwd));
     }
@@ -1435,6 +2104,17 @@ fn session_picker_item(meta: &SessionMeta) -> PickerItem {
         value: meta.id.clone(),
         label: meta.title.clone(),
         detail,
+    }
+}
+
+fn truncate_inline(text: &str, max_chars: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max_chars {
+        line
+    } else {
+        let mut out: String = line.chars().take(max_chars).collect();
+        out.push('…');
+        out
     }
 }
 
@@ -1544,6 +2224,9 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     cell.status = if failed { 1 } else { 0 };
                     cell.output = output;
                     cell.conflict = cell.output.starts_with("[conflict]");
+                    if failed {
+                        cell.expanded = true;
+                    }
                 }
             }
             _ => {}
@@ -1685,6 +2368,176 @@ mod slash_tests {
         app.insert_str("abc");
         app.clear_composer();
         assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
+    fn stats_overlay_builds_from_metrics_and_filters() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let dir = temp.path().join("session-1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut record = dot_code_core::metrics::TurnMetrics {
+            version: 1,
+            model: "fake-model".into(),
+            status: "completed".into(),
+            duration_ms: 1200,
+            steps: 2,
+            tools_enabled: vec!["bash".into()],
+            tool_calls: vec![dot_code_core::metrics::ToolCallMetric {
+                tool: "bash".into(),
+                action: "eval".into(),
+                status: 0,
+                duration_ms: 40,
+                description: "test run".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        dot_code_core::metrics::append_turn_metrics(&dir, &mut record).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home,
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "session-1".into(),
+            title: "test".into(),
+            name: None,
+            role: None,
+            cwd: PathBuf::from("/tmp"),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            dir,
+        });
+        app.open_stats_overlay().unwrap();
+        let overlay = app.stats_overlay.as_ref().unwrap();
+        assert_eq!(overlay.items.len(), 1);
+        assert!(overlay.header.contains("turns 1"));
+        assert!(overlay.header.contains("bash 1"));
+        let detail = &overlay.selected_item().unwrap().detail;
+        assert!(detail.contains("model: fake-model"));
+        assert!(detail.contains("bash:eval"));
+        assert!(detail.contains("test run"));
+        let overlay = app.stats_overlay.as_mut().unwrap();
+        overlay.push_char('z');
+        overlay.push_char('z');
+        overlay.push_char('z');
+        assert!(overlay.selected_item().is_none());
+        overlay.backspace();
+        overlay.backspace();
+        overlay.backspace();
+        assert_eq!(overlay.filtered.len(), 1);
+    }
+
+    #[test]
+    fn queue_management_moves_removes_and_reorders() {
+        let mut app = app();
+        app.followups = vec!["one".into(), "two".into(), "three".into()];
+        let target = app.move_followup(2, -2);
+        assert_eq!(target, 0);
+        assert_eq!(app.followups, vec!["three", "one", "two"]);
+        let target = app.move_followup(0, 1);
+        assert_eq!(target, 1);
+        assert_eq!(app.followups, vec!["one", "three", "two"]);
+        assert_eq!(app.remove_followup(1).as_deref(), Some("three"));
+        assert_eq!(app.followups, vec!["one", "two"]);
+        assert!(app.remove_followup(99).is_none());
+    }
+
+    #[test]
+    fn input_history_recalls_previous_entries_and_draft() {
+        let mut app = app();
+        app.record_history("first prompt");
+        app.record_history("second prompt");
+        app.record_history("second prompt");
+        assert_eq!(app.input_history.len(), 2);
+        app.set_composer_text("draft");
+        app.history_prev();
+        assert_eq!(app.composer_text(), "second prompt");
+        app.history_prev();
+        assert_eq!(app.composer_text(), "first prompt");
+        app.history_prev();
+        assert_eq!(app.composer_text(), "first prompt");
+        app.history_next();
+        assert_eq!(app.composer_text(), "second prompt");
+        app.history_next();
+        assert_eq!(app.composer_text(), "draft");
+    }
+
+    #[test]
+    fn search_state_steps_through_matches_with_wrap() {
+        let mut app = app();
+        app.search_open("needle");
+        assert_eq!(app.search.as_ref().unwrap().query, "needle");
+        app.search.as_mut().unwrap().matches = vec![2, 5, 9];
+        app.search_step(1);
+        assert_eq!(app.search.as_ref().unwrap().selected, 1);
+        app.search_step(1);
+        assert_eq!(app.search.as_ref().unwrap().selected, 2);
+        app.search_step(1);
+        assert_eq!(app.search.as_ref().unwrap().selected, 0);
+        app.search_step(-1);
+        assert_eq!(app.search.as_ref().unwrap().selected, 2);
+        app.search_backspace();
+        assert_eq!(app.search.as_ref().unwrap().query, "needl");
+        assert_eq!(app.search.as_ref().unwrap().selected, 0);
+    }
+
+    #[test]
+    fn failed_and_conflicting_cells_auto_expand() {
+        let mut app = app();
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "ok".into(),
+            code: "true".into(),
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            status: 0,
+            duration_ms: 1,
+            output_path: String::new(),
+            output_preview: String::new(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+        });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c2".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "bad".into(),
+            code: "false".into(),
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c2".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            status: 1,
+            duration_ms: 1,
+            output_path: String::new(),
+            output_preview: "boom".into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+        });
+        let cells: Vec<&CellView> = app
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Cell(cell) => Some(cell),
+                _ => None,
+            })
+            .collect();
+        assert!(!cells[0].expanded);
+        assert!(cells[1].expanded);
     }
 
     #[test]

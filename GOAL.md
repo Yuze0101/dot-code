@@ -159,6 +159,15 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   composer `Ctrl+U`/`Ctrl+W`; `/stats` prints session harness metrics; tests added for
   scroll preservation, word delete, span fitting/token formatting.
 
+- 2026-12-25: TUI experience batch 2 (decisions 1–10): mouse capture (click cell header toggle,
+  wheel scroll/selection, picker click select/apply, overlay row select); full queue management
+  (`/queue`: edit, Alt+↑↓ reorder, Ctrl+Enter send next, Delete remove); width-keyed per-item
+  render cache with visible-window cloning; sectioned `/peers` overlay with filter + detail;
+  live transcript search (`Ctrl+F` / `/find`, highlight, jump); scrollbar + position + clickable
+  `↓ N new lines` marker; display-only name/role in header/session pickers; multiline composer
+  line indicator + input history; smart cell auto-expand on failure/conflict; `/stats` overlay
+  with aggregate header and recent turn drilldown (`/stats text` plain). Unit tests 16 in TUI.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

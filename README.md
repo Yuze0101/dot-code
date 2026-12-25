@@ -229,6 +229,13 @@ for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes 
 `Enter` runs it (argument-taking commands are completed with a trailing space), and `Esc` clears
 the input. The palette stays open while the command name has no whitespace.
 
+Mouse support is enabled (`Shift+drag` still selects terminal text): click a cell header to
+expand/collapse that cell, wheel scrolls the transcript (or moves selection inside pickers and
+overlays), click picker rows to select and click again to apply, and click rows in `/peers` or
+`/stats` to select them. Failed/conflicting cells auto-expand; successful cells stay collapsed
+(click header or `Ctrl+O` toggles all). A right-side scrollbar, `scrolled x/y` footer hint and a
+clickable `↓ N new lines` marker make off-bottom reading clear.
+
 Interactive overlays (also reachable from the slash palette):
 
 - `/model`, `/effort`, `/tool` (F2/F3/F4): centered filterable pickers with `↑/↓`, `PgUp/PgDn`,
@@ -239,8 +246,17 @@ Interactive overlays (also reachable from the slash palette):
   deletes selected (active session cannot be deleted).
 - `/context`: browse `transcript.json` items; `Ctrl+D` or `Delete` removes the selected item
   (undo with `/restore` from `last_good.json`).
-- `/peers`: browse online peers by name/role with plan and last edit, recent workspace events,
-  persistent inbox messages and conflict alerts.
+- `/peers`: sectioned swarm observer (Peers / Events / Messages / Alerts) with live filter,
+  selected-item detail pane (full plan, event data, message body, conflict text) and mouse/keyboard
+  selection.
+- `/stats`: harness metrics overlay with aggregate header (turns, time, requests, tokens,
+  conflicts, tool counts) and recent turns; each turn shows model, steps, requests, tool:action
+  usage, durations, tokens and conflicts. `/stats text` prints the plain summary instead.
+- `/queue`: manage queued follow-up messages — `Enter` edits the selected item back into the
+  composer, `Alt+↑/↓` reorders, `Ctrl+Enter` moves it to the front (sent next), `Delete`/`Ctrl+D`
+  removes.
+- Search: `Ctrl+F` or `/find <text>` opens a live search bar in the footer; matches are
+  highlighted in the transcript, `↑/↓` or `Enter` jumps across them, `Esc` closes.
 
 Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives current session),
 `/unarchive <id|prefix>`, `/rm [id|prefix]` (no id opens the sessions manager), and headless CLI
@@ -250,18 +266,24 @@ Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear i
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll (streaming no longer
 snaps you back while scrolled up), `Ctrl+End` follow the bottom again, `Home/End` move the
 composer cursor, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
-expand/collapse cells, `F2` model picker, `F3` effort picker, `F4` code mode picker, `F5`
-refresh. Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc`
-cancel, `Backspace` edit the filter. The header, info strip and footer are width-clipped with
-right-aligned running status/timer; footer notices are temporary priority text. The info
-strip shows compact context counts (e.g. `~3.8k/1M`) and keeps the conflict marker visible.
+expand/collapse cells, `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
+model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh. Inside a picker: type to
+filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.
+The composer title shows `lines a-b/n` for wrapped/multiline input. The header shows session
+name when set, plus a right-aligned running status/spinner/timer; header, info strip and footer
+are width-clipped. Footer notices are temporary priority text (6 s). The info strip shows
+compact context counts (e.g. `~3.8k/1M`) and keeps the conflict marker visible. Transcript
+rendering is cached per item/width, so streaming only re-renders the changing item and long
+sessions scroll without re-wrapping every Markdown/cell block. Session/resume pickers display
+peer name and role when present.
 
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume [id|prefix]`, `/rename <title>`,
 `/rm [id|prefix]`, `/archive [id|prefix]`, `/unarchive <id|prefix>`, `/model` (or `/model refresh`,
 `/model <id>`), `/effort` (or `/effort <level>`), `/tool` (or `/tool <auto|mode>`),
-`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/stats`, `/peers`, `/plan <text>`,
-`/say <id> <text>`, `/refresh`, `/quit`. `/stats` prints the current session's harness metrics
-summary (model, code modes, actions, durations, tokens) into the transcript.
+`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`,
+`/queue`, `/peers`, `/plan <text>`, `/say <id> <text>`, `/refresh`, `/quit`. `/stats` prints the
+current session's harness metrics summary (model, code modes, actions, durations, tokens) into the
+transcript when given `text`, or opens the stats overlay by default.
 
 ## ACP v1
 
