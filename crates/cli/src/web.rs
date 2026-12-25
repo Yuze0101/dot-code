@@ -83,14 +83,34 @@ pub fn run(config: WebConfig, args: WebArgs) -> Result<i32> {
             Ok(0)
         }
         WebCommand::Usage => {
-            println!(
-                "web search backend: {}",
-                config
-                    .searxng_url
-                    .as_deref()
-                    .filter(|value| !value.trim().is_empty())
-                    .unwrap_or("not configured (set web.searxng_url in ~/.dot-code/config.json)")
-            );
+            match config
+                .searxng_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                Some(url) => println!("web search backend: SearXNG at {url}"),
+                None => println!("web search backend: TinyFish keyless MCP (default)"),
+            }
+            let keyed = std::env::var("TINYFISH_API_KEY")
+                .ok()
+                .is_some_and(|value| !value.trim().is_empty());
+            if config
+                .searxng_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                println!(
+                    "tinyfish key: {}",
+                    if keyed {
+                        "TINYFISH_API_KEY set"
+                    } else {
+                        "not set (keyless mode, 50 searches/day per network)"
+                    }
+                );
+            }
             println!("timeout: {}s", config.timeout().as_secs());
             println!("max results: {}", config.max_results());
             println!("max preview chars: {}", config.max_preview_chars());

@@ -1,4 +1,4 @@
-//! Open-web helpers: SearXNG search and bounded HTML/text fetch.
+//! Open-web helpers: SearXNG or keyless TinyFish search and bounded HTML/text fetch.
 //!
 //! These helpers are environment services for code mode, not model tools. They
 //! run out of process through `dot-code web ... --json` for JavaScript and
@@ -28,10 +28,13 @@ const USER_AGENT: &str = concat!("dot-code/", env!("CARGO_PKG_VERSION"));
 const ACCEPT_HEADER: &str =
     "text/html,application/xhtml+xml,text/plain,text/markdown,application/json;q=0.9,*/*;q=0.1";
 const HTML_WIDTH: usize = 100;
+const TINYFISH_MCP_URL: &str = "https://agent.tinyfish.ai/mcp";
+const MCP_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebConfig {
     /// Base URL of a SearXNG instance, e.g. `http://127.0.0.1:8080`.
+    /// When unset, `web_search` uses TinyFish's keyless MCP search.
     #[serde(default)]
     pub searxng_url: Option<String>,
     #[serde(default)]
@@ -271,14 +274,29 @@ fn title_from_text(text: &str, markdown: bool) -> String {
 pub fn search(config: &WebConfig, query: &str, limit: Option<usize>) -> Result<Vec<SearchHit>> {
     let query = query.trim();
     ensure!(!query.is_empty(), "Search query is empty");
-    let base = config
+    let desired = limit
+        .unwrap_or_else(|| config.max_results())
+        .clamp(1, MAX_RESULTS);
+    let searxng = config
         .searxng_url
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .context(
-            "Web search is not configured; set `web.searxng_url` in ~/.dot-code/config.json to your SearXNG base URL",
-        )?;
+        .filter(|value| !value.is_empty());
+    if let Some(base) = searxng {
+        return search_searxng(config, base, query, desired);
+    }
+    let key = std::env::var("TINYFISH_API_KEY")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    search_tinyfish(config, TINYFISH_MCP_URL, key.as_deref(), query, desired)
+}
+
+fn search_searxng(
+    config: &WebConfig,
+    base: &str,
+    query: &str,
+    desired: usize,
+) -> Result<Vec<SearchHit>> {
     let base = validate_http_url(base)?;
     let base = base.trim_end_matches('/');
     let endpoint = if base.ends_with("/search") {
@@ -310,9 +328,10 @@ pub fn search(config: &WebConfig, query: &str, limit: Option<usize>) -> Result<V
         .get("results")
         .and_then(serde_json::Value::as_array)
         .context("SearXNG response is missing a results array")?;
-    let desired = limit
-        .unwrap_or_else(|| config.max_results())
-        .clamp(1, MAX_RESULTS);
+    collect_hits(results, desired)
+}
+
+fn collect_hits(results: &[serde_json::Value], desired: usize) -> Result<Vec<SearchHit>> {
     let mut seen = HashSet::new();
     let mut hits = Vec::new();
     for item in results {
@@ -345,6 +364,206 @@ pub fn search(config: &WebConfig, query: &str, limit: Option<usize>) -> Result<V
     Ok(hits)
 }
 
+fn mcp_post(
+    agent: &ureq::Agent,
+    url: &str,
+    payload: &serde_json::Value,
+    headers: &[(&str, &str)],
+    what: &str,
+) -> Result<(Option<String>, String)> {
+    let body = serde_json::to_string(payload)?;
+    let mut request = agent
+        .post(url)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json, text/event-stream")
+        .set("User-Agent", USER_AGENT);
+    for (name, value) in headers {
+        request = request.set(name, value);
+    }
+    let response = match request.send_string(&body) {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, response)) => {
+            let detail = read_limited(response, 16 * 1024, what)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+                .filter(|text| !text.is_empty())
+                .map(|text| {
+                    serde_json::from_str::<serde_json::Value>(&text)
+                        .ok()
+                        .and_then(|value| {
+                            value
+                                .pointer("/error/message")
+                                .or_else(|| value.get("error"))
+                                .or_else(|| value.pointer("/result/content/0/text"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or(text)
+                });
+            if let Some(detail) = detail {
+                bail!(
+                    "{what} failed with HTTP {code}: {}",
+                    truncate_chars(&clean_inline(&detail, 500), 500)
+                );
+            }
+            bail!("{what} failed with HTTP {code} for {url}")
+        }
+        Err(ureq::Error::Transport(error)) => bail!("{what} failed for {url}: {error}"),
+    };
+    let session = response.header("mcp-session-id").map(str::to_string);
+    let bytes = read_limited(response, MCP_MAX_RESPONSE_BYTES, what)?;
+    Ok((session, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn decode_jsonrpc(body: &str, what: &str) -> Result<serde_json::Value> {
+    fn from_message(value: &serde_json::Value) -> Option<Result<serde_json::Value, String>> {
+        let object = value.as_object()?;
+        if !object.contains_key("id") || object.contains_key("method") {
+            return None;
+        }
+        if let Some(error) = object.get("error") {
+            let message = error
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("MCP request failed");
+            return Some(Err(message.to_string()));
+        }
+        Some(
+            object
+                .get("result")
+                .cloned()
+                .ok_or_else(|| "MCP response has no result".to_string()),
+        )
+    }
+    let handle = |value: &serde_json::Value| -> Option<Result<serde_json::Value>> {
+        from_message(value)
+            .map(|result| result.map_err(|error| anyhow::anyhow!("{what} failed: {error}")))
+    };
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(result) = handle(&value)
+    {
+        return result;
+    }
+    for line in body.lines() {
+        let line = line.trim();
+        let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+        if !payload.starts_with('{') {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(payload)
+            && let Some(result) = handle(&value)
+        {
+            return result;
+        }
+    }
+    bail!("{what} returned an invalid MCP response")
+}
+
+fn first_text(result: &serde_json::Value) -> Option<&str> {
+    result
+        .get("content")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .find_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+        })
+}
+
+fn tinyfish_tool_error(result: &serde_json::Value) -> Option<String> {
+    if result.get("isError").and_then(serde_json::Value::as_bool) != Some(true) {
+        return None;
+    }
+    if let Some(error) = result
+        .pointer("/structuredContent/error")
+        .and_then(serde_json::Value::as_str)
+        && !error.trim().is_empty()
+    {
+        return Some(error.trim().to_string());
+    }
+    let text = first_text(result)?;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+        && let Some(error) = value.get("error").and_then(serde_json::Value::as_str)
+        && !error.trim().is_empty()
+    {
+        return Some(error.trim().to_string());
+    }
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn search_tinyfish(
+    config: &WebConfig,
+    endpoint: &str,
+    api_key: Option<&str>,
+    query: &str,
+    desired: usize,
+) -> Result<Vec<SearchHit>> {
+    let agent = agent(config);
+    let mut session: Option<String> = None;
+    let mut call_headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(key) = api_key {
+        call_headers.push(("X-API-Key", key));
+        let initialize = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "dot-code", "version": env!("CARGO_PKG_VERSION")}
+            }
+        });
+        let init_headers = [("X-API-Key", key)];
+        let (mcp_session, body) = mcp_post(
+            &agent,
+            endpoint,
+            &initialize,
+            &init_headers,
+            "TinyFish initialize",
+        )?;
+        decode_jsonrpc(&body, "TinyFish initialize")?;
+        let mcp_session = mcp_session
+            .context("TinyFish MCP initialize did not return an Mcp-Session-Id header")?;
+        let notification = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        });
+        let notify_headers = [("X-API-Key", key), ("Mcp-Session-Id", mcp_session.as_str())];
+        mcp_post(
+            &agent,
+            endpoint,
+            &notification,
+            &notify_headers,
+            "TinyFish initialize",
+        )?;
+        session = Some(mcp_session);
+    } else {
+        call_headers.push(("X-TinyFish-Access-Mode", "keyless"));
+    }
+    if let Some(session) = &session {
+        call_headers.push(("Mcp-Session-Id", session.as_str()));
+    }
+    let call = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "search", "arguments": {"query": query}}
+    });
+    let (_, body) = mcp_post(&agent, endpoint, &call, &call_headers, "TinyFish search")?;
+    let result = decode_jsonrpc(&body, "TinyFish search")?;
+    if let Some(error) = tinyfish_tool_error(&result) {
+        bail!("TinyFish search failed: {error}");
+    }
+    let text = first_text(&result).context("TinyFish search returned no text content")?;
+    let payload: serde_json::Value =
+        serde_json::from_str(text).context("TinyFish search returned invalid JSON")?;
+    let results = payload
+        .get("results")
+        .and_then(serde_json::Value::as_array)
+        .context("TinyFish search response is missing results")?;
+    collect_hits(results, desired)
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContentKind {
     Html,
@@ -538,6 +757,7 @@ mod tests {
     struct TestServer {
         addr: SocketAddr,
         hits: Arc<Mutex<Vec<String>>>,
+        raw: Arc<Mutex<Vec<String>>>,
         stop: Arc<AtomicBool>,
         handle: Option<JoinHandle<()>>,
     }
@@ -550,15 +770,18 @@ mod tests {
                 .expect("nonblocking listener");
             let addr = listener.local_addr().expect("server addr");
             let hits = Arc::new(Mutex::new(Vec::new()));
+            let raw = Arc::new(Mutex::new(Vec::new()));
             let stop = Arc::new(AtomicBool::new(false));
             let thread_hits = hits.clone();
+            let thread_raw = raw.clone();
             let thread_stop = stop.clone();
             let handle = thread::spawn(move || {
                 while !thread_stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
                             let hits = thread_hits.clone();
-                            let _ = handle_connection(stream, &responder, &hits);
+                            let raw = thread_raw.clone();
+                            let _ = handle_connection(stream, &responder, &hits, &raw);
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(5));
@@ -570,6 +793,7 @@ mod tests {
             Self {
                 addr,
                 hits,
+                raw,
                 stop,
                 handle: Some(handle),
             }
@@ -581,6 +805,10 @@ mod tests {
 
         fn hits(&self) -> Vec<String> {
             self.hits.lock().unwrap().clone()
+        }
+
+        fn raw(&self) -> Vec<String> {
+            self.raw.lock().unwrap().clone()
         }
     }
 
@@ -597,32 +825,54 @@ mod tests {
         mut stream: TcpStream,
         responder: &impl Fn(&str) -> Reply,
         hits: &Arc<Mutex<Vec<String>>>,
+        raw: &Arc<Mutex<Vec<String>>>,
     ) -> std::io::Result<()> {
         use std::io::{Read as _, Write as _};
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut request = Vec::new();
         let mut buf = [0u8; 1024];
-        loop {
+        let mut header_end = None;
+        while header_end.is_none() && request.len() <= 64 * 1024 {
             let n = stream.read(&mut buf)?;
             if n == 0 {
                 break;
             }
             request.extend_from_slice(&buf[..n]);
-            if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                break;
-            }
-            if request.len() > 64 * 1024 {
-                break;
+            header_end = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .map(|index| index + 4);
+        }
+        if let Some(header_end) = header_end {
+            let headers = String::from_utf8_lossy(&request[..header_end]);
+            let content_length = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                })
+                .unwrap_or(0);
+            let expected = header_end + content_length;
+            while request.len() < expected {
+                let n = stream.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
             }
         }
-        let text = String::from_utf8_lossy(&request);
+        let text = String::from_utf8_lossy(&request).into_owned();
         let target = text
             .lines()
             .next()
             .and_then(|line| line.split_whitespace().nth(1))
-            .unwrap_or("/");
-        hits.lock().unwrap().push(target.to_string());
-        let reply = responder(target);
+            .unwrap_or("/")
+            .to_string();
+        hits.lock().unwrap().push(target.clone());
+        raw.lock().unwrap().push(text);
+        let reply = responder(&target);
         let reason = match reply.status {
             200 => "OK",
             302 => "Found",
@@ -657,9 +907,98 @@ mod tests {
     }
 
     #[test]
-    fn search_requires_configured_searxng_url() {
-        let error = search(&WebConfig::default(), "rust", None).unwrap_err();
-        assert!(format!("{error:#}").contains("searxng_url"), "{error:#}");
+    fn search_uses_tinyfish_keyless_when_searxng_is_not_configured() {
+        let inner = serde_json::json!({
+            "query": "tiny",
+            "results": [
+                {"position": 1, "title": " Tiny Hit ", "url": "https://tiny.test/1", "snippet": "free snippet"},
+                {"position": 2, "title": "Duplicate", "url": "https://tiny.test/1", "snippet": "dup"},
+                {"position": 3, "title": "Second", "url": "https://tiny.test/2", "snippet": "second"}
+            ]
+        })
+        .to_string();
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "content": [{"type": "text", "text": inner}]
+            }
+        })
+        .to_string();
+        let server = TestServer::start(move |path| {
+            assert_eq!(path, "/mcp");
+            Reply::new(200, "application/json", body.clone())
+        });
+        let config = WebConfig {
+            timeout_s: Some(5),
+            ..WebConfig::default()
+        };
+        let hits =
+            search_tinyfish(&config, &format!("{}/mcp", server.url()), None, "tiny", 2).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Tiny Hit");
+        assert_eq!(hits[0].url, "https://tiny.test/1");
+        assert_eq!(hits[0].snippet, "free snippet");
+        assert_eq!(hits[1].url, "https://tiny.test/2");
+        let raw = server.raw();
+        assert_eq!(raw.len(), 1);
+        let lower = raw[0].to_ascii_lowercase();
+        assert!(
+            lower.contains("x-tinyfish-access-mode: keyless"),
+            "{}",
+            raw[0]
+        );
+        assert!(raw[0].contains("\"name\":\"search\""), "{}", raw[0]);
+    }
+
+    #[test]
+    fn search_tinyfish_surfaces_keyless_quota_errors_and_sse_responses() {
+        let error_body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": "quota used up"}],
+                "structuredContent": {"error": "Free TinyFish search quota exhausted"}
+            }
+        })
+        .to_string();
+        let server =
+            TestServer::start(move |_| Reply::new(200, "application/json", error_body.clone()));
+        let config = WebConfig {
+            timeout_s: Some(5),
+            ..WebConfig::default()
+        };
+        let error = search_tinyfish(&config, &format!("{}/mcp", server.url()), None, "tiny", 2)
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("Free TinyFish search quota exhausted"),
+            "{error:#}"
+        );
+
+        let inner = serde_json::json!({
+            "results": [{"title": "SSE Hit", "url": "https://sse.test/1", "snippet": "event data"}]
+        })
+        .to_string();
+        let message = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"content": [{"type": "text", "text": inner}]}
+        })
+        .to_string();
+        let sse_body = format!("event: message\ndata: {message}\n\n");
+        let sse_server =
+            TestServer::start(move |_| Reply::new(200, "text/event-stream", sse_body.clone()));
+        let hits = search_tinyfish(
+            &config,
+            &format!("{}/mcp", sse_server.url()),
+            None,
+            "tiny",
+            5,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "SSE Hit");
     }
 
     #[test]
