@@ -780,6 +780,15 @@ fn draw_new_output_marker(
     });
 }
 
+fn dim_span(mut span: Span<'static>) -> Span<'static> {
+    span.style = span.style.add_modifier(Modifier::DIM);
+    span
+}
+
+fn dim_line(line: Line<'static>) -> Line<'static> {
+    Line::from(line.spans.into_iter().map(dim_span).collect::<Vec<_>>())
+}
+
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
@@ -816,10 +825,13 @@ fn draw_cell(
     } else {
         ("✓".to_string(), success_style())
     };
-    let mut header = format!(" {marker} {} · {}", cell.tool, cell.action);
+    let header_style = base_style.add_modifier(Modifier::BOLD);
+    let mut header_parts: Vec<(String, Style)> = vec![
+        (format!(" {marker} "), header_style),
+        (format!("{} · {}", cell.tool, cell.action), header_style),
+    ];
     if !cell.description.trim().is_empty() {
-        header.push_str(" · ");
-        header.push_str(cell.description.trim());
+        header_parts.push((format!(" · {}", cell.description.trim()), dim_style()));
     }
     if cell.running {
         let frame = SPINNER
@@ -827,32 +839,34 @@ fn draw_cell(
             .position(|glyph| *glyph == spinner)
             .unwrap_or(0);
         let dots = ".".repeat(1 + frame % 3);
-        header.push_str(&format!(" · working{dots}"));
+        header_parts.push((format!(" · working{dots}"), dim_style()));
     } else {
-        header.push_str(&format!(" · {}ms", cell.duration_ms));
+        header_parts.push((format!(" · {}ms", cell.duration_ms), dim_style()));
         if cell.status != 0 {
-            header.push_str(&format!(" · status {}", cell.status));
+            header_parts.push((
+                format!(" · status {}", cell.status),
+                error_style().add_modifier(Modifier::BOLD),
+            ));
         }
         let (added, removed) = widgets::diff_stats(&cell.output);
         if added > 0 || removed > 0 {
-            header.push_str(&format!(" · +{added}/-{removed}"));
+            header_parts.push((format!(" · +{added}/-{removed}"), dim_style()));
         }
         if cell.output.len() >= 1024 {
-            header.push_str(&format!(" · {}", format_size(cell.output.len())));
+            header_parts.push((
+                format!(" · {}", format_size(cell.output.len())),
+                dim_style(),
+            ));
         }
     }
-    if !cell.expanded {
-        header.push_str(" · ▸");
-    } else {
-        header.push_str(" · ▾");
-    }
+    header_parts.push((
+        format!(" · {}", if cell.expanded { "▾" } else { "▸" }),
+        dim_style(),
+    ));
     cell_headers.push((cell.call_id.clone(), lines.len()));
-    lines.push(Line::from(Span::styled(
-        truncate_display(&header, width),
-        base_style.add_modifier(Modifier::BOLD),
-    )));
+    lines.push(Line::from(fit_spans(header_parts, width)));
     let output_style = if cell.status == 0 {
-        Style::default()
+        dim_style()
     } else {
         error_style()
     };
@@ -861,7 +875,11 @@ fn draw_cell(
             let code_lines = wrap_text(&cell.code, width.saturating_sub(6).max(8));
             for line in code_lines.into_iter().take(80) {
                 let mut spans = vec![Span::styled("   │ ", dim_style())];
-                spans.extend(widgets::highlight_code_line(&line, &cell.tool));
+                spans.extend(
+                    widgets::highlight_code_line(&line, &cell.tool)
+                        .into_iter()
+                        .map(dim_span),
+                );
                 lines.push(Line::from(spans));
             }
         }
@@ -884,9 +902,18 @@ fn draw_cell(
                 }
                 let mut spans = vec![Span::styled("   │ ", dim_style())];
                 if is_diff {
-                    spans.push(Span::styled(piece, widgets::diff_line_style(raw)));
+                    let style = if cell.status == 0 {
+                        widgets::diff_line_style(raw).add_modifier(Modifier::DIM)
+                    } else {
+                        widgets::diff_line_style(raw)
+                    };
+                    spans.push(Span::styled(piece, style));
                 } else if is_json {
-                    spans.extend(widgets::highlight_code_line(&piece, "json"));
+                    spans.extend(
+                        widgets::highlight_code_line(&piece, "json")
+                            .into_iter()
+                            .map(dim_span),
+                    );
                 } else {
                     spans.push(Span::styled(piece, output_style));
                 }
@@ -904,7 +931,7 @@ fn draw_cell(
             )));
         }
         if let Some(table) = &cell.table {
-            lines.extend(widgets::table_lines(table));
+            lines.extend(widgets::table_lines(table).into_iter().map(dim_line));
             lines.push(Line::from(Span::styled(
                 format!(
                     "   {} row{} total",
