@@ -223,8 +223,9 @@ data uses shade-density bars (`░▒▓█`) and block sparklines (`▁▂▃�
 with dotted `┄/┊` rules instead of boxes. The first line of the chrome is: colors are mostly
 the terminal default foreground with restrained ANSI semantic colors (green success, red error,
 yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
-the brand badge, title/name/cwd/id and right-aligned running status (dot spinner + Claude-style
-active verb + elapsed/token count, with a slow Codex-style brightness shimmer on the active verb);
+the brand badge and title/name/cwd/id; while a turn runs, a status line appears at the bottom
+above the info strip (dot spinner + Claude-style active verb + elapsed/token count, with a slow
+Codex-style brightness shimmer on the active verb);
 workspace basename and short id appear in the header; a compact single-line info strip above the
 composer shows only core metrics: model + code mode, context progress bar/percentage (token
 details only when wide), and online/total peers plus a conflict marker. Full metrics live in
@@ -237,9 +238,11 @@ cells. The empty session shows a designed welcome panel (session/workspace/model
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
 bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
 next notice); errors and important events stay in the transcript. Collapsed tool cells render
-as a single dim line (header only); expand with click or `Ctrl+O`. Successful expandable content
-(code/output/table) is dim; normal user/assistant body text stays at default brightness; errors
-keep semantic red/yellow. The welcome screen shows an animated dot wave under the dot-matrix
+as a single dim line (header only); expand with click or `Ctrl+O`. User messages render as a shaded full-width prompt block with `❯`; successful expandable
+content (code/output/table) is dim; normal user/assistant body text stays at default brightness;
+errors keep semantic red/yellow. The system guidance asks the model to send a brief one/two
+sentence message explaining what it is about to do before its first tool call or extended
+reasoning, so long runs stay oriented. The welcome screen shows an animated dot wave under the dot-matrix
 wordmark while empty and stops redrawing once a conversation starts. Assistant replies are rendered
 as Markdown: headings, bold/italic/strikethrough, inline code, fenced code blocks with a gutter,
 bullet/ordered lists with task markers, block quotes, links and horizontal rules (tables stay as

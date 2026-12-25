@@ -205,6 +205,12 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   + shimmer wave (Codex-like) and Claude-style status with elapsed/token count; writing caret
   dot pulse; welcome dot wave animation only while empty; body bright vs collapsible dim.
 
+- 2026-12-25: TUI orientation pass: running/thinking status moved from header to a bottom line
+  above the info strip (spinner + active verb shimmer + elapsed/token count); user messages render
+  as shaded `❯` prompt blocks for clear turn boundaries; base guidance now requires the model to
+  open each new request with a short plain-language plan message before tool calls/extended
+  reasoning.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

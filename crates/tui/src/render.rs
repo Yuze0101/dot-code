@@ -281,6 +281,26 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
     hasher.finish()
 }
 
+fn render_user_message(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
+    let bg = Style::default().bg(Color::DarkGray);
+    let text_style = Style::default().bg(Color::DarkGray);
+    let prefix_style = accent_style().bg(Color::DarkGray);
+    let wrap_width = width.saturating_sub(3).max(8);
+    for (index, line) in wrap_text(text, wrap_width).into_iter().enumerate() {
+        let prefix = if index == 0 { " ❯ " } else { "   " };
+        let used = 3 + UnicodeWidthStr::width(line.as_str());
+        let pad = width.saturating_sub(used);
+        lines.push(Line::from(vec![
+            Span::styled(
+                prefix.to_string(),
+                if index == 0 { prefix_style } else { bg },
+            ),
+            Span::styled(line, text_style),
+            Span::styled(" ".repeat(pad), bg),
+        ]));
+    }
+}
+
 fn render_reasoning(lines: &mut Vec<Line<'static>>, text: &str, expanded: bool, width: usize) {
     let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
     let raw_lines: Vec<&str> = text.lines().collect();
@@ -311,15 +331,7 @@ fn render_item(
     let dim = dim_style();
     let normal = Style::default();
     match item {
-        Item::User(text) => push_text_lines(
-            lines,
-            text,
-            width,
-            "› ",
-            "  ",
-            Style::default(),
-            accent_style(),
-        ),
+        Item::User(text) => render_user_message(lines, text, width),
         Item::Assistant(text) => {
             lines.extend(render_markdown(
                 text,
@@ -553,9 +565,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.click_regions.clear();
     let composer_height = 4;
+    let status_height = if app.running.is_some() { 1 } else { 0 };
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
+        Constraint::Length(status_height),
         Constraint::Length(1),
         Constraint::Length(composer_height),
         Constraint::Length(1),
@@ -563,47 +577,43 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .split(area);
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
-    draw_near_input_info(frame, chunks[2], app);
-    draw_composer(frame, chunks[3], app);
-    draw_footer(frame, chunks[4], app);
+    if status_height > 0 {
+        draw_status_line(frame, chunks[2], app);
+    }
+    draw_near_input_info(frame, chunks[3], app);
+    draw_composer(frame, chunks[4], app);
+    draw_footer(frame, chunks[5], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[3], area, app, &matches);
+            draw_slash_palette(frame, chunks[4], area, app, &matches);
         }
+    }
+}
+
+fn running_verb(app: &App, secs: u64) -> String {
+    if app.status == "thinking" {
+        let words = ["Thinking…", "Dotting…", "Pondering…", "Weaving…"];
+        words[(secs / 5) as usize % words.len()].to_string()
+    } else if let Some(mode) = app.status.strip_suffix(" eval") {
+        format!("Running {mode}…")
+    } else if let Some(mode) = app.status.strip_suffix(" inspect") {
+        format!("Inspecting {mode}…")
+    } else if app.status == "idle" {
+        "Working…".to_string()
+    } else {
+        format!("{}…", app.status)
     }
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let info = app.info.as_ref();
     let title = info.map(|info| info.title.as_str()).unwrap_or("no session");
-    let (status_text, status_spans) = if let Some(running) = &app.running {
-        let secs = running.started.elapsed().as_secs();
-        let verb = if app.status == "thinking" {
-            let words = ["Thinking…", "Dotting…", "Pondering…", "Weaving…"];
-            words[(secs / 5) as usize % words.len()].to_string()
-        } else if let Some(mode) = app.status.strip_suffix(" eval") {
-            format!("Running {mode}…")
-        } else if let Some(mode) = app.status.strip_suffix(" inspect") {
-            format!("Inspecting {mode}…")
-        } else if app.status == "idle" {
-            "Working…".to_string()
-        } else {
-            format!("{}…", app.status)
-        };
-        let tail = format!(
-            " · {secs}s · ↓ {} tokens ",
-            format_tokens(app.output_tokens)
-        );
-        let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
-        let plain = format!("{spinner} {verb}{tail}");
-        let mut spans = vec![Span::styled(format!("{spinner} "), accent_style())];
-        spans.extend(shimmer_line(&verb, app.tick));
-        spans.push(Span::styled(tail, dim_style()));
-        (plain, spans)
+    let (status_text, status_spans) = if app.running.is_some() {
+        (String::new(), Vec::new())
     } else {
         let status_style = match app.status.as_str() {
             "error" => error_style(),
@@ -650,10 +660,42 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         Paragraph::new(Line::from(fit_spans(parts, left_width))),
         cols[0],
     );
-    frame.render_widget(
-        Paragraph::new(Line::from(status_spans)).alignment(Alignment::Right),
-        cols[1],
+    if right_width > 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(status_spans)).alignment(Alignment::Right),
+            cols[1],
+        );
+    }
+}
+
+fn draw_status_line(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(running) = &app.running else {
+        return;
+    };
+    let secs = running.started.elapsed().as_secs();
+    let verb = running_verb(app, secs);
+    let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
+    let mut spans = vec![Span::styled(format!(" {spinner} "), accent_style())];
+    spans.extend(shimmer_line(&verb, app.tick));
+    spans.push(Span::styled(
+        format!(" · {secs}s · ↓ {} tokens", format_tokens(app.output_tokens)),
+        dim_style(),
+    ));
+    let width = area.width as usize;
+    let plain = format!(
+        " {spinner} {verb} · {secs}s · ↓ {} tokens",
+        format_tokens(app.output_tokens)
     );
+    let spans = if UnicodeWidthStr::width(plain.as_str()) > width {
+        // Drop token count on narrow panes but keep the shimmering verb.
+        let mut parts = vec![Span::styled(format!(" {spinner} "), accent_style())];
+        parts.extend(shimmer_line(&verb, app.tick));
+        parts.push(Span::styled(format!(" · {secs}s"), dim_style()));
+        parts
+    } else {
+        spans
+    };
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {

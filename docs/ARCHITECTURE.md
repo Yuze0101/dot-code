@@ -255,8 +255,9 @@ stay in the transcript. A shared visual component kit (`state::widgets` + metric
 (`░▒▓█`), block sparklines (`▁▂▃▄▅▆▇█`), borderless dotted-rule panels, semantic badges and
 aligned tables. Dot-matrix Braille marks are brand-only (dot wordmark, header badge, breathing
 status spinner); all other visualizations use ordinary blocks/line glyphs. The header
-carries the dot badge/title/name/cwd/id + right status (running status uses a Claude-style
-active verb + elapsed/token count and a slow character shimmer wave); the single-line info strip shows only core
+carries the dot badge/title/name/cwd/id (non-running status at right); while running, a status
+line appears above the info strip with a Claude-style active verb + elapsed/token count and a
+slow character shimmer wave. User messages are shaded prompt blocks (`❯` prefix, background). the single-line info strip shows only core
 metrics (model/mode, context bar+percent, peers count/conflict). Tool cells render diff colors,
 JSON pretty/token highlighting, box-drawn tables, lightweight JS/SQL/Bash/JSON syntax coloring
 and `+N/-M`/output-size header badges. `/stats` is a KPI-card + action/tool bar-chart + sparkline
