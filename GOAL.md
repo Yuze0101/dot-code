@@ -353,6 +353,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   numbering and unindented code/continuation paragraphs in multi-block list items; added
   regression test for the exact screenshot shape plus table/list/code/link/footnote coverage.
 
+- 2026-12-25: Claude-style thinking motion: bottom running overlay rotates the six glyphs
+  `· ✢ ✳ ✶ ✻ ✽` (accent cyan, 100ms tick) with the existing shimmer verb/elapsed/tokens/tok-s;
+  message work-trace thinking blocks use static `∴` prefix, DIM + ITALIC text, keep 2-line
+  collapsed preview + clickable `+N lines ▸` / `− collapse ▴`; hover still recolors clickable
+  rows. Tests for symbol cycle and dim/italic thinking block.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

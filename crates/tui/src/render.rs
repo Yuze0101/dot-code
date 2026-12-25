@@ -24,6 +24,12 @@ const SPINNER: [&str; 16] = [
 ];
 /// Shade-density spinner for running cells (not brand dot-matrix).
 const BLOCK_SPINNER: [&str; 8] = ["░", "▒", "▓", "█", "▓", "▒", "░", "▒"];
+/// Claude-style running status glyph rotation.
+const RUN_SYMBOLS: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
+
+fn running_symbol(tick: u64) -> &'static str {
+    RUN_SYMBOLS[(tick as usize) % RUN_SYMBOLS.len()]
+}
 
 fn dim_style() -> Style {
     Style::default().add_modifier(Modifier::DIM)
@@ -472,7 +478,7 @@ fn render_reasoning(
     expanded: bool,
     width: usize,
 ) -> Option<usize> {
-    let style = Style::default().add_modifier(Modifier::ITALIC);
+    let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
     let mut wrapped = wrap_text(text.trim_end_matches('\n'), width.saturating_sub(2).max(8));
     while wrapped.len() > 1 && wrapped.last().is_some_and(|line| line.trim().is_empty()) {
         wrapped.pop();
@@ -480,7 +486,7 @@ fn render_reasoning(
     let total = wrapped.len();
     if expanded {
         for (index, line) in wrapped.iter().enumerate() {
-            let prefix = if index == 0 { "✻ " } else { "  " };
+            let prefix = if index == 0 { "∴ " } else { "  " };
             lines.push(Line::from(vec![
                 Span::styled(prefix.to_string(), style),
                 Span::styled(line.clone(), style),
@@ -495,7 +501,7 @@ fn render_reasoning(
     }
     if total <= 2 {
         for (index, line) in wrapped.iter().enumerate() {
-            let prefix = if index == 0 { "✻ " } else { "  " };
+            let prefix = if index == 0 { "∴ " } else { "  " };
             lines.push(Line::from(vec![
                 Span::styled(prefix.to_string(), style),
                 Span::styled(line.clone(), style),
@@ -505,7 +511,7 @@ fn render_reasoning(
     }
     let start = total - 2;
     for offset in 0..2 {
-        let prefix = if offset == 0 { "✻ " } else { "  " };
+        let prefix = if offset == 0 { "∴ " } else { "  " };
         lines.push(Line::from(vec![
             Span::styled(prefix.to_string(), style),
             Span::styled(wrapped[start + offset].clone(), style),
@@ -1530,6 +1536,7 @@ fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut App) {
     let elapsed = running.started.elapsed().as_secs_f64().max(0.001);
     let token_rate = app.output_tokens as f64 / elapsed;
     let verb = running_verb(app, secs);
+    let symbol = running_symbol(app.tick);
     let budget = area.width.saturating_sub(right_used) as usize;
     if budget < 8 {
         return;
@@ -1546,19 +1553,14 @@ fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut App) {
     } else {
         short_tail
     };
-    let plain = format!(" • {verb}{tail}");
+    let plain = format!(" {symbol} {verb}{tail}");
     let width = UnicodeWidthStr::width(plain.as_str()).min(budget).max(1) as u16;
     let rect = Rect::new(bottom.x, bottom.y, width, 1);
     frame.render_widget(Clear, rect);
     frame
         .buffer_mut()
         .set_style(rect, Style::default().bg(OVERLAY_BG));
-    let pulse = if (app.tick / 2) % 2 == 0 {
-        accent_style()
-    } else {
-        dim_style()
-    };
-    let mut parts: Vec<(String, Style)> = vec![(" • ".to_string(), pulse)];
+    let mut parts: Vec<(String, Style)> = vec![(format!(" {symbol} "), accent_style())];
     parts.extend(
         shimmer_line(&verb, app.tick)
             .into_iter()
@@ -2864,6 +2866,10 @@ mod tests {
         let collapsed: Vec<String> = lines.iter().map(line_text).collect();
         assert!(collapsed.iter().any(|line| line.contains("+3 lines")));
         assert!(collapsed.iter().any(|line| line.contains("five")));
+        let reasoning_span = lines[0].spans.last().unwrap();
+        assert!(reasoning_span.style.add_modifier.contains(Modifier::DIM));
+        assert!(reasoning_span.style.add_modifier.contains(Modifier::ITALIC));
+        assert!(line_text(&lines[0]).starts_with("∴ "));
         assert!(!collapsed.iter().any(|line| line.contains("one")));
         let mut expanded = Vec::new();
         render_reasoning(&mut expanded, text, true, 60);
@@ -2904,7 +2910,7 @@ mod tests {
             assert!(width <= 44, "wrapped reasoning must fit the width: {width}");
         }
         let texts: Vec<String> = lines.iter().map(line_text).collect();
-        assert!(texts[0].trim_start().starts_with("✻ "));
+        assert!(texts[0].trim_start().starts_with("∴ "));
         assert!(texts[2].contains("+"));
         assert!(texts[2].contains("line"));
         assert!(texts[2].contains('▸'));
@@ -3554,6 +3560,14 @@ mod tests {
         let (y, row) = typed_row.expect("typed row");
         assert_eq!(y, 1, "single-line typed text is vertically centered");
         assert_eq!(row.find('❯').unwrap(), 2, "typed text is left-aligned");
+    }
+
+    #[test]
+    fn running_symbol_cycles_through_claude_glyphs() {
+        let sequence: Vec<&str> = (0..6).map(running_symbol).collect();
+        assert_eq!(sequence, vec!["·", "✢", "✳", "✶", "✻", "✽"]);
+        assert_eq!(running_symbol(6), "·");
+        assert_eq!(running_symbol(13), "✢");
     }
 
     #[test]
