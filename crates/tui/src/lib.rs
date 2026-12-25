@@ -318,6 +318,7 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
         ClickAction::ToggleTurn(index) => app.toggle_turn(index),
         ClickAction::FollowBottom => app.follow_bottom(),
         ClickAction::ToggleReasoning { turn, work } => app.toggle_reasoning_item(turn, work),
+        ClickAction::ToggleDiff { activity, path } => app.toggle_diff(&activity, &path),
         ClickAction::PickerRow(rank) => {
             let confirm = app
                 .picker

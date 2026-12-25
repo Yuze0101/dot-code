@@ -14,6 +14,7 @@ use std::path::Path;
 
 const MAX_RECENT_CHANGES: usize = 32;
 const MAX_DIFF_BYTES: usize = 4096;
+const MAX_EDIT_DIFF_BYTES: usize = 1024 * 1024;
 const MAX_DIFF_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 impl PeerSession {
@@ -434,7 +435,7 @@ pub fn collect_declared_edits(
             status: status.to_string(),
             added,
             removed,
-            diff: truncate_bytes(&diff, MAX_DIFF_BYTES),
+            diff: truncate_bytes(&diff, MAX_EDIT_DIFF_BYTES),
         });
     }
     edits

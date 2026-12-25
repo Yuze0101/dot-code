@@ -311,7 +311,7 @@ fn parse(text: &str, base_style: Style) -> Vec<MdLine> {
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD);
                 builder.current.push(MdSpan {
-                    text: format!("`{code}`"),
+                    text: code.to_string(),
                     style,
                 });
             }
@@ -510,7 +510,8 @@ mod tests {
             .collect();
         assert!(joined.contains("Title"));
         assert!(joined.contains("bold"));
-        assert!(joined.contains("`code`"));
+        assert!(joined.contains("code"));
+        assert!(!joined.contains('`'), "inline code markers are parsed away");
         let title = lines
             .iter()
             .find(|line| line.spans.iter().any(|span| span.content.contains("Title")))
@@ -521,10 +522,12 @@ mod tests {
                 .iter()
                 .any(|span| span.style.add_modifier.contains(Modifier::BOLD))
         );
-        assert!(lines
-            .iter()
-            .flat_map(|line| line.spans.iter())
-            .any(|span| span.content.contains("`code`") && span.style.fg == Some(Color::Yellow)));
+        assert!(
+            lines
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .any(|span| span.content == "code" && span.style.fg == Some(Color::Yellow))
+        );
         assert!(
             lines
                 .iter()

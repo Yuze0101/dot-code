@@ -279,6 +279,10 @@ fn hash_work(work: &[WorkItem], spinner: &str, hasher: &mut DefaultHasher) {
                 activity.id.hash(hasher);
                 (activity.kind as u8).hash(hasher);
                 activity.expanded.hash(hasher);
+                activity.expanded_diffs.len().hash(hasher);
+                for path in &activity.expanded_diffs {
+                    path.hash(hasher);
+                }
                 activity.cells.len().hash(hasher);
                 for cell in &activity.cells {
                     hash_cell(cell, spinner, hasher);
@@ -552,19 +556,14 @@ fn render_turn_final(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 }
 
 fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    let wrap_width = width.saturating_sub(2).max(8);
-    let mut first = true;
-    for paragraph in text.trim().split('\n') {
-        let wrapped = wrap_text(paragraph, wrap_width);
-        for line in wrapped {
-            let prefix = if first { "• " } else { "  " };
-            first = false;
-            lines.push(Line::from(vec![
-                Span::styled(prefix.to_string(), dim_style()),
-                Span::styled(line, Style::default()),
-            ]));
-        }
-    }
+    lines.extend(render_markdown(
+        text.trim(),
+        width,
+        "• ",
+        "  ",
+        dim_style(),
+        Style::default(),
+    ));
 }
 
 fn full_bg_line(parts: Vec<(String, Style)>, width: usize, bg: Color) -> Line<'static> {
@@ -601,7 +600,16 @@ fn parse_hunk_header(line: &str) -> Option<(u64, u64)> {
     Some((parse_hunk_start(old)?, parse_hunk_start(new)?))
 }
 
-fn render_diff_block(lines: &mut Vec<Line<'static>>, edit: &FileEdit, width: usize) {
+const DIFF_PREVIEW_LINES: usize = 16;
+
+fn render_diff_block(
+    lines: &mut Vec<Line<'static>>,
+    edit: &FileEdit,
+    width: usize,
+    expanded: bool,
+    activity_id: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
     let edit_bg = if edit.status == "added" {
         DIFF_ADD_BG
     } else if edit.status == "deleted" {
@@ -609,9 +617,28 @@ fn render_diff_block(lines: &mut Vec<Line<'static>>, edit: &FileEdit, width: usi
     } else {
         DIFF_BASE_BG
     };
-    let path_budget = width.saturating_sub(26).max(12);
+    let is_meta = |line: &str| {
+        line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("--- ")
+            || line.starts_with("+++ ")
+            || line.starts_with("new file mode ")
+            || line.starts_with("deleted file mode ")
+    };
+    let diff_lines: Vec<&str> = edit.diff.lines().filter(|line| !is_meta(line)).collect();
+    let has_more = diff_lines.len() > DIFF_PREVIEW_LINES;
+    let toggle = ClickAction::ToggleDiff {
+        activity: activity_id.to_string(),
+        path: edit.path.clone(),
+    };
+    let path_budget = width.saturating_sub(28).max(12);
+    let arrow = if has_more {
+        if expanded { "▾ " } else { "▸ " }
+    } else {
+        ""
+    };
     let mut header = vec![
-        ("  ".to_string(), Style::default().bg(edit_bg)),
+        (format!("  {arrow}"), dim_style().bg(edit_bg)),
         (
             format!("✎ {} ", truncate_display(&edit.path, path_budget)),
             heading_style().bg(edit_bg),
@@ -625,24 +652,22 @@ fn render_diff_block(lines: &mut Vec<Line<'static>>, edit: &FileEdit, width: usi
     if edit.status == "added" || edit.status == "deleted" {
         header.push((format!(" {}", edit.status), dim_style().bg(edit_bg)));
     }
+    if has_more {
+        cell_headers.push((toggle.clone(), lines.len()));
+    }
     lines.push(full_bg_line(header, width, edit_bg));
 
-    let is_meta = |line: &str| {
-        line.starts_with("diff --git ")
-            || line.starts_with("index ")
-            || line.starts_with("--- ")
-            || line.starts_with("+++ ")
-            || line.starts_with("new file mode ")
-            || line.starts_with("deleted file mode ")
-    };
-    let diff_lines: Vec<&str> = edit.diff.lines().filter(|line| !is_meta(line)).collect();
     let mut old_next = 0u64;
     let mut new_next = 0u64;
     let mut numbered = false;
     let mut shown = 0usize;
-    const MAX_LINES: usize = 16;
+    let limit = if expanded {
+        diff_lines.len()
+    } else {
+        DIFF_PREVIEW_LINES
+    };
     for raw in &diff_lines {
-        if shown >= MAX_LINES {
+        if shown >= limit {
             break;
         }
         if raw.starts_with("@@") {
@@ -721,11 +746,19 @@ fn render_diff_block(lines: &mut Vec<Line<'static>>, edit: &FileEdit, width: usi
         shown += 1;
     }
     if diff_lines.len() > shown {
+        cell_headers.push((toggle, lines.len()));
         lines.push(full_bg_line(
             vec![(
-                format!("  … {} more diff lines", diff_lines.len() - shown),
+                format!("  … {} more diff lines ▸", diff_lines.len() - shown),
                 dim_style().bg(edit_bg),
             )],
+            width,
+            edit_bg,
+        ));
+    } else if expanded && has_more {
+        cell_headers.push((toggle, lines.len()));
+        lines.push(full_bg_line(
+            vec![("  − collapse diff ▴".to_string(), dim_style().bg(edit_bg))],
             width,
             edit_bg,
         ));
@@ -870,7 +903,8 @@ fn render_activity(
     }
     if effective_kind == ActivityKind::Edits {
         for edit in &edit_files {
-            render_diff_block(lines, edit, width);
+            let expanded = activity.expanded_diffs.contains(&edit.path);
+            render_diff_block(lines, edit, width, expanded, &activity.id, cell_headers);
         }
         for cell in &activity.cells {
             if cell.status != 0 || cell.conflict || cell.edits.is_empty() {
@@ -2928,6 +2962,7 @@ mod tests {
             kind: ActivityKind::Edits,
             cells: vec![sample_cell("c1", "eval", vec![sample_edit()])],
             expanded: true,
+            expanded_diffs: Default::default(),
         }));
         turn.final_text = "done".into();
         turn.running = false;
@@ -3023,6 +3058,54 @@ mod tests {
     }
 
     #[test]
+    fn long_diff_block_is_clickable_to_reveal_all_lines() {
+        let mut diff = String::from("@@ -0,0 +1,30 @@\n");
+        for line in 1..=30 {
+            diff.push_str(&format!("+line {line}\n"));
+        }
+        let edit = FileEdit {
+            path: "src/long.rs".into(),
+            status: "added".into(),
+            added: 30,
+            removed: 0,
+            diff,
+        };
+        let mut activity = ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Edits,
+            cells: vec![sample_cell("c1", "eval", vec![edit])],
+            expanded: true,
+            expanded_diffs: Default::default(),
+        };
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_activity(&mut lines, &activity, 80, "⠋", &mut headers);
+        let collapsed: String = lines.iter().map(line_text).collect();
+        assert!(collapsed.contains("… 15 more diff lines ▸"), "{collapsed}");
+        assert!(!collapsed.contains("line 30"), "{collapsed}");
+        assert!(
+            headers.iter().any(|(action, _)| matches!(
+                action,
+                ClickAction::ToggleDiff { path, .. } if path == "src/long.rs"
+            )),
+            "diff header and more row are clickable"
+        );
+
+        activity.expanded_diffs.insert("src/long.rs".into());
+        let mut expanded = Vec::new();
+        let mut expanded_headers = Vec::new();
+        render_activity(&mut expanded, &activity, 80, "⠋", &mut expanded_headers);
+        let all: String = expanded.iter().map(line_text).collect();
+        assert!(all.contains("line 30"), "expanded diff shows every line");
+        assert!(!all.contains("more diff lines"));
+        assert!(all.contains("collapse diff"));
+        assert!(expanded_headers.iter().any(|(action, _)| matches!(
+            action,
+            ClickAction::ToggleDiff { path, .. } if path == "src/long.rs"
+        )));
+    }
+
+    #[test]
     fn activity_groups_render_semantic_labels_and_nested_cells() {
         let cells = vec![
             sample_cell("c1", "eval", Vec::new()),
@@ -3038,6 +3121,7 @@ mod tests {
                 kind,
                 cells: cells.clone(),
                 expanded: true,
+                expanded_diffs: Default::default(),
             };
             let mut lines = Vec::new();
             let mut headers = Vec::new();
@@ -3059,6 +3143,7 @@ mod tests {
             kind: ActivityKind::Notebook,
             cells: vec![sample_cell("c1", "stack", Vec::new())],
             expanded: false,
+            expanded_diffs: Default::default(),
         };
         let mut lines = Vec::new();
         render_activity(&mut lines, &platform, 80, "⠋", &mut Vec::new());
@@ -3294,6 +3379,7 @@ mod tests {
             kind: ActivityKind::Commands,
             cells: vec![sample_cell("c1", "eval", Vec::new())],
             expanded: true,
+            expanded_diffs: Default::default(),
         }));
         turn.final_text = "Fixed the parser.".into();
         turn.running = false;

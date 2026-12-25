@@ -319,6 +319,14 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   carries started_at_ms. Tests for thinking sidecar/history restore, zero-edit filtering,
   narration/activity styling and hover highlight.
 
+- 2026-12-25: Diff/table follow-ups: edit diff blocks are clickable (file header or
+  `… N more diff lines ▸` toggles `expanded_diffs` per activity/file) to show every line with a
+  `− collapse diff ▴` row; diff storage limit raised to 1 MiB (peer conflict/model messages
+  still truncate to 4 KiB); inline Markdown code no longer renders literal backticks (styled
+  text only) and process narration is rendered through the inline Markdown renderer so
+  `README.md`-style code spans parse while base narration stays default white. Tests added for
+  long-diff expansion and inline code markers.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

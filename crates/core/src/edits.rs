@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// One edited file with status, line counts and a bounded unified diff.
 pub type FileEdit = DeclaredEdit;
 
-const MAX_STORED_DIFF_BYTES: usize = 4096;
+const MAX_STORED_DIFF_BYTES: usize = 1024 * 1024;
 
 struct Builder {
     path: String,

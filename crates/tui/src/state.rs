@@ -14,7 +14,7 @@ use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -65,6 +65,7 @@ pub enum ClickAction {
     ToggleActivity(String),
     ToggleTurn(usize),
     ToggleReasoning { turn: usize, work: usize },
+    ToggleDiff { activity: String, path: String },
     PickerRow(usize),
     OverlayRow(usize),
     FollowBottom,
@@ -272,6 +273,8 @@ pub struct ActivityView {
     pub kind: ActivityKind,
     pub cells: Vec<CellView>,
     pub expanded: bool,
+    /// File paths whose diff block is expanded to show every line.
+    pub expanded_diffs: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -324,6 +327,7 @@ pub fn push_cell_to_work(work: &mut Vec<WorkItem>, cell: CellView) {
         kind,
         cells: vec![cell],
         expanded: true,
+        expanded_diffs: BTreeSet::new(),
     }));
 }
 
@@ -1942,6 +1946,23 @@ last edit: {}",
                             || activity.cells.iter().any(|cell| cell.call_id == call_id))
                     {
                         activity.expanded = !activity.expanded;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_diff(&mut self, activity_id: &str, path: &str) {
+        for item in &mut self.items {
+            if let Item::Turn(turn) = item {
+                for work in &mut turn.work {
+                    if let WorkItem::Activity(activity) = work
+                        && activity.id == activity_id
+                    {
+                        if !activity.expanded_diffs.remove(path) {
+                            activity.expanded_diffs.insert(path.to_string());
+                        }
                         return;
                     }
                 }
