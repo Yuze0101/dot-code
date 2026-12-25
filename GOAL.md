@@ -300,6 +300,13 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   single-line input stays vertically centered in the 3-row slab; TestBackend test asserts
   left alignment + vertical centering.
 
+- 2026-12-25: Composer polish follow-ups: composer text left-aligned with 2-column padding
+  (vertical centering kept); Worked header aligned with body content (removed extra indent);
+  expanded work trace readability improved: narration, activity labels, cell headers, code,
+  output, syntax/JSON/diff coloring and tables use default brightness, with dim kept only for
+  arrows, separators, durations and secondary metadata; reasoning is italic without dim.
+  Tests updated for alignment and non-dim activity labels.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

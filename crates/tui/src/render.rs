@@ -468,7 +468,7 @@ fn render_reasoning(
     expanded: bool,
     width: usize,
 ) -> Option<usize> {
-    let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
+    let style = Style::default().add_modifier(Modifier::ITALIC);
     let mut wrapped = wrap_text(text.trim_end_matches('\n'), width.saturating_sub(2).max(8));
     while wrapped.len() > 1 && wrapped.last().is_some_and(|line| line.trim().is_empty()) {
         wrapped.pop();
@@ -552,7 +552,6 @@ fn render_turn_final(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 }
 
 fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
-    let style = dim_style();
     let wrap_width = width.saturating_sub(2).max(8);
     let mut first = true;
     for paragraph in text.trim().split('\n') {
@@ -561,8 +560,8 @@ fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usiz
             let prefix = if first { "• " } else { "  " };
             first = false;
             lines.push(Line::from(vec![
-                Span::styled(prefix.to_string(), style),
-                Span::styled(line, style),
+                Span::styled(prefix.to_string(), dim_style()),
+                Span::styled(line, Style::default()),
             ]));
         }
     }
@@ -760,7 +759,7 @@ fn render_activity(
     let header_base = if running {
         accent_style().add_modifier(Modifier::BOLD)
     } else {
-        dim
+        Style::default()
     };
     let mut parts: Vec<(String, Style)> = Vec::new();
     if running {
@@ -886,7 +885,6 @@ fn render_turn(
         let dim = dim_style();
         let start = lines.len();
         let mut parts: Vec<(String, Style)> = vec![
-            ("  ".to_string(), Style::default()),
             (format!("{} ", if turn.collapsed { "▸" } else { "▾" }), dim),
             ("Worked".to_string(), dim.add_modifier(Modifier::BOLD)),
         ];
@@ -1659,7 +1657,8 @@ fn draw_cell(
     cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
     let dim = dim_style();
-    let (marker, base_style) = if cell.running {
+    let subtle = matches!(cell.action.as_str(), "inspect" | "stack" | "pop" | "help");
+    let (marker, marker_style) = if cell.running {
         let frame = SPINNER
             .iter()
             .position(|glyph| *glyph == spinner)
@@ -1677,15 +1676,26 @@ fn draw_cell(
     };
     let header_style = if cell.running {
         accent_style().add_modifier(Modifier::BOLD)
+    } else if cell.conflict {
+        warn_style().add_modifier(Modifier::BOLD)
+    } else if cell.status != 0 {
+        error_style().add_modifier(Modifier::BOLD)
+    } else if subtle {
+        dim
     } else {
-        base_style
+        Style::default()
     };
     let mut header_parts: Vec<(String, Style)> = vec![
-        (format!(" {marker} "), header_style),
+        (format!(" {marker} "), marker_style),
         (format!("{} · {}", cell.tool, cell.action), header_style),
     ];
     if !cell.description.trim().is_empty() {
-        header_parts.push((format!(" · {}", cell.description.trim()), dim));
+        let desc_style = if cell.status != 0 || cell.conflict || cell.running {
+            header_style
+        } else {
+            Style::default()
+        };
+        header_parts.push((format!(" · {}", cell.description.trim()), desc_style));
     }
     if cell.running {
         let frame = SPINNER
@@ -1728,11 +1738,7 @@ fn draw_cell(
         let code_lines = wrap_text(&cell.code, width.saturating_sub(7).max(8));
         for line in code_lines.into_iter().take(80) {
             let mut spans = vec![Span::styled("     ", dim)];
-            spans.extend(
-                widgets::highlight_code_line(&line, &cell.tool)
-                    .into_iter()
-                    .map(dim_span),
-            );
+            spans.extend(widgets::highlight_code_line(&line, &cell.tool));
             lines.push(Line::from(spans));
         }
     }
@@ -1755,20 +1761,16 @@ fn draw_cell(
             }
             let mut spans = vec![Span::styled("     ", dim)];
             if is_diff {
+                spans.push(Span::styled(piece, widgets::diff_line_style(raw)));
+            } else if is_json {
+                spans.extend(widgets::highlight_code_line(&piece, "json"));
+            } else {
                 let style = if cell.status == 0 {
-                    widgets::diff_line_style(raw).add_modifier(Modifier::DIM)
+                    Style::default()
                 } else {
-                    widgets::diff_line_style(raw)
+                    error_style()
                 };
                 spans.push(Span::styled(piece, style));
-            } else if is_json {
-                spans.extend(
-                    widgets::highlight_code_line(&piece, "json")
-                        .into_iter()
-                        .map(dim_span),
-                );
-            } else {
-                spans.push(Span::styled(piece, dim));
             }
             lines.push(Line::from(spans));
             shown += 1;
@@ -1784,7 +1786,7 @@ fn draw_cell(
         )));
     }
     if let Some(table) = &cell.table {
-        lines.extend(widgets::table_lines(table).into_iter().map(dim_line));
+        lines.extend(widgets::table_lines(table));
         lines.push(Line::from(Span::styled(
             format!(
                 "     {} row{} total",
@@ -2911,6 +2913,7 @@ mod tests {
             &mut headers,
         );
         let header = line_text(&lines[0]);
+        assert!(header.starts_with("  ▸ Worked"), "{header:?}");
         assert!(header.contains("Worked for 1.2s"), "{header}");
         assert!(header.contains("1 call"));
         assert!(header.contains("1 file"));
@@ -2934,6 +2937,15 @@ mod tests {
         );
         let text: String = expanded.iter().map(line_text).collect();
         assert!(text.contains("Edited 1 file"), "{text}");
+        let activity_label = expanded
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .find(|span| span.content.contains("Edited 1 file"))
+            .expect("activity label span");
+        assert!(
+            !activity_label.style.add_modifier.contains(Modifier::DIM),
+            "expanded activity labels must stay readable, not dim"
+        );
         assert!(text.contains("src/a.rs"));
         assert!(text.contains("+ new"), "{text}");
         assert!(text.contains("- old"), "{text}");
