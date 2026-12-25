@@ -3889,6 +3889,48 @@ mod tests {
     }
 
     #[test]
+    fn reasoning_block_lines_are_clickable_when_drawn() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(
+            dot_code_host::Home::at("/tmp/unused-dot-code-home"),
+            dot_code_host::Config::default(),
+            Vec::new(),
+            tx,
+            std::path::PathBuf::from("/tmp"),
+        );
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "one\ntwo\nthree\nfour\nfive".into(),
+            expanded: false,
+        });
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![sample_cell("c1", "eval", Vec::new())],
+            expanded: false,
+        }));
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let reasoning: Vec<_> = app
+            .click_regions
+            .iter()
+            .filter(|r| matches!(r.action, ClickAction::ToggleReasoning { .. }))
+            .collect();
+        assert_eq!(
+            reasoning.len(),
+            3,
+            "all reasoning lines must be clickable, got regions: {:?}",
+            app.click_regions
+        );
+    }
+
+    #[test]
     fn running_symbol_cycles_through_claude_glyphs() {
         let sequence: Vec<&str> = (0..6).map(running_symbol).collect();
         assert_eq!(sequence, vec!["·", "✢", "✳", "✶", "✻", "✽"]);
