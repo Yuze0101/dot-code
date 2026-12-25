@@ -51,6 +51,8 @@ pub struct CellView {
     pub table: Option<dot_code_protocol::TablePreview>,
     pub conflict: bool,
     pub expanded: bool,
+    pub output_expanded: bool,
+    pub expanded_diffs: BTreeSet<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +67,8 @@ pub enum ClickAction {
     ToggleActivity(String),
     ToggleTurn(usize),
     ToggleReasoning { turn: usize, work: usize },
-    ToggleDiff { activity: String, path: String },
+    ToggleOutput(String),
+    ToggleDiff { cell: String, path: String },
     PickerRow(usize),
     OverlayRow(usize),
     FollowBottom,
@@ -273,8 +276,6 @@ pub struct ActivityView {
     pub kind: ActivityKind,
     pub cells: Vec<CellView>,
     pub expanded: bool,
-    /// File paths whose diff block is expanded to show every line.
-    pub expanded_diffs: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -327,7 +328,6 @@ pub fn push_cell_to_work(work: &mut Vec<WorkItem>, cell: CellView) {
         kind,
         cells: vec![cell],
         expanded: true,
-        expanded_diffs: BTreeSet::new(),
     }));
 }
 
@@ -1953,19 +1953,42 @@ last edit: {}",
         }
     }
 
-    pub fn toggle_diff(&mut self, activity_id: &str, path: &str) {
+    pub fn toggle_output(&mut self, call_id: &str) {
         for item in &mut self.items {
-            if let Item::Turn(turn) = item {
-                for work in &mut turn.work {
-                    if let WorkItem::Activity(activity) = work
-                        && activity.id == activity_id
-                    {
-                        if !activity.expanded_diffs.remove(path) {
-                            activity.expanded_diffs.insert(path.to_string());
+            match item {
+                Item::Cell(cell) if cell.call_id == call_id => {
+                    cell.output_expanded = !cell.output_expanded;
+                    return;
+                }
+                Item::Turn(turn) => {
+                    if let Some(cell) = turn.cell_mut(call_id) {
+                        cell.output_expanded = !cell.output_expanded;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn toggle_diff(&mut self, cell_id: &str, path: &str) {
+        for item in &mut self.items {
+            match item {
+                Item::Cell(cell) if cell.call_id == cell_id => {
+                    if !cell.expanded_diffs.remove(path) {
+                        cell.expanded_diffs.insert(path.to_string());
+                    }
+                    return;
+                }
+                Item::Turn(turn) => {
+                    if let Some(cell) = turn.cell_mut(cell_id) {
+                        if !cell.expanded_diffs.remove(path) {
+                            cell.expanded_diffs.insert(path.to_string());
                         }
                         return;
                     }
                 }
+                _ => {}
             }
         }
     }
@@ -2384,6 +2407,8 @@ last edit: {}",
                     table: None,
                     conflict: false,
                     expanded,
+                    output_expanded: false,
+                    expanded_diffs: BTreeSet::new(),
                 };
                 let turn = self.ensure_turn_mut();
                 turn.flush_narration();
@@ -2423,8 +2448,10 @@ last edit: {}",
                             cell.action = action;
                             cell.tool = tool;
                             cell.edits = edits;
-                            if failed {
+                            if failed || !cell.edits.is_empty() {
                                 cell.expanded = true;
+                            }
+                            if failed {
                                 activity.expanded = true;
                             }
                             break;
@@ -2935,6 +2962,8 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     table: None,
                     conflict: false,
                     expanded: false,
+                    output_expanded: false,
+                    expanded_diffs: BTreeSet::new(),
                 }));
             }
             "function_call_output" => {
@@ -2961,7 +2990,7 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                         .get(call_id)
                         .cloned()
                         .unwrap_or_else(|| parse_diff_edits(&cell.output));
-                    if failed {
+                    if failed || !cell.edits.is_empty() {
                         cell.expanded = true;
                     }
                 }

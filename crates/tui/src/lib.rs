@@ -318,7 +318,8 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
         ClickAction::ToggleTurn(index) => app.toggle_turn(index),
         ClickAction::FollowBottom => app.follow_bottom(),
         ClickAction::ToggleReasoning { turn, work } => app.toggle_reasoning_item(turn, work),
-        ClickAction::ToggleDiff { activity, path } => app.toggle_diff(&activity, &path),
+        ClickAction::ToggleOutput(call_id) => app.toggle_output(&call_id),
+        ClickAction::ToggleDiff { cell, path } => app.toggle_diff(&cell, &path),
         ClickAction::PickerRow(rank) => {
             let confirm = app
                 .picker
@@ -1503,6 +1504,8 @@ fn handle_command(app: &mut App, line: &str) {
                 table: outcome.table,
                 conflict: false,
                 expanded: true,
+                output_expanded: false,
+                expanded_diffs: Default::default(),
             }));
             app.auto_scroll = true;
             app.notice(format!(

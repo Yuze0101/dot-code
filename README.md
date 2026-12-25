@@ -227,10 +227,14 @@ work trace is expanded with dim `•` progress narration, reasoning (collapsed t
 lines plus a clickable `+N lines ▸` row; `Ctrl+R` toggles all), and semantic activity blocks —
 `Explored files · ran N commands` for inspect probes, `Ran N commands` for eval work,
 `Edited N files (+A -R)` for edits and compact notebook rows for stack/pop/help. Expanding an
-activity reveals dim nested one-line cells (click a cell for syntax-colored code/output/tables)
-or file diff blocks with a dark tinted background, dim line numbers, bright `+`/`-` lines and
-lightweight syntax highlighting by file extension; click a diff file header or the
-`… N more diff lines ▸` row to expand all lines and `− collapse diff ▴` to fold back.
+activity reveals dim nested cell rows (`▾ eval  description  tool  12ms  +3 -1`; one leading
+glyph, right-aligned meta, no dotted separators); clicking a cell previews at most 5 code lines
+and 5 output lines, with clickable `… N more code/output lines` to expand and `− collapse output`
+to fold back. Edit cells stay under their `Edited N files +A -R` group as normal cell rows
+followed by per-file diff blocks with dark tinted backgrounds, dim line numbers, bright `+`/`-`
+lines and extension-based syntax highlighting; clicking a diff file header or `… N more lines`
+shows all lines and `− collapse` folds back. Notebook stack/pop/help render as short rows without
+an activity header.
 On TurnFinished the whole work trace auto-collapses to
 `▸ Worked for 12m 34s · 4 calls · 2 files (+49 -0) · 17:49` with the final answer below (click
 the header to expand; failed/conflicting turns stay expanded; `Ctrl+O` toggles all work,

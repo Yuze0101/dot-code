@@ -359,6 +359,18 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   collapsed preview + clickable `+N lines ▸` / `− collapse ▴`; hover still recolors clickable
   rows. Tests for symbol cycle and dim/italic thinking block.
 
+- 2026-12-25: Cell-type-aware work trace polish: unified cell row is now
+  `glyph action  description  tool ... right-aligned meta` with one leading glyph only (no success
+  dot, no dotted separators, fold arrow at left); metadata shows duration/size/table rows/
+  `+A -R` edit stats/exit status, omitting `0ms` for notebook/help rows; cell expansion previews
+  at most 5 code lines and 5 output lines with clickable `… N more code/output lines`,
+  expanding to full preview and showing `− collapse output`; diff/thinking/tail arrows removed
+  (`▸ path +A -R`, `… N more lines`, `+N lines`, `− collapse`, `− collapse` diff). Edits activity
+  keeps aggregate `Edited N files +A -R` header but now renders each edit cell row (action/
+  description/tool/time/stats) followed by its file diff blocks (per-cell expanded-diffs state);
+  Notebook stack/pop/help render as short cell rows without an activity header; tests updated
+  for preview expansion, stable widths, grouped edits, and arrow cleanup.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

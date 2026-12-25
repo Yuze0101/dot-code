@@ -254,6 +254,11 @@ fn hash_cell(cell: &CellView, spinner: &str, hasher: &mut DefaultHasher) {
     cell.duration_ms.hash(hasher);
     cell.conflict.hash(hasher);
     cell.expanded.hash(hasher);
+    cell.output_expanded.hash(hasher);
+    cell.expanded_diffs.len().hash(hasher);
+    for path in &cell.expanded_diffs {
+        path.hash(hasher);
+    }
     if cell.running {
         spinner.hash(hasher);
     }
@@ -285,10 +290,6 @@ fn hash_work(work: &[WorkItem], spinner: &str, hasher: &mut DefaultHasher) {
                 activity.id.hash(hasher);
                 (activity.kind as u8).hash(hasher);
                 activity.expanded.hash(hasher);
-                activity.expanded_diffs.len().hash(hasher);
-                for path in &activity.expanded_diffs {
-                    path.hash(hasher);
-                }
                 activity.cells.len().hash(hasher);
                 for cell in &activity.cells {
                     hash_cell(cell, spinner, hasher);
@@ -494,7 +495,7 @@ fn render_reasoning(
         }
         if total > 2 {
             let local = lines.len();
-            lines.push(Line::from(Span::styled("  − collapse ▴", dim_style())));
+            lines.push(Line::from(Span::styled("  − collapse", dim_style())));
             return Some(local);
         }
         return None;
@@ -520,7 +521,7 @@ fn render_reasoning(
     let hidden = total - 2;
     let local = lines.len();
     lines.push(Line::from(Span::styled(
-        format!("  +{hidden} line{} ▸", if hidden == 1 { "" } else { "s" }),
+        format!("  +{hidden} line{}", if hidden == 1 { "" } else { "s" }),
         dim_style(),
     )));
     Some(local)
@@ -613,7 +614,7 @@ fn render_diff_block(
     edit: &FileEdit,
     width: usize,
     expanded: bool,
-    activity_id: &str,
+    cell_id: &str,
     cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
     let edit_bg = if edit.status == "added" {
@@ -634,19 +635,19 @@ fn render_diff_block(
     let diff_lines: Vec<&str> = edit.diff.lines().filter(|line| !is_meta(line)).collect();
     let has_more = diff_lines.len() > DIFF_PREVIEW_LINES;
     let toggle = ClickAction::ToggleDiff {
-        activity: activity_id.to_string(),
+        cell: cell_id.to_string(),
         path: edit.path.clone(),
     };
-    let path_budget = width.saturating_sub(28).max(12);
+    let path_budget = width.saturating_sub(26).max(12);
     let arrow = if has_more {
         if expanded { "▾ " } else { "▸ " }
     } else {
-        ""
+        "  "
     };
     let mut header = vec![
         (format!("  {arrow}"), dim_style().bg(edit_bg)),
         (
-            format!("✎ {} ", truncate_display(&edit.path, path_budget)),
+            format!("{} ", truncate_display(&edit.path, path_budget)),
             heading_style().bg(edit_bg),
         ),
     ];
@@ -779,7 +780,7 @@ fn render_diff_block(
         cell_headers.push((toggle, lines.len()));
         lines.push(full_bg_line(
             vec![(
-                format!("  … {} more diff lines ▸", diff_lines.len() - shown),
+                format!("  … {} more lines", diff_lines.len() - shown),
                 dim_style().bg(edit_bg),
             )],
             width,
@@ -788,7 +789,7 @@ fn render_diff_block(
     } else if expanded && has_more {
         cell_headers.push((toggle, lines.len()));
         lines.push(full_bg_line(
-            vec![("  − collapse diff ▴".to_string(), dim_style().bg(edit_bg))],
+            vec![("  − collapse".to_string(), dim_style().bg(edit_bg))],
             width,
             edit_bg,
         ));
@@ -813,6 +814,18 @@ fn render_activity(
     if activity.cells.is_empty() {
         return;
     }
+    let dim = dim_style();
+    if activity.kind == ActivityKind::Notebook {
+        if !activity.expanded {
+            return;
+        }
+        for cell in &activity.cells {
+            let before = lines.len();
+            draw_cell(lines, cell, width.saturating_sub(2), spinner, cell_headers);
+            indent_lines(&mut lines[before..], 2);
+        }
+        return;
+    }
     let running = activity.cells.iter().any(|cell| cell.running);
     let conflicts = activity.cells.iter().filter(|cell| cell.conflict).count();
     let failures = activity
@@ -820,7 +833,6 @@ fn render_activity(
         .iter()
         .filter(|cell| !cell.running && !cell.conflict && cell.status != 0)
         .count();
-    let dim = dim_style();
     let header_base = if running {
         accent_style().add_modifier(Modifier::BOLD)
     } else {
@@ -893,20 +905,7 @@ fn render_activity(
                 ));
             }
         }
-        ActivityKind::Notebook => {
-            let mut actions: Vec<&str> = Vec::new();
-            for cell in &activity.cells {
-                if !actions.contains(&cell.action.as_str()) {
-                    actions.push(cell.action.as_str());
-                }
-            }
-            let label = if actions.len() == 1 {
-                format!("Notebook · {}", actions[0])
-            } else {
-                format!("Notebook · {} steps", activity.cells.len())
-            };
-            parts.push((label, header_base));
-        }
+        ActivityKind::Notebook => {}
     }
     if failures > 0 {
         parts.push((
@@ -932,15 +931,31 @@ fn render_activity(
         return;
     }
     if effective_kind == ActivityKind::Edits {
-        for edit in &edit_files {
-            let expanded = activity.expanded_diffs.contains(&edit.path);
-            render_diff_block(lines, edit, width, expanded, &activity.id, cell_headers);
-        }
         for cell in &activity.cells {
-            if cell.status != 0 || cell.conflict || cell.edits.is_empty() {
+            let inner = width.saturating_sub(2);
+            let before = lines.len();
+            render_cell_header(lines, cell, inner, spinner, cell_headers);
+            indent_lines(&mut lines[before..], 2);
+            if !cell.expanded {
+                continue;
+            }
+            let cell_edits = merge_file_edits(cell.edits.iter());
+            if cell_edits.is_empty() {
                 let before = lines.len();
-                draw_cell(lines, cell, width.saturating_sub(2), spinner, cell_headers);
+                draw_cell_body(lines, cell, inner.saturating_sub(2), spinner, cell_headers);
                 indent_lines(&mut lines[before..], 2);
+            } else {
+                for edit in &cell_edits {
+                    let expanded = cell.expanded_diffs.contains(&edit.path);
+                    let before = lines.len();
+                    render_diff_block(lines, edit, inner, expanded, &cell.call_id, cell_headers);
+                    indent_lines(&mut lines[before..], 2);
+                }
+                if cell.status != 0 || cell.conflict {
+                    let before = lines.len();
+                    draw_cell_body(lines, cell, inner.saturating_sub(2), spinner, cell_headers);
+                    indent_lines(&mut lines[before..], 2);
+                }
             }
         }
     } else {
@@ -1747,7 +1762,17 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
-fn draw_cell(
+fn push_action_row(
+    lines: &mut Vec<Line<'static>>,
+    text: String,
+    action: ClickAction,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    cell_headers.push((action, lines.len()));
+    lines.push(Line::from(Span::styled(text, dim_style())));
+}
+
+fn render_cell_header(
     lines: &mut Vec<Line<'static>>,
     cell: &CellView,
     width: usize,
@@ -1755,8 +1780,8 @@ fn draw_cell(
     cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
     let dim = dim_style();
-    let subtle = matches!(cell.action.as_str(), "inspect" | "stack" | "pop" | "help");
-    let (marker, marker_style) = if cell.running {
+    let subtle = matches!(cell.action.as_str(), "stack" | "pop" | "help");
+    let (glyph, glyph_style, text_style) = if cell.running {
         let frame = SPINNER
             .iter()
             .position(|glyph| *glyph == spinner)
@@ -1764,75 +1789,172 @@ fn draw_cell(
         (
             BLOCK_SPINNER[frame % BLOCK_SPINNER.len()].to_string(),
             accent_style(),
+            accent_style().add_modifier(Modifier::BOLD),
         )
     } else if cell.conflict {
-        ("!".to_string(), warn_style().add_modifier(Modifier::BOLD))
+        (
+            "!".to_string(),
+            warn_style().add_modifier(Modifier::BOLD),
+            warn_style().add_modifier(Modifier::BOLD),
+        )
     } else if cell.status != 0 {
-        ("✗".to_string(), error_style().add_modifier(Modifier::BOLD))
+        (
+            "✗".to_string(),
+            error_style().add_modifier(Modifier::BOLD),
+            error_style().add_modifier(Modifier::BOLD),
+        )
     } else {
-        ("·".to_string(), dim)
+        (if cell.expanded { "▾" } else { "▸" }.to_string(), dim, dim)
     };
-    let header_style = if cell.running {
-        accent_style().add_modifier(Modifier::BOLD)
-    } else if cell.conflict {
-        warn_style().add_modifier(Modifier::BOLD)
-    } else if cell.status != 0 {
-        error_style().add_modifier(Modifier::BOLD)
-    } else {
-        let _ = subtle;
-        dim
-    };
-    let mut header_parts: Vec<(String, Style)> = vec![
-        (format!(" {} ", if cell.expanded { "▾" } else { "▸" }), dim),
-        (format!("{marker} "), marker_style),
-        (format!("{} · {}", cell.tool, cell.action), header_style),
-    ];
-    if !cell.description.trim().is_empty() {
-        header_parts.push((format!(" · {}", cell.description.trim()), header_style));
-    }
-    if cell.running {
-        let frame = SPINNER
-            .iter()
-            .position(|glyph| *glyph == spinner)
-            .unwrap_or(0);
-        let dots = "·".repeat(1 + frame % 3);
-        header_parts.push((format!(" · working{dots}"), dim));
-        if !cell.editing.is_empty() {
-            let label = if cell.editing.len() == 1 {
-                truncate_display(&cell.editing[0], 32)
-            } else {
-                format!("{} files", cell.editing.len())
-            };
-            header_parts.push((format!(" · ✎ {label}"), dim));
+    let mut meta_parts: Vec<(String, Style)> = Vec::new();
+    let push_sep = |parts: &mut Vec<(String, Style)>| {
+        if !parts.is_empty() {
+            parts.push(("  ".to_string(), dim));
         }
+    };
+    if cell.running {
+        meta_parts.push(("working…".to_string(), dim));
     } else {
-        header_parts.push((format!(" · {}ms", cell.duration_ms), dim));
+        if !subtle {
+            push_sep(&mut meta_parts);
+            meta_parts.push((format!("{}ms", cell.duration_ms), dim));
+        }
         if cell.status != 0 {
-            header_parts.push((
-                format!(" · status {}", cell.status),
+            push_sep(&mut meta_parts);
+            meta_parts.push((
+                format!("exit {}", cell.status),
                 error_style().add_modifier(Modifier::BOLD),
             ));
         }
-        let (added, removed) = widgets::diff_stats(&cell.output);
-        if added > 0 || removed > 0 {
-            header_parts.push((format!(" · +{added}/-{removed}"), dim));
+        if cell.conflict {
+            push_sep(&mut meta_parts);
+            meta_parts.push((
+                "conflict".to_string(),
+                warn_style().add_modifier(Modifier::BOLD),
+            ));
         }
-        if cell.output.len() >= 1024 {
-            header_parts.push((format!(" · {}", format_size(cell.output.len())), dim));
+        if let Some(table) = &cell.table {
+            push_sep(&mut meta_parts);
+            meta_parts.push((format!("{} rows", table.total_rows), dim));
         }
+        if !cell.edits.is_empty() {
+            let (added, removed) = edit_totals(&cell.edits);
+            if added > 0 || removed > 0 {
+                push_sep(&mut meta_parts);
+                meta_parts.push((
+                    format!("+{added}"),
+                    success_style().add_modifier(Modifier::DIM),
+                ));
+                meta_parts.push((" ".to_string(), dim));
+                meta_parts.push((
+                    format!("-{removed}"),
+                    error_style().add_modifier(Modifier::DIM),
+                ));
+            }
+        } else if !subtle {
+            let (added, removed) = widgets::diff_stats(&cell.output);
+            if added > 0 || removed > 0 {
+                push_sep(&mut meta_parts);
+                meta_parts.push((
+                    format!("+{added}"),
+                    success_style().add_modifier(Modifier::DIM),
+                ));
+                meta_parts.push((" ".to_string(), dim));
+                meta_parts.push((
+                    format!("-{removed}"),
+                    error_style().add_modifier(Modifier::DIM),
+                ));
+            }
+        }
+        if !subtle && cell.output.len() >= 1024 {
+            push_sep(&mut meta_parts);
+            meta_parts.push((format_size(cell.output.len()), dim));
+        }
+    }
+    let meta_width: usize = meta_parts
+        .iter()
+        .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    let glyph_text = format!(" {glyph} ");
+    let glyph_width = UnicodeWidthStr::width(glyph_text.as_str());
+    let action = cell.action.trim();
+    let action_width = UnicodeWidthStr::width(action);
+    let tool = cell.tool.trim();
+    let tool_width = UnicodeWidthStr::width(tool);
+    let description = cell.description.trim();
+    let sep_width = 2usize;
+    let fixed_width = glyph_width
+        + action_width
+        + sep_width
+        + tool_width
+        + if description.is_empty() { 0 } else { sep_width }
+        + if meta_parts.is_empty() {
+            0
+        } else {
+            sep_width + meta_width
+        };
+    let desc_budget = width.saturating_sub(fixed_width).max(4);
+    let description = if description.is_empty() {
+        String::new()
+    } else {
+        truncate_display(description, desc_budget)
+    };
+    let mut parts: Vec<(String, Style)> = vec![
+        (glyph_text, glyph_style),
+        (action.to_string(), text_style),
+        ("  ".to_string(), dim),
+    ];
+    if !description.is_empty() {
+        parts.push((description, text_style));
+        parts.push(("  ".to_string(), dim));
+    }
+    parts.push((tool.to_string(), text_style));
+    let left_width: usize = parts
+        .iter()
+        .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    if !meta_parts.is_empty() {
+        let gap = width.saturating_sub(left_width + meta_width).max(2);
+        parts.push((" ".repeat(gap), dim));
+        parts.extend(meta_parts);
     }
     cell_headers.push((ClickAction::ToggleCell(cell.call_id.clone()), lines.len()));
-    lines.push(Line::from(fit_spans(header_parts, width)));
-    if !cell.expanded {
-        return;
+    lines.push(Line::from(fit_spans(parts, width)));
+}
+
+fn draw_cell_body(
+    lines: &mut Vec<Line<'static>>,
+    cell: &CellView,
+    width: usize,
+    _spinner: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    let dim = dim_style();
+    const PREVIEW_LINES: usize = 5;
+    let output_expanded = cell.output_expanded;
+    let code_lines = if cell.code.trim().is_empty() {
+        Vec::new()
+    } else {
+        wrap_text(&cell.code, width.saturating_sub(7).max(8))
+    };
+    let total_code = code_lines.len();
+    let code_limit = if output_expanded {
+        total_code
+    } else {
+        total_code.min(PREVIEW_LINES)
+    };
+    for line in code_lines.iter().take(code_limit) {
+        let mut spans = vec![Span::styled("     ", dim)];
+        spans.extend(widgets::highlight_code_line(line, &cell.tool));
+        lines.push(Line::from(spans));
     }
-    if !cell.code.trim().is_empty() {
-        let code_lines = wrap_text(&cell.code, width.saturating_sub(7).max(8));
-        for line in code_lines.into_iter().take(80) {
-            let mut spans = vec![Span::styled("     ", dim)];
-            spans.extend(widgets::highlight_code_line(&line, &cell.tool));
-            lines.push(Line::from(spans));
-        }
+    if total_code > code_limit {
+        push_action_row(
+            lines,
+            format!("     … {} more code lines", total_code - code_limit),
+            ClickAction::ToggleOutput(cell.call_id.clone()),
+            cell_headers,
+        );
     }
     let output = if cell.output.is_empty() && cell.running {
         "…".to_string()
@@ -1844,38 +1966,39 @@ fn draw_cell(
     let rendered = pretty.unwrap_or(output);
     let is_diff = widgets::is_diff_output(&rendered);
     let wrap_width = width.saturating_sub(7).max(8);
-    let mut shown = 0usize;
+    let output_style = if cell.status == 0 {
+        Style::default()
+    } else {
+        error_style()
+    };
+    let mut output_lines: Vec<Line<'static>> = Vec::new();
     for raw in rendered.lines() {
-        let pieces = wrap_text(raw, wrap_width);
-        for piece in pieces {
-            if shown >= 160 {
-                break;
-            }
+        for piece in wrap_text(raw, wrap_width) {
             let mut spans = vec![Span::styled("     ", dim)];
             if is_diff {
                 spans.push(Span::styled(piece, widgets::diff_line_style(raw)));
             } else if is_json {
                 spans.extend(widgets::highlight_code_line(&piece, "json"));
             } else {
-                let style = if cell.status == 0 {
-                    Style::default()
-                } else {
-                    error_style()
-                };
-                spans.push(Span::styled(piece, style));
+                spans.push(Span::styled(piece, output_style));
             }
-            lines.push(Line::from(spans));
-            shown += 1;
-        }
-        if shown >= 160 {
-            break;
+            output_lines.push(Line::from(spans));
         }
     }
-    if rendered.lines().count() > 160 {
-        lines.push(Line::from(Span::styled(
-            format!("     │ … {} more lines", rendered.lines().count() - 160),
-            dim,
-        )));
+    let total_output = output_lines.len();
+    let output_limit = if output_expanded {
+        total_output
+    } else {
+        total_output.min(PREVIEW_LINES)
+    };
+    lines.extend(output_lines.into_iter().take(output_limit));
+    if total_output > output_limit {
+        push_action_row(
+            lines,
+            format!("     … {} more output lines", total_output - output_limit),
+            ClickAction::ToggleOutput(cell.call_id.clone()),
+            cell_headers,
+        );
     }
     if let Some(table) = &cell.table {
         lines.extend(widgets::table_lines(table));
@@ -1893,6 +2016,27 @@ fn draw_cell(
             format!("     ⤷ {}", cell.output_path),
             dim,
         )));
+    }
+    if output_expanded && (total_code > PREVIEW_LINES || total_output > PREVIEW_LINES) {
+        push_action_row(
+            lines,
+            "     − collapse output".to_string(),
+            ClickAction::ToggleOutput(cell.call_id.clone()),
+            cell_headers,
+        );
+    }
+}
+
+fn draw_cell(
+    lines: &mut Vec<Line<'static>>,
+    cell: &CellView,
+    width: usize,
+    spinner: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    render_cell_header(lines, cell, width, spinner, cell_headers);
+    if cell.expanded {
+        draw_cell_body(lines, cell, width, spinner, cell_headers);
     }
 }
 
@@ -2913,7 +3057,7 @@ mod tests {
         assert!(texts[0].trim_start().starts_with("∴ "));
         assert!(texts[2].contains("+"));
         assert!(texts[2].contains("line"));
-        assert!(texts[2].contains('▸'));
+        assert!(!texts[2].contains('▸'), "more row has no trailing arrow");
         assert_eq!(headers.len(), 1);
         assert_eq!(headers[0].1, 2, "only the +N row is clickable");
         assert!(matches!(
@@ -2959,16 +3103,17 @@ mod tests {
     }
 
     fn sample_cell(id: &str, action: &str, edits: Vec<FileEdit>) -> CellView {
+        let has_edits = !edits.is_empty();
         CellView {
             call_id: id.into(),
             tool: "bash".into(),
             action: action.into(),
             description: "do work".into(),
             code: "echo hi".into(),
-            editing: if edits.is_empty() {
-                Vec::new()
-            } else {
+            editing: if has_edits {
                 vec!["src/a.rs".into()]
+            } else {
+                Vec::new()
             },
             edits,
             running: false,
@@ -2979,8 +3124,58 @@ mod tests {
             bindings: Vec::new(),
             table: None,
             conflict: false,
-            expanded: false,
+            expanded: has_edits,
+            output_expanded: false,
+            expanded_diffs: Default::default(),
         }
+    }
+
+    #[test]
+    fn cell_expanded_previews_five_code_and_output_lines_and_expands() {
+        let mut cell = sample_cell("c1", "eval", Vec::new());
+        cell.code = (1..=8)
+            .map(|n| format!("code line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        cell.output = (1..=12)
+            .map(|n| format!("output line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        cell.expanded = true;
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        draw_cell(&mut lines, &cell, 80, "⠋", &mut headers);
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        let header = line_text(&lines[0]);
+        assert!(header.contains("eval"), "{header}");
+        assert!(header.contains("do work"), "{header}");
+        assert!(header.contains("bash"), "{header}");
+        assert!(header.contains("12ms"), "{header}");
+        assert!(!header.contains(" · "), "no dotted separators: {header}");
+        assert!(text.contains("code line 5"));
+        assert!(!text.contains("code line 6"), "{text}");
+        assert!(text.contains("… 3 more code lines"), "{text}");
+        assert!(text.contains("output line 5"));
+        assert!(!text.contains("output line 6"), "{text}");
+        assert!(text.contains("… 7 more output lines"), "{text}");
+        assert!(headers.iter().any(|(action, _)| matches!(
+            action,
+            ClickAction::ToggleOutput(id) if id == "c1"
+        )));
+
+        cell.output_expanded = true;
+        let mut expanded = Vec::new();
+        let mut expanded_headers = Vec::new();
+        draw_cell(&mut expanded, &cell, 80, "⠋", &mut expanded_headers);
+        let all = expanded
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("code line 8"), "{all}");
+        assert!(all.contains("output line 12"), "{all}");
+        assert!(all.contains("− collapse output"), "{all}");
+        assert!(!all.contains("more output lines"));
     }
 
     #[test]
@@ -2992,7 +3187,6 @@ mod tests {
             kind: ActivityKind::Edits,
             cells: vec![sample_cell("c1", "eval", vec![sample_edit()])],
             expanded: true,
-            expanded_diffs: Default::default(),
         }));
         turn.final_text = "done".into();
         turn.running = false;
@@ -3105,33 +3299,34 @@ mod tests {
             kind: ActivityKind::Edits,
             cells: vec![sample_cell("c1", "eval", vec![edit])],
             expanded: true,
-            expanded_diffs: Default::default(),
         };
         let mut lines = Vec::new();
         let mut headers = Vec::new();
         render_activity(&mut lines, &activity, 80, "⠋", &mut headers);
         let collapsed: String = lines.iter().map(line_text).collect();
-        assert!(collapsed.contains("… 15 more diff lines ▸"), "{collapsed}");
+        assert!(collapsed.contains("… 15 more lines"), "{collapsed}");
         assert!(!collapsed.contains("line 30"), "{collapsed}");
         assert!(
             headers.iter().any(|(action, _)| matches!(
                 action,
-                ClickAction::ToggleDiff { path, .. } if path == "src/long.rs"
+                ClickAction::ToggleDiff { cell, path } if cell == "c1" && path == "src/long.rs"
             )),
             "diff header and more row are clickable"
         );
 
-        activity.expanded_diffs.insert("src/long.rs".into());
+        activity.cells[0]
+            .expanded_diffs
+            .insert("src/long.rs".into());
         let mut expanded = Vec::new();
         let mut expanded_headers = Vec::new();
         render_activity(&mut expanded, &activity, 80, "⠋", &mut expanded_headers);
         let all: String = expanded.iter().map(line_text).collect();
         assert!(all.contains("line 30"), "expanded diff shows every line");
-        assert!(!all.contains("more diff lines"));
-        assert!(all.contains("collapse diff"));
+        assert!(!all.contains("more lines"));
+        assert!(all.contains("− collapse"));
         assert!(expanded_headers.iter().any(|(action, _)| matches!(
             action,
-            ClickAction::ToggleDiff { path, .. } if path == "src/long.rs"
+            ClickAction::ToggleDiff { cell, path } if cell == "c1" && path == "src/long.rs"
         )));
     }
 
@@ -3192,14 +3387,20 @@ mod tests {
                 kind,
                 cells: cells.clone(),
                 expanded: true,
-                expanded_diffs: Default::default(),
             };
             let mut lines = Vec::new();
             let mut headers = Vec::new();
             render_activity(&mut lines, &activity, 80, "⠋", &mut headers);
             assert_eq!(lines.len(), 4, "header + 3 nested cells");
             assert!(line_text(&lines[0]).contains(expected));
-            assert!(line_text(&lines[1]).contains("bash · eval"));
+            let cell_line = line_text(&lines[1]);
+            assert!(cell_line.contains("eval"), "{cell_line}");
+            assert!(cell_line.contains("do work"), "{cell_line}");
+            assert!(cell_line.contains("bash"), "{cell_line}");
+            assert!(
+                !cell_line.contains(" · "),
+                "no dotted separators: {cell_line}"
+            );
             assert!(matches!(
                 &headers[0].0,
                 ClickAction::ToggleActivity(id) if id == "c1"
@@ -3213,14 +3414,19 @@ mod tests {
             id: "c1".into(),
             kind: ActivityKind::Notebook,
             cells: vec![sample_cell("c1", "stack", Vec::new())],
-            expanded: false,
-            expanded_diffs: Default::default(),
+            expanded: true,
         };
         let mut lines = Vec::new();
         render_activity(&mut lines, &platform, 80, "⠋", &mut Vec::new());
         assert_eq!(lines.len(), 1);
-        assert!(line_text(&lines[0]).contains("Notebook · stack"));
-        assert!(line_text(&lines[0]).contains('▸'));
+        let line = line_text(&lines[0]);
+        assert!(line.contains("stack"), "{line}");
+        assert!(line.contains("bash"), "{line}");
+        assert!(line.contains('▸'), "{line}");
+        assert!(
+            !line.contains("0ms"),
+            "notebook short rows hide 0ms: {line}"
+        );
     }
 
     #[test]
@@ -3328,6 +3534,8 @@ mod tests {
             table: None,
             conflict: false,
             expanded: false,
+            output_expanded: false,
+            expanded_diffs: Default::default(),
         };
         let item = Item::Cell(base.clone());
         let key1 = item_key(&item, "⠋");
@@ -3450,7 +3658,6 @@ mod tests {
             kind: ActivityKind::Commands,
             cells: vec![sample_cell("c1", "eval", Vec::new())],
             expanded: true,
-            expanded_diffs: Default::default(),
         }));
         turn.final_text = "Fixed the parser.".into();
         turn.running = false;
