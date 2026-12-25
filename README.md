@@ -167,7 +167,9 @@ $SESSION/peer/profile.json              optional name/role
   relevant hour buckets and limits; member reads are O(N) small JSON files.
 - **Agent perception without new tools**: workers inherit `DOT_CODE_EXE`,
   `DOT_CODE_SESSION_ID`, `DOT_CODE_SESSION_DIR`, `DOT_CODE_WORKSPACE` and a private
-  `DOT_CODE_SESSION_TMP` directory. The wire-only prompt explains the capabilities and points to
+  `DOT_CODE_SESSION_TMP` directory. The wire-only prompt tells the model it may be alone or one
+  of several concurrent sessions (including identical agents on the same task or role) that can
+  change files while it works, explains the capabilities and points to
   `$DOT_CODE_EXE peer help`:
   `peer whoami`, `peer list [--all] [--json]`, `peer show <name|id>`,
   `peer log [--since ID] [--limit N] [--kind K] [--from ID]`,
