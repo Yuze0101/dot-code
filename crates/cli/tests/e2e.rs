@@ -448,7 +448,7 @@ fn peer_environment_cli_and_worker_env_work_from_a_cell() {
             text.contains("peer say --session")
                 && text.contains("peer inbox")
                 && text.contains("DOT_CODE_SESSION_TMP")
-                && text.contains("identical instructions")
+                && text.contains("including identical ones")
                 && text.contains("one of several concurrent sessions")
                 && text.contains("no required workflow")
         })
