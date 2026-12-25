@@ -1,6 +1,7 @@
 pub mod markdown;
 pub mod render;
 pub mod state;
+pub mod widgets;
 
 use crate::state::{
     App, CellView, ClickAction, Handle, Item, PickerKind, RunningState, TuiMessage,

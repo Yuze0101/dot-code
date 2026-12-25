@@ -3,6 +3,8 @@ use crate::state::{
     App, CachedRender, CellView, ClickAction, ClickRegion, Item, ListOverlay, OverlayKind,
     SlashCommand,
 };
+use crate::widgets;
+use dot_code_core::metrics::{format_duration, progress_bar, sparkline};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -446,7 +448,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let chunks = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(3),
-        Constraint::Length(2),
+        Constraint::Length(1),
         Constraint::Length(composer_height),
         Constraint::Length(1),
     ])
@@ -503,6 +505,15 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         .filter(|name| !name.is_empty())
     {
         parts.push((format!("@{name} "), accent_style()));
+    }
+    if let Some(info) = info {
+        let cwd = info
+            .cwd
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("workspace");
+        let short_id: String = info.session_id.chars().take(8).collect();
+        parts.push((format!("· {cwd} · {short_id} "), dim_style()));
     }
     frame.render_widget(
         Paragraph::new(Line::from(fit_spans(parts, left_width))),
@@ -769,6 +780,16 @@ fn draw_new_output_marker(
     });
 }
 
+fn format_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes}B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1}KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
 fn draw_cell(
     lines: &mut Vec<Line<'static>>,
     cell: &CellView,
@@ -812,6 +833,13 @@ fn draw_cell(
         if cell.status != 0 {
             header.push_str(&format!(" · status {}", cell.status));
         }
+        let (added, removed) = widgets::diff_stats(&cell.output);
+        if added > 0 || removed > 0 {
+            header.push_str(&format!(" · +{added}/-{removed}"));
+        }
+        if cell.output.len() >= 1024 {
+            header.push_str(&format!(" · {}", format_size(cell.output.len())));
+        }
     }
     if !cell.expanded {
         header.push_str(" · ▸");
@@ -823,7 +851,6 @@ fn draw_cell(
         truncate_display(&header, width),
         base_style.add_modifier(Modifier::BOLD),
     )));
-    let code_style = Style::default();
     let output_style = if cell.status == 0 {
         Style::default()
     } else {
@@ -833,10 +860,9 @@ fn draw_cell(
         if !cell.code.trim().is_empty() {
             let code_lines = wrap_text(&cell.code, width.saturating_sub(6).max(8));
             for line in code_lines.into_iter().take(80) {
-                lines.push(Line::from(vec![
-                    Span::styled("   │ ", dim_style()),
-                    Span::styled(line, code_style),
-                ]));
+                let mut spans = vec![Span::styled("   │ ", dim_style())];
+                spans.extend(widgets::highlight_code_line(&line, &cell.tool));
+                lines.push(Line::from(spans));
             }
         }
         let output = if cell.output.is_empty() && cell.running {
@@ -844,43 +870,48 @@ fn draw_cell(
         } else {
             cell.output.clone()
         };
-        let output_lines = wrap_text(&output, width.saturating_sub(6).max(8));
-        for line in output_lines.iter().take(160) {
-            lines.push(Line::from(vec![
-                Span::styled("   │ ", dim_style()),
-                Span::styled(line.clone(), output_style),
-            ]));
+        let pretty = widgets::pretty_json_output(&output);
+        let is_json = pretty.is_some();
+        let rendered = pretty.unwrap_or(output);
+        let is_diff = widgets::is_diff_output(&rendered);
+        let wrap_width = width.saturating_sub(6).max(8);
+        let mut shown = 0usize;
+        for raw in rendered.lines() {
+            let pieces = wrap_text(raw, wrap_width);
+            for piece in pieces {
+                if shown >= 160 {
+                    break;
+                }
+                let mut spans = vec![Span::styled("   │ ", dim_style())];
+                if is_diff {
+                    spans.push(Span::styled(piece, widgets::diff_line_style(raw)));
+                } else if is_json {
+                    spans.extend(widgets::highlight_code_line(&piece, "json"));
+                } else {
+                    spans.push(Span::styled(piece, output_style));
+                }
+                lines.push(Line::from(spans));
+                shown += 1;
+            }
+            if shown >= 160 {
+                break;
+            }
         }
-        if output_lines.len() > 160 {
+        if rendered.lines().count() > 160 {
             lines.push(Line::from(Span::styled(
-                format!("   │ … {} more lines", output_lines.len() - 160),
+                format!("   │ … {} more lines", rendered.lines().count() - 160),
                 dim_style(),
             )));
         }
         if let Some(table) = &cell.table {
-            let columns = table.columns.join(" │ ");
-            lines.push(Line::from(Span::styled(
-                format!("   ┌ {columns}"),
-                accent_style(),
-            )));
-            for row in table.rows.iter().take(12) {
-                let row_text = row
-                    .iter()
-                    .map(|value| value.clone().unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join(" │ ");
-                lines.push(Line::from(Span::styled(
-                    format!("   │ {row_text}"),
-                    Style::default(),
-                )));
-            }
+            lines.extend(widgets::table_lines(table));
             lines.push(Line::from(Span::styled(
                 format!(
-                    "   └ {} row{} total",
+                    "   {} row{} total",
                     table.total_rows,
                     if table.total_rows == 1 { "" } else { "s" }
                 ),
-                accent_style(),
+                dim_style(),
             )));
         }
         if !cell.output_path.is_empty() {
@@ -1202,8 +1233,8 @@ fn draw_list_overlay_inner(
     overlay: &ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let width = area.width.saturating_sub(6).clamp(60, 120).min(area.width);
-    let height = area.height.saturating_sub(4).clamp(12, 40).min(area.height);
+    let width = area.width.saturating_sub(6).clamp(60, 124).min(area.width);
+    let height = area.height.saturating_sub(4).clamp(12, 42).min(area.height);
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
     let popup = Rect::new(x, y, width, height);
@@ -1232,19 +1263,6 @@ fn draw_list_overlay_inner(
     frame.render_widget(Paragraph::new(filter), filter_rect);
     cursor_y += 1;
 
-    if !overlay.header.is_empty() && cursor_y + 2 < inner.y + inner.height {
-        let wrapped = wrap_text(&overlay.header, inner.width as usize);
-        let header_height = (wrapped.len() as u16).min(3);
-        let header_rect = Rect::new(inner.x, cursor_y, inner.width, header_height);
-        let lines: Vec<Line> = wrapped
-            .into_iter()
-            .take(header_height as usize)
-            .map(|line| Line::from(Span::styled(line, Style::default())))
-            .collect();
-        frame.render_widget(Paragraph::new(Text::from(lines)), header_rect);
-        cursor_y += header_height + 1;
-    }
-
     let hint_rect = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
     let hint = match overlay.kind {
         OverlayKind::Peers => {
@@ -1265,8 +1283,61 @@ fn draw_list_overlay_inner(
     if body_height == 0 {
         return;
     }
-    let body = Rect::new(inner.x, cursor_y, inner.width, body_height);
-    let (list_area, separator_area, detail_area) = if body.width >= 76 && body.height >= 4 {
+    let mut body = Rect::new(inner.x, cursor_y, inner.width, body_height);
+
+    if overlay.kind == OverlayKind::Stats {
+        if let Some(summary) = &overlay.stats {
+            if body.height >= 17 {
+                let cards = Rect::new(body.x, body.y, body.width, 4);
+                draw_kpi_cards(frame, cards, summary);
+                let charts = Rect::new(body.x, body.y + 4, body.width, 6);
+                draw_stats_charts(frame, charts, overlay, summary);
+                let list_top = body.y + 10;
+                let remaining = hint_rect.y.saturating_sub(list_top);
+                if remaining >= 4 {
+                    let list_body = Rect::new(body.x, list_top, body.width, remaining);
+                    let (list_area, separator, detail_area) = split_list_detail(list_body);
+                    draw_overlay_separator(frame, separator);
+                    draw_overlay_list(frame, list_area, overlay, click_regions, false);
+                    draw_overlay_detail(frame, detail_area, overlay);
+                    return;
+                }
+            } else if body.height >= 6 {
+                let kpi = format!(
+                    " turns {} · time {} · tokens {} · requests {} · calls {} · conflicts {}",
+                    summary.turns,
+                    format_duration(summary.duration_ms),
+                    format_tokens(summary.input_tokens + summary.output_tokens),
+                    summary.model_requests,
+                    summary.tool_calls,
+                    summary.stale_conflicts + summary.posthoc_conflicts
+                );
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        truncate_display(&kpi, body.width as usize),
+                        heading_style(),
+                    ))),
+                    Rect::new(body.x, body.y, body.width, 1),
+                );
+                body = Rect::new(
+                    body.x,
+                    body.y + 2,
+                    body.width,
+                    body.height.saturating_sub(2),
+                );
+            }
+        }
+    }
+
+    let (list_area, separator, detail_area) = split_list_detail(body);
+    draw_overlay_separator(frame, separator);
+    let show_sections = overlay.kind == OverlayKind::Peers;
+    draw_overlay_list(frame, list_area, overlay, click_regions, show_sections);
+    draw_overlay_detail(frame, detail_area, overlay);
+}
+
+fn split_list_detail(body: Rect) -> (Rect, Option<Rect>, Rect) {
+    if body.width >= 76 && body.height >= 4 {
         let split = Layout::horizontal([
             Constraint::Percentage(50),
             Constraint::Length(1),
@@ -1284,23 +1355,234 @@ fn draw_list_overlay_inner(
         (split[0], Some(split[1]), split[2])
     } else {
         (body, None, Rect::new(body.x, body.y, 0, 0))
+    }
+}
+
+fn draw_overlay_separator(frame: &mut Frame, separator: Option<Rect>) {
+    let Some(separator) = separator else {
+        return;
     };
-    if let Some(separator) = separator_area {
-        if separator.width > 1 {
-            let line = Line::from(Span::styled(
-                "─".repeat(separator.width as usize),
-                dim_style(),
-            ));
-            frame.render_widget(Paragraph::new(line), separator);
-        } else {
-            let lines: Vec<Line> = (0..separator.height)
-                .map(|_| Line::from(Span::styled("│", dim_style())))
-                .collect();
-            frame.render_widget(Paragraph::new(Text::from(lines)), separator);
+    if separator.width > 1 {
+        let line = Line::from(Span::styled(
+            "─".repeat(separator.width as usize),
+            dim_style(),
+        ));
+        frame.render_widget(Paragraph::new(line), separator);
+    } else if separator.width == 1 && separator.height > 0 {
+        let lines: Vec<Line> = (0..separator.height)
+            .map(|_| Line::from(Span::styled("│", dim_style())))
+            .collect();
+        frame.render_widget(Paragraph::new(Text::from(lines)), separator);
+    }
+}
+
+fn draw_kpi_cards(frame: &mut Frame, area: Rect, summary: &dot_code_core::metrics::StatsSummary) {
+    let gap = 1u16;
+    let card_w = area.width.saturating_sub(gap * 3) / 4;
+    if card_w < 12 {
+        return;
+    }
+    let cards = [
+        (
+            "turns",
+            summary.turns.to_string(),
+            format!(
+                "ok {} · cancel {} · err {}",
+                summary.completed, summary.cancelled, summary.errors
+            ),
+        ),
+        (
+            "time",
+            format_duration(summary.duration_ms),
+            format!(
+                "avg {}",
+                format_duration(summary.avg_turn_ms.round() as u64)
+            ),
+        ),
+        (
+            "tokens",
+            format_tokens(summary.input_tokens + summary.output_tokens),
+            format!(
+                "in {} · out {} · cached {}",
+                format_tokens(summary.input_tokens),
+                format_tokens(summary.output_tokens),
+                format_tokens(summary.cached_tokens)
+            ),
+        ),
+        (
+            "requests",
+            summary.model_requests.to_string(),
+            format!(
+                "calls {} · stale {} · posthoc {}",
+                summary.tool_calls, summary.stale_conflicts, summary.posthoc_conflicts
+            ),
+        ),
+    ];
+    for (index, (label, value, sub)) in cards.iter().enumerate() {
+        let x = area.x + index as u16 * (card_w + gap);
+        if x >= area.x + area.width {
+            break;
+        }
+        let rect = Rect::new(x, area.y, card_w, area.height.min(4));
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(dim_style())
+            .title(Span::styled(format!(" {label} "), dim_style()));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        if inner.height >= 2 {
+            let text = vec![
+                Line::from(Span::styled(
+                    truncate_display(value, inner.width as usize),
+                    accent_style(),
+                )),
+                Line::from(Span::styled(
+                    truncate_display(sub, inner.width as usize),
+                    dim_style(),
+                )),
+            ];
+            frame.render_widget(Paragraph::new(Text::from(text)), inner);
         }
     }
+}
 
-    // Build visual rows with section headers for peers.
+fn category_style(category: &str) -> Style {
+    match category {
+        "work" => accent_style(),
+        "error" => error_style(),
+        _ => dim_style(),
+    }
+}
+
+fn draw_stats_charts(
+    frame: &mut Frame,
+    area: Rect,
+    overlay: &ListOverlay,
+    summary: &dot_code_core::metrics::StatsSummary,
+) {
+    if area.height < 3 || area.width < 30 {
+        return;
+    }
+    let cols = Layout::horizontal([
+        Constraint::Percentage(46),
+        Constraint::Length(1),
+        Constraint::Percentage(54),
+    ])
+    .split(area);
+    let sep: Vec<Line> = (0..area.height)
+        .map(|_| Line::from(Span::styled("│", dim_style())))
+        .collect();
+    frame.render_widget(Paragraph::new(Text::from(sep)), cols[1]);
+
+    let mut left_lines = vec![Line::from(vec![
+        Span::styled(" actions ", dim_style()),
+        Span::styled("(calls)", dim_style()),
+    ])];
+    let max_action = summary
+        .by_action_category
+        .values()
+        .map(|stats| stats.calls)
+        .max()
+        .unwrap_or(0);
+    for category in ["work", "probe", "notebook", "help", "error"] {
+        let calls = summary
+            .by_action_category
+            .get(category)
+            .map(|stats| stats.calls)
+            .unwrap_or(0);
+        let bar_width = (cols[0].width as usize).saturating_sub(13).max(4);
+        let ratio = if max_action == 0 {
+            0.0
+        } else {
+            calls as f64 / max_action as f64
+        };
+        left_lines.push(Line::from(vec![
+            Span::styled(format!(" {category:<8} "), category_style(category)),
+            Span::styled(progress_bar(ratio, bar_width), category_style(category)),
+            Span::styled(format!(" {calls}"), Style::default()),
+        ]));
+        if left_lines.len() >= area.height as usize {
+            break;
+        }
+    }
+    frame.render_widget(Paragraph::new(Text::from(left_lines)), cols[0]);
+
+    let mut right_lines = vec![Line::from(vec![
+        Span::styled(" tools ", dim_style()),
+        Span::styled("(calls)", dim_style()),
+    ])];
+    let max_tool = summary
+        .by_tool
+        .values()
+        .map(|stats| stats.calls)
+        .max()
+        .unwrap_or(0);
+    let bar_width = (cols[2].width as usize).saturating_sub(12).max(4);
+    for (tool, stats) in summary
+        .by_tool
+        .iter()
+        .take(area.height.saturating_sub(2) as usize)
+    {
+        let ratio = if max_tool == 0 {
+            0.0
+        } else {
+            stats.calls as f64 / max_tool as f64
+        };
+        right_lines.push(Line::from(vec![
+            Span::styled(format!(" {tool:<10} "), heading_style()),
+            Span::styled(progress_bar(ratio, bar_width), accent_style()),
+            Span::styled(format!(" {}", stats.calls), Style::default()),
+        ]));
+    }
+    if !overlay.sparkline.is_empty() && right_lines.len() < area.height as usize {
+        let width = cols[2].width.saturating_sub(17) as usize;
+        right_lines.push(Line::from(vec![
+            Span::styled(" turn time ", dim_style()),
+            Span::styled(sparkline(&overlay.sparkline, width), accent_style()),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(Text::from(right_lines)), cols[2]);
+}
+
+fn overlay_badge_style(item: &crate::state::OverlayItem, selected: bool) -> Style {
+    if selected {
+        return selected_style();
+    }
+    if let Some(online) = item.peer_online {
+        return if online { success_style() } else { dim_style() };
+    }
+    if item.badge.contains("unread") {
+        accent_style()
+    } else if item.badge.contains("conflict") {
+        warn_style()
+    } else {
+        dim_style()
+    }
+}
+
+fn relative_age(timestamp_ms: u64, now: u64) -> String {
+    let diff = now.saturating_sub(timestamp_ms);
+    if diff < 60_000 {
+        "now".to_string()
+    } else if diff < 3_600_000 {
+        format!("{}m", diff / 60_000)
+    } else if diff < 86_400_000 {
+        format!("{}h", diff / 3_600_000)
+    } else {
+        format!("{}d", diff / 86_400_000)
+    }
+}
+
+fn draw_overlay_list(
+    frame: &mut Frame,
+    list_area: Rect,
+    overlay: &ListOverlay,
+    click_regions: &mut Vec<ClickRegion>,
+    show_sections: bool,
+) {
+    if list_area.width == 0 || list_area.height == 0 {
+        return;
+    }
     enum Row {
         Header(&'static str),
         Item {
@@ -1313,7 +1595,7 @@ fn draw_list_overlay_inner(
     let mut last_section: Option<&'static str> = None;
     for (pos, &item_index) in overlay.filtered.iter().enumerate() {
         let item = &overlay.items[item_index];
-        if last_section != Some(item.section) {
+        if show_sections && last_section != Some(item.section) {
             last_section = Some(item.section);
             rows.push(Row::Header(item.section));
         }
@@ -1325,10 +1607,14 @@ fn draw_list_overlay_inner(
             filtered_pos: pos,
         });
     }
-    let list_height = list_area.height as usize;
+    let height = list_area.height as usize;
     let start_row = selected_row
-        .saturating_sub(list_height / 2)
-        .min(rows.len().saturating_sub(list_height));
+        .saturating_sub(height / 2)
+        .min(rows.len().saturating_sub(height));
+    let width = list_area.width as usize;
+    let now = dot_code_peering::now_ms();
+    let dim = dim_style();
+    let mut y = list_area.y;
     let mut lines: Vec<Line<'static>> = Vec::new();
     if overlay.filtered.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -1336,13 +1622,17 @@ fn draw_list_overlay_inner(
             dim,
         )));
     } else {
-        for (offset, row) in rows.iter().skip(start_row).take(list_height).enumerate() {
+        for row in rows.iter().skip(start_row) {
+            if y >= list_area.y + list_area.height {
+                break;
+            }
             match row {
                 Row::Header(section) => {
                     lines.push(Line::from(Span::styled(
                         format!(" ─ {section} ─"),
                         accent_style(),
                     )));
+                    y += 1;
                 }
                 Row::Item {
                     item_index,
@@ -1350,46 +1640,82 @@ fn draw_list_overlay_inner(
                 } => {
                     let item = &overlay.items[*item_index];
                     let selected = *filtered_pos == overlay.selected;
-                    let style = if selected {
+                    let row_height = if item.summary.is_empty() { 1 } else { 2 };
+                    if y + row_height > list_area.y + list_area.height {
+                        break;
+                    }
+                    let base_style = if selected {
                         selected_style()
                     } else {
                         Style::default()
                     };
-                    let text = truncate_display(
-                        &format!("  {}", item.label),
-                        list_area.width.saturating_sub(1) as usize,
-                    );
-                    lines.push(Line::from(Span::styled(text, style)));
+                    let prefix = if item.section == "Events" {
+                        "│ "
+                    } else {
+                        "  "
+                    };
+                    let mut parts: Vec<(String, Style)> = vec![(
+                        prefix.to_string(),
+                        if selected { selected_style() } else { dim },
+                    )];
+                    if let Some(timestamp) = item.timestamp_ms
+                        && matches!(item.section, "Events" | "Messages")
+                    {
+                        parts.push((
+                            format!("{:>3} ", relative_age(timestamp, now)),
+                            if selected { selected_style() } else { dim },
+                        ));
+                    }
+                    if !item.badge.is_empty() {
+                        parts.push((
+                            format!("{} ", item.badge),
+                            overlay_badge_style(item, selected),
+                        ));
+                    }
+                    parts.push((item.label.clone(), base_style));
+                    lines.push(Line::from(fit_spans(parts, width)));
                     click_regions.push(ClickRegion {
-                        rect: Rect::new(
-                            list_area.x,
-                            list_area.y + offset as u16,
-                            list_area.width,
-                            1,
-                        ),
+                        rect: Rect::new(list_area.x, y, list_area.width, row_height as u16),
                         action: ClickAction::OverlayRow(*item_index),
                     });
+                    y += 1;
+                    if row_height == 2 {
+                        let indent = if item.section == "Events" {
+                            "│   "
+                        } else {
+                            "    "
+                        };
+                        let line = format!(
+                            "{indent}{}",
+                            truncate_display(&item.summary, width.saturating_sub(4))
+                        );
+                        lines.push(Line::from(Span::styled(
+                            line,
+                            if selected { selected_style() } else { dim },
+                        )));
+                        y += 1;
+                    }
                 }
             }
         }
     }
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)),
-        Rect::new(list_area.x, list_area.y, list_area.width, list_area.height),
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), list_area);
+}
 
-    if detail_area.width > 2 && detail_area.height > 1 {
-        let detail_lines: Vec<Line<'static>> = if let Some(item) = overlay.selected_item() {
-            wrap_text(&item.detail, detail_area.width.saturating_sub(2) as usize)
-                .into_iter()
-                .take(detail_area.height as usize)
-                .map(|line| Line::from(Span::styled(line, Style::default())))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        frame.render_widget(Paragraph::new(Text::from(detail_lines)), detail_area);
+fn draw_overlay_detail(frame: &mut Frame, detail_area: Rect, overlay: &ListOverlay) {
+    if detail_area.width <= 2 || detail_area.height <= 1 {
+        return;
     }
+    let detail_lines: Vec<Line<'static>> = if let Some(item) = overlay.selected_item() {
+        wrap_text(&item.detail, detail_area.width.saturating_sub(2) as usize)
+            .into_iter()
+            .take(detail_area.height as usize)
+            .map(|line| Line::from(Span::styled(line, Style::default())))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    frame.render_widget(Paragraph::new(Text::from(detail_lines)), detail_area);
 }
 
 fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
@@ -1398,81 +1724,11 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
     let model = app
         .current_model()
         .unwrap_or_else(|| "no model".to_string());
-    let effort = app.current_effort().unwrap_or_else(|| "auto".to_string());
     let tool = app
         .info
         .as_ref()
         .map(|info| info.tool.as_str())
         .unwrap_or("auto");
-    let ctx = if app.context_tokens > 0 {
-        format!(
-            "~{}{}",
-            format_tokens(app.context_tokens),
-            app.context_window
-                .map(|window| format!("/{}", format_tokens(window)))
-                .unwrap_or_default()
-        )
-    } else {
-        "-".to_string()
-    };
-    let cost = app
-        .cost_usd
-        .filter(|cost| *cost > 0.0)
-        .map(|cost| format!(" · ${cost:.3}"))
-        .unwrap_or_default();
-    let short_id = app
-        .info
-        .as_ref()
-        .map(|info| info.session_id.chars().take(8).collect::<String>())
-        .unwrap_or_default();
-    let parts1 = vec![
-        (" model ".to_string(), dim),
-        (truncate_display(&model, 36), heading_style()),
-        (" · effort ".to_string(), dim),
-        (truncate_display(&effort, 14), Style::default()),
-        (" · mode ".to_string(), dim),
-        (tool.to_string(), accent_style()),
-        (" · ctx ".to_string(), dim),
-        (ctx, Style::default()),
-        (" · id ".to_string(), dim),
-        (short_id, Style::default()),
-        (cost, dim),
-    ];
-    let line1 = Line::from(fit_spans(parts1, width));
-
-    let bindings = app.latest_bindings();
-    let mut env_parts = Vec::new();
-    for (mode, rows) in &bindings {
-        if rows.is_empty() {
-            continue;
-        }
-        let names: Vec<String> = rows
-            .iter()
-            .take(3)
-            .map(|(_, name, detail)| {
-                if detail.is_empty() {
-                    name.clone()
-                } else {
-                    format!("{name}={}", truncate_display(detail, 10))
-                }
-            })
-            .collect();
-        let mut text = format!("{mode}({})", names.join(", "));
-        if rows.len() > 3 {
-            text.push_str(&format!(" +{}", rows.len() - 3));
-        }
-        env_parts.push(text);
-    }
-    let env_text = if env_parts.is_empty() {
-        "no live bindings yet".to_string()
-    } else {
-        env_parts.join(" · ")
-    };
-    let cells = app
-        .items
-        .iter()
-        .filter(|item| matches!(item, Item::Cell(_)))
-        .count();
     let self_id = app.info.as_ref().map(|info| info.session_id.as_str());
     let now = dot_code_peering::now_ms();
     let others: Vec<&dot_code_peering::MemberInfo> = app
@@ -1480,60 +1736,65 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
         .iter()
         .filter(|member| Some(member.session_id.as_str()) != self_id)
         .collect();
-    let online: Vec<&dot_code_peering::MemberInfo> = others
+    let online_count = others
         .iter()
-        .copied()
         .filter(|member| dot_code_peering::PeerSession::online(member, now))
-        .collect();
+        .count();
     let peer_text = if others.is_empty() {
         "none".to_string()
-    } else if online.is_empty() {
-        format!("0/{} online", others.len())
     } else {
-        let first = online[0];
-        let label = dot_code_peering::member_label(first);
-        let short: String = first.session_id.chars().take(8).collect();
-        let mut text = format!(
-            "{}/{} online · {label} ({short}) {}",
-            online.len(),
-            others.len(),
-            first.status
-        );
-        if !first.plan.trim().is_empty() {
-            text.push_str(&format!(
-                " · {}",
-                truncate_display(&first.plan.replace('\n', " "), 40)
+        format!("{online_count}/{}", others.len())
+    };
+    let mut parts: Vec<(String, Style)> = Vec::new();
+    if !app.peer_alerts.is_empty() {
+        parts.push((
+            " ! conflict ".to_string(),
+            warn_style().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+        parts.push(("│".to_string(), dim));
+    }
+    parts.push((" model ".to_string(), dim));
+    parts.push((truncate_display(&model, 26), heading_style()));
+    parts.push((" · ".to_string(), dim));
+    parts.push((tool.to_string(), accent_style()));
+    if let (Some(tokens), Some(window)) = (app.context_tokens.checked_sub(0), app.context_window)
+        && window > 0
+        && tokens > 0
+    {
+        let ratio = tokens as f64 / window as f64;
+        let percent = (ratio * 100.0).round().clamp(0.0, 100.0) as u64;
+        let bar_style = if ratio >= 0.9 {
+            error_style()
+        } else if ratio >= 0.7 {
+            warn_style()
+        } else {
+            success_style()
+        };
+        let bar_width = 10usize.min((width / 12).max(5));
+        parts.push((" │ ctx ".to_string(), dim));
+        parts.push((progress_bar(ratio, bar_width), bar_style));
+        parts.push((format!(" {percent}%"), Style::default()));
+        if width >= 90 {
+            parts.push((
+                format!(" {}/{}", format_tokens(tokens), format_tokens(window)),
+                dim,
             ));
         }
-        text
-    };
-    let cwd = app
-        .info
-        .as_ref()
-        .map(|info| info.cwd.display().to_string())
-        .unwrap_or_default();
-    let env_budget = width.saturating_sub(74).clamp(12, 40);
-    let mut parts2: Vec<(String, Style)> = Vec::new();
-    if !app.peer_alerts.is_empty() {
-        parts2.push((
-            " ! conflict".to_string(),
-            warn_style().add_modifier(Modifier::BOLD),
-        ));
+    } else {
+        parts.push((" │ ctx ".to_string(), dim));
+        parts.push(("-".to_string(), dim));
     }
-    parts2.push((" cwd ".to_string(), dim));
-    parts2.push((truncate_display(&cwd, 28), Style::default()));
-    parts2.push((" · env ".to_string(), dim));
-    parts2.push((truncate_display(&env_text, env_budget), Style::default()));
-    parts2.push((" · cells ".to_string(), dim));
-    parts2.push((cells.to_string(), Style::default()));
-    parts2.push((" · peers ".to_string(), dim));
-    parts2.push((
-        truncate_display(&peer_text, width.saturating_sub(18).max(12)),
-        warn_style(),
+    parts.push((" │ peers ".to_string(), dim));
+    parts.push((
+        peer_text,
+        if online_count > 0 {
+            success_style()
+        } else {
+            dim
+        },
     ));
-    let line2 = Line::from(fit_spans(parts2, width));
-    let lines = vec![line1, line2];
-    frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    let spans = fit_spans(parts, width);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]

@@ -189,6 +189,14 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   collapse to one-line previews; metrics `StatsSummary.by_action_category` groups actions into
   work/probe/notebook/help/error, shown in `/stats` overlay and `dot-code stats`.
 
+- 2026-12-25: Visual language pass (decisions): Unicode blocks + Braille sparklines; single-line
+  info strip with core metrics only (model/mode, context bar/percent, peers/conflict) while
+  header carries cwd/id; `/stats` KPI cards + action/tool bar charts + turn sparkline + list/detail;
+  transcript diff colors/JSON pretty+highlight/box tables/light syntax highlighting/header diff
+  stats & size; `/peers` cards/timeline/badges/detail; CLI `stats` shares visual components by
+  default (`--json` remains data); shared metrics visual helpers + TUI `widgets` module; tests +
+  PTY smoke.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -559,13 +559,14 @@ fn harness_metrics_record_code_mode_usage_and_stats_cli_aggregates() {
     let text = env.run(&["stats"]);
     assert!(text.status.success());
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains("turns: 3"), "{text}");
+    assert!(text.contains("turns 3 · ok 3"), "{text}");
     assert!(text.contains("models:"), "{text}");
-    assert!(text.contains("false-model") == false);
     assert!(text.contains("fake-model"), "{text}");
-    assert!(text.contains("bash: 1 calls"), "{text}");
-    assert!(text.contains("javascript: 1 calls"), "{text}");
-    assert!(text.contains("sql: 1 calls"), "{text}");
+    assert!(text.contains("action categories:"), "{text}");
+    assert!(text.contains("work"), "{text}");
+    for tool in ["bash", "javascript", "sql"] {
+        assert!(text.contains(tool), "{tool}: {text}");
+    }
 
     let session_id = sessions[0].file_name().unwrap().to_str().unwrap();
     let one = env.run(&["stats", "--session", session_id, "--json"]);

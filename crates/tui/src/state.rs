@@ -86,11 +86,15 @@ pub enum OverlayKind {
     Stats,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OverlayItem {
     pub section: &'static str,
     pub label: String,
     pub detail: String,
+    pub badge: String,
+    pub summary: String,
+    pub timestamp_ms: Option<u64>,
+    pub peer_online: Option<bool>,
 }
 
 pub struct ListOverlay {
@@ -100,6 +104,8 @@ pub struct ListOverlay {
     pub filtered: Vec<usize>,
     pub selected: usize,
     pub header: String,
+    pub stats: Option<dot_code_core::metrics::StatsSummary>,
+    pub sparkline: Vec<u64>,
 }
 
 impl ListOverlay {
@@ -111,6 +117,8 @@ impl ListOverlay {
             filtered: Vec::new(),
             selected: 0,
             header,
+            stats: None,
+            sparkline: Vec::new(),
         };
         overlay.refilter();
         overlay
@@ -127,6 +135,8 @@ impl ListOverlay {
                     || item.section.to_lowercase().contains(&needle)
                     || item.label.to_lowercase().contains(&needle)
                     || item.detail.to_lowercase().contains(&needle)
+                    || item.badge.to_lowercase().contains(&needle)
+                    || item.summary.to_lowercase().contains(&needle)
             })
             .map(|(index, _)| index)
             .collect();
@@ -1270,16 +1280,21 @@ impl App {
             let online = PeerSession::online(member, now);
             let label_name = dot_code_peering::member_label(member);
             let short: String = member.session_id.chars().take(8).collect();
-            let mut label = format!(
-                "{label_name} ({short}) · {}",
-                if online {
-                    member.status.as_str()
-                } else {
-                    "offline"
-                }
-            );
+            let mut label = format!("{label_name} ({short})");
             if !member.role.trim().is_empty() {
                 label.push_str(&format!(" · {}", member.role));
+            }
+            let badge = if online {
+                format!("● {}", member.status)
+            } else {
+                "○ offline".to_string()
+            };
+            let mut summary = String::new();
+            if !member.plan.trim().is_empty() {
+                summary.push_str(&format!("plan: {} · ", member.plan.replace('\n', " ")));
+            }
+            if !member.last_edit_summary.trim().is_empty() {
+                summary.push_str(&format!("last edit: {}", member.last_edit_summary));
             }
             let mut detail = format!(
                 "session: {}
@@ -1316,6 +1331,10 @@ last edit: {}",
                 section: "Peers",
                 label,
                 detail,
+                badge,
+                summary,
+                timestamp_ms: Some(member.updated_at_ms),
+                peer_online: Some(online),
             });
         }
         if let Some(info) = &self.info {
@@ -1342,7 +1361,7 @@ last edit: {}",
                 let summary = dot_code_peering::summarize_event(&event);
                 items.push(OverlayItem {
                     section: "Events",
-                    label: format!("{} · {from} · {summary}", event.kind),
+                    label: format!("{from} · {summary}"),
                     detail: format!(
                         "id: {}\ntime_ms: {}\nfrom: {}\nkind: {}\nto: {}\nsummary: {}\ndata:\n{}",
                         event.id,
@@ -1353,8 +1372,13 @@ last edit: {}",
                         summary,
                         serde_json::to_string_pretty(&event.data).unwrap_or_default()
                     ),
+                    badge: event.kind.clone(),
+                    summary: String::new(),
+                    timestamp_ms: Some(event.ts_ms),
+                    peer_online: None,
                 });
             }
+            let seen = dot_code_peering::read_seen(&info.dir);
             for message in self.messages.iter().rev().take(40) {
                 let from = if message.from_name.trim().is_empty() {
                     message.from.chars().take(8).collect::<String>()
@@ -1365,13 +1389,22 @@ last edit: {}",
                         message.from.chars().take(8).collect::<String>()
                     )
                 };
+                let unread = !seen.message_read.contains(&message.id);
                 items.push(OverlayItem {
                     section: "Messages",
-                    label: format!("from {from} · {}", truncate_inline(&message.text, 64)),
+                    label: format!("from {from}"),
                     detail: format!(
                         "id: {}\nfrom: {}\nto: {}\ntime_ms: {}\n\n{}",
                         message.id, from, message.to, message.timestamp_ms, message.text
                     ),
+                    badge: if unread {
+                        "✉ unread".into()
+                    } else {
+                        "✉".into()
+                    },
+                    summary: truncate_inline(&message.text, 80),
+                    timestamp_ms: Some(message.timestamp_ms),
+                    peer_online: None,
                 });
             }
         }
@@ -1380,6 +1413,10 @@ last edit: {}",
                 section: "Alerts",
                 label: format!("conflict alert #{}", index + 1),
                 detail: alert.clone(),
+                badge: "! conflict".into(),
+                summary: truncate_inline(alert, 80),
+                timestamp_ms: None,
+                peer_online: None,
             });
         }
         if items.is_empty() {
@@ -1512,9 +1549,17 @@ last edit: {}",
                 section: "Turns",
                 label,
                 detail,
+                badge: format!("turn #{}", record.turn),
+                summary: String::new(),
+                timestamp_ms: Some(record.started_at_ms),
+                peer_online: None,
             });
         }
-        self.stats_overlay = Some(ListOverlay::new(OverlayKind::Stats, items, header));
+        let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
+        let mut overlay = ListOverlay::new(OverlayKind::Stats, items, header);
+        overlay.stats = Some(summary);
+        overlay.sparkline = durations;
+        self.stats_overlay = Some(overlay);
         Ok(())
     }
 

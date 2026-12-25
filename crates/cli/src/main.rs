@@ -7,7 +7,7 @@ use dot_code_acp::{AcpDefaults, serve};
 use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::worker::WorkerProcess;
-use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
+use dot_code_core::metrics::{aggregate, format_visual_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_tui::TuiOptions;
 use serde_json::{Value, json};
@@ -480,12 +480,14 @@ fn run_stats(home: Home, args: StatsArgs) -> Result<i32> {
         }
         records
     };
+    let summary = aggregate(&records);
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&aggregate(&records))?);
+        println!("{}", serde_json::to_string_pretty(&summary)?);
     } else if records.is_empty() {
         println!("No harness metrics recorded yet.");
     } else {
-        print!("{}", format_summary(&aggregate(&records)));
+        let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
+        print!("{}", format_visual_summary(&summary, &durations));
     }
     Ok(0)
 }

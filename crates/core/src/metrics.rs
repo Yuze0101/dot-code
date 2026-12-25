@@ -547,7 +547,7 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
     summary
 }
 
-fn duration_text(ms: u64) -> String {
+pub fn format_duration(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms}ms")
     } else if ms < 60_000 {
@@ -555,6 +555,156 @@ fn duration_text(ms: u64) -> String {
     } else {
         format!("{}m{:.0}s", ms / 60_000, (ms % 60_000) as f64 / 1000.0)
     }
+}
+
+/// Unicode block progress bar (full/light blocks) for terminal dashboards.
+pub fn progress_bar(ratio: f64, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let ratio = ratio.clamp(0.0, 1.0);
+    let filled = (ratio * width as f64).round() as usize;
+    let filled = filled.min(width);
+    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+}
+
+/// Braille sparkline for a short numeric series (e.g. recent turn durations).
+pub fn sparkline(values: &[u64], max_width: usize) -> String {
+    if values.is_empty() || max_width == 0 {
+        return String::new();
+    }
+    let columns = max_width * 2;
+    let data: Vec<u64> = if values.len() <= columns {
+        values.to_vec()
+    } else {
+        (0..columns)
+            .map(|index| {
+                let start = index * values.len() / columns;
+                let end = ((index + 1) * values.len() / columns).max(start + 1);
+                values[start..end.min(values.len())]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let max = data.iter().copied().max().unwrap_or(0).max(1) as f64;
+    let mut out = String::new();
+    for pair in data.chunks(2) {
+        let mut bits = 0u32;
+        for (column, value) in pair.iter().enumerate() {
+            let height = ((*value as f64 / max) * 4.0).ceil() as usize;
+            for row in 0..height.min(4) {
+                let mask = if column == 0 {
+                    [0x40u32, 0x04, 0x02, 0x01][row]
+                } else {
+                    [0x80u32, 0x20, 0x10, 0x08][row]
+                };
+                bits |= mask;
+            }
+        }
+        out.push(char::from_u32(0x2800 + bits).unwrap_or(' '));
+    }
+    out
+}
+
+/// One horizontal bar row for category/tool distributions.
+pub fn category_bar(label: &str, value: usize, max: usize, width: usize) -> String {
+    let ratio = if max == 0 {
+        0.0
+    } else {
+        value as f64 / max as f64
+    };
+    format!("{label:<10} {} {value}", progress_bar(ratio, width))
+}
+
+/// Non-TUI visual summary shared by the CLI stats command.
+pub fn format_visual_summary(summary: &StatsSummary, turn_durations: &[u64]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "turns {} · ok {} · cancel {} · errors {} · time {} (avg {})\n",
+        summary.turns,
+        summary.completed,
+        summary.cancelled,
+        summary.errors,
+        format_duration(summary.duration_ms),
+        format_duration(summary.avg_turn_ms.round() as u64)
+    ));
+    out.push_str(&format!(
+        "requests {} · avg {}{} · retries {} · provider errors {}\n",
+        summary.model_requests,
+        format_duration(summary.avg_request_ms.round() as u64),
+        summary
+            .avg_first_delta_ms
+            .map(|first| format!(" · first delta {}", format_duration(first.round() as u64)))
+            .unwrap_or_default(),
+        summary.provider_retries,
+        summary.provider_errors
+    ));
+    out.push_str(&format!(
+        "tokens in {} · out {} · cached {} · cost ${:.4}\n",
+        summary.input_tokens, summary.output_tokens, summary.cached_tokens, summary.cost_usd
+    ));
+    out.push_str(&format!(
+        "conflicts stale {} · posthoc {} · context reloads {} · rollbacks {} · effort changes {}\n",
+        summary.stale_conflicts,
+        summary.posthoc_conflicts,
+        summary.context_reloads,
+        summary.context_rollbacks,
+        summary.effort_changes
+    ));
+    if !turn_durations.is_empty() {
+        out.push_str(&format!("turn time  {}\n", sparkline(turn_durations, 24)));
+    }
+    if !summary.by_action_category.is_empty() {
+        out.push_str("action categories:\n");
+        let max = summary
+            .by_action_category
+            .values()
+            .map(|stats| stats.calls)
+            .max()
+            .unwrap_or(0);
+        for (category, stats) in &summary.by_action_category {
+            out.push_str(&format!(
+                "  {}\n",
+                category_bar(category, stats.calls, max, 16)
+            ));
+        }
+    }
+    if !summary.by_tool.is_empty() {
+        out.push_str("tools:\n");
+        let max = summary
+            .by_tool
+            .values()
+            .map(|stats| stats.calls)
+            .max()
+            .unwrap_or(0);
+        for (tool, stats) in &summary.by_tool {
+            out.push_str(&format!(
+                "  {:<10} {} · ok {} · fail {} · conflict {}\n",
+                tool,
+                category_bar("", stats.calls, max, 16).trim_start(),
+                stats.ok,
+                stats.failed,
+                stats.conflicts
+            ));
+        }
+    }
+    if !summary.by_model.is_empty() {
+        out.push_str("models:\n");
+        for (model, stats) in &summary.by_model {
+            out.push_str(&format!(
+                "  {model} · {} turns · {} req · in {} out {} · {}\n",
+                stats.turns,
+                stats.requests,
+                stats.input_tokens,
+                stats.output_tokens,
+                format_duration(stats.duration_ms)
+            ));
+        }
+    }
+    out
 }
 
 pub fn format_summary(summary: &StatsSummary) -> String {
@@ -569,20 +719,20 @@ pub fn format_summary(summary: &StatsSummary) -> String {
     out.push('\n');
     out.push_str(&format!(
         "time: total {} · avg {} · model {} · tools {}\n",
-        duration_text(summary.duration_ms),
-        duration_text(summary.avg_turn_ms.round() as u64),
-        duration_text(summary.model_request_ms),
-        duration_text(summary.tool_time_ms)
+        format_duration(summary.duration_ms),
+        format_duration(summary.avg_turn_ms.round() as u64),
+        format_duration(summary.model_request_ms),
+        format_duration(summary.tool_time_ms)
     ));
     out.push_str(&format!(
         "requests: {} · avg {}",
         summary.model_requests,
-        duration_text(summary.avg_request_ms.round() as u64)
+        format_duration(summary.avg_request_ms.round() as u64)
     ));
     if let Some(first) = summary.avg_first_delta_ms {
         out.push_str(&format!(
             " · avg first delta {}",
-            duration_text(first.round() as u64)
+            format_duration(first.round() as u64)
         ));
     }
     out.push_str(&format!(
@@ -617,7 +767,7 @@ pub fn format_summary(summary: &StatsSummary) -> String {
                 stats.input_tokens,
                 stats.output_tokens,
                 stats.cached_tokens,
-                duration_text(stats.duration_ms)
+                format_duration(stats.duration_ms)
             ));
         }
     }
@@ -639,12 +789,12 @@ pub fn format_summary(summary: &StatsSummary) -> String {
                 stats.ok,
                 stats.failed,
                 stats.conflicts,
-                duration_text(if stats.calls > 0 {
+                format_duration(if stats.calls > 0 {
                     stats.duration_ms / stats.calls as u64
                 } else {
                     0
                 }),
-                duration_text(stats.duration_ms)
+                format_duration(stats.duration_ms)
             ));
         }
     }
@@ -658,7 +808,7 @@ pub fn format_summary(summary: &StatsSummary) -> String {
                 stats.failed,
                 stats.conflicts,
                 stats.posthoc_conflicts,
-                duration_text(if stats.calls > 0 {
+                format_duration(if stats.calls > 0 {
                     stats.duration_ms / stats.calls as u64
                 } else {
                     0
@@ -847,6 +997,36 @@ mod tests {
         assert!(text.contains("work 2"));
         assert!(text.contains("probe 1"));
         assert!(text.contains("auto:bash,javascript,sql"));
+    }
+
+    #[test]
+    fn visual_helpers_render_blocks_braille_and_summary() {
+        assert_eq!(progress_bar(0.5, 4), "██░░");
+        assert_eq!(progress_bar(2.0, 3), "███");
+        let spark = sparkline(&[0, 1, 2, 10, 5], 10);
+        assert!(!spark.is_empty());
+        assert!(
+            spark
+                .chars()
+                .all(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch))
+        );
+        let summary = StatsSummary {
+            turns: 1,
+            completed: 1,
+            input_tokens: 10,
+            by_action_category: BTreeMap::from([(
+                "work".to_string(),
+                ActionStats {
+                    calls: 2,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let text = format_visual_summary(&summary, &[100, 200]);
+        assert!(text.contains("turns 1"));
+        assert!(text.contains("action categories:"));
+        assert!(text.contains("██"));
     }
 
     #[test]

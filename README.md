@@ -137,7 +137,9 @@ stay out of the metrics file:
 - events: stale/post-hoc conflicts, provider retries/errors, context reloads/rollbacks, effort
   changes, token usage
 
-Use `dot-code stats [--session ID] [--cwd PATH] [--json]` to aggregate across sessions and see
+`dot-code stats [--session ID] [--cwd PATH] [--json]` shares the same visual components by
+default (bars, sparkline, KPI summary), with `--json` for machine output. Use it to aggregate
+across sessions and see
 which models, code modes, actions, durations and token patterns the model actually prefers. A
 recorder dropped mid-turn (panic/early error) still appends an `incomplete` record.
 
@@ -214,12 +216,19 @@ $SESSION/peer/profile.json              optional name/role
 
 ## TUI
 
-`dot-code` opens a full-screen Ratatui TUI that follows the terminal theme: colors are mostly
+`dot-code` opens a full-screen Ratatui TUI with a shared Unicode visual language (block
+progress bars `█░`, Braille sparklines, thin box panels, semantic badges) that follows the
+terminal theme: colors are mostly
 the terminal default foreground with restrained ANSI semantic colors (green success, red error,
 yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
 the `dot-code` badge, title/name and right-aligned running status (spinner + elapsed seconds);
-workspace, id, model, effort, mode, context and peers live in the two-line info strip above the
-composer. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons, collapsed reasoning
+workspace basename and short id appear in the header; a compact single-line info strip above the
+composer shows only core metrics: model + code mode, context progress bar/percentage (token
+details only when wide), and online/total peers plus a conflict marker. Full metrics live in
+`/stats` and the stats CLI. Transcript cell output is visualised: diff lines are colored (+ green/- red, @@ accent), JSON
+outputs are pretty-printed and token-colored, SQL/table previews use box-drawn aligned columns,
+and cell headers show diff stats (`+N/-M`) and output size; expanded code uses lightweight
+syntax coloring for JavaScript/SQL/Bash/JSON. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons, collapsed reasoning
 (summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
 cells. The empty session shows a designed welcome panel (session/workspace/model summary,
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
