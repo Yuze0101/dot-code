@@ -161,7 +161,7 @@ fn event_loop(
             last_tick = Instant::now();
             let notice_expired = app
                 .last_notice_at
-                .is_some_and(|at| at.elapsed() >= Duration::from_secs(6));
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(4));
             if notice_expired {
                 app.last_notice_at = None;
             }
@@ -317,6 +317,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             match action {
                 Some(ClickAction::ToggleCell(call_id)) => app.toggle_cell(&call_id),
                 Some(ClickAction::FollowBottom) => app.follow_bottom(),
+                Some(ClickAction::ToggleReasoning(index)) => app.toggle_reasoning_item(index),
                 Some(ClickAction::PickerRow(rank)) => {
                     let confirm = app
                         .picker
@@ -429,6 +430,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char('u') if ctrl => app.clear_composer(),
         KeyCode::Char('w') if ctrl => app.delete_word_back(),
         KeyCode::Char('f') if ctrl => app.search_open(""),
+        KeyCode::Char('r') if ctrl => app.toggle_reasoning(),
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
@@ -914,7 +916,7 @@ fn help_text() -> String {
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand cells",
-        "      Ctrl+U clear line · Ctrl+W delete word · Alt/Ctrl+↑↓ input history · Ctrl+F find",
+        "      Ctrl+U clear line · Ctrl+W delete word · Alt/Ctrl+↑↓ input history · Ctrl+F find · Ctrl+R reasoning",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
         "Mouse: click a cell header to expand/collapse · wheel scrolls transcript · click picker/overlay rows.",

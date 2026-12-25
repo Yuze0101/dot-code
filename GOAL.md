@@ -168,6 +168,14 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   line indicator + input history; smart cell auto-expand on failure/conflict; `/stats` overlay
   with aggregate header and recent turn drilldown (`/stats text` plain). Unit tests 16 in TUI.
 
+- 2026-12-25: TUI UI/visual polish batch: follow terminal theme (default fg + bold/dim/reverse,
+  restrained semantic ANSI colors); compact header (badge/title/name + right status spinner/timer)
+  with id/cwd moved into info strip; dim left rail + Unicode-minimal icons; reasoning collapsed to
+  last 2 lines with +N summary and click/Ctrl+R toggle; animated running cell `working...` and
+  streaming caret; designed welcome panel (session/workspace/model, quick keys, recent sessions);
+  unified thin dim-border panels with reversed selection + detail separators; mainstream terminal
+  notice behavior (4 s transient footer status, events/errors persist in transcript). Tests 19 TUI.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

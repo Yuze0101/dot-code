@@ -213,16 +213,24 @@ $SESSION/peer/profile.json              optional name/role
 
 ## TUI
 
-`dot-code` opens a full-screen Ratatui TUI styled after Claude Code: a header, streaming
-transcript of notebook cells, a two-line info strip directly above the composer, the composer,
-and a footer. Assistant replies are rendered as Markdown: headings, bold/italic/strikethrough,
-inline code, fenced code blocks with a gutter, bullet/ordered lists with task markers, block
-quotes, links and horizontal rules (tables stay as readable pipe text). There is no side tab
-panel; the info strip keeps the essentials visible:
+`dot-code` opens a full-screen Ratatui TUI that follows the terminal theme: colors are mostly
+the terminal default foreground with restrained ANSI semantic colors (green success, red error,
+yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
+the `dot-code` badge, title/name and right-aligned running status (spinner + elapsed seconds);
+workspace, id, model, effort, mode, context and peers live in the two-line info strip above the
+composer. The transcript uses a dim left rail, Unicode-minimal icons, collapsed reasoning
+(summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
+cells. The empty session shows a designed welcome panel (session/workspace/model summary,
+shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
+bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
+next notice); errors and important events stay in the transcript. Assistant replies are rendered
+as Markdown: headings, bold/italic/strikethrough, inline code, fenced code blocks with a gutter,
+bullet/ordered lists with task markers, block quotes, links and horizontal rules (tables stay as
+readable pipe text). There is no side tab panel; the info strip keeps the essentials visible:
 
-- line 1: current model, reasoning effort, code mode, context tokens/window and cost
-- line 2: live bindings summary per notebook, cell count, peer presence/plan summary and a
-  conflict marker when needed
+- line 1: model, effort, code mode, compact context tokens/window, short session id and cost
+- line 2: conflict marker when needed, cwd, live bindings summary per notebook, cell count and
+  peer presence/plan summary
 
 Typing `/` in the composer opens the live **slash command palette** with usage and descriptions
 for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
@@ -266,7 +274,7 @@ Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear i
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll (streaming no longer
 snaps you back while scrolled up), `Ctrl+End` follow the bottom again, `Home/End` move the
 composer cursor, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
-expand/collapse cells, `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
+expand/collapse cells, `Ctrl+R` expand/collapse reasoning (or click a reasoning block), `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
 model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh. Inside a picker: type to
 filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.
 The composer title shows `lines a-b/n` for wrapped/multiline input. The header shows session

@@ -52,6 +52,7 @@ pub enum ClickAction {
     PickerRow(usize),
     OverlayRow(usize),
     FollowBottom,
+    ToggleReasoning(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -179,7 +180,7 @@ impl ListOverlay {
 pub enum Item {
     User(String),
     Assistant(String),
-    Reasoning(String),
+    Reasoning { text: String, expanded: bool },
     Cell(CellView),
     Notice(String),
     Error(String),
@@ -555,6 +556,7 @@ pub struct App {
     pub history_index: Option<usize>,
     pub history_draft: String,
     pub expand_all_cells: bool,
+    pub expand_all_reasoning: bool,
     pub click_regions: Vec<ClickRegion>,
     pub render_cache: RenderCache,
     pub unseen_lines: usize,
@@ -617,6 +619,7 @@ impl App {
             history_index: None,
             history_draft: String::new(),
             expand_all_cells: false,
+            expand_all_reasoning: false,
             click_regions: Vec::new(),
             render_cache: RenderCache::default(),
             unseen_lines: 0,
@@ -819,7 +822,7 @@ impl App {
 
     pub fn active_notice(&self) -> Option<&str> {
         self.last_notice_at
-            .filter(|at| at.elapsed() < std::time::Duration::from_secs(6))
+            .filter(|at| at.elapsed() < std::time::Duration::from_secs(4))
             .and_then(|_| self.notices.last())
             .map(String::as_str)
     }
@@ -1508,6 +1511,26 @@ last edit: {}",
         }
     }
 
+    pub fn toggle_reasoning_item(&mut self, index: usize) {
+        if let Some(Item::Reasoning { expanded, .. }) = self.items.get_mut(index) {
+            *expanded = !*expanded;
+        }
+    }
+
+    pub fn toggle_reasoning(&mut self) {
+        let any_expanded = self
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Reasoning { expanded: true, .. }));
+        let target = !any_expanded;
+        self.expand_all_reasoning = target;
+        for item in &mut self.items {
+            if let Item::Reasoning { expanded, .. } = item {
+                *expanded = target;
+            }
+        }
+    }
+
     /// Rebuild the open `/sessions` overlay in place after archive/delete.
     pub fn refresh_sessions_picker(
         &mut self,
@@ -1796,10 +1819,13 @@ last edit: {}",
                 }
             }
             AgentEvent::ReasoningDelta { delta } => {
-                if let Some(Item::Reasoning(text)) = self.items.last_mut() {
+                if let Some(Item::Reasoning { text, .. }) = self.items.last_mut() {
                     text.push_str(&delta);
                 } else {
-                    self.items.push(Item::Reasoning(delta));
+                    self.items.push(Item::Reasoning {
+                        text: delta,
+                        expanded: self.expand_all_reasoning,
+                    });
                 }
             }
             AgentEvent::AssistantMessage { text } => {
@@ -2431,6 +2457,39 @@ mod slash_tests {
         overlay.backspace();
         overlay.backspace();
         assert_eq!(overlay.filtered.len(), 1);
+    }
+
+    #[test]
+    fn reasoning_defaults_collapsed_and_toggles() {
+        let mut app = app();
+        let text = (1..=6)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.apply_event(AgentEvent::ReasoningDelta { delta: text });
+        let expanded = match app.items.last() {
+            Some(Item::Reasoning { expanded, .. }) => *expanded,
+            _ => panic!("expected reasoning item"),
+        };
+        assert!(!expanded);
+        app.toggle_reasoning();
+        assert!(matches!(
+            app.items.last(),
+            Some(Item::Reasoning { expanded: true, .. })
+        ));
+        app.toggle_reasoning_item(0);
+        assert!(matches!(
+            app.items.last(),
+            Some(Item::Reasoning {
+                expanded: false,
+                ..
+            })
+        ));
+        app.toggle_reasoning();
+        assert!(matches!(
+            app.items.last(),
+            Some(Item::Reasoning { expanded: true, .. })
+        ));
     }
 
     #[test]
