@@ -82,6 +82,70 @@ fn exec_runs_all_three_code_modes_through_magpie_shim() {
 }
 
 #[test]
+fn first_turn_generates_session_title_with_prompt_fallback() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+
+    let generated = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash task",
+    ]);
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    let dir = env.sessions().pop().unwrap();
+    let meta: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["title"], "Fake Session Title");
+    assert_eq!(meta["title_auto"], false);
+
+    let fallback = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "no title task",
+    ]);
+    assert!(
+        fallback.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fallback.stderr)
+    );
+    let dir = env.sessions().pop().unwrap();
+    let meta: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["title"], "no title task");
+
+    let explicit = env.run(&[
+        "exec",
+        "--title",
+        "Manual Title",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash task",
+    ]);
+    assert!(
+        explicit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit.stderr)
+    );
+    let dir = env.sessions().pop().unwrap();
+    let meta: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["title"], "Manual Title");
+    assert_eq!(meta["title_auto"], false);
+}
+
+#[test]
 fn peering_rejects_stale_edit_and_agent_replans() {
     let provider = start_fake_provider();
     let env = TestEnv::new(&provider);

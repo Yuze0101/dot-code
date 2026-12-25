@@ -41,6 +41,9 @@ pub struct SessionMeta {
     pub calls: u64,
     #[serde(default)]
     pub archived: bool,
+    /// True until the first turn fills an auto-generated title (or user renames).
+    #[serde(default)]
+    pub title_auto: bool,
 }
 
 fn default_tool() -> String {
@@ -94,16 +97,17 @@ impl Session {
         lock.try_lock_exclusive()
             .map_err(|_| anyhow::anyhow!("Session {id} is already open"))?;
         let now = now_ms();
-        let title = title
+        let explicit_title = title
             .map(str::trim)
             .filter(|title| !title.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| {
-                cwd.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("New session")
-                    .to_string()
-            });
+            .map(ToString::to_string);
+        let title_auto = explicit_title.is_none();
+        let title = explicit_title.unwrap_or_else(|| {
+            cwd.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("New session")
+                .to_string()
+        });
         let meta = SessionMeta {
             id: id.clone(),
             title,
@@ -118,6 +122,7 @@ impl Session {
             turns: 0,
             calls: 0,
             archived: false,
+            title_auto,
         };
         let mut store = FileTranscriptStore::new(&dir);
         store.load().map_err(anyhow::Error::msg)?;
@@ -176,6 +181,7 @@ impl Session {
             bail!("Title cannot be empty");
         }
         self.meta.title = title.to_string();
+        self.meta.title_auto = false;
         self.save_meta()
     }
 
@@ -306,6 +312,32 @@ impl Session {
         emit: &mut dyn FnMut(AgentEvent),
     ) -> std::result::Result<TurnOutcome, String> {
         let _ = home;
+        if self.meta.turns == 0 && self.meta.title_auto {
+            let title = if cancel.is_cancelled() {
+                provider::fallback_session_title(user_text)
+            } else {
+                provider::generate_session_title(
+                    config,
+                    &self.meta,
+                    model_override,
+                    user_text,
+                    cancel,
+                )
+                .unwrap_or_else(|_| provider::fallback_session_title(user_text))
+            };
+            self.meta.title = title;
+            self.meta.title_auto = false;
+            if let Err(error) = self.save_meta() {
+                self.journal(serde_json::json!({
+                    "event": "meta_save_failed",
+                    "error": error.to_string(),
+                }));
+            }
+            self.journal(serde_json::json!({
+                "event": "session_title",
+                "title": self.meta.title,
+            }));
+        }
         let setup = (|| -> std::result::Result<AgentConfig, String> {
             let connection = provider::resolve_connection(config, &self.meta, model_override)?;
             let (tools, auto) = select_modes_from_runtime(

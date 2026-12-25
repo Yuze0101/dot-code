@@ -90,6 +90,8 @@ Each session lives in `$DOT_CODE_HOME/sessions/<uuid>/`:
 
 ```text
 meta.json          session metadata (cwd, title, tool, model, effort)
+                   · new sessions auto-title from the first prompt's request to the model;
+                     if summarization fails the prompt itself becomes the title
 transcript.json    editable model working transcript — the source of truth
 last_good.json     last provider-accepted/valid transcript for rollback
 pending.json       crash checkpoint; discarded and journaled on next load if left over
@@ -256,13 +258,14 @@ or dotted border. Composer text, placeholder and attachment chips are left-align
 2-column padding (single-line input is vertically centered in the 3-row slab; cursor follows the
 text). Below the
 composer are two lines: an info line (`model · effort · tool · cwd · session title/name/role`,
-plus `ctx N%` only when context is >=70%, `! conflict` and queued count when relevant) and a
-contextual hint line (or transient notice). There is no info strip, permanent scrollbar or
+`! conflict` and queued count when relevant) with right-aligned live context usage
+(`ctx used/window (%)`) and cache hit rate (`cache N%`), and a contextual hint line (or
+transient notice). There is no info strip, permanent scrollbar or
 header badge; while running a compact overlay sits at the transcript's bottom-left
 (`• Thinking… · 12s · 1.2k tokens · 84.3 tok/s`, shimmering verb, plain pulse bullet) and when
-scrolled up a `↓ Back to bottom` pill sits bottom-right. Overlays are borderless with dotted
-`┄/┊` title/detail rules and live in full-width bottom sheets sharing the composer's slab
-background; full metrics live in `/stats`, peers in `/peers`. Success notices are
+scrolled up a `↓ Back to bottom` pill sits bottom-right. Overlays are borderless, rule-free
+full-width bottom sheets sharing the composer's slab background, sized to fit their content up
+to a compact cap; full metrics live in `/stats`, peers in `/peers`. Success notices are
 transient footer text; errors/conflicts stay in the transcript.
 
 Typing `/` in the composer opens the live **slash command palette** as a full-width bottom sheet
@@ -284,6 +287,9 @@ Interactive overlays (also reachable from the slash palette):
 
 - `/model`, `/effort`, `/tool` (F2/F3/F4): full-width bottom-sheet filterable pickers with `↑/↓`, `PgUp/PgDn`,
   type-to-filter, `Enter` apply, `Esc` cancel. Current item is marked `*`.
+- First turns auto-generate a short session title from the model; when that request fails
+  or returns empty, the sent prompt (collapsed/truncated to 60 chars) becomes the title.
+  Explicit `--title`, `/new <title>`, `/rename` or ACP `session/set_title` opts out.
 - `/resume` (picker) or `/resume <id|prefix>`: resume a non-archived saved session.
 - `/sessions`: session manager picker showing all sessions with `[archived]`/`(current)` markers.
   `Enter` resumes selected, `Ctrl+A` archives/unarchives selected, `Ctrl+D` or `Delete` twice

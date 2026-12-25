@@ -189,8 +189,12 @@ fn event_loop(
                     dirty = true;
                 }
                 Event::Mouse(mouse) => {
+                    let previous = hover_target(app, app.hover);
                     handle_mouse(app, mouse);
-                    dirty = true;
+                    let current = hover_target(app, app.hover);
+                    if mouse.kind != MouseEventKind::Moved || previous != current {
+                        dirty = true;
+                    }
                 }
                 Event::Resize(_, _) => dirty = true,
                 _ => {}
@@ -309,6 +313,11 @@ fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
                 && row < rect.y + rect.height
         })
         .map(|region| region.action.clone())
+}
+
+fn hover_target(app: &App, point: Option<(u16, u16)>) -> Option<ClickAction> {
+    let (column, row) = point?;
+    click_action_at(app, column, row)
 }
 
 fn execute_click_action(app: &mut App, action: ClickAction) {

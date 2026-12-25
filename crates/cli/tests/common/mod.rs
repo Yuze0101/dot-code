@@ -100,6 +100,16 @@ fn last_user_and_outputs(body: &Value) -> (String, Vec<String>) {
 fn respond(body: &Value) -> String {
     let (prompt, outputs) = last_user_and_outputs(body);
     let last_output = outputs.last().cloned().unwrap_or_default();
+    let instructions = body
+        .get("instructions")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if instructions.contains("You name coding chat sessions") {
+        if prompt.contains("no title task") {
+            return completed(vec![message_item("")]);
+        }
+        return text_reply("Fake Session Title");
+    }
     if prompt.contains("rollback task") {
         return text_reply("Recovered.");
     }

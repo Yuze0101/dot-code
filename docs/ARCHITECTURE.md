@@ -145,7 +145,9 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 - `Home`: `$DOT_CODE_HOME` or `~/.dot-code`; `sessions/` and `config.json`.
 - `Config`: `default_model`, `tool` ("auto" or mode), `auto_providers`, `reasoning_effort`,
   `gateway`.
-- `SessionMeta`: id, title, cwd, optional peer `name`/`role`, timestamps, tool, model, effort,
+- `SessionMeta`: id, title (`title_auto` marks an auto-named session until the first turn
+  summarizes one via a short one-shot provider request, falling back to the prompt text), cwd,
+  optional peer `name`/`role`, timestamps, tool, model, effort,
   turns, calls, archived.
 - `Session::create/open` takes an exclusive `fs2` lock on `sessions/<id>/.lock` (only to protect
   one session's transcript, not for peer coordination), writes/reads `meta.json`, and owns a

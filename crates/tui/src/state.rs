@@ -15,6 +15,7 @@ use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox,
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -90,6 +91,8 @@ pub struct CachedRender {
 pub struct RenderCache {
     pub width: usize,
     pub entries: Vec<CachedRender>,
+    pub items_version: u64,
+    pub spinner: &'static str,
 }
 
 pub struct SearchState {
@@ -762,6 +765,68 @@ impl Picker {
     }
 }
 
+/// `Vec<Item>` wrapper that bumps a render generation on mutable access so
+/// cached renders can be reused without re-hashing every item each frame.
+#[derive(Default)]
+pub struct ItemList {
+    items: Vec<Item>,
+    version: u64,
+}
+
+impl ItemList {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn replace(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
+impl Deref for ItemList {
+    type Target = Vec<Item>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl DerefMut for ItemList {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.version = self.version.wrapping_add(1);
+        &mut self.items
+    }
+}
+
+impl<'a> IntoIterator for &'a ItemList {
+    type Item = &'a Item;
+    type IntoIter = std::slice::Iter<'a, Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut ItemList {
+    type Item = &'a mut Item;
+    type IntoIter = std::slice::IterMut<'a, Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.version = self.version.wrapping_add(1);
+        self.items.iter_mut()
+    }
+}
+
+impl IntoIterator for ItemList {
+    type Item = Item;
+    type IntoIter = std::vec::IntoIter<Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
 pub struct App {
     pub home: Home,
     pub config: Config,
@@ -770,7 +835,7 @@ pub struct App {
     pub active: Option<Handle>,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
-    pub items: Vec<Item>,
+    pub items: ItemList,
     pub scroll: usize,
     pub max_scroll: usize,
     pub auto_scroll: bool,
@@ -842,7 +907,7 @@ impl App {
             active: None,
             info: None,
             running: None,
-            items: Vec::new(),
+            items: ItemList::default(),
             scroll: 0,
             max_scroll: 0,
             auto_scroll: true,
@@ -1129,7 +1194,7 @@ impl App {
         });
         self.cwd_for_new = PathBuf::from(&meta.cwd);
         if reload_history {
-            self.items = history_from_session(&handle.session);
+            self.items.replace(history_from_session(&handle.session));
             self.scroll = 0;
             self.auto_scroll = true;
             self.unseen_lines = 0;
@@ -2536,7 +2601,7 @@ last edit: {}",
             Item::Turn(turn) => {
                 (!turn.running && !turn.collapsed)
                     || turn.work.iter().any(|work| match work {
-                        WorkItem::Reasoning { expanded, .. } => *expanded,
+                        WorkItem::Reasoning { .. } => false,
                         WorkItem::Activity(activity) => {
                             activity.expanded || activity.cells.iter().any(|cell| cell.expanded)
                         }
@@ -2547,7 +2612,6 @@ last edit: {}",
         });
         let target = !any_open;
         self.expand_all_cells = target;
-        self.expand_all_reasoning = target;
         for item in &mut self.items {
             match item {
                 Item::Cell(cell) => cell.expanded = target,
@@ -2557,7 +2621,7 @@ last edit: {}",
                     }
                     for work in &mut turn.work {
                         match work {
-                            WorkItem::Reasoning { expanded, .. } => *expanded = target,
+                            WorkItem::Reasoning { .. } => {}
                             WorkItem::Activity(activity) => {
                                 activity.expanded = target;
                                 for cell in &mut activity.cells {
@@ -2628,7 +2692,7 @@ last edit: {}",
         };
         handle.session.store.restore_last_good()?;
         let history = history_from_session(&handle.session);
-        self.items = history;
+        self.items.replace(history);
         self.refresh_context();
         Ok(())
     }
@@ -3361,6 +3425,37 @@ mod slash_tests {
         assert!(!expanded(&app));
         app.toggle_reasoning();
         assert!(expanded(&app));
+    }
+
+    #[test]
+    fn thinking_blocks_stay_collapsed_by_default_after_toggle_cells() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ReasoningDelta {
+            delta: "one\ntwo\nthree".into(),
+        });
+        app.toggle_cells();
+        let expanded = |app: &App| match app.items.last() {
+            Some(Item::Turn(turn)) => turn
+                .work
+                .iter()
+                .find_map(|work| match work {
+                    WorkItem::Reasoning { expanded, .. } => Some(*expanded),
+                    _ => None,
+                })
+                .unwrap(),
+            _ => panic!("expected turn item"),
+        };
+        assert!(!expanded(&app), "Ctrl+O must not expand thinking blocks");
+        assert!(!app.expand_all_reasoning);
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 1 });
+        app.apply_event(AgentEvent::ReasoningDelta {
+            delta: "new\nthinking\nlines".into(),
+        });
+        assert!(!expanded(&app), "new thinking blocks default to collapsed");
     }
 
     #[test]

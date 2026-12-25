@@ -41,6 +41,18 @@ fn accent_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
+fn thinking_style() -> Style {
+    Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM | Modifier::ITALIC)
+}
+
+fn thinking_action_style() -> Style {
+    Style::default()
+        .fg(Color::DarkGray)
+        .add_modifier(Modifier::DIM)
+}
+
 fn success_style() -> Style {
     Style::default().fg(Color::Green)
 }
@@ -78,16 +90,11 @@ fn shimmer_line(text: &str, tick: u64) -> Vec<Span<'static>> {
     spans
 }
 
-fn dotted_title_line(title: &str, width: usize) -> Line<'static> {
-    let label = format!(" {title} ");
-    let label_width = UnicodeWidthStr::width(label.as_str());
-    let remaining = width.saturating_sub(label_width + 2);
-    let parts = vec![
-        ("┄┄".to_string(), dim_style()),
-        (label, accent_style()),
-        ("┄".repeat(remaining), dim_style()),
-    ];
-    Line::from(fit_spans(parts, width))
+fn sheet_title_line(title: &str, width: usize) -> Line<'static> {
+    Line::from(Span::styled(
+        truncate_display(&format!("  {title}"), width),
+        accent_style(),
+    ))
 }
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -360,6 +367,7 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
 const USER_MESSAGE_BG: Color = Color::Indexed(236);
 const SLAB_BG: Color = USER_MESSAGE_BG;
 const OVERLAY_BG: Color = Color::Indexed(235);
+const THINKING_HOVER_BG: Color = Color::Indexed(237);
 const DIFF_BASE_BG: Color = Color::Rgb(27, 30, 32);
 const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
@@ -476,7 +484,7 @@ fn render_reasoning(
     width: usize,
 ) -> Option<(usize, usize)> {
     let block_start = lines.len();
-    let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
+    let style = thinking_style();
     let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
         .into_iter()
         .filter(|line| !line.trim().is_empty())
@@ -491,7 +499,10 @@ fn render_reasoning(
             ]));
         }
         if total > 2 {
-            lines.push(Line::from(Span::styled("  − collapse", dim_style())));
+            lines.push(Line::from(Span::styled(
+                "  − collapse",
+                thinking_action_style(),
+            )));
             return Some((block_start, lines.len() - 1));
         }
         return None;
@@ -517,7 +528,7 @@ fn render_reasoning(
     let hidden = total - 2;
     lines.push(Line::from(Span::styled(
         format!("  +{hidden} line{}", if hidden == 1 { "" } else { "s" }),
-        dim_style(),
+        thinking_action_style(),
     )));
     Some((block_start, lines.len() - 1))
 }
@@ -1376,6 +1387,26 @@ fn apply_hover_highlight(frame: &mut Frame, app: &App) {
     }) else {
         return;
     };
+    if matches!(region.action, ClickAction::ToggleReasoning { .. }) {
+        let rects: Vec<Rect> = app
+            .click_regions
+            .iter()
+            .filter(|other| other.action == region.action)
+            .map(|other| other.rect)
+            .collect();
+        let buffer = frame.buffer_mut();
+        let area = buffer.area;
+        for rect in rects {
+            for y in rect.top()..rect.bottom() {
+                for x in rect.left()..rect.right().min(area.right()) {
+                    if y < area.bottom() {
+                        buffer[(x, y)].bg = THINKING_HOVER_BG;
+                    }
+                }
+            }
+        }
+        return;
+    }
     let rect = region.rect;
     let buffer = frame.buffer_mut();
     let area = buffer.area;
@@ -1427,32 +1458,44 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     capture_screen(frame, app);
 }
 
-fn screen_row(buffer: &Buffer, area: Rect, y: u16) -> Vec<String> {
-    let mut row = Vec::with_capacity(area.width as usize);
-    let mut x = area.left();
-    while x < area.right() {
-        let symbol = buffer[(x, y)].symbol().to_string();
-        let width = UnicodeWidthStr::width(symbol.as_str()).max(1) as u16;
-        row.push(symbol);
-        let mut skipped = 1u16;
-        while skipped < width && x + skipped < area.right() {
-            // Hidden continuation cell of a wide glyph.
-            row.push(String::new());
-            skipped += 1;
-        }
-        x += skipped;
+fn fill_screen_row(buffer: &Buffer, area: Rect, y: u16, row: &mut Vec<String>) {
+    let width = area.width as usize;
+    row.resize_with(width, String::new);
+    for cell in row.iter_mut() {
+        cell.clear();
     }
+    let mut x = area.left();
+    let mut col = 0usize;
+    while x < area.right() && col < width {
+        let symbol = buffer[(x, y)].symbol();
+        row[col].push_str(symbol);
+        let cells = UnicodeWidthStr::width(symbol).max(1) as u16;
+        let step = cells.min(area.right().saturating_sub(x));
+        x += step;
+        col += step as usize;
+    }
+}
+
+#[cfg(test)]
+fn screen_row(buffer: &Buffer, area: Rect, y: u16) -> Vec<String> {
+    let mut row = Vec::new();
+    fill_screen_row(buffer, area, y, &mut row);
     row
 }
 
 fn capture_screen(frame: &mut Frame, app: &mut App) {
     let buffer = frame.buffer_mut();
     let area = buffer.area;
-    let mut rows = Vec::with_capacity(area.height as usize);
-    for y in area.top()..area.bottom() {
-        rows.push(screen_row(buffer, area, y));
+    // Screen text is only needed for drag-copy; skip rebuilding all cells on
+    // ordinary redraws (hover, streaming, animation) to keep mouse motion cheap.
+    if app.selection.is_some() || app.drag_start.is_some() {
+        let height = area.height as usize;
+        app.screen_cells.resize_with(height, Vec::new);
+        for (row_index, y) in (area.top()..area.bottom()).enumerate() {
+            fill_screen_row(buffer, area, y, &mut app.screen_cells[row_index]);
+        }
+        app.screen_cells.truncate(height);
     }
-    app.screen_cells = rows;
     let Some(selection) = app.selection else {
         return;
     };
@@ -1596,49 +1639,74 @@ fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut App) {
     );
 }
 
+fn item_has_running_work(item: &Item) -> bool {
+    match item {
+        Item::Cell(cell) => cell.running,
+        Item::Turn(turn) => {
+            turn.running
+                || turn.work.iter().any(|work| match work {
+                    WorkItem::Activity(activity) => activity.cells.iter().any(|cell| cell.running),
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
     let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
+    let items_version = app.items.version();
+    let running = app.items.iter().any(item_has_running_work);
+    let reuse_all = app.render_cache.width == width
+        && app.render_cache.items_version == items_version
+        && app.render_cache.entries.len() == app.items.len()
+        && (!running || app.render_cache.spinner == spinner);
 
     let mut old_entries = std::mem::take(&mut app.render_cache.entries);
     if app.render_cache.width != width {
         old_entries.clear();
         app.render_cache.width = width;
     }
-    let mut old_slots: Vec<Option<CachedRender>> = old_entries.into_iter().map(Some).collect();
-    let mut entries: Vec<CachedRender> = Vec::with_capacity(app.items.len());
-    for (index, item) in app.items.iter().enumerate() {
-        let key = item_key(item, spinner);
-        let reused = old_slots
-            .get_mut(index)
-            .and_then(|slot| slot.take())
-            .filter(|entry| entry.key == key);
-        let entry = match reused {
-            Some(entry) => entry,
-            None => {
-                let mut lines = Vec::new();
-                let mut cell_headers = Vec::new();
-                render_item_at(
-                    item,
-                    Some(index),
-                    width,
-                    spinner,
-                    &mut lines,
-                    &mut cell_headers,
-                );
-                if index > 0 && matches!(item, Item::User { .. }) {
-                    lines.insert(0, Line::from(""));
+    let entries: Vec<CachedRender> = if reuse_all {
+        old_entries
+    } else {
+        let mut old_slots: Vec<Option<CachedRender>> = old_entries.into_iter().map(Some).collect();
+        let mut entries: Vec<CachedRender> = Vec::with_capacity(app.items.len());
+        for (index, item) in app.items.iter().enumerate() {
+            let key = item_key(item, spinner);
+            let reused = old_slots
+                .get_mut(index)
+                .and_then(|slot| slot.take())
+                .filter(|entry| entry.key == key);
+            let entry = match reused {
+                Some(entry) => entry,
+                None => {
+                    let mut lines = Vec::new();
+                    let mut cell_headers = Vec::new();
+                    render_item_at(
+                        item,
+                        Some(index),
+                        width,
+                        spinner,
+                        &mut lines,
+                        &mut cell_headers,
+                    );
+                    if index > 0 && matches!(item, Item::User { .. }) {
+                        lines.insert(0, Line::from(""));
+                    }
+                    lines.push(Line::from(""));
+                    CachedRender {
+                        key,
+                        lines,
+                        cell_headers,
+                    }
                 }
-                lines.push(Line::from(""));
-                CachedRender {
-                    key,
-                    lines,
-                    cell_headers,
-                }
-            }
-        };
-        entries.push(entry);
-    }
+            };
+            entries.push(entry);
+        }
+        entries
+    };
 
     let intro = if app.items.is_empty() {
         render_welcome(app, width)
@@ -1758,6 +1826,8 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
     app.render_cache.entries = entries;
+    app.render_cache.items_version = items_version;
+    app.render_cache.spinner = spinner;
 }
 
 fn format_size(bytes: usize) -> String {
@@ -2194,21 +2264,6 @@ fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
             parts.push((label_parts.join(" "), heading_style()));
         }
     }
-    if let (Some(tokens), Some(window)) = (Some(app.context_tokens), app.context_window)
-        && window > 0
-        && tokens > 0
-    {
-        let ratio = tokens as f64 / window as f64;
-        if ratio >= 0.7 {
-            let style = if ratio >= 0.9 {
-                error_style()
-            } else {
-                warn_style()
-            };
-            parts.push((" · ".to_string(), dim));
-            parts.push((format!("ctx {:.0}%", ratio * 100.0), style));
-        }
-    }
     if !app.peer_alerts.is_empty() {
         parts.push((" · ".to_string(), dim));
         parts.push((
@@ -2220,7 +2275,61 @@ fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
         parts.push((" · ".to_string(), dim));
         parts.push((format!("queued {}", app.followups.len()), warn_style()));
     }
-    frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+    let mut right: Vec<(String, Style)> = Vec::new();
+    if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {
+        let (text, style) = match app.context_window.filter(|window| *window > 0) {
+            Some(window) => {
+                let ratio = app.context_tokens as f64 / window as f64;
+                let style = if ratio >= 0.9 {
+                    error_style()
+                } else if ratio >= 0.7 {
+                    warn_style()
+                } else {
+                    dim
+                };
+                (
+                    format!(
+                        "ctx {}/{} ({:.0}%)",
+                        format_tokens(app.context_tokens),
+                        format_tokens(window),
+                        ratio * 100.0
+                    ),
+                    style,
+                )
+            }
+            None => (format!("ctx {}", format_tokens(app.context_tokens)), dim),
+        };
+        right.push((text, style));
+    }
+    if app.input_tokens > 0 {
+        let rate = app.cached_tokens as f64 / app.input_tokens as f64 * 100.0;
+        if !right.is_empty() {
+            right.push(("  ".to_string(), dim));
+        }
+        right.push((format!("cache {rate:.0}%"), dim));
+    }
+    let right_width: usize = right
+        .iter()
+        .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    if right_width > 0 && width > right_width {
+        let left_budget = width.saturating_sub(right_width + 1);
+        let mut spans = fit_spans(parts, left_budget);
+        let used: usize = spans
+            .iter()
+            .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+            .sum();
+        let pad = width.saturating_sub(used + right_width).max(1);
+        spans.push(Span::styled(" ".repeat(pad), Style::default()));
+        spans.extend(
+            right
+                .into_iter()
+                .map(|(text, style)| Span::styled(text, style)),
+        );
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    } else {
+        frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+    }
 }
 
 fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
@@ -2276,7 +2385,7 @@ fn draw_slash_palette(
     matches: &[&'static SlashCommand],
 ) {
     let available_height = composer_area.y.saturating_sub(area.y.saturating_add(2)) as usize;
-    let height = (matches.len() + 2).min(20).min(available_height);
+    let height = (matches.len() + 2).min(10).min(available_height);
     if height < 3 {
         return;
     }
@@ -2290,7 +2399,7 @@ fn draw_slash_palette(
         matches.len()
     );
     frame.render_widget(
-        Paragraph::new(dotted_title_line(&title, popup.width as usize))
+        Paragraph::new(sheet_title_line(&title, popup.width as usize))
             .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
@@ -2339,13 +2448,17 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let click_regions = &mut app.click_regions;
-    let height = area.height.saturating_sub(4).clamp(10, 28).min(area.height);
+    let list_rows = picker.filtered.len().clamp(1, 7) as u16;
+    let height = (list_rows + 5)
+        .min(area.height.saturating_sub(4))
+        .clamp(6, 12)
+        .min(area.height);
     let y = area.y + area.height.saturating_sub(height);
-    let popup = Rect::new(area.x, y, area.width, height as u16);
+    let popup = Rect::new(area.x, y, area.width, height);
     fill_slab(frame, popup);
     let title = format!("{} · Enter apply · Esc cancel", picker.kind.title());
     frame.render_widget(
-        Paragraph::new(dotted_title_line(&title, popup.width as usize))
+        Paragraph::new(sheet_title_line(&title, popup.width as usize))
             .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
@@ -2445,7 +2558,14 @@ fn draw_list_overlay_inner(
     overlay: &ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let height = area.height.saturating_sub(4).clamp(12, 42).min(area.height);
+    let item_rows = overlay.filtered.len().clamp(4, 14) as u16;
+    let height = match overlay.kind {
+        OverlayKind::Peers => item_rows + 4,
+        OverlayKind::Stats => 18,
+    }
+    .min(area.height.saturating_sub(4))
+    .min(18)
+    .min(area.height);
     let y = area.y + area.height.saturating_sub(height);
     let popup = Rect::new(area.x, y, area.width, height);
     fill_slab(frame, popup);
@@ -2454,7 +2574,7 @@ fn draw_list_overlay_inner(
         OverlayKind::Stats => "Harness stats",
     };
     frame.render_widget(
-        Paragraph::new(dotted_title_line(title, popup.width as usize))
+        Paragraph::new(sheet_title_line(title, popup.width as usize))
             .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
@@ -2515,8 +2635,7 @@ fn draw_list_overlay_inner(
                 let remaining = hint_rect.y.saturating_sub(list_top);
                 if remaining >= 4 {
                     let list_body = Rect::new(body.x, list_top, body.width, remaining);
-                    let (list_area, separator, detail_area) = split_list_detail(list_body, 42);
-                    draw_overlay_separator(frame, separator);
+                    let (list_area, _separator, detail_area) = split_list_detail(list_body, 42);
                     draw_overlay_list(frame, list_area, overlay, click_regions, false);
                     draw_overlay_detail(frame, detail_area, overlay);
                     return;
@@ -2548,8 +2667,7 @@ fn draw_list_overlay_inner(
         }
     }
 
-    let (list_area, separator, detail_area) = split_list_detail(body, 50);
-    draw_overlay_separator(frame, separator);
+    let (list_area, _separator, detail_area) = split_list_detail(body, 50);
     let show_sections = overlay.kind == OverlayKind::Peers;
     draw_overlay_list(frame, list_area, overlay, click_regions, show_sections);
     draw_overlay_detail(frame, detail_area, overlay);
@@ -2575,24 +2693,6 @@ fn split_list_detail(body: Rect, left_percent: u16) -> (Rect, Option<Rect>, Rect
         (split[0], Some(split[1]), split[2])
     } else {
         (body, None, Rect::new(body.x, body.y, 0, 0))
-    }
-}
-
-fn draw_overlay_separator(frame: &mut Frame, separator: Option<Rect>) {
-    let Some(separator) = separator else {
-        return;
-    };
-    if separator.width > 1 {
-        let line = Line::from(Span::styled(
-            "┄".repeat(separator.width as usize),
-            dim_style(),
-        ));
-        frame.render_widget(Paragraph::new(line), separator);
-    } else if separator.width == 1 && separator.height > 0 {
-        let lines: Vec<Line> = (0..separator.height)
-            .map(|_| Line::from(Span::styled("┊", dim_style())))
-            .collect();
-        frame.render_widget(Paragraph::new(Text::from(lines)), separator);
     }
 }
 
@@ -2690,11 +2790,6 @@ fn draw_stats_charts(
         Constraint::Percentage(54),
     ])
     .split(area);
-    let sep: Vec<Line> = (0..area.height)
-        .map(|_| Line::from(Span::styled("┊", dim_style())))
-        .collect();
-    frame.render_widget(Paragraph::new(Text::from(sep)), cols[1]);
-
     let mut left_lines = vec![Line::from(vec![
         Span::styled(" actions ", dim_style()),
         Span::styled("(calls)", dim_style()),
@@ -3034,6 +3129,7 @@ mod tests {
         assert!(collapsed.iter().any(|line| line.contains("+3 lines")));
         assert!(collapsed.iter().any(|line| line.contains("five")));
         let reasoning_span = lines[0].spans.last().unwrap();
+        assert_eq!(reasoning_span.style.fg, Some(Color::DarkGray));
         assert!(reasoning_span.style.add_modifier.contains(Modifier::DIM));
         assert!(reasoning_span.style.add_modifier.contains(Modifier::ITALIC));
         assert!(line_text(&lines[0]).starts_with("∴ "));
@@ -3736,7 +3832,10 @@ mod tests {
             .enumerate()
             .find(|(_, (row, _))| row.contains("Commands 1/"))
             .expect("slash palette visible");
-        assert!(row.contains('┄'));
+        assert!(
+            !row.contains('┄'),
+            "palette has no dotted title rule: {row:?}"
+        );
         assert_eq!(bgs[0], SLAB_BG, "palette starts with slab background");
         assert_eq!(bgs[99], SLAB_BG, "palette spans the full width: {row:?}");
         assert!(y < 20, "palette sits near the bottom");
@@ -3760,7 +3859,7 @@ mod tests {
             .expect("picker visible");
         assert_eq!(bgs[0], SLAB_BG, "picker uses composer background");
         assert_eq!(bgs[99], SLAB_BG, "picker spans the full width: {row:?}");
-        assert_eq!(y, 4, "picker height 20 anchored to the bottom of 24 rows");
+        assert_eq!(y, 18, "picker fits one item and anchors to the bottom");
         assert_eq!(rows[23].1[0], SLAB_BG, "picker reaches the bottom row");
 
         // Peers overlay shares the same bottom-sheet geometry/background.
@@ -3778,8 +3877,101 @@ mod tests {
             .expect("peers overlay visible");
         assert_eq!(bgs[0], SLAB_BG);
         assert_eq!(bgs[99], SLAB_BG, "overlay spans the full width: {row:?}");
-        assert_eq!(y, 4, "overlay height 20 anchored to the bottom");
+        assert_eq!(y, 16, "overlay fits content and anchors to the bottom");
         assert_eq!(rows[23].1[0], SLAB_BG);
+    }
+
+    #[test]
+    fn thinking_hover_tints_the_whole_block_background() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app();
+        let mut turn = TurnView::new(0, false);
+        turn.work.push(WorkItem::Reasoning {
+            text: "one\ntwo\nthree\nfour\nfive".into(),
+            expanded: false,
+        });
+        turn.work.push(WorkItem::Activity(ActivityView {
+            id: "c1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![sample_cell("c1", "eval", Vec::new())],
+            expanded: false,
+        }));
+        turn.recompute_stats();
+        app.items.push(Item::Turn(turn));
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let reasoning: Vec<_> = app
+            .click_regions
+            .iter()
+            .filter(|r| matches!(r.action, ClickAction::ToggleReasoning { .. }))
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(reasoning.len(), 3);
+        app.hover = Some((reasoning[0].x + 4, reasoning[0].y));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        for rect in &reasoning {
+            for y in rect.top()..rect.bottom() {
+                for x in rect.left()..rect.right() {
+                    assert_eq!(
+                        buffer[(x, y)].bg,
+                        THINKING_HOVER_BG,
+                        "reasoning background tint at ({x},{y})"
+                    );
+                }
+            }
+            let text_cell = (reasoning[0].x..reasoning[0].right())
+                .map(|x| &buffer[(x, rect.y)])
+                .find(|cell| !cell.symbol().trim().is_empty())
+                .expect("reasoning text cell");
+            assert_ne!(
+                text_cell.fg,
+                Color::Cyan,
+                "thinking hover must not recolor the text"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_cells_capture_only_while_selecting() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app();
+        app.items.push(Item::User {
+            text: "copy me".into(),
+            images: Vec::new(),
+        });
+        let backend = TestBackend::new(60, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(
+            app.screen_cells.is_empty(),
+            "normal draw skips copying the whole screen"
+        );
+
+        app.drag_start = Some((2, 3));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(
+            !app.screen_cells.is_empty(),
+            "drag selection starts screen capture"
+        );
+        assert!(
+            app.screen_cells
+                .iter()
+                .any(|row| row.iter().any(|c| c == "c"))
+        );
+
+        app.drag_start = None;
+        app.selection = Some(crate::state::Selection {
+            anchor: (0, 3),
+            cursor: (4, 3),
+        });
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(!app.screen_cells.is_empty());
     }
 
     #[test]

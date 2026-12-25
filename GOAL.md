@@ -410,6 +410,46 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `+A -R` when output is actually diff; Markdown bullet lines in README output no longer appear
   as removed lines or color as diff. Regression test for inspect bullets.
 
+- 2026-12-25: Thinking blocks are more secretive than tool rows: reasoning text uses explicit
+  DarkGray + DIM + ITALIC, and the `+N lines`/`− collapse` rows use DarkGray + DIM, while tool
+  cell rows keep the default foreground color.
+
+- 2026-12-25: Bottom sheets slimmed down: removed the dotted `┄/┊` title lines and overlay
+  list/detail/chart separators, replaced sheet titles with plain accent text, and made heights
+  content-fitted/compact (slash palette max 10 rows, pickers fit items up to 12 rows, `/peers`
+  fits items up to 18 rows, `/stats` capped at 18 rows). Full-width slab background retained.
+
+- 2026-12-25: Thinking hover is block-wide background tint instead of text recoloring: hovering
+  any line of a reasoning block paints every line's background with Indexed(237) while keeping
+  the DarkGray DIM+ITALIC text unchanged; other clickable rows keep their cyan text hover.
+
+- 2026-12-25: Thinking blocks default to collapsed: `toggle_cells` (`Ctrl+O`) no longer touches
+  reasoning `expanded` state or `expand_all_reasoning`, keeping `Ctrl+R` as the sole reasoning
+  expand-all toggle so newly streamed thinking stays collapsed after expanding work/activities.
+
+- 2026-12-25: Auto session titles on first turn: `SessionMeta` gains `title_auto` (true when no
+  explicit title was supplied); `Session::run_turn` makes a short one-shot provider request
+  (title-only instructions, no tools, 10s timeout cap, no reasoning effort) before the first
+  agent turn, cleans the response (quote/prefix/punctuation trim, 60-char cap) and saves it; on
+  request failure/empty title it falls back to the collapsed user prompt (60 chars). Explicit
+  `--title` / `/new <title>` / `/rename` / ACP `session/set_title` clear `title_auto`. Unit
+  tests cover cleaning/fallback; e2e fake-provider test covers generated, fallback, and manual
+  title paths.
+
+- 2026-12-25: Hover redraw performance: `capture_screen` now rebuilds `screen_cells` only while a
+  drag selection is active (reusing row strings instead of allocating per cell), so hover /
+  streaming / animation redraws no longer copy the entire screen; mouse-move events only set
+  the dirty flag when the hovered click target actually changes (positions over non-clickable
+  areas or inside the same thinking block no longer trigger full redraws).
+
+- 2026-12-25: TUI draw performance: `App.items` is now an `ItemList` wrapper that bumps a
+  generation counter on mutable access; `RenderCache` remembers the generation and spinner, so
+  hover/selection redraws with unchanged items reuse every cached rendered item without
+  re-hashing the whole transcript (measured idle 20-draw pass ~90ms -> ~60ms in debug for 160
+  synthetic items). Composer footer info line now right-aligns live context usage
+  (`ctx used/window (%)`, warning/error colors at >=70/90%) and cache hit rate (`cache N%`, from
+  `cached_tokens/input_tokens`) instead of only showing ctx when high.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
