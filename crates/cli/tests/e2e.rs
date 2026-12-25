@@ -484,3 +484,98 @@ fn exec_cwd_sets_the_worker_working_directory() {
     );
     assert!(!env.work.join("out.txt").exists());
 }
+
+#[test]
+fn harness_metrics_record_code_mode_usage_and_stats_cli_aggregates() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    for (tool, prompt) in [
+        ("bash", "bash task"),
+        ("javascript", "js task"),
+        ("sql", "sql task"),
+    ] {
+        let run = env.run(&["exec", "--model", "fake-model", "--tool", tool, prompt]);
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let sessions = env.sessions();
+    assert_eq!(sessions.len(), 3);
+    let mut seen_tools = Vec::new();
+    for dir in &sessions {
+        let metrics_file = dir.join("metrics").join("turns.jsonl");
+        let text = fs::read_to_string(&metrics_file).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines.len(), 1, "one turn record per session");
+        let record: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(record["version"], 1);
+        assert_eq!(record["model"], "fake-model");
+        assert_eq!(record["status"], "completed");
+        assert_eq!(record["turn"], 1);
+        assert_eq!(record["requests"].as_array().unwrap().len(), 2);
+        assert_eq!(record["steps"], 2);
+        assert!(record["duration_ms"].as_u64().is_some());
+        assert!(record["requests"][1]["first_delta_ms"].as_u64().is_some());
+        let calls = record["tool_calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0]["status"], 0);
+        assert_eq!(calls[0]["action"], "eval");
+        assert!(calls[0]["duration_ms"].as_u64().is_some());
+        seen_tools.push(calls[0]["tool"].as_str().unwrap().to_string());
+        assert_eq!(record["usage"]["input_tokens"], 24);
+        assert_eq!(record["usage"]["output_tokens"], 12);
+    }
+    seen_tools.sort();
+    assert_eq!(seen_tools, vec!["bash", "javascript", "sql"]);
+
+    let stats = env.run(&["stats", "--json"]);
+    assert!(
+        stats.status.success(),
+        "{}",
+        String::from_utf8_lossy(&stats.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&stats.stdout).unwrap();
+    assert_eq!(summary["turns"], 3);
+    assert_eq!(summary["completed"], 3);
+    assert_eq!(summary["model_requests"], 6);
+    assert_eq!(summary["tool_calls"], 3);
+    assert_eq!(summary["input_tokens"], 72);
+    assert_eq!(summary["output_tokens"], 36);
+    assert_eq!(summary["by_model"]["fake-model"]["turns"], 3);
+    for tool in ["bash", "javascript", "sql"] {
+        assert_eq!(summary["by_tool"][tool]["calls"], 1, "tool {tool}");
+        assert_eq!(
+            summary["by_tool_action"][format!("{tool}:eval")]["calls"],
+            1
+        );
+    }
+    assert_eq!(summary["by_tool_selection"]["bash"], 1);
+    assert_eq!(summary["by_tool_selection"]["javascript"], 1);
+    assert_eq!(summary["by_tool_selection"]["sql"], 1);
+
+    let text = env.run(&["stats"]);
+    assert!(text.status.success());
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("turns: 3"), "{text}");
+    assert!(text.contains("models:"), "{text}");
+    assert!(text.contains("false-model") == false);
+    assert!(text.contains("fake-model"), "{text}");
+    assert!(text.contains("bash: 1 calls"), "{text}");
+    assert!(text.contains("javascript: 1 calls"), "{text}");
+    assert!(text.contains("sql: 1 calls"), "{text}");
+
+    let session_id = sessions[0].file_name().unwrap().to_str().unwrap();
+    let one = env.run(&["stats", "--session", session_id, "--json"]);
+    assert!(
+        one.status.success(),
+        "{}",
+        String::from_utf8_lossy(&one.stderr)
+    );
+    let one: Value = serde_json::from_slice(&one.stdout).unwrap();
+    assert_eq!(one["turns"], 1);
+    assert_eq!(one["tool_calls"], 1);
+    assert_eq!(one["by_tool"].as_object().unwrap().len(), 1);
+}

@@ -40,6 +40,7 @@ target/debug/dot-code exec --tool javascript "Parse data.json and print the larg
 
 # sessions and peers
 target/debug/dot-code sessions list
+target/debug/dot-code stats [--session ID] [--cwd PATH] [--json]
 target/debug/dot-code sessions show <id>
 target/debug/dot-code sessions export <id>
 target/debug/dot-code peer list [--all] [--json]
@@ -95,6 +96,7 @@ pending.json       checkpoint written before running tool calls
 journal.jsonl      append-only audit events
 outputs/           full cell output files and job logs
 outbox.md          plan source of truth for peers
+metrics/turns.jsonl per-turn harness telemetry (JSONL; see below)
 peer/seen.json     digest cursor + read message IDs (owner-written)
 peer/profile.json  optional peer name/role set by `peer label`
 tmp/               private session temporary directory (DOT_CODE_SESSION_TMP)
@@ -116,6 +118,28 @@ harness restores `last_good.json`, keeps the current user turn, and retries once
 instructions, the working directory environment, the token meter and the peer digest are added
 only on the wire — never written into `transcript.json` except the short `[harness] step …` meter
 line the prompt describes.
+
+## Harness metrics
+
+`crates/core/src/metrics.rs` records one JSON line per model turn in
+`$SESSION/metrics/turns.jsonl`. It is written automatically by `exec`, `tui`, and `acp` (no
+model tool and no extra prompt), and stores metadata/aggregates only; full cell code and outputs
+stay out of the metrics file:
+
+- turn: session, status (`completed`/`cancelled`/`error`/`incomplete`), duration, steps, cost,
+  context tokens, model, exposed code modes, auto/fixed tool selection, effective effort
+- requests: per-request step/attempt, duration, first-delta latency, tokens, returned tool call
+  count, text/reasoning character counts
+- tool calls: code mode (`bash`/`javascript`/`sql`), action (`eval`/`inspect`/`stack`/`pop`/
+  `help`/`invalid`/`unknown`), status, duration, conflict/post-hoc flag, code chars/lines,
+  truncated description, requested timeout, editing path count, output chars, bindings count
+  and table flag
+- events: stale/post-hoc conflicts, provider retries/errors, context reloads/rollbacks, effort
+  changes, token usage
+
+Use `dot-code stats [--session ID] [--cwd PATH] [--json]` to aggregate across sessions and see
+which models, code modes, actions, durations and token patterns the model actually prefers. A
+recorder dropped mid-turn (panic/early error) still appends an `incomplete` record.
 
 ## Lock-free peering (swarm environment)
 
@@ -259,7 +283,7 @@ prompt parts, replaying historical updates on `session/load`.
 ```text
 crates/protocol            code-mode v1 wire types, framing, manifest metadata
 crates/workers/{bash,javascript,sql}   worker executables
-crates/core                agent loop, SELF transcript, provider clients, code-mode host
+crates/core                agent loop, SELF transcript, provider clients, code-mode host, metrics
 crates/host                sessions, config, magpie discovery, mode selection
 crates/peering             event field, members, messages, digest, optimistic conflicts (modular)
 crates/acp                 ACP v1 stdio server
@@ -283,7 +307,7 @@ The end-to-end tests in `crates/cli/tests` start an in-process fake magpie serve
 real `dot-code` binary and real worker executables (no network or real credentials). Build the
 workspace first so worker binaries exist. They cover Bash/JavaScript/SQL turns, SELF external
 edits and provider-rejection rollback, two-process peering stale rejection + replan, the peer
-environment CLI/worker env path, and the ACP lifecycle. Peering tests include 50-thread stress
+environment CLI/worker env path, harness metrics + `stats` CLI, and the ACP lifecycle. Peering tests include 50-thread stress
 and fixed-digest-budget checks. Windows uses Git Bash or bundled niubash for the Bash worker.
 
 Release packaging:

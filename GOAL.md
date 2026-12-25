@@ -143,6 +143,15 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   post-hoc conflicts; 0 messages/plans (models chose not to coordinate explicitly); 8 edit
   events published. Log at `/tmp/opencode/swarm-experiment2`.
 
+- 2026-12-25: Harness metrics module (`crates/core/src/metrics.rs`): automatic per-turn JSONL at
+  `$SESSION/metrics/turns.jsonl` (model, exposed code modes/auto selection, effort, per-request
+  step/duration/first-delta/tokens/tool counts, per-tool-call mode/action/status/duration/
+  conflicts/code size/description/timeout/editing/output/bindings/table, stale/posthoc conflicts,
+  retries, context reloads/rollbacks, effort changes); Drop fallback records `incomplete`; no
+  code/output content stored. CLI `dot-code stats [--session ID] [--cwd PATH] [--json]` aggregates
+  by model/tool/action/selection with timings and tokens. Unit + CLI e2e tests cover all three
+  code modes and stats filtering; docs updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

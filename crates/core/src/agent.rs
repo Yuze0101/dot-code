@@ -5,6 +5,7 @@ use crate::code_mode::{CellAction, CellArgs, CodeModeRuntime, Manifest, tool_spe
 use crate::config::Connection;
 use crate::context::{self, ContextFile};
 use crate::event::Usage;
+use crate::metrics::{TurnRecorder, make_tool_metric};
 use crate::pricing;
 use crate::provider::{
     Provider, ProviderError, ProviderErrorKind, ProviderRequest, StreamEvent, ToolSpec,
@@ -265,6 +266,13 @@ impl<'a> Agent<'a> {
         let started = Instant::now();
         let model = self.config.connection.model.clone();
         let tools: Vec<ToolSpec> = tool_specs(&self.manifests(), self.config.auto);
+        let mut recorder = TurnRecorder::new(
+            self.runtime.session_dir(),
+            &model,
+            &self.config.tools,
+            self.config.auto,
+            self.applied_effort.as_deref(),
+        );
         let mut transcript = self.store.load()?;
         transcript.items.push(context::user_message(user_text));
         self.store.save_external(&transcript)?;
@@ -286,6 +294,7 @@ impl<'a> Agent<'a> {
                 if let Some(session) = peers.as_deref_mut() {
                     let _ = session.set_status("idle");
                 }
+                recorder.finish("cancelled");
                 emit(AgentEvent::TurnFinished {
                     status: "cancelled".to_string(),
                 });
@@ -297,6 +306,7 @@ impl<'a> Agent<'a> {
                     let before_items = transcript.items.len();
                     let before_tokens = context::estimate_tokens(&transcript.items);
                     transcript = reloaded;
+                    recorder.context_reload();
                     let after_items = transcript.items.len();
                     let after_tokens = context::estimate_tokens(&transcript.items);
                     emit(AgentEvent::ContextEdited {
@@ -333,17 +343,30 @@ impl<'a> Agent<'a> {
                 None => (String::new(), None),
             };
             let instructions = self.instructions(&peer_digest, peering_enabled)?;
+            let effort_before = self.applied_effort.clone();
             self.apply_effort_knob(emit)?;
+            if self.applied_effort != effort_before {
+                recorder.effort_changed(self.applied_effort.as_deref());
+            }
             let request_items = transcript.items.clone();
 
             // Complete with bounded retries for pre-stream transient errors.
             let mut attempt = 0u32;
             let output = loop {
                 attempt += 1;
-                let mut on_event = |event: StreamEvent| match event {
-                    StreamEvent::TextDelta(delta) => emit(AgentEvent::TextDelta { delta }),
-                    StreamEvent::ReasoningDelta(delta) => {
-                        emit(AgentEvent::ReasoningDelta { delta })
+                let request_started = Instant::now();
+                let mut first_delta: Option<Duration> = None;
+                let mut reasoning_chars = 0usize;
+                let mut on_event = |event: StreamEvent| {
+                    if first_delta.is_none() {
+                        first_delta = Some(request_started.elapsed());
+                    }
+                    match event {
+                        StreamEvent::TextDelta(delta) => emit(AgentEvent::TextDelta { delta }),
+                        StreamEvent::ReasoningDelta(delta) => {
+                            reasoning_chars += delta.chars().count();
+                            emit(AgentEvent::ReasoningDelta { delta })
+                        }
                     }
                 };
                 let result = self.provider.complete(
@@ -357,7 +380,20 @@ impl<'a> Agent<'a> {
                     &mut on_event,
                 );
                 match result {
-                    Ok(output) => break Some(output),
+                    Ok(output) => {
+                        let call_count = context::function_calls(&output.items).len();
+                        recorder.record_request(
+                            step,
+                            attempt,
+                            request_started.elapsed(),
+                            first_delta,
+                            output.usage,
+                            call_count,
+                            output.text.chars().count(),
+                            reasoning_chars,
+                        );
+                        break Some(output);
+                    }
                     Err(error) => {
                         if cancel.is_cancelled() || error.kind == ProviderErrorKind::Cancelled {
                             self.runtime.finish_turn();
@@ -366,12 +402,14 @@ impl<'a> Agent<'a> {
                             if let Some(session) = peers.as_deref_mut() {
                                 let _ = session.set_status("idle");
                             }
+                            recorder.finish("cancelled");
                             emit(AgentEvent::TurnFinished {
                                 status: "cancelled".to_string(),
                             });
                             return Ok(outcome);
                         }
                         if error.is_retryable() && !error.in_stream() && attempt < 3 {
+                            recorder.provider_retry();
                             emit(AgentEvent::Notice {
                                 message: format!(
                                     "Provider error ({}), retrying ({attempt}/3)",
@@ -402,6 +440,8 @@ impl<'a> Agent<'a> {
                                 }
                                 let _ = self.store.save_external(&transcript);
                                 rolled_back = true;
+                                recorder.provider_error();
+                                recorder.context_rollback();
                                 let after_items = transcript.items.len();
                                 let after_tokens = context::estimate_tokens(&transcript.items);
                                 emit(AgentEvent::ContextEdited {
@@ -422,6 +462,8 @@ impl<'a> Agent<'a> {
                         if let Some(session) = peers.as_deref_mut() {
                             let _ = session.set_status("idle");
                         }
+                        recorder.provider_error();
+                        recorder.finish("error");
                         emit(AgentEvent::Error {
                             message: error.message.clone(),
                         });
@@ -473,6 +515,11 @@ impl<'a> Agent<'a> {
                 context_window,
                 cost_usd,
             });
+            recorder.set_context(
+                cost_usd,
+                context::estimate_tokens(&transcript.items),
+                context_window,
+            );
 
             if calls.is_empty() {
                 outcome.final_text = output.text.clone();
@@ -492,6 +539,7 @@ impl<'a> Agent<'a> {
                 }
                 outcome.usage = total_usage;
                 outcome.steps = step;
+                recorder.finish("completed");
                 emit(AgentEvent::TurnFinished {
                     status: "completed".to_string(),
                 });
@@ -521,6 +569,7 @@ impl<'a> Agent<'a> {
                     outcome.cancelled = true;
                     outcome.usage = total_usage;
                     outcome.steps = step;
+                    recorder.finish("cancelled");
                     emit(AgentEvent::TurnFinished {
                         status: "cancelled".to_string(),
                     });
@@ -554,6 +603,10 @@ impl<'a> Agent<'a> {
                         table: None,
                         conflict: false,
                     });
+                    let mut metric =
+                        make_tool_metric(&call.name, "unknown", 1, 0, "", &call.arguments, None, 0);
+                    metric.output_chars = message.chars().count();
+                    recorder.record_tool(metric);
                     continue;
                 };
                 let args = match CellArgs::parse(&call.arguments, &manifest) {
@@ -577,11 +630,23 @@ impl<'a> Agent<'a> {
                             status: 1,
                             duration_ms: 0,
                             output_path: String::new(),
-                            output_preview: message,
+                            output_preview: message.clone(),
                             bindings: Vec::new(),
                             table: None,
                             conflict: false,
                         });
+                        let mut metric = make_tool_metric(
+                            &call.name,
+                            "invalid",
+                            1,
+                            0,
+                            "",
+                            &call.arguments,
+                            None,
+                            0,
+                        );
+                        metric.output_chars = message.chars().count();
+                        recorder.record_tool(metric);
                         continue;
                     }
                 };
@@ -601,18 +666,31 @@ impl<'a> Agent<'a> {
                     transcript
                         .items
                         .push(context::function_call_output(&call.call_id, &text));
+                    let duration_ms = started_tool.elapsed().as_millis() as u64;
                     emit(AgentEvent::ToolFinished {
                         call_id: call.call_id.clone(),
                         tool: call.name.clone(),
                         action: args.action.as_str().to_string(),
                         status,
-                        duration_ms: started_tool.elapsed().as_millis() as u64,
+                        duration_ms,
                         output_path: String::new(),
                         output_preview: preview_text(&text, 2000),
                         bindings: Vec::new(),
                         table: None,
                         conflict: false,
                     });
+                    let mut metric = make_tool_metric(
+                        &call.name,
+                        args.action.as_str(),
+                        status,
+                        duration_ms,
+                        &args.description,
+                        &args.code,
+                        args.timeout_s,
+                        args.editing.len(),
+                    );
+                    metric.output_chars = text.chars().count();
+                    recorder.record_tool(metric);
                     continue;
                 }
 
@@ -631,6 +709,20 @@ impl<'a> Agent<'a> {
                     args.action != CellAction::Inspect,
                 ) {
                     if let Err(conflict) = session.check_edit(wm, &args.editing) {
+                        recorder.stale_conflict();
+                        let mut metric = make_tool_metric(
+                            &call.name,
+                            args.action.as_str(),
+                            1,
+                            0,
+                            &args.description,
+                            &args.code,
+                            args.timeout_s,
+                            args.editing.len(),
+                        );
+                        metric.conflict = true;
+                        metric.output_chars = conflict.message.chars().count();
+                        recorder.record_tool(metric);
                         emit(AgentEvent::PeerConflict {
                             message: conflict.message.clone(),
                         });
@@ -691,6 +783,24 @@ impl<'a> Agent<'a> {
                     model_text.push('\n');
                     model_text.push_str(&extra_notice);
                 }
+                let mut metric = make_tool_metric(
+                    &call.name,
+                    args.action.as_str(),
+                    outcome_cells.status,
+                    outcome_cells.duration_ms,
+                    &args.description,
+                    &args.code,
+                    args.timeout_s,
+                    args.editing.len(),
+                );
+                metric.posthoc_conflict = !extra_notice.is_empty();
+                metric.output_chars = outcome_cells.output.chars().count();
+                metric.bindings_count = outcome_cells.bindings.len();
+                metric.has_table = outcome_cells.table.is_some();
+                recorder.record_tool(metric);
+                if !extra_notice.is_empty() {
+                    recorder.posthoc_conflict();
+                }
                 let output_path = outcome_cells.output_path.display().to_string();
                 if !output_path.is_empty() && model_text.chars().count() > MAX_MODEL_OUTPUT_CHARS {
                     let cut = match model_text.char_indices().nth(MAX_MODEL_OUTPUT_CHARS / 2) {
@@ -748,6 +858,11 @@ impl<'a> Agent<'a> {
                 context_window,
                 cost_usd,
             });
+            recorder.set_context(
+                cost_usd,
+                context::estimate_tokens(&transcript.items),
+                context_window,
+            );
             if let Some(session) = peers.as_deref_mut() {
                 let _ = session.set_status("thinking");
             }
@@ -757,6 +872,7 @@ impl<'a> Agent<'a> {
             "Reached the {} step guard without a final reply",
             self.config.max_steps
         );
+        recorder.finish("error");
         self.runtime.finish_turn();
         if let Some(session) = peers.as_deref_mut() {
             let _ = session.set_status("idle");

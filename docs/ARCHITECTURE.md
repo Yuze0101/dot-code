@@ -11,7 +11,7 @@ crates/protocol            wire types and framing (protocol v1), schemars Action
 crates/workers/bash        stateless fresh-shell worker with syntax diagnostics and `rg` fallback
 crates/workers/javascript  persistent V8 + oxc notebook (bindings, stack/pop, jobs, diagnostics)
 crates/workers/sql         persistent DuckDB notebook (Arrow preview, table cache)
-crates/core                agent loop, transcript type, provider clients, code-mode runtime
+crates/core                agent loop, transcript type, provider clients, code-mode runtime, metrics
 crates/host                home/config, session metadata + lock, magpie discovery, mode choice
 crates/peering             immutable workspace event field, member projections, digest, optimistic conflict checks
 crates/acp                 ACP v1 JSON-RPC server over stdio
@@ -64,6 +64,9 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
 4. If there are no tool calls: append the `[harness] step …` meter developer message, save
    (`transcript.json` + `last_good.json`), clear `pending.json`, cancel remaining managed jobs,
    and return.
+   Throughout the turn a `metrics::TurnRecorder` collects request timings, token usage, tool
+   call/action stats, conflicts and context events; it appends one JSONL record to
+   `$SESSION/metrics/turns.jsonl` on every exit path (Drop writes `incomplete` if needed).
 5. Otherwise write `pending.json` and execute tool calls in order. For each call:
    - parse/validate `CellArgs` against the mode manifest;
    - `help` is host-side (prompt probe cache);
@@ -212,6 +215,27 @@ $SESSION/peer/profile.json                 Profile {name?, role?}
   fact warning notifies both sides. External/undeclared writes are only detected within the small
   repo snapshot. Non-file resources (build cache, ports, DB, git index) are not coordinated.
 
+## Harness metrics (`crates/core/src/metrics.rs`)
+
+Observability is automatic and local, with no model-facing tool or prompt change:
+
+- `TurnRecorder::new` captures session/model/tools-enabled/auto/effort and timings. Calls to
+  `record_request`, `record_tool`, conflict/retry/context/effort hooks build a `TurnMetrics`.
+- `TurnMetrics` (versioned JSON) stores per-turn: status, steps, duration, usage/cost/context,
+  exposed code modes and selection kind, per-request timings (duration, first-delta latency,
+  tool-call count, text/reasoning chars, tokens), per-tool-call metrics (tool, action, status,
+  duration, conflict/posthoc, code chars/lines, truncated description, timeout, editing count,
+  output chars, bindings/table flags), and counters (stale/posthoc conflicts, provider
+  retries/errors, context reloads/rollbacks, effort changes). Full code and output are never
+  stored here; they remain in `transcript.json` / `outputs/`.
+- `append_turn_metrics` writes `$SESSION/metrics/turns.jsonl` (temp-free append; assigns turn
+  ordinal, tolerant reader skips malformed lines). `finish(status)` writes on every agent-loop
+  exit; a dropped recorder writes an `incomplete` record so data is not lost on panic/early
+  errors.
+- `aggregate(&[TurnMetrics]) -> StatsSummary` groups totals by model, tool, tool:action and
+  tool selection, with averages for turn/request/first-delta and token/cost sums.
+  `format_summary` renders the human view used by `dot-code stats [--session] [--cwd] [--json]`.
+
 ## Frontends
 
 ### TUI (`crates/tui`)
@@ -252,7 +276,8 @@ expose magpie models and effort levels; no MCP bridge/images/replay.
 
 Clap subcommands: `tui` (default, `--name/--role`), `exec` (text or `--json` event lines,
 `--peer`, `--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
-(list/show/rename/rm/export/archive/unarchive), `peer` (`help`, `whoami`, `list`, `show`, `log`,
+(list/show/rename/rm/export/archive/unarchive), `stats` (aggregate harness metrics by model,
+code mode, action, time/tokens), `peer` (`help`, `whoami`, `list`, `show`, `log`,
 `inbox`, `say`, `label`, `plan`; `--session` defaults from `DOT_CODE_SESSION_ID`, `--cwd` from
 `DOT_CODE_WORKSPACE`), `acp`, `code-mode` (list/check), and internal `rg` fallback (uses `ignore`
 + `regex` + globs for common `rg` flags).

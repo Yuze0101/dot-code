@@ -7,6 +7,7 @@ use dot_code_acp::{AcpDefaults, serve};
 use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::worker::WorkerProcess;
+use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_tui::TuiOptions;
 use serde_json::{Value, json};
@@ -33,6 +34,8 @@ enum Command {
     Exec(ExecArgs),
     /// Manage saved sessions.
     Sessions(SessionsArgs),
+    /// Show harness usage statistics (models, code modes, actions, steps, time).
+    Stats(StatsArgs),
     /// Inspect or message peers in this workspace.
     Peer(peer::PeerArgs),
     /// Serve Agent Client Protocol v1 over stdio.
@@ -45,6 +48,19 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+}
+
+#[derive(Args, Clone, Debug, Default)]
+struct StatsArgs {
+    /// Limit statistics to one saved session (ID or unique prefix).
+    #[arg(long)]
+    session: Option<String>,
+    /// Limit statistics to sessions whose workspace is this directory.
+    #[arg(long)]
+    cwd: Option<PathBuf>,
+    /// Print the raw aggregate summary as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Clone, Debug, Default)]
@@ -217,6 +233,7 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Exec(args) => run_exec(home, config, args),
         Command::Sessions(args) => run_sessions(home, args),
+        Command::Stats(args) => run_stats(home, args),
         Command::Peer(args) => peer::run(home, args),
         Command::Acp(args) => {
             serve(
@@ -439,6 +456,38 @@ fn event_json(event: &AgentEvent) -> Value {
         AgentEvent::Error { message } => json!({"type":"error","message":message}),
         AgentEvent::TurnFinished { status } => json!({"type":"turn_finished","status":status}),
     }
+}
+
+fn run_stats(home: Home, args: StatsArgs) -> Result<i32> {
+    let records = if let Some(session) = &args.session {
+        let full = resolve_session_id(&home, session)?;
+        read_session_metrics(&home.session_dir(&full))
+    } else {
+        let filter = args
+            .cwd
+            .as_ref()
+            .map(|cwd| std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.clone()));
+        let mut records = Vec::new();
+        for meta in Session::list(&home)? {
+            if let Some(filter) = &filter {
+                let cwd =
+                    std::fs::canonicalize(&meta.cwd).unwrap_or_else(|_| PathBuf::from(&meta.cwd));
+                if &cwd != filter {
+                    continue;
+                }
+            }
+            records.extend(read_session_metrics(&home.session_dir(&meta.id)));
+        }
+        records
+    };
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&aggregate(&records))?);
+    } else if records.is_empty() {
+        println!("No harness metrics recorded yet.");
+    } else {
+        print!("{}", format_summary(&aggregate(&records)));
+    }
+    Ok(0)
 }
 
 fn run_sessions(home: Home, args: SessionsArgs) -> Result<i32> {

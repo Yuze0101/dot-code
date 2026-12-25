@@ -6,6 +6,7 @@ pub mod context;
 pub mod event;
 pub mod images;
 pub mod magpie;
+pub mod metrics;
 pub mod pricing;
 pub mod provider;
 pub mod session;
