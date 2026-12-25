@@ -3,6 +3,7 @@ pub mod cancel;
 pub mod code_mode;
 pub mod config;
 pub mod context;
+pub mod edits;
 pub mod event;
 pub mod images;
 pub mod magpie;

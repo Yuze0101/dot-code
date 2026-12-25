@@ -311,6 +311,7 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
         ClickAction::ToggleCellGroup(call_id) => app.toggle_group(&call_id),
         ClickAction::FollowBottom => app.follow_bottom(),
         ClickAction::ToggleReasoning(index) => app.toggle_reasoning_item(index),
+        ClickAction::ToggleEditSummary(index) => app.toggle_edit_summary(index),
         ClickAction::PickerRow(rank) => {
             let confirm = app
                 .picker
@@ -1482,6 +1483,8 @@ fn handle_command(app: &mut App, line: &str) {
                 action: "eval".to_string(),
                 description: "user cell".to_string(),
                 code: code.to_string(),
+                editing: Vec::new(),
+                edits: Vec::new(),
                 running: false,
                 status: outcome.status,
                 output: output_preview,

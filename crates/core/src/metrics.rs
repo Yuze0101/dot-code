@@ -3,10 +3,11 @@
 //! One JSON line is appended to `$SESSION/metrics/turns.jsonl` per turn. The
 //! record contains only metadata/aggregates (mode, action, durations, token
 //! usage, conflicts, descriptions); it never stores full cell code or output.
+use crate::edits::FileEdit;
 use crate::event::Usage;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,12 @@ pub struct ToolCallMetric {
     pub timeout_s: Option<u64>,
     #[serde(default)]
     pub editing_count: usize,
+    #[serde(default)]
+    pub files_edited: usize,
+    #[serde(default)]
+    pub lines_added: usize,
+    #[serde(default)]
+    pub lines_removed: usize,
     #[serde(default)]
     pub output_chars: usize,
     #[serde(default)]
@@ -145,6 +152,12 @@ pub struct TurnMetrics {
     pub context_rollbacks: u32,
     #[serde(default)]
     pub effort_changes: u32,
+    #[serde(default)]
+    pub edited_files: usize,
+    #[serde(default)]
+    pub lines_added: usize,
+    #[serde(default)]
+    pub lines_removed: usize,
 }
 
 pub struct TurnRecorder {
@@ -152,6 +165,9 @@ pub struct TurnRecorder {
     session_dir: PathBuf,
     started: Instant,
     finished: bool,
+    edited_paths: BTreeSet<String>,
+    lines_added: usize,
+    lines_removed: usize,
 }
 
 impl TurnRecorder {
@@ -182,6 +198,9 @@ impl TurnRecorder {
             session_dir: session_dir.to_path_buf(),
             started: Instant::now(),
             finished: false,
+            edited_paths: BTreeSet::new(),
+            lines_added: 0,
+            lines_removed: 0,
         }
     }
 
@@ -213,6 +232,16 @@ impl TurnRecorder {
 
     pub fn record_tool(&mut self, metric: ToolCallMetric) {
         self.metrics.tool_calls.push(metric);
+    }
+
+    pub fn record_edits(&mut self, edits: &[FileEdit]) {
+        for edit in edits {
+            if !edit.path.is_empty() {
+                self.edited_paths.insert(edit.path.clone());
+            }
+            self.lines_added += edit.added;
+            self.lines_removed += edit.removed;
+        }
     }
 
     pub fn stale_conflict(&mut self) {
@@ -265,6 +294,9 @@ impl TurnRecorder {
         self.metrics.steps = self.metrics.requests.len() as u32;
         self.metrics.finished_at_ms = now_ms();
         self.metrics.duration_ms = self.started.elapsed().as_millis() as u64;
+        self.metrics.edited_files = self.edited_paths.len();
+        self.metrics.lines_added = self.lines_added;
+        self.metrics.lines_removed = self.lines_removed;
         let _ = append_turn_metrics(&self.session_dir, &mut self.metrics);
     }
 }
@@ -304,6 +336,9 @@ pub fn make_tool_metric(
         description: truncate_description(description),
         timeout_s,
         editing_count,
+        files_edited: 0,
+        lines_added: 0,
+        lines_removed: 0,
         output_chars: 0,
         bindings_count: 0,
         has_table: false,
@@ -411,6 +446,12 @@ pub struct StatsSummary {
     pub cache_hit_rate: f64,
     #[serde(default)]
     pub output_tokens_per_sec: f64,
+    #[serde(default)]
+    pub edited_files: usize,
+    #[serde(default)]
+    pub lines_added: usize,
+    #[serde(default)]
+    pub lines_removed: usize,
     pub by_model: BTreeMap<String, ModelStats>,
     pub by_tool: BTreeMap<String, ToolStats>,
     pub by_tool_action: BTreeMap<String, ActionStats>,
@@ -456,6 +497,9 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
         if record.cost_usd.is_some() {
             summary.priced_turns += 1;
         }
+        summary.edited_files += record.edited_files;
+        summary.lines_added += record.lines_added;
+        summary.lines_removed += record.lines_removed;
 
         let selection = if record.auto_tools {
             format!("auto:{}", record.tools_enabled.join(","))
@@ -681,6 +725,12 @@ pub fn format_visual_summary(summary: &StatsSummary, turn_durations: &[u64]) -> 
         summary.context_rollbacks,
         summary.effort_changes
     ));
+    if summary.edited_files > 0 {
+        out.push_str(&format!(
+            "edited files {} · +{} -{}\n",
+            summary.edited_files, summary.lines_added, summary.lines_removed
+        ));
+    }
     if !turn_durations.is_empty() {
         out.push_str(&format!("turn time  {}\n", sparkline(turn_durations, 24)));
     }
@@ -787,6 +837,12 @@ pub fn format_summary(summary: &StatsSummary) -> String {
         summary.context_rollbacks,
         summary.effort_changes
     ));
+    if summary.edited_files > 0 {
+        out.push_str(&format!(
+            "edited files: {} · +{} -{}\n",
+            summary.edited_files, summary.lines_added, summary.lines_removed
+        ));
+    }
     if !summary.by_tool_selection.is_empty() {
         out.push_str("tool selection:\n");
         for (selection, turns) in &summary.by_tool_selection {
@@ -1061,6 +1117,31 @@ mod tests {
         assert!(text.contains("turns 1"));
         assert!(text.contains("action categories:"));
         assert!(text.contains("██"));
+    }
+
+    #[test]
+    fn aggregate_records_edited_files_and_lines() {
+        let records = vec![TurnMetrics {
+            status: "completed".into(),
+            edited_files: 2,
+            lines_added: 5,
+            lines_removed: 1,
+            tool_calls: vec![ToolCallMetric {
+                tool: "bash".into(),
+                action: "eval".into(),
+                status: 0,
+                files_edited: 2,
+                lines_added: 5,
+                lines_removed: 1,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        let summary = aggregate(&records);
+        assert_eq!(summary.edited_files, 2);
+        assert_eq!((summary.lines_added, summary.lines_removed), (5, 1));
+        assert!(format_summary(&summary).contains("edited files: 2 · +5 -1"));
+        assert!(format_visual_summary(&summary, &[]).contains("edited files 2 · +5 -1"));
     }
 
     #[test]

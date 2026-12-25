@@ -218,12 +218,14 @@ $SESSION/peer/profile.json              optional name/role
 
 `dot-code` opens a full-screen Ratatui TUI with a restrained, border-light visual language
 that follows the terminal theme: dot-matrix marks are reserved for brand identity (dot-matrix
-`DOT CODE` wordmark on the welcome screen, `⠿ dot-code` header badge and breathing dot spinner);
+crisp lit-dot `DOT CODE` wordmark on the welcome screen, `⠿ dot-code` header badge and breathing
+dot spinner);
 data uses shade-density bars (`░▒▓█`) and block sparklines (`▁▂▃▄▅▆▇█`); overlays are borderless
 with dotted `┄/┊` rules instead of boxes. The first line of the chrome is: colors are mostly
 the terminal default foreground with restrained ANSI semantic colors (green success, red error,
 yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
-the brand badge and title/name/cwd/id; while a turn runs, a status line appears at the bottom
+the brand badge plus title/name/cwd/id only when they add distinct information (a default title
+matching the workspace basename or the `dot-code` brand is omitted); while a turn runs, a status line appears at the bottom
 above the info strip (dot spinner + Claude-style active verb + elapsed/token count, with a slow
 Codex-style brightness shimmer on the active verb);
 workspace basename and short id appear in the header; a compact single-line info strip above the
@@ -231,13 +233,20 @@ composer shows only core metrics: model + code mode, context progress bar/percen
 details only when wide), and online/total peers plus a conflict marker. Full metrics live in
 `/stats` and the stats CLI. Transcript cell output is visualised: diff lines are colored (+ green/- red, @@ accent), JSON
 outputs are pretty-printed and token-colored, SQL/table previews use box-drawn aligned columns,
-and cell headers show diff stats (`+N/-M`) and output size; expanded code uses lightweight
-syntax coloring for JavaScript/SQL/Bash/JSON. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons, collapsed reasoning
-(summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
-cells. Consecutive successful tool calls auto-collapse into a group of up to 5
+and cell headers show file edit stats (`✎ path (+A -R)` / `✎ N files (+A -R)`, with
+`+N/-M` fallback) and output size; expanded code uses lightweight
+syntax coloring for JavaScript/SQL/Bash/JSON. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons; collapsed thinking shows at most two wrapped display
+lines followed by a dim clickable `+N lines ▸` row (expanded thinking ends with a clickable
+`− collapse ▴` row; `Ctrl+R` toggles all reasoning), and failed/conflict cells auto-expand. Consecutive successful tool calls auto-collapse into a group of up to 5
 (`✓ bash ×5 · <batch description> · total ms · ▸`); clicking the group header expands
 its calls, and per-call descriptions are optional while the first call of each batch carries
-the batch description. The empty session shows a designed welcome panel (session/workspace/model summary,
+the batch description. Declared `editing` paths (with a unified-diff fallback from cell output)
+are collected per call as per-file status/added/removed/diff; expanded cells show each file and
+its diff preview, group headers aggregate unique files, and turn end adds a collapsible
+`✎ Edited N files (+A -R)` card (expand for per-file stats and diff preview) plus a dim turn
+summary (`· Took ... · edited N files +A -R · M calls · P probes · F failed`). Edits persist in
+the session `edits.json` sidecar so resumed sessions restore them; `/stats` and `dot-code stats`
+include edited-file totals. The empty session shows a designed welcome panel (session/workspace/model summary,
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
 bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
 next notice); errors and important events stay in the transcript. Collapsed tool cells render

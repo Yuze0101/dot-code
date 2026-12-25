@@ -6,6 +6,7 @@ use crate::util::{
     file_stamp, hash_file, normalize_path, now_ms, paths_overlap, short_id, snapshot_workspace,
     truncate_bytes,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use similar::TextDiff;
 use std::collections::BTreeMap;
@@ -321,19 +322,42 @@ fn unified_diff(path: &str, old: &str, new: &str) -> String {
         .to_string()
 }
 
-/// Compare declared paths against their baselines, publish an edit event for
-/// changed paths, refresh the watermark and return any post-hoc overlap notice.
-pub fn publish_declared_changes(
-    session: &mut PeerSession,
-    watermark: &mut Watermark,
-    tool: &str,
-    description: &str,
-    editing: &[String],
-    baseline: &BTreeMap<String, DeclaredBaseline>,
-) -> Option<String> {
-    let workspace = session.workspace().to_path_buf();
-    let mut changed: Vec<PathChange> = Vec::new();
-    let mut diffs: BTreeMap<String, String> = BTreeMap::new();
+/// Structured edit result for one changed declared path. Used by peering
+/// publication and by the agent/TUI to show edited files and diff stats.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredEdit {
+    pub path: String,
+    pub status: String,
+    #[serde(default)]
+    pub added: usize,
+    #[serde(default)]
+    pub removed: usize,
+    #[serde(default)]
+    pub diff: String,
+}
+
+fn diff_counts(diff: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    let mut in_hunk = false;
+    for line in diff.lines() {
+        if line.starts_with("@@") {
+            in_hunk = true;
+            continue;
+        }
+        if !in_hunk {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
+        }
+    }
+    (added, removed)
+}
+
+fn normalized_declared(editing: &[String]) -> Vec<String> {
     let mut declared: Vec<String> = Vec::new();
     for raw in editing {
         let Some(path) = normalize_path(raw) else {
@@ -346,9 +370,20 @@ pub fn publish_declared_changes(
             declared.push(path);
         }
     }
-    for path in &declared {
-        let full = workspace.join(path);
-        let before = baseline.get(path).cloned().unwrap_or(DeclaredBaseline {
+    declared
+}
+
+/// Compare declared paths against their baselines and return per-file edit
+/// details (status, added/removed line counts and unified diff).
+pub fn collect_declared_edits(
+    workspace: &Path,
+    editing: &[String],
+    baseline: &BTreeMap<String, DeclaredBaseline>,
+) -> Vec<DeclaredEdit> {
+    let mut edits = Vec::new();
+    for path in normalized_declared(editing) {
+        let full = workspace.join(&path);
+        let before = baseline.get(&path).cloned().unwrap_or(DeclaredBaseline {
             existed: false,
             contents: None,
             mtime_ns: 0,
@@ -376,40 +411,67 @@ pub fn publish_declared_changes(
         let Some(status) = status else {
             continue;
         };
-        changed.push(PathChange {
-            path: path.clone(),
+        let diff = match status {
+            "modified" => match (&before.contents, &now.contents) {
+                (Some(old), Some(new)) => unified_diff(&path, old, new),
+                _ => String::new(),
+            },
+            "added" => now
+                .contents
+                .as_deref()
+                .map(|new| unified_diff(&path, "", new))
+                .unwrap_or_default(),
+            "deleted" => before
+                .contents
+                .as_deref()
+                .map(|old| unified_diff(&path, old, ""))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let (added, removed) = diff_counts(&diff);
+        edits.push(DeclaredEdit {
+            path,
             status: status.to_string(),
-            hash: hash_file(&full),
+            added,
+            removed,
+            diff: truncate_bytes(&diff, MAX_DIFF_BYTES),
         });
-        if status == "modified"
-            && let (Some(old), Some(new)) = (&before.contents, &now.contents)
-        {
-            diffs.insert(path.clone(), unified_diff(path, old, new));
-        } else if status == "added"
-            && let Some(new) = &now.contents
-        {
-            diffs.insert(path.clone(), unified_diff(path, "", new));
-        } else if status == "deleted"
-            && let Some(old) = &before.contents
-        {
-            diffs.insert(path.clone(), unified_diff(path, old, ""));
-        }
     }
-    if changed.is_empty() {
+    edits
+}
+
+/// Compare declared paths against their baselines, publish an edit event for
+/// changed paths, refresh the watermark and return any post-hoc overlap notice.
+pub fn publish_declared_changes(
+    session: &mut PeerSession,
+    watermark: &mut Watermark,
+    tool: &str,
+    description: &str,
+    editing: &[String],
+    baseline: &BTreeMap<String, DeclaredBaseline>,
+) -> Option<String> {
+    let workspace = session.workspace().to_path_buf();
+    let edits = collect_declared_edits(&workspace, editing, baseline);
+    if edits.is_empty() {
         return None;
     }
+    let changed: Vec<PathChange> = edits
+        .iter()
+        .map(|edit| PathChange {
+            path: edit.path.clone(),
+            status: edit.status.clone(),
+            hash: hash_file(&workspace.join(&edit.path)),
+        })
+        .collect();
     let mut diff = String::new();
-    for change in &changed {
-        let Some(piece) = diffs.get(&change.path) else {
-            continue;
-        };
-        if diff.len() + piece.len() > 4000 {
+    for edit in &edits {
+        if diff.len() + edit.diff.len() > 4000 {
             if diff.is_empty() {
-                diff = piece.chars().take(4000).collect();
+                diff = edit.diff.chars().take(4000).collect();
             }
             break;
         }
-        diff.push_str(piece);
+        diff.push_str(&edit.diff);
     }
     let path_list = changed
         .iter()
@@ -433,6 +495,7 @@ pub fn publish_declared_changes(
     let warning = session.publish_change(watermark, record);
     // Refresh the watermark for every declared path so later calls in the same
     // model response do not conflict with our own first edit.
+    let declared = normalized_declared(editing);
     if !declared.is_empty() {
         session.refresh_watermark_paths(watermark, &declared);
     }

@@ -414,9 +414,10 @@ fn event_json(event: &AgentEvent) -> Value {
             action,
             description,
             code,
+            editing,
         } => json!({
             "type":"tool_started","call_id":call_id,"tool":tool,"action":action,
-            "description":description,"code":code
+            "description":description,"code":code,"editing":editing
         }),
         AgentEvent::ToolFinished {
             call_id,
@@ -427,11 +428,12 @@ fn event_json(event: &AgentEvent) -> Value {
             output_path,
             output_preview,
             conflict,
+            edits,
             ..
         } => json!({
             "type":"tool_finished","call_id":call_id,"tool":tool,"action":action,
             "status":status,"duration_ms":duration_ms,"output_path":output_path,
-            "output_preview":output_preview,"conflict":conflict
+            "output_preview":output_preview,"conflict":conflict,"edits":edits
         }),
         AgentEvent::UsageUpdated {
             usage,

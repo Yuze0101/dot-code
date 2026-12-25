@@ -4,6 +4,7 @@ use crate::cancel::CancelToken;
 use crate::code_mode::{CellAction, CellArgs, CodeModeRuntime, Manifest, tool_specs};
 use crate::config::Connection;
 use crate::context::{self, ContextFile};
+use crate::edits::{FileEdit, edit_totals, parse_diff_edits, record_session_edits};
 use crate::event::Usage;
 use crate::images::{ImageSummary, PreparedImage};
 use crate::metrics::{TurnRecorder, make_tool_metric};
@@ -13,7 +14,9 @@ use crate::provider::{
     build_provider,
 };
 use crate::session::TranscriptStore;
-use dot_code_peering::{PeerSession, capture_declared_baseline, publish_declared_changes};
+use dot_code_peering::{
+    PeerSession, capture_declared_baseline, collect_declared_edits, publish_declared_changes,
+};
 use std::time::{Duration, Instant};
 
 const PROMPT_TEMPLATE: &str = include_str!("prompt.txt");
@@ -44,6 +47,7 @@ pub enum AgentEvent {
         action: String,
         description: String,
         code: String,
+        editing: Vec<String>,
     },
     ToolFinished {
         call_id: String,
@@ -56,6 +60,7 @@ pub enum AgentEvent {
         bindings: Vec<dot_code_protocol::Binding>,
         table: Option<dot_code_protocol::TablePreview>,
         conflict: bool,
+        edits: Vec<FileEdit>,
     },
     UsageUpdated {
         usage: Usage,
@@ -605,6 +610,7 @@ impl<'a> Agent<'a> {
                         action: "unknown".to_string(),
                         description: String::new(),
                         code: String::new(),
+                        editing: Vec::new(),
                     });
                     emit(AgentEvent::ToolFinished {
                         call_id: call.call_id.clone(),
@@ -617,6 +623,7 @@ impl<'a> Agent<'a> {
                         bindings: Vec::new(),
                         table: None,
                         conflict: false,
+                        edits: Vec::new(),
                     });
                     let mut metric =
                         make_tool_metric(&call.name, "unknown", 1, 0, "", &call.arguments, None, 0);
@@ -637,6 +644,7 @@ impl<'a> Agent<'a> {
                             action: "invalid".to_string(),
                             description: String::new(),
                             code: String::new(),
+                            editing: Vec::new(),
                         });
                         emit(AgentEvent::ToolFinished {
                             call_id: call.call_id.clone(),
@@ -649,6 +657,7 @@ impl<'a> Agent<'a> {
                             bindings: Vec::new(),
                             table: None,
                             conflict: false,
+                            edits: Vec::new(),
                         });
                         let mut metric = make_tool_metric(
                             &call.name,
@@ -677,6 +686,7 @@ impl<'a> Agent<'a> {
                         action: args.action.as_str().to_string(),
                         description: args.description.clone(),
                         code: args.code.clone(),
+                        editing: args.editing.clone(),
                     });
                     transcript
                         .items
@@ -693,6 +703,7 @@ impl<'a> Agent<'a> {
                         bindings: Vec::new(),
                         table: None,
                         conflict: false,
+                        edits: Vec::new(),
                     });
                     let mut metric = make_tool_metric(
                         &call.name,
@@ -715,6 +726,7 @@ impl<'a> Agent<'a> {
                     action: args.action.as_str().to_string(),
                     description: args.description.clone(),
                     code: args.code.clone(),
+                    editing: args.editing.clone(),
                 });
 
                 // Optimistic peering check before an editing call.
@@ -756,6 +768,7 @@ impl<'a> Agent<'a> {
                             bindings: Vec::new(),
                             table: None,
                             conflict: true,
+                            edits: Vec::new(),
                         });
                         continue;
                     }
@@ -765,8 +778,9 @@ impl<'a> Agent<'a> {
                 // Only declared `editing` paths are baselined/published. No
                 // full-workspace snapshot is taken per cell: this is cheap and
                 // scales to many agents in one checkout.
-                let track_edits = peers.is_some() && editable && !args.editing.is_empty();
-                let baseline = if track_edits {
+                let has_declared_edits = editable && !args.editing.is_empty();
+                let track_edits = peers.is_some() && has_declared_edits;
+                let baseline = if has_declared_edits {
                     capture_declared_baseline(self.runtime.workspace(), &args.editing)
                 } else {
                     Default::default()
@@ -789,6 +803,19 @@ impl<'a> Agent<'a> {
                         extra_notice = warning;
                     }
                 }
+                let mut edits = if has_declared_edits {
+                    collect_declared_edits(self.runtime.workspace(), &args.editing, &baseline)
+                } else {
+                    Vec::new()
+                };
+                if edits.is_empty() && !outcome_cells.output.trim().is_empty() {
+                    edits = parse_diff_edits(&outcome_cells.output);
+                }
+                let (edit_added, edit_removed) = edit_totals(&edits);
+                if !edits.is_empty() {
+                    let _ = record_session_edits(self.runtime.session_dir(), &call.call_id, &edits);
+                    recorder.record_edits(&edits);
+                }
 
                 let mut model_text = outcome_cells.model_output();
                 if !extra_notice.is_empty() {
@@ -809,6 +836,9 @@ impl<'a> Agent<'a> {
                     args.editing.len(),
                 );
                 metric.posthoc_conflict = !extra_notice.is_empty();
+                metric.files_edited = edits.len();
+                metric.lines_added = edit_added;
+                metric.lines_removed = edit_removed;
                 metric.output_chars = outcome_cells.output.chars().count();
                 metric.bindings_count = outcome_cells.bindings.len();
                 metric.has_table = outcome_cells.table.is_some();
@@ -853,6 +883,7 @@ impl<'a> Agent<'a> {
                     bindings: outcome_cells.bindings,
                     table: outcome_cells.table,
                     conflict: false,
+                    edits,
                 });
                 outcome_cells.output.clear();
             }

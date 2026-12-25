@@ -24,7 +24,10 @@ mod messages;
 mod model;
 mod util;
 
-pub use conflict::{DeclaredBaseline, capture_declared_baseline, publish_declared_changes};
+pub use conflict::{
+    DeclaredBaseline, DeclaredEdit, capture_declared_baseline, collect_declared_edits,
+    publish_declared_changes,
+};
 pub use events::{
     EVENT_TTL_MS, Event, EventQuery, cleanup_events, events_dir, latest_event_id, query_events,
     write_event, write_event_with_ts,

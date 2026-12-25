@@ -258,6 +258,24 @@ and pass canonical `input_image` data URLs through `Session::run_turn` / `Agent:
 Responses/Chat/Anthropic providers; transcript history restores image summaries; tests for
 clipboard path parsing, attachment limits/clearing, and chip rendering.
 
+- 2026-12-25: Welcome/header display polish: dot wordmark renders only lit dots (`●` with
+  blank unlit pixels, 2-column letter gaps, 3-column word gap, fixed 50-column width) instead
+  of a full `·` field so `DOT CODE` reads crisply; header badge uses cyan bold instead of
+  reversed white and omits redundant title/workspace segments (default title equals workspace
+  basename or `dot-code` brand); tagline wave uses a dim `·` trail with one accent `●`.
+  Tests cover wordmark width/blank pixels and header dedupe.
+
+- 2026-12-25: Thinking/file-edit display pass: thinking collapses to at most two wrapped
+  display lines with a separate clickable `+N lines ▸` row (expanded shows full text plus a
+  clickable `− collapse ▴` row); declared `editing` baselines now collect structured per-file
+  edits (status/added/removed/diff) even without peering, with unified-diff fallback parsing
+  from tool output, recorded in the session `edits.json` sidecar and restored on history load.
+  Cell/group headers show `✎` file/line stats and expanded cells show per-file diff previews;
+  turn end adds a collapsible `✎ Edited N files (+A -R)` card and dim turn summary line
+  (duration, edits, calls, probes, failures); metrics/CLI/`/stats` record edited-file totals.
+  Tests for reasoning wrapping/click rows, edit parsing/merging/sidecar, header display,
+  turn summaries, history restore and stats.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

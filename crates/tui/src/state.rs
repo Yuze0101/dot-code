@@ -2,6 +2,9 @@ use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::CodeModeRuntime;
 use dot_code_core::context::{self, ContextFile};
+use dot_code_core::edits::{
+    FileEdit, edit_totals, merge_file_edits, parse_diff_edits, read_session_edits,
+};
 use dot_code_core::images::{self, ImageSummary, PreparedImage};
 use dot_code_core::metrics::{aggregate, read_session_metrics};
 use dot_code_core::provider::ModelInfo;
@@ -38,6 +41,8 @@ pub struct CellView {
     pub action: String,
     pub description: String,
     pub code: String,
+    pub editing: Vec<String>,
+    pub edits: Vec<FileEdit>,
     pub running: bool,
     pub status: i32,
     pub output: String,
@@ -63,6 +68,7 @@ pub enum ClickAction {
     OverlayRow(usize),
     FollowBottom,
     ToggleReasoning(usize),
+    ToggleEditSummary(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -263,6 +269,19 @@ pub enum Item {
     Reasoning {
         text: String,
         expanded: bool,
+    },
+    EditSummary {
+        files: Vec<FileEdit>,
+        expanded: bool,
+    },
+    TurnSummary {
+        duration_ms: u64,
+        calls: usize,
+        probes: usize,
+        failures: usize,
+        files_edited: usize,
+        lines_added: usize,
+        lines_removed: usize,
     },
     Cell(CellView),
     CellGroup {
@@ -657,6 +676,7 @@ pub struct App {
     pub history_draft: String,
     pub expand_all_cells: bool,
     pub expand_all_reasoning: bool,
+    pub turn_start: usize,
     pub click_regions: Vec<ClickRegion>,
     pub drag_start: Option<(u16, u16)>,
     pub pending_click: Option<ClickAction>,
@@ -728,6 +748,7 @@ impl App {
             history_draft: String::new(),
             expand_all_cells: false,
             expand_all_reasoning: false,
+            turn_start: 0,
             click_regions: Vec::new(),
             drag_start: None,
             pending_click: None,
@@ -1552,8 +1573,16 @@ last edit: {}",
             .map(|(category, stats)| format!("{category} {}", stats.calls))
             .collect::<Vec<_>>()
             .join(" · ");
+        let edits_bit = if summary.edited_files > 0 {
+            format!(
+                " · edited {} (+{} -{})",
+                summary.edited_files, summary.lines_added, summary.lines_removed
+            )
+        } else {
+            String::new()
+        };
         let header = format!(
-            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}\n{}\nactions: {}",
+            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}{}\n{}\nactions: {}",
             summary.turns,
             summary.completed,
             summary.cancelled,
@@ -1566,6 +1595,7 @@ last edit: {}",
             summary.cached_tokens,
             summary.stale_conflicts,
             summary.posthoc_conflicts,
+            edits_bit,
             if tool_bits.is_empty() {
                 "tools: -".to_string()
             } else {
@@ -1652,6 +1682,12 @@ last edit: {}",
                 "  context reloads {} · rollbacks {} · effort changes {}\n\n",
                 record.context_reloads, record.context_rollbacks, record.effort_changes
             ));
+            if record.edited_files > 0 || record.lines_added > 0 || record.lines_removed > 0 {
+                detail.push_str(&format!(
+                    "edited files {} · +{} -{}\n\n",
+                    record.edited_files, record.lines_added, record.lines_removed
+                ));
+            }
 
             detail.push_str(&format!("requests ({})\n", record.requests.len()));
             for request in &record.requests {
@@ -1700,6 +1736,12 @@ last edit: {}",
                     "    code {}c/{}l · out {}c · edit {}\n",
                     call.code_chars, call.code_lines, call.output_chars, call.editing_count
                 ));
+                if call.files_edited > 0 || call.lines_added > 0 || call.lines_removed > 0 {
+                    detail.push_str(&format!(
+                        "    files {} · +{} -{}\n",
+                        call.files_edited, call.lines_added, call.lines_removed
+                    ));
+                }
                 let mut flags = Vec::new();
                 if let Some(timeout) = call.timeout_s {
                     flags.push(format!("timeout {timeout}s"));
@@ -1785,6 +1827,73 @@ last edit: {}",
                 *expanded = target;
             }
         }
+    }
+
+    pub fn toggle_edit_summary(&mut self, index: usize) {
+        if let Some(Item::EditSummary { expanded, .. }) = self.items.get_mut(index) {
+            *expanded = !*expanded;
+        }
+    }
+
+    fn finish_turn_summary(&mut self) {
+        let start = self.turn_start.min(self.items.len());
+        let mut calls = 0usize;
+        let mut probes = 0usize;
+        let mut failures = 0usize;
+        let mut edits: Vec<FileEdit> = Vec::new();
+        for item in &self.items[start..] {
+            match item {
+                Item::Cell(cell) => {
+                    calls += 1;
+                    if cell.action == "inspect" {
+                        probes += 1;
+                    }
+                    if !cell.running && (cell.status != 0 || cell.conflict) {
+                        failures += 1;
+                    }
+                    edits.extend(cell.edits.iter().cloned());
+                }
+                Item::CellGroup { cells, .. } => {
+                    for cell in cells {
+                        calls += 1;
+                        if cell.action == "inspect" {
+                            probes += 1;
+                        }
+                        if !cell.running && (cell.status != 0 || cell.conflict) {
+                            failures += 1;
+                        }
+                        edits.extend(cell.edits.iter().cloned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let files = merge_file_edits(edits.iter());
+        let (lines_added, lines_removed) = edit_totals(&files);
+        let files_edited = files.len();
+        let duration_ms = self
+            .running
+            .as_ref()
+            .map(|running| running.started.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        if !files.is_empty() {
+            self.items.push(Item::EditSummary {
+                files,
+                expanded: false,
+            });
+        }
+        if calls > 0 {
+            self.items.push(Item::TurnSummary {
+                duration_ms,
+                calls,
+                probes,
+                failures,
+                files_edited,
+                lines_added,
+                lines_removed,
+            });
+        }
+        self.turn_start = self.items.len();
     }
 
     /// Rebuild the open `/sessions` overlay in place after archive/delete.
@@ -2065,6 +2174,7 @@ last edit: {}",
             AgentEvent::TurnStarted => {
                 self.status = "thinking".to_string();
                 self.ticket = 0;
+                self.turn_start = self.items.len();
             }
             AgentEvent::UserMessage { .. } => {}
             AgentEvent::TextDelta { delta } => {
@@ -2099,6 +2209,7 @@ last edit: {}",
                 action,
                 description,
                 code,
+                editing,
             } => {
                 self.status = format!("{tool} {action}");
                 self.ticket = 0;
@@ -2109,6 +2220,8 @@ last edit: {}",
                     action,
                     description,
                     code,
+                    editing,
+                    edits: Vec::new(),
                     running: true,
                     status: 0,
                     output: String::new(),
@@ -2159,6 +2272,7 @@ last edit: {}",
                 bindings,
                 table,
                 conflict,
+                edits,
             } => {
                 let failed = status != 0 || conflict;
                 for item in self.items.iter_mut().rev() {
@@ -2174,6 +2288,7 @@ last edit: {}",
                             cell.conflict = conflict;
                             cell.action = action;
                             cell.tool = tool;
+                            cell.edits = edits.clone();
                             if failed {
                                 cell.expanded = true;
                             }
@@ -2193,6 +2308,7 @@ last edit: {}",
                                 cell.conflict = conflict;
                                 cell.action = action.clone();
                                 cell.tool = tool.clone();
+                                cell.edits = edits.clone();
                                 if failed {
                                     cell.expanded = true;
                                     *collapsed = false;
@@ -2268,6 +2384,7 @@ last edit: {}",
                 self.notice(format!("error: {message}"));
             }
             AgentEvent::TurnFinished { status } => {
+                self.finish_turn_summary();
                 self.status = status;
             }
         }
@@ -2577,6 +2694,7 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
     let Ok(context) = serde_json::from_str::<ContextFile>(&text) else {
         return Vec::new();
     };
+    let edits_map = read_session_edits(&session.dir);
     let mut items: Vec<Item> = Vec::new();
     let mut calls: Vec<(String, String, String)> = Vec::new();
     for item in &context.items {
@@ -2636,6 +2754,17 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     .and_then(|value| value.as_str())
                     .map(ToString::to_string)
                     .unwrap_or_else(|| arguments.to_string());
+                let editing = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("editing"))
+                    .and_then(|value| value.as_array())
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|value| value.as_str().map(ToString::to_string))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
                 calls.push((call_id.clone(), tool.clone(), action.clone()));
                 items.push(Item::Cell(CellView {
                     call_id,
@@ -2643,6 +2772,8 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     action,
                     description,
                     code,
+                    editing,
+                    edits: Vec::new(),
                     running: false,
                     status: 0,
                     output: String::new(),
@@ -2676,6 +2807,10 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     cell.status = if failed { 1 } else { 0 };
                     cell.output = output;
                     cell.conflict = cell.output.starts_with("[conflict]");
+                    cell.edits = edits_map
+                        .get(call_id)
+                        .cloned()
+                        .unwrap_or_else(|| parse_diff_edits(&cell.output));
                     if failed {
                         cell.expanded = true;
                     }
@@ -3119,6 +3254,7 @@ mod slash_tests {
             action: "eval".into(),
             description: "ok".into(),
             code: "true".into(),
+            editing: Vec::new(),
         });
         app.apply_event(AgentEvent::ToolFinished {
             call_id: "c1".into(),
@@ -3131,6 +3267,7 @@ mod slash_tests {
             bindings: Vec::new(),
             table: None,
             conflict: false,
+            edits: Vec::new(),
         });
         app.apply_event(AgentEvent::ToolStarted {
             call_id: "c2".into(),
@@ -3138,6 +3275,7 @@ mod slash_tests {
             action: "eval".into(),
             description: "bad".into(),
             code: "false".into(),
+            editing: Vec::new(),
         });
         app.apply_event(AgentEvent::ToolFinished {
             call_id: "c2".into(),
@@ -3150,6 +3288,7 @@ mod slash_tests {
             bindings: Vec::new(),
             table: None,
             conflict: false,
+            edits: Vec::new(),
         });
         let cells: Vec<&CellView> = app
             .items
@@ -3189,6 +3328,7 @@ mod slash_tests {
                     String::new()
                 },
                 code: format!("echo {index}"),
+                editing: Vec::new(),
             });
             app.apply_event(AgentEvent::ToolFinished {
                 call_id: id,
@@ -3201,6 +3341,7 @@ mod slash_tests {
                 bindings: Vec::new(),
                 table: None,
                 conflict: false,
+                edits: Vec::new(),
             });
         }
         let groups: Vec<&Item> = app
@@ -3238,6 +3379,167 @@ mod slash_tests {
         }
         app.toggle_cells();
         assert!(matches!(app.items[0], Item::CellGroup { .. }));
+    }
+
+    #[test]
+    fn turn_finished_builds_edit_summary_and_turn_summary() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted);
+        let edits_one = vec![FileEdit {
+            path: "src/a.rs".into(),
+            status: "modified".into(),
+            added: 2,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-old\n+new".into(),
+        }];
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "edit a".into(),
+            code: "echo".into(),
+            editing: vec!["src/a.rs".into()],
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            status: 0,
+            duration_ms: 5,
+            output_path: String::new(),
+            output_preview: "ok".into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            edits: edits_one,
+        });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c2".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: "edit a again".into(),
+            code: "echo".into(),
+            editing: vec!["src/a.rs".into()],
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c2".into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            status: 0,
+            duration_ms: 5,
+            output_path: String::new(),
+            output_preview: "ok".into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            edits: vec![FileEdit {
+                path: "src/a.rs".into(),
+                status: "modified".into(),
+                added: 1,
+                removed: 0,
+                diff: "@@ -3 +3 @@\n+more".into(),
+            }],
+        });
+        let cells: Vec<&CellView> = app
+            .items
+            .iter()
+            .flat_map(|item| match item {
+                Item::Cell(cell) => vec![cell],
+                Item::CellGroup { cells, .. } => cells.iter().collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].editing, vec!["src/a.rs".to_string()]);
+        assert_eq!(cells[0].edits.len(), 1);
+
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "idle".into(),
+        });
+        let edit_index = app
+            .items
+            .iter()
+            .position(|item| matches!(item, Item::EditSummary { .. }))
+            .expect("edit summary item");
+        match &app.items[edit_index] {
+            Item::EditSummary { files, expanded } => {
+                assert!(!expanded);
+                assert_eq!(files.len(), 1);
+                assert_eq!(files[0].path, "src/a.rs");
+                assert_eq!((files[0].added, files[0].removed), (3, 1));
+                assert_eq!(files[0].diff, "@@ -3 +3 @@\n+more");
+            }
+            _ => unreachable!(),
+        }
+        match app.items.last().unwrap() {
+            Item::TurnSummary {
+                duration_ms,
+                calls,
+                probes,
+                failures,
+                files_edited,
+                lines_added,
+                lines_removed,
+            } => {
+                assert_eq!(*duration_ms, 0);
+                assert_eq!(*calls, 2);
+                assert_eq!(*probes, 0);
+                assert_eq!(*failures, 0);
+                assert_eq!(*files_edited, 1);
+                assert_eq!((*lines_added, *lines_removed), (3, 1));
+            }
+            other => panic!("expected turn summary, got {other:?}"),
+        }
+        app.toggle_edit_summary(edit_index);
+        assert!(matches!(
+            app.items[edit_index],
+            Item::EditSummary { expanded: true, .. }
+        ));
+    }
+
+    #[test]
+    fn history_restores_file_edits_from_sidecar() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let transcript = serde_json::json!({
+            "version": 1,
+            "items": [
+                {"type":"message","role":"user","content":"edit a"},
+                {
+                    "type":"function_call",
+                    "call_id":"c1",
+                    "name":"bash",
+                    "arguments":"{\"action\":\"eval\",\"description\":\"edit\",\"code\":\"echo\",\"editing\":[\"a.rs\"]}"
+                },
+                {"type":"function_call_output","call_id":"c1","output":"done"}
+            ]
+        });
+        std::fs::write(
+            session.dir.join("transcript.json"),
+            serde_json::to_vec_pretty(&transcript).unwrap(),
+        )
+        .unwrap();
+        let edit = FileEdit {
+            path: "a.rs".into(),
+            status: "modified".into(),
+            added: 2,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-old\n+new".into(),
+        };
+        dot_code_core::edits::record_session_edits(&session.dir, "c1", std::slice::from_ref(&edit))
+            .unwrap();
+        let items = history_from_session(&session);
+        let cell = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Cell(cell) => Some(cell),
+                Item::CellGroup { cells, .. } => cells.first(),
+                _ => None,
+            })
+            .expect("restored cell");
+        assert_eq!(cell.editing, vec!["a.rs".to_string()]);
+        assert_eq!(cell.edits, vec![edit]);
     }
 
     #[test]

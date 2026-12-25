@@ -250,8 +250,8 @@ queues follow-ups until `Done` restores the handle. Periodic polling refreshes p
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 Visual language follows the terminal theme (default foreground + bold/dim/reverse, restrained
 ANSI semantic colors); the header is compact (badge/title/name left, status+spinner+elapsed
-right) and id/cwd/model details sit in the info strip; transcript items use Unicode-minimal markers and subtle action categories (`eval` work glyphs, dim `◇` inspect probes, `≡`/`↩` stack/pop, `?` help; non-work actions collapse to a single-line preview); reasoning is collapsed to the last two lines with `+N lines` and
-expands on click or `Ctrl+R`; consecutive successful tool calls collapse into a `CellGroup` of
+right) and id/cwd/model details sit in the info strip; transcript items use Unicode-minimal markers and subtle action categories (`eval` work glyphs, dim `◇` inspect probes, `≡`/`↩` stack/pop, `?` help; non-work actions collapse to a single-line preview); thinking collapses to at most two wrapped display lines plus a clickable `+N lines` row
+(expanded ends with a clickable `− collapse` row; `Ctrl+R` toggles all reasoning); consecutive successful tool calls collapse into a `CellGroup` of
 up to `TOOL_GROUP_SIZE` (5) calls showing one summary header (`bash ×N`, first non-empty batch
 description, summed duration, failure/conflict counts); clicking a group header toggles it and
 expanded groups render indented cells whose headers remain individually clickable; failed or
@@ -262,12 +262,18 @@ stay in the transcript. A shared visual component kit (`state::widgets` + metric
 (`░▒▓█`), block sparklines (`▁▂▃▄▅▆▇█`), borderless dotted-rule panels, semantic badges and
 aligned tables. Dot-matrix Braille marks are brand-only (dot wordmark, header badge, breathing
 status spinner); all other visualizations use ordinary blocks/line glyphs. The header
-carries the dot badge/title/name/cwd/id (non-running status at right); while running, a status
+carries the dot badge plus title/name/cwd/id, skipping segments that duplicate the brand or
+each other (non-running status at right); while running, a status
 line appears above the info strip with a Claude-style active verb + elapsed/token count and a
 slow character shimmer wave. User messages are shaded prompt blocks (`❯` prefix, background). the single-line info strip shows only core
 metrics (model/mode, context bar+percent, peers count/conflict). Tool cells render diff colors,
-JSON pretty/token highlighting, box-drawn tables, lightweight JS/SQL/Bash/JSON syntax coloring
-and `+N/-M`/output-size header badges. `/stats` is a KPI-card + action/tool bar-chart + sparkline
+JSON pretty/token highlighting, box-drawn tables, lightweight JS/SQL/Bash/JSON syntax coloring,
+per-file edit stats from declared `editing` paths (or a unified-diff fallback) and output-size
+header badges; expanded cells list edited files with diff previews. Turn end inserts a
+collapsible `✎ Edited N files (+A -R)` summary card and a dim turn summary line (duration,
+edited files/lines, calls, probes, failures). Core collects declared edit baselines/diffs into
+`edits.json` in the session directory so history restore can rebuild cell edit details, and
+`/stats` + CLI stats aggregate edited-file counts and line totals. `/stats` is a KPI-card + action/tool bar-chart + sparkline
 dashboard with a filterable recent-turn list/detail; `/peers` uses compact cards with status/
 unread/conflict badges, relative-time timeline prefixes and detail pane. CLI `stats` shares the
 same visual helpers (`format_visual_summary`) unless `--json` is requested. Panels are borderless (dotted `┄` title/separators and `┊` vertical separators, no outer box);
