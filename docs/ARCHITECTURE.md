@@ -255,7 +255,8 @@ info footer and a one-line contextual hint/notice footer. The transcript renders
 auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below
 (failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
 dim `Narration` (assistant text streamed before a tool), `Reasoning` (two-line wrapped summary +
-clickable `+N lines`/`− collapse` row; `Ctrl+R`), and `Activity` blocks grouped by semantic
+`+N lines`/`− collapse` row; clicking any line toggles the block, `Ctrl+R` toggles all), and
+`Activity` blocks grouped by semantic
 kind — `Explore` (`inspect` probes), `Commands` (non-edit eval), `Edits` (declared/parsed edits;
 merged per-file diff blocks with dark tinted backgrounds, line numbers and `+/-` emphasis) and
 `Notebook` (`stack`/`pop`/`help`). Expanded activities show indented compact cell rows

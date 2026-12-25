@@ -18,12 +18,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Dot-matrix brand spinner (breathing fill, Braille dots).
-const SPINNER: [&str; 16] = [
-    "⡀", "⡄", "⡆", "⡇", "⣇", "⣧", "⣷", "⣿", "⣿", "⣷", "⣧", "⣇", "⡇", "⡆", "⡄", "⡀",
-];
-/// Shade-density spinner for running cells (not brand dot-matrix).
-const BLOCK_SPINNER: [&str; 8] = ["░", "▒", "▓", "█", "▓", "▒", "░", "▒"];
+/// Rotating Braille dot-matrix spinner for running work.
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Claude-style running status glyph rotation.
 const RUN_SYMBOLS: [&str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"];
 
@@ -471,14 +467,15 @@ fn indent_lines(lines: &mut [Line<'static>], spaces: usize) {
 }
 
 /// Render thinking text. Collapsed shows at most two wrapped display lines
-/// followed by a clickable "+N lines" row; expanded adds a collapse row.
-/// Returns the local line index of the clickable toggle row, if any.
+/// followed by a "+N lines" row; expanded adds a collapse row. Returns the
+/// inclusive local line range of the block so any line toggles it on click.
 fn render_reasoning(
     lines: &mut Vec<Line<'static>>,
     text: &str,
     expanded: bool,
     width: usize,
-) -> Option<usize> {
+) -> Option<(usize, usize)> {
+    let block_start = lines.len();
     let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
     let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
         .into_iter()
@@ -494,9 +491,8 @@ fn render_reasoning(
             ]));
         }
         if total > 2 {
-            let local = lines.len();
             lines.push(Line::from(Span::styled("  − collapse", dim_style())));
-            return Some(local);
+            return Some((block_start, lines.len() - 1));
         }
         return None;
     }
@@ -519,12 +515,11 @@ fn render_reasoning(
         ]));
     }
     let hidden = total - 2;
-    let local = lines.len();
     lines.push(Line::from(Span::styled(
         format!("  +{hidden} line{}", if hidden == 1 { "" } else { "s" }),
         dim_style(),
     )));
-    Some(local)
+    Some((block_start, lines.len() - 1))
 }
 
 #[cfg(test)]
@@ -850,14 +845,7 @@ fn render_activity(
     };
     let mut parts: Vec<(String, Style)> = Vec::new();
     if running {
-        let frame = SPINNER
-            .iter()
-            .position(|glyph| *glyph == spinner)
-            .unwrap_or(0);
-        parts.push((
-            format!("  {} ", BLOCK_SPINNER[frame % BLOCK_SPINNER.len()]),
-            accent_style(),
-        ));
+        parts.push((format!("  {spinner} "), accent_style()));
     } else {
         parts.push((
             format!("  {} ", if activity.expanded { "▾" } else { "▸" }),
@@ -1041,14 +1029,16 @@ fn render_turn(
             WorkItem::Narration(text) => render_work_narration(lines, text, width),
             WorkItem::Reasoning { text, expanded } => {
                 let toggle = render_reasoning(lines, text, *expanded, width);
-                if let (Some(turn_index), Some(local)) = (item_index, toggle) {
-                    cell_headers.push((
-                        ClickAction::ToggleReasoning {
-                            turn: turn_index,
-                            work: work_index,
-                        },
-                        local,
-                    ));
+                if let (Some(turn_index), Some((first, last))) = (item_index, toggle) {
+                    for local in first..=last {
+                        cell_headers.push((
+                            ClickAction::ToggleReasoning {
+                                turn: turn_index,
+                                work: work_index,
+                            },
+                            local,
+                        ));
+                    }
                 }
             }
             WorkItem::Activity(activity) => {
@@ -1410,6 +1400,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let chunks = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(3),
+        Constraint::Length(1),
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -1418,16 +1409,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
-    draw_composer(frame, chunks[2], app, &attachment_lines);
-    draw_info_line(frame, chunks[3], app);
-    draw_hints_line(frame, chunks[4], app);
+    // One blank row keeps the running/thinking overlay off the composer slab.
+    draw_composer(frame, chunks[3], app, &attachment_lines);
+    draw_info_line(frame, chunks[4], app);
+    draw_hints_line(frame, chunks[5], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[2], area, app, &matches);
+            draw_slash_palette(frame, chunks[3], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -1797,12 +1789,8 @@ fn render_cell_header(
     let dim = dim_style();
     let subtle = matches!(cell.action.as_str(), "stack" | "pop" | "help");
     let (glyph, glyph_style, text_style) = if cell.running {
-        let frame = SPINNER
-            .iter()
-            .position(|glyph| *glyph == spinner)
-            .unwrap_or(0);
         (
-            BLOCK_SPINNER[frame % BLOCK_SPINNER.len()].to_string(),
+            spinner.to_string(),
             accent_style(),
             accent_style().add_modifier(Modifier::BOLD),
         )
@@ -3021,7 +3009,8 @@ mod tests {
     fn collapsed_reasoning_shows_summary_and_expands() {
         let text = "one\ntwo\nthree\nfour\nfive";
         let mut lines = Vec::new();
-        assert!(render_reasoning(&mut lines, text, false, 60).is_some());
+        let range = render_reasoning(&mut lines, text, false, 60);
+        assert_eq!(range, Some((0, lines.len() - 1)));
         let collapsed: Vec<String> = lines.iter().map(line_text).collect();
         assert!(collapsed.iter().any(|line| line.contains("+3 lines")));
         assert!(collapsed.iter().any(|line| line.contains("five")));
@@ -3031,7 +3020,8 @@ mod tests {
         assert!(line_text(&lines[0]).starts_with("∴ "));
         assert!(!collapsed.iter().any(|line| line.contains("one")));
         let mut expanded = Vec::new();
-        render_reasoning(&mut expanded, text, true, 60);
+        let expanded_range = render_reasoning(&mut expanded, text, true, 60);
+        assert_eq!(expanded_range, Some((0, expanded.len() - 1)));
         assert!(expanded.len() > lines.len());
         assert!(
             expanded
@@ -3090,12 +3080,15 @@ mod tests {
         assert!(texts[2].contains("+"));
         assert!(texts[2].contains("line"));
         assert!(!texts[2].contains('▸'), "more row has no trailing arrow");
-        assert_eq!(headers.len(), 1);
-        assert_eq!(headers[0].1, 2, "only the +N row is clickable");
-        assert!(matches!(
-            headers[0].0,
+        assert_eq!(headers.len(), 3, "every thinking line toggles the block");
+        assert_eq!(
+            headers.iter().map(|(_, local)| *local).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        assert!(headers.iter().all(|(action, _)| matches!(
+            action,
             ClickAction::ToggleReasoning { turn: 4, work: 0 }
-        ));
+        )));
 
         let mut turn = TurnView::new(0, false);
         turn.work.push(WorkItem::Reasoning {
@@ -3115,12 +3108,13 @@ mod tests {
         assert!(expanded.len() > 3);
         let last = line_text(expanded.last().unwrap());
         assert!(last.contains("collapse"));
-        assert_eq!(
-            expanded_headers,
-            vec![(
-                ClickAction::ToggleReasoning { turn: 4, work: 0 },
-                expanded.len() - 1
-            )]
+        assert_eq!(expanded_headers.len(), expanded.len());
+        assert!(
+            expanded_headers
+                .iter()
+                .enumerate()
+                .all(|(local, (action, line))| *line == local
+                    && matches!(action, ClickAction::ToggleReasoning { turn: 4, work: 0 }))
         );
     }
 
@@ -3760,6 +3754,56 @@ mod tests {
     }
 
     #[test]
+    fn running_overlay_keeps_a_blank_row_above_the_composer() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(
+            dot_code_host::Home::at("/tmp/unused-dot-code-home"),
+            dot_code_host::Config::default(),
+            Vec::new(),
+            tx,
+            std::path::PathBuf::from("/tmp"),
+        );
+        app.status = "thinking".into();
+        app.running = Some(crate::state::RunningState {
+            cancel: dot_code_core::cancel::CancelToken::new(),
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let backend = TestBackend::new(90, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut overlay_row = None;
+        let mut composer_top = None;
+        for y in 0..buffer.area.height {
+            let row: String = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            if row.contains("Thinking…") {
+                overlay_row = Some(y);
+            }
+            if buffer[(0, y)].bg == SLAB_BG && composer_top.is_none() {
+                composer_top = Some(y);
+            }
+        }
+        let overlay_row = overlay_row.expect("thinking overlay is visible");
+        let composer_top = composer_top.expect("composer slab is visible");
+        assert_eq!(
+            composer_top - overlay_row,
+            2,
+            "thinking row must be separated from the composer by one blank row"
+        );
+        assert_ne!(
+            buffer[(0, overlay_row + 1)].bg,
+            SLAB_BG,
+            "the gap row keeps the default background"
+        );
+    }
+
+    #[test]
     fn composer_text_is_left_aligned_and_vertically_centered() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
@@ -3821,6 +3865,27 @@ mod tests {
         let (y, row) = typed_row.expect("typed row");
         assert_eq!(y, 1, "single-line typed text is vertically centered");
         assert_eq!(row.find('❯').unwrap(), 2, "typed text is left-aligned");
+    }
+
+    #[test]
+    fn running_work_uses_rotating_dot_matrix_spinner() {
+        let mut cell = sample_cell("c1", "eval", Vec::new());
+        cell.running = true;
+        let activity = ActivityView {
+            id: "a1".into(),
+            kind: ActivityKind::Commands,
+            cells: vec![cell],
+            expanded: true,
+        };
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_activity(&mut lines, &activity, 80, SPINNER[3], &mut headers);
+        let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text.contains(SPINNER[3]), "{text}");
+        assert!(
+            !text.chars().any(|c| matches!(c, '░' | '▒' | '▓' | '█')),
+            "running work must not use shade blocks: {text}"
+        );
     }
 
     #[test]

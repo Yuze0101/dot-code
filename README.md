@@ -224,7 +224,8 @@ semantic colors (green success, red error, yellow warning/conflict, cyan accent)
 bold/dim/reverse for hierarchy. The header is three plain text lines (`>_ dot-code (v...)`,
 cwd, `permissions: unrestricted`). Each agent turn is a collapsible unit: while running, the
 work trace is expanded with dim `•` progress narration, reasoning (collapsed to two wrapped
-lines plus a clickable `+N lines ▸` row; `Ctrl+R` toggles all), and semantic activity blocks —
+lines plus a `+N lines` row; clicking any thinking line toggles the block, `Ctrl+R` toggles
+all), and semantic activity blocks —
 `Explored files · ran N commands` for inspect probes, `Ran N commands` for eval work,
 `Edited N files (+A -R)` for edits and compact notebook rows for stack/pop/help. Expanding an
 activity reveals dim nested cell rows (`▾ eval  description  tool  12ms  +3 -1`; one leading

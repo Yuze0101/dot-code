@@ -382,6 +382,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   wrapped lines are dropped before preview/expansion, so `∴` always shares a line with preview
   text even when reasoning has blank-line paragraphs; test covers blank-line reasoning.
 
+- 2026-12-25: Thinking blocks are click-to-toggle across their whole rendered area: any
+  reasoning line (collapsed preview lines, hidden-lines row, expanded lines, collapse row)
+  maps to `ToggleReasoning` instead of only the `+N lines`/`− collapse` row; short
+  two-line thoughts stay non-toggleable. Hovering still highlights the clickable line cyan.
+
+- 2026-12-25: Running work uses the rotating Braille dot-matrix spinner: activity headers and
+  running cell rows now render the `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` dot cycle in accent cyan instead of the
+  shade-density `░▒▓█` block spinner; the shared spinner sequence is now the rotating dot
+  matrix itself.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
