@@ -1,12 +1,265 @@
-//! Mouse-selection text extraction and clipboard delivery.
+//! Mouse-selection text extraction, clipboard delivery and image paste.
 //!
 //! The TUI copies dragged selections automatically. It prefers the native
 //! clipboard helper for the platform (wl-copy/xclip/xsel, pbcopy, clip.exe) and
 //! falls back to an OSC 52 escape sequence so SSH / terminal-multiplexer users
-//! still get the text in their local clipboard.
+//! still get the text in their local clipboard. For image input it reads image
+//! bytes from the native clipboard (wl-paste/xclip/pngpaste/PowerShell) and
+//! also recognises pasted/dropped image file paths.
 use base64::Engine as _;
+use dot_code_core::images;
+use std::fs;
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+const IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+fn successful_output(program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new(program).args(args).output().ok()?;
+    (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
+}
+
+fn image_name(mime: &str) -> String {
+    let extension = match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "png",
+    };
+    format!("clipboard.{extension}")
+}
+
+fn wayland_image() -> Option<(String, Vec<u8>)> {
+    let listed = Command::new("wl-paste").arg("--list-types").output().ok()?;
+    if !listed.status.success() {
+        return None;
+    }
+    let types = String::from_utf8_lossy(&listed.stdout);
+    for mime in IMAGE_MIME_TYPES {
+        if types.lines().any(|line| line.trim() == mime) {
+            if let Some(bytes) = successful_output("wl-paste", &["--type", mime]) {
+                return Some((image_name(mime), bytes));
+            }
+        }
+    }
+    None
+}
+
+fn x11_image() -> Option<(String, Vec<u8>)> {
+    let targets = successful_output("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])?;
+    let targets = String::from_utf8_lossy(&targets);
+    for mime in IMAGE_MIME_TYPES {
+        if targets.lines().any(|line| line.trim() == mime) {
+            if let Some(bytes) =
+                successful_output("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
+            {
+                return Some((image_name(mime), bytes));
+            }
+        }
+    }
+    None
+}
+
+/// Read an image from the OS clipboard, if one is available.
+pub fn read_clipboard_image() -> Result<Option<(String, Vec<u8>)>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(bytes) = successful_output("pngpaste", &["-"]) {
+            return Ok(Some(("clipboard.png".to_string(), bytes)));
+        }
+        return Ok(None);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let path = std::env::temp_dir().join(format!(
+            "dotcode-clipboard-{}-{}.png",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_millis())
+                .unwrap_or(0)
+        ));
+        let target = path.display().to_string().replace('\'', "''");
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $img=[System.Windows.Forms.Clipboard]::GetImage(); if ($img -ne $null) {{ $img.Save('{target}', [System.Drawing.Imaging.ImageFormat]::Png) }}"
+        );
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .status();
+        let bytes = fs::read(&path).ok();
+        let _ = fs::remove_file(&path);
+        return Ok(bytes.map(|bytes| ("clipboard.png".to_string(), bytes)));
+    }
+    #[cfg(unix)]
+    {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        let x11 = std::env::var_os("DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        if wayland {
+            if let Some(image) = wayland_image() {
+                return Ok(Some(image));
+            }
+        }
+        if x11 {
+            if let Some(image) = x11_image() {
+                return Ok(Some(image));
+            }
+        }
+        if !wayland && !x11 {
+            if let Some(image) = wayland_image() {
+                return Ok(Some(image));
+            }
+            if let Some(image) = x11_image() {
+                return Ok(Some(image));
+            }
+        }
+        Ok(None)
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        Ok(None)
+    }
+}
+
+/// Read plain text from the OS clipboard, if available.
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let bytes = successful_output("pbpaste", &[])?;
+        return String::from_utf8(bytes).ok();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let bytes = successful_output(
+            "powershell",
+            &["-NoProfile", "-Command", "Get-Clipboard -Raw"],
+        )?;
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    #[cfg(unix)]
+    {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        let x11 = std::env::var_os("DISPLAY")
+            .filter(|value| !value.is_empty())
+            .is_some();
+        if wayland {
+            if let Some(bytes) = successful_output("wl-paste", &["--no-newline"]) {
+                return String::from_utf8(bytes).ok();
+            }
+        }
+        if x11 {
+            if let Some(bytes) = successful_output("xclip", &["-selection", "clipboard", "-o"]) {
+                return String::from_utf8(bytes).ok();
+            }
+            if let Some(bytes) = successful_output("xsel", &["--clipboard", "--output"]) {
+                return String::from_utf8(bytes).ok();
+            }
+        }
+        if !wayland && !x11 {
+            if let Some(bytes) = successful_output("wl-paste", &["--no-newline"]) {
+                return String::from_utf8(bytes).ok();
+            }
+            if let Some(bytes) = successful_output("xclip", &["-selection", "clipboard", "-o"]) {
+                return String::from_utf8(bytes).ok();
+            }
+            if let Some(bytes) = successful_output("xsel", &["--clipboard", "--output"]) {
+                return String::from_utf8(bytes).ok();
+            }
+        }
+        None
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        None
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = &text[index + 1..index + 3];
+            if let Ok(value) = u8::from_str_radix(hex, 16) {
+                out.push(value);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+fn pasted_path(line: &str) -> Option<PathBuf> {
+    let trimmed = line.trim();
+    let unquoted = if trimmed.len() >= 2 {
+        let bytes = trimmed.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    if let Some(rest) = unquoted.strip_prefix("file://") {
+        return Some(PathBuf::from(percent_decode(rest)));
+    }
+    if unquoted.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(unquoted))
+}
+
+/// If bracketed paste / drag-and-drop text consists only of image file paths,
+/// return the image payloads to attach instead of inserting the paths as text.
+pub fn images_from_pasted_text(text: &str) -> Vec<(String, Vec<u8>)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    for raw in trimmed.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(path) = pasted_path(line) else {
+            return Vec::new();
+        };
+        let Ok(metadata) = fs::metadata(&path) else {
+            return Vec::new();
+        };
+        if !metadata.is_file() || metadata.len() as usize > images::MAX_INPUT_BYTES {
+            return Vec::new();
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            return Vec::new();
+        };
+        if images::mime_from_bytes(&bytes).is_none() {
+            return Vec::new();
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("image")
+            .to_string();
+        files.push((name, bytes));
+    }
+    files
+}
 
 pub fn selection_text(cells: &[Vec<String>], anchor: (u16, u16), cursor: (u16, u16)) -> String {
     let (ar, ac) = (anchor.1, anchor.0);
@@ -147,5 +400,32 @@ mod tests {
         let cells = grid();
         let text = selection_text(&cells, (0, 99), (99, 99));
         assert_eq!(text, "third");
+    }
+
+    #[test]
+    fn pasted_text_image_paths_are_detected() {
+        let temp = tempfile::tempdir().unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        let path = temp.path().join("shot one.png");
+        fs::write(&path, &png).unwrap();
+
+        let plain = path.display().to_string();
+        let files = images_from_pasted_text(&plain);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, "shot one.png");
+        assert_eq!(files[0].1, png);
+
+        let quoted = format!("\"{plain}\"");
+        assert_eq!(images_from_pasted_text(&quoted).len(), 1);
+        let file_uri = format!("file://{}", plain.replace(' ', "%20"));
+        assert_eq!(images_from_pasted_text(&file_uri).len(), 1);
+
+        let text_file = temp.path().join("notes.txt");
+        fs::write(&text_file, "hello").unwrap();
+        assert!(images_from_pasted_text(&text_file.display().to_string()).is_empty());
+        assert!(images_from_pasted_text("just some text").is_empty());
+        assert!(images_from_pasted_text("").is_empty());
     }
 }

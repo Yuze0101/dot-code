@@ -381,6 +381,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         &config,
         None,
         &text,
+        &[],
         &cancel,
         &mut emit,
     );
@@ -401,7 +402,9 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
 fn event_json(event: &AgentEvent) -> Value {
     match event {
         AgentEvent::TurnStarted => json!({"type":"turn_started"}),
-        AgentEvent::UserMessage { text } => json!({"type":"user_message","text":text}),
+        AgentEvent::UserMessage { text, images } => json!({
+            "type":"user_message","text":text,"images":images
+        }),
         AgentEvent::TextDelta { delta } => json!({"type":"text_delta","delta":delta}),
         AgentEvent::ReasoningDelta { delta } => json!({"type":"reasoning_delta","delta":delta}),
         AgentEvent::AssistantMessage { text } => json!({"type":"assistant_message","text":text}),

@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use dot_code_core::agent::{Agent, AgentConfig, AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::CodeModeRuntime;
+use dot_code_core::images::PreparedImage;
 use dot_code_core::session::{FileTranscriptStore, TranscriptStore, write_atomic};
 use dot_code_peering::{PeerSession, now_ms};
 use fs2::FileExt as _;
@@ -300,6 +301,7 @@ impl Session {
         config: &Config,
         model_override: Option<&str>,
         user_text: &str,
+        images: &[PreparedImage],
         cancel: &CancelToken,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> std::result::Result<TurnOutcome, String> {
@@ -315,7 +317,9 @@ impl Session {
         })();
         let result = match setup {
             Ok(agent_config) => match Agent::new(&mut self.store, runtime, agent_config) {
-                Ok(mut agent) => agent.run_turn(user_text, cancel, peer.as_deref_mut(), emit),
+                Ok(mut agent) => {
+                    agent.run_turn(user_text, images, cancel, peer.as_deref_mut(), emit)
+                }
                 Err(error) => Err(error),
             },
             Err(error) => Err(error),

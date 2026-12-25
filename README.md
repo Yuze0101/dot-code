@@ -297,10 +297,18 @@ Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives
 `/unarchive <id|prefix>`, `/rm [id|prefix]` (no id opens the sessions manager), and headless CLI
 `sessions archive <id>`, `sessions unarchive <id>`, `sessions rm <id> --yes`.
 
+Image input: `Ctrl+V` reads an image from the OS clipboard (Wayland `wl-paste`, X11 `xclip`,
+macOS `pngpaste`, Windows PowerShell) and attaches it to the composer; pasting or dragging an
+image file path (including `file://` URIs) also attaches it. Attachments show as `◆ name W×H size`
+chips above the input, accept up to 8 images per message (input limit 20 MB, prepared/resized
+within 4 MB), send as canonical `input_image` blocks across Responses/Chat/Anthropic, stay in
+`transcript.json` as data URLs, and can be removed with `Backspace` on an empty composer or
+`Esc`/`Ctrl+C` clearing the input. Image-only messages are allowed.
+
 Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll (streaming no longer
 snaps you back while scrolled up), `Ctrl+End` follow the bottom again, `Home/End` move the
-composer cursor, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
+composer cursor, `Ctrl+V` paste image/text, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
 expand/collapse cells, `Ctrl+R` expand/collapse reasoning (or click a reasoning block), `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
 model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh. Inside a picker: type to
 filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.

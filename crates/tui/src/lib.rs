@@ -5,7 +5,8 @@ pub mod state;
 pub mod widgets;
 
 use crate::state::{
-    App, CellView, ClickAction, Handle, Item, PickerKind, RunningState, Selection, TuiMessage,
+    App, CellView, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage,
+    RunningState, Selection, TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -19,6 +20,7 @@ use crossterm::terminal::{
 use dot_code_core::agent::AgentEvent;
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::{CellAction, CellArgs};
+use dot_code_core::images::{ImageSummary, PreparedImage};
 use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session};
 use ratatui::Terminal;
@@ -182,7 +184,7 @@ fn event_loop(
                     if let Some(picker) = app.picker.as_mut() {
                         picker.push_str(&text);
                     } else {
-                        app.insert_str(&text);
+                        handle_pasted_text(app, &text);
                     }
                     dirty = true;
                 }
@@ -226,13 +228,13 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             app.refresh_peers();
             if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);
-                start_turn(app, next);
+                start_turn(app, next.text, next.images);
             }
         }
     }
 }
 
-fn start_turn(app: &mut App, text: String) {
+fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
     let Some(handle) = app.active.take() else {
         app.notice("No active session");
         return;
@@ -243,7 +245,12 @@ fn start_turn(app: &mut App, text: String) {
     let home = app.home.clone();
     let config = app.config.clone();
     let user_text = text.clone();
-    app.items.push(Item::User(text));
+    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
+    let run_images: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
+    app.items.push(Item::User {
+        text,
+        images: summaries,
+    });
     app.auto_scroll = true;
     app.status = "thinking".to_string();
     app.ticket = 0;
@@ -264,6 +271,7 @@ fn start_turn(app: &mut App, text: String) {
             &config,
             model_override.as_deref(),
             &user_text,
+            &run_images,
             &cancel_thread,
             &mut emit,
         );
@@ -459,12 +467,16 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     if !(ctrl && matches!(key.code, KeyCode::Char('c'))) {
         app.ctrl_c_at = None;
     }
+    let super_key = key.modifiers.contains(KeyModifiers::SUPER);
     match key.code {
+        KeyCode::Char('v' | 'V') if ctrl || super_key => {
+            paste_clipboard(app);
+        }
         KeyCode::Char('c') if ctrl => {
             if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
-            } else if !app.composer.is_empty() {
+            } else if !app.composer.is_empty() || !app.attachments.is_empty() {
                 app.clear_composer();
             } else if app
                 .ctrl_c_at
@@ -493,7 +505,15 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Enter if ctrl || alt => app.insert_char('\n'),
         KeyCode::Enter => submit(app),
-        KeyCode::Backspace => app.backspace(),
+        KeyCode::Backspace => {
+            if app.composer.is_empty() {
+                if let Some(image) = app.remove_last_attachment() {
+                    app.notice(format!("removed image {}", image.name));
+                }
+            } else {
+                app.backspace();
+            }
+        }
         KeyCode::Delete => app.delete(),
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
@@ -507,7 +527,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             } else if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
-            } else if !app.composer.is_empty() {
+            } else if !app.composer.is_empty() || !app.attachments.is_empty() {
                 app.clear_composer();
             }
         }
@@ -605,9 +625,10 @@ fn confirm_picker(app: &mut App) {
     if kind == PickerKind::Queue {
         if let Some(item) = picker.selected_item()
             && let Ok(index) = item.value.parse::<usize>()
-            && let Some(text) = app.remove_followup(index)
+            && let Some(draft) = app.remove_followup(index)
         {
-            app.set_composer_text(&text);
+            app.set_composer_text(&draft.text);
+            app.attachments = draft.images;
             app.notice(format!("editing queued message #{} in composer", index + 1));
         }
         return;
@@ -909,20 +930,64 @@ fn submit_slash(app: &mut App) {
 
 fn submit(app: &mut App) {
     let text = app.composer_text().trim().to_string();
-    if text.is_empty() {
+    let images = std::mem::take(&mut app.attachments);
+    if text.is_empty() && images.is_empty() {
         return;
     }
     app.clear_composer();
     if text.starts_with('/') {
+        if !images.is_empty() {
+            app.notice("slash commands cannot take images");
+        }
         handle_command(app, &text);
         return;
     }
-    app.record_history(&text);
+    if !text.is_empty() {
+        app.record_history(&text);
+    }
     if app.running.is_some() {
-        app.followups.push(text);
+        app.followups.push(QueuedMessage { text, images });
         app.notice("queued follow-up for after the current turn (/queue to manage)");
     } else {
-        start_turn(app, text);
+        start_turn(app, text, images);
+    }
+}
+
+fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
+    match app.attach_image(name.clone(), bytes) {
+        Ok(()) => app.notice(format!(
+            "attached {name} · {}/{} images · Ctrl+V paste · Backspace removes",
+            app.attachments.len(),
+            dot_code_core::images::MAX_IMAGES
+        )),
+        Err(error) => app.notice(format!("image paste failed: {error}")),
+    }
+}
+
+fn handle_pasted_text(app: &mut App, text: &str) {
+    let files = clipboard::images_from_pasted_text(text);
+    if !files.is_empty() {
+        for (name, bytes) in files {
+            attach_image(app, name, &bytes);
+        }
+        return;
+    }
+    app.insert_str(text);
+}
+
+fn paste_clipboard(app: &mut App) {
+    match clipboard::read_clipboard_image() {
+        Ok(Some((name, bytes))) => {
+            attach_image(app, name, &bytes);
+            return;
+        }
+        Ok(None) => {}
+        Err(error) => app.notice(format!("clipboard image failed: {error}")),
+    }
+    if let Some(text) = clipboard::read_clipboard_text() {
+        handle_pasted_text(app, &text);
+    } else {
+        app.notice("clipboard has no image or text");
     }
 }
 
@@ -981,7 +1046,8 @@ fn help_text() -> String {
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand cells",
-        "      Ctrl+U clear line · Ctrl+W delete word · Alt/Ctrl+↑↓ input history · Ctrl+F find · Ctrl+R reasoning",
+        "      Ctrl+V paste image/text · Backspace on empty input removes last image · Ctrl+U clear line · Ctrl+W delete word",
+        "      Alt/Ctrl+↑↓ input history · Ctrl+F find · Ctrl+R reasoning",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
         "Mouse: click a cell header to expand/collapse · wheel scrolls transcript · click picker/overlay rows.",

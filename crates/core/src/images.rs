@@ -27,6 +27,10 @@ pub struct ImageSummary {
     pub original_bytes: u64,
     #[serde(default)]
     pub resized: bool,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_url: Option<String>,
 }
@@ -53,6 +57,8 @@ impl PreparedImage {
             bytes: self.bytes.len() as u64,
             original_bytes: self.original_bytes as u64,
             resized: self.resized,
+            width: self.width,
+            height: self.height,
             data_url: None,
         }
     }

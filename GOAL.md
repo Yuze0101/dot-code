@@ -249,6 +249,15 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   bright on dark themes), 1-column side margins, 2-column horizontal padding, 1-line vertical
   padding around the prompt block; width-budget test added.
 
+- 2026-12-25: TUI image input: Ctrl+V / Cmd+V reads OS clipboard images (wl-paste/xclip/
+pngpaste/PowerShell), bracketed paste and drag text recognizes image paths and `file://` URIs,
+attachments prepare via `images::prepare` (max 8 per message, 20MB input, 4MB output budget),
+render as composer chips above the dotted rule and inside user cards (name, W×H, size),
+support Backspace-on-empty removal and image-only messages, queue follow-ups with images,
+and pass canonical `input_image` data URLs through `Session::run_turn` / `Agent::run_turn` into
+Responses/Chat/Anthropic providers; transcript history restores image summaries; tests for
+clipboard path parsing, attachment limits/clearing, and chip rendering.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

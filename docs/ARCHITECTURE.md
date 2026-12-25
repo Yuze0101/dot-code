@@ -131,6 +131,7 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   prepended. Shell order: `DOT_CODE_BASH`, `DOT_CODE_NIU`, bundled `shell/niu(.exe)`, then
   discovered Bash/Git Bash (WSL stubs rejected). Linux worker reaps background children with
   `waitpid(WNOHANG)` between calls; the host kills the process group on cleanup.
+- **Images**: `images::prepare` validates PNG/JPEG/GIF/WEBP, resizes/re-encodes to the 4 MB output budget (20 MB input, 40 MP limit); TUI `ComposerImage` attachments (native clipboard via `wl-paste`/`xclip`/`pngpaste`/PowerShell, or pasted image file paths) flow through `Session::run_turn` / `Agent::run_turn` as canonical `input_image` data URLs (`user_message_with_images`), are summarized in `AgentEvent::UserMessage`/`ImageSummary` (width/height/bytes), validated by `context::validate` (8 per message, 64 per transcript), and rendered as chips in the composer and user card; providers transcode to Responses `input_image`, Chat `image_url`, Anthropic base64 image blocks.
 - **JavaScript**: embedded V8 (v8 158.1.0) + `oxc` 0.163 cell parsing and prelude helpers;
   `history` keeps lexical binding layers for stack/pop without replay; failed cells roll back new
   bindings; memory/timeout errors reset the worker; managed jobs supported; output bound 4 MiB.

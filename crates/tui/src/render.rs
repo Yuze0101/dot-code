@@ -4,6 +4,7 @@ use crate::state::{
     SlashCommand,
 };
 use crate::widgets;
+use dot_code_core::images::ImageSummary;
 use dot_code_core::metrics::{format_duration, progress_bar, sparkline};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -247,9 +248,16 @@ fn hash_cell(cell: &CellView, spinner: &str, hasher: &mut DefaultHasher) {
 fn item_key(item: &Item, spinner: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     match item {
-        Item::User(text) => {
+        Item::User { text, images } => {
             1u8.hash(&mut hasher);
             text.hash(&mut hasher);
+            for image in images {
+                image.name.hash(&mut hasher);
+                image.mime.hash(&mut hasher);
+                image.bytes.hash(&mut hasher);
+                image.width.hash(&mut hasher);
+                image.height.hash(&mut hasher);
+            }
         }
         Item::Assistant(text) => {
             2u8.hash(&mut hasher);
@@ -298,43 +306,112 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
 /// dark terminals.
 const USER_MESSAGE_BG: Color = Color::Indexed(236);
 
-fn render_user_message(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
+fn image_chip(summary: &ImageSummary) -> String {
+    let mut label = summary.name.clone();
+    if summary.width > 0 && summary.height > 0 {
+        label.push_str(&format!(" {}×{}", summary.width, summary.height));
+    }
+    if summary.bytes > 0 {
+        label.push_str(&format!(" {}", format_size(summary.bytes as usize)));
+    }
+    if summary.resized {
+        label.push_str(" · resized");
+    }
+    format!("◆ {label}")
+}
+
+fn push_user_card_line(
+    lines: &mut Vec<Line<'static>>,
+    margin: usize,
+    card_width: usize,
+    hpad: usize,
+    bg: Style,
+    content: Vec<Span<'static>>,
+) {
+    let used: usize = content
+        .iter()
+        .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+        .sum();
+    let pad = card_width.saturating_sub(hpad * 2 + used);
+    let mut spans = vec![
+        Span::styled(" ".repeat(margin), Style::default()),
+        Span::styled(" ".repeat(hpad), bg),
+    ];
+    spans.extend(content);
+    spans.push(Span::styled(" ".repeat(hpad), bg));
+    spans.push(Span::styled(" ".repeat(pad), bg));
+    spans.push(Span::styled(" ".repeat(margin), Style::default()));
+    lines.push(Line::from(spans));
+}
+
+fn render_user_message(
+    lines: &mut Vec<Line<'static>>,
+    text: &str,
+    images: &[ImageSummary],
+    width: usize,
+) {
     let bg = Style::default().bg(USER_MESSAGE_BG);
     let text_style = Style::default().bg(USER_MESSAGE_BG);
     let prefix_style = accent_style().bg(USER_MESSAGE_BG);
+    let image_style = dim_style().bg(USER_MESSAGE_BG);
     let margin = usize::from(width >= 4);
     let card_width = width.saturating_sub(margin * 2).max(1);
     let hpad = 2usize.min(card_width.saturating_sub(3));
     let prefix_width = 2usize;
     let wrap_width = card_width.saturating_sub(hpad * 2 + prefix_width).max(1);
-    let blank_card_line = || {
+    let blank = || {
         Line::from(vec![
             Span::styled(" ".repeat(margin), Style::default()),
             Span::styled(" ".repeat(card_width), bg),
             Span::styled(" ".repeat(margin), Style::default()),
         ])
     };
-    lines.push(blank_card_line());
-    for (index, line) in wrap_text(text, wrap_width).into_iter().enumerate() {
-        let prefix = if index == 0 { "❯ " } else { "  " };
-        let used = hpad * 2 + prefix_width + UnicodeWidthStr::width(line.as_str());
-        let pad = card_width.saturating_sub(used);
-        lines.push(Line::from(vec![
-            Span::styled(" ".repeat(margin), Style::default()),
-            Span::styled(" ".repeat(hpad), bg),
-            Span::styled(
-                prefix.to_string(),
-                if index == 0 { prefix_style } else { bg },
-            ),
-            Span::styled(line, text_style),
-            Span::styled(" ".repeat(hpad), bg),
-            Span::styled(" ".repeat(pad), bg),
-            Span::styled(" ".repeat(margin), Style::default()),
-        ]));
+    lines.push(blank());
+    if !text.is_empty() {
+        for (index, line) in wrap_text(text, wrap_width).into_iter().enumerate() {
+            let prefix = if index == 0 { "❯ " } else { "  " };
+            push_user_card_line(
+                lines,
+                margin,
+                card_width,
+                hpad,
+                bg,
+                vec![
+                    Span::styled(
+                        prefix.to_string(),
+                        if index == 0 { prefix_style } else { bg },
+                    ),
+                    Span::styled(line, text_style),
+                ],
+            );
+        }
     }
-    lines.push(blank_card_line());
+    for (index, image) in images.iter().enumerate() {
+        let prefix = if text.is_empty() && index == 0 {
+            "❯ "
+        } else {
+            "  "
+        };
+        let prefix_style = if text.is_empty() && index == 0 {
+            prefix_style
+        } else {
+            image_style
+        };
+        let label = truncate_display(&image_chip(image), wrap_width);
+        push_user_card_line(
+            lines,
+            margin,
+            card_width,
+            hpad,
+            bg,
+            vec![
+                Span::styled(prefix.to_string(), prefix_style),
+                Span::styled(label, image_style),
+            ],
+        );
+    }
+    lines.push(blank());
 }
-
 fn render_reasoning(lines: &mut Vec<Line<'static>>, text: &str, expanded: bool, width: usize) {
     let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
     let raw_lines: Vec<&str> = text.lines().collect();
@@ -365,7 +442,7 @@ fn render_item(
     let dim = dim_style();
     let normal = Style::default();
     match item {
-        Item::User(text) => render_user_message(lines, text, width),
+        Item::User { text, images } => render_user_message(lines, text, images, width),
         Item::Assistant(text) => {
             lines.extend(render_markdown(
                 text,
@@ -598,10 +675,34 @@ fn push_text_lines(
     }
 }
 
+fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    if app.attachments.is_empty() {
+        return Vec::new();
+    }
+    let dim = dim_style();
+    let mut combined = String::new();
+    for (index, image) in app.attachments.iter().enumerate() {
+        if index > 0 {
+            combined.push_str("  ");
+        }
+        combined.push_str(&image_chip(&image.summary()));
+    }
+    wrap_text(&combined, width.saturating_sub(2).max(8))
+        .into_iter()
+        .map(|line| {
+            Line::from(vec![
+                Span::styled(" ", Style::default()),
+                Span::styled(line, dim),
+            ])
+        })
+        .collect()
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.click_regions.clear();
-    let composer_height = 4;
+    let attachment_lines = composer_attachment_lines(app, area.width as usize);
+    let composer_height = 4 + attachment_lines.len() as u16;
     let status_height = if app.running.is_some() { 1 } else { 0 };
     let chunks = Layout::vertical([
         Constraint::Length(1),
@@ -618,7 +719,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         draw_status_line(frame, chunks[2], app);
     }
     draw_near_input_info(frame, chunks[3], app);
-    draw_composer(frame, chunks[4], app);
+    draw_composer(frame, chunks[4], app, &attachment_lines);
     draw_footer(frame, chunks[5], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
@@ -811,7 +912,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                 let mut lines = Vec::new();
                 let mut cell_headers = Vec::new();
                 render_item(item, width, spinner, &mut lines, &mut cell_headers);
-                if index > 0 && matches!(item, Item::User(_)) {
+                if index > 0 && matches!(item, Item::User { .. }) {
                     lines.insert(0, Line::from(""));
                 }
                 lines.push(Line::from(""));
@@ -1316,7 +1417,22 @@ fn draw_cell(
     }
 }
 
-fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
+fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Line<'static>]) {
+    let attachment_count = attachments.len() as u16;
+    let area = if attachment_count > 0 {
+        frame.render_widget(
+            Paragraph::new(Text::from(attachments.to_vec())),
+            Rect::new(area.x, area.y, area.width, attachment_count),
+        );
+        Rect::new(
+            area.x,
+            area.y + attachment_count,
+            area.width,
+            area.height.saturating_sub(attachment_count),
+        )
+    } else {
+        area
+    };
     let text = app.composer_text();
     let inner_height = area.height.saturating_sub(1) as usize;
     let wrap_width = area.width.saturating_sub(3).max(4) as usize;
@@ -2327,7 +2443,7 @@ mod tests {
     #[test]
     fn user_message_is_a_padded_soft_card() {
         let mut lines = Vec::new();
-        render_user_message(&mut lines, "hello world", 40);
+        render_user_message(&mut lines, "hello world", &[], 40);
         assert_eq!(lines.len(), 3, "top padding, content, bottom padding");
         for line in &lines {
             let total: usize = line
@@ -2357,6 +2473,39 @@ mod tests {
         );
         assert!(line_text(&lines[0]).trim().is_empty());
         assert!(line_text(&lines[2]).trim().is_empty());
+    }
+
+    #[test]
+    fn user_message_renders_image_chips_inside_the_card() {
+        let image = ImageSummary {
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            bytes: 2048,
+            original_bytes: 2048,
+            resized: false,
+            width: 800,
+            height: 600,
+            data_url: None,
+        };
+        let mut lines = Vec::new();
+        render_user_message(&mut lines, "look", &[image.clone()], 60);
+        assert_eq!(lines.len(), 4, "top pad, text, image chip, bottom pad");
+        assert!(line_text(&lines[1]).contains("❯ look"));
+        let chip = line_text(&lines[2]);
+        assert!(chip.contains("◆ shot.png 800×600 2.0KB"));
+        for line in &lines {
+            let total: usize = line
+                .spans
+                .iter()
+                .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+                .sum();
+            assert_eq!(total, 60);
+        }
+
+        let mut image_only = Vec::new();
+        render_user_message(&mut image_only, "", &[image], 60);
+        assert_eq!(image_only.len(), 3);
+        assert!(line_text(&image_only[1]).contains("❯ ◆ shot.png"));
     }
 
     #[test]

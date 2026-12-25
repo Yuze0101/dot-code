@@ -291,6 +291,7 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                                 &config,
                                 model_override.as_deref(),
                                 &text,
+                                &[],
                                 &cancel,
                                 &mut emit,
                             );

@@ -5,6 +5,7 @@ use crate::code_mode::{CellAction, CellArgs, CodeModeRuntime, Manifest, tool_spe
 use crate::config::Connection;
 use crate::context::{self, ContextFile};
 use crate::event::Usage;
+use crate::images::{ImageSummary, PreparedImage};
 use crate::metrics::{TurnRecorder, make_tool_metric};
 use crate::pricing;
 use crate::provider::{
@@ -26,6 +27,7 @@ pub enum AgentEvent {
     TurnStarted,
     UserMessage {
         text: String,
+        images: Vec<ImageSummary>,
     },
     TextDelta {
         delta: String,
@@ -256,6 +258,7 @@ impl<'a> Agent<'a> {
     pub fn run_turn(
         &mut self,
         user_text: &str,
+        images: &[PreparedImage],
         cancel: &CancelToken,
         mut peers: Option<&mut PeerSession>,
         emit: &mut dyn FnMut(AgentEvent),
@@ -270,12 +273,23 @@ impl<'a> Agent<'a> {
             self.config.auto,
             self.applied_effort.as_deref(),
         );
+        let image_urls: Vec<String> = images.iter().map(PreparedImage::data_url).collect();
+        let user_item = if image_urls.is_empty() {
+            context::user_message(user_text)
+        } else {
+            context::user_message_with_images(user_text, &image_urls)
+        };
         let mut transcript = self.store.load()?;
-        transcript.items.push(context::user_message(user_text));
+        transcript.items.push(user_item.clone());
         self.store.save_external(&transcript)?;
         emit(AgentEvent::TurnStarted);
         emit(AgentEvent::UserMessage {
             text: user_text.to_string(),
+            images: images
+                .iter()
+                .enumerate()
+                .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+                .collect(),
         });
 
         let mut total_usage = Usage::default();
@@ -430,12 +444,13 @@ impl<'a> Agent<'a> {
                                 let before_tokens = context::estimate_tokens(&transcript.items);
                                 transcript = restored;
                                 // Keep the current user turn after restoring the accepted prefix.
-                                let has_user = transcript
-                                    .items
-                                    .last()
-                                    .is_some_and(|item| context::item_text(item) == user_text);
+                                let has_user = transcript.items.last().is_some_and(|item| {
+                                    context::item_text(item) == user_text
+                                        && context::image_count(std::slice::from_ref(item))
+                                            == image_urls.len()
+                                });
                                 if !has_user {
-                                    transcript.items.push(context::user_message(user_text));
+                                    transcript.items.push(user_item.clone());
                                 }
                                 let _ = self.store.save_external(&transcript);
                                 rolled_back = true;

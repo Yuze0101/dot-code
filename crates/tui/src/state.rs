@@ -2,6 +2,7 @@ use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::CodeModeRuntime;
 use dot_code_core::context::{self, ContextFile};
+use dot_code_core::images::{self, ImageSummary, PreparedImage};
 use dot_code_core::metrics::{aggregate, read_session_metrics};
 use dot_code_core::provider::ModelInfo;
 use dot_code_core::session::TranscriptStore;
@@ -202,8 +203,62 @@ impl ListOverlay {
 }
 
 #[derive(Clone, Debug)]
+pub struct ComposerImage {
+    pub name: String,
+    pub prepared: PreparedImage,
+}
+
+impl ComposerImage {
+    pub fn summary(&self) -> ImageSummary {
+        self.prepared.summary(&self.name)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct QueuedMessage {
+    pub text: String,
+    pub images: Vec<ComposerImage>,
+}
+
+impl QueuedMessage {
+    pub fn preview(&self) -> String {
+        let first = self.text.lines().next().unwrap_or("").trim();
+        let mut preview: String = first.chars().take(72).collect();
+        if !self.images.is_empty() {
+            let marker = format!(
+                "[{} image{}]",
+                self.images.len(),
+                if self.images.len() == 1 { "" } else { "s" }
+            );
+            preview = if preview.is_empty() {
+                marker
+            } else {
+                format!("{marker} {preview}")
+            };
+        }
+        preview
+    }
+
+    pub fn detail(&self) -> String {
+        if self.images.is_empty() {
+            return self.text.clone();
+        }
+        let names = self
+            .images
+            .iter()
+            .map(|image| image.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("images: {names}\n{}", self.text)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum Item {
-    User(String),
+    User {
+        text: String,
+        images: Vec<ImageSummary>,
+    },
     Assistant(String),
     Reasoning {
         text: String,
@@ -563,7 +618,8 @@ pub struct App {
     pub auto_scroll: bool,
     pub composer: Vec<char>,
     pub composer_cursor: usize,
-    pub followups: Vec<String>,
+    pub attachments: Vec<ComposerImage>,
+    pub followups: Vec<QueuedMessage>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
     pub peers: Vec<MemberInfo>,
@@ -633,6 +689,7 @@ impl App {
             auto_scroll: true,
             composer: Vec::new(),
             composer_cursor: 0,
+            attachments: Vec::new(),
             followups: Vec::new(),
             models: Vec::new(),
             model_error: None,
@@ -689,8 +746,22 @@ impl App {
     pub fn clear_composer(&mut self) {
         self.composer.clear();
         self.composer_cursor = 0;
+        self.attachments.clear();
         self.slash_selected = 0;
         self.history_index = None;
+    }
+
+    pub fn attach_image(&mut self, name: String, data: &[u8]) -> Result<(), String> {
+        if self.attachments.len() >= images::MAX_IMAGES {
+            return Err(format!("at most {} images per message", images::MAX_IMAGES));
+        }
+        let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
+        self.attachments.push(ComposerImage { name, prepared });
+        Ok(())
+    }
+
+    pub fn remove_last_attachment(&mut self) -> Option<ComposerImage> {
+        self.attachments.pop()
     }
 
     pub fn insert_char(&mut self, ch: char) {
@@ -1215,14 +1286,10 @@ impl App {
                     .followups
                     .iter()
                     .enumerate()
-                    .map(|(index, text)| {
-                        let first = text.lines().next().unwrap_or("").trim();
-                        let preview: String = first.chars().take(72).collect();
-                        PickerItem {
-                            value: index.to_string(),
-                            label: format!("#{} · {preview}", index + 1),
-                            detail: text.clone(),
-                        }
+                    .map(|(index, queued)| PickerItem {
+                        value: index.to_string(),
+                        label: format!("#{} · {}", index + 1, queued.preview()),
+                        detail: queued.detail(),
                     })
                     .collect();
                 self.picker = Some(Picker::new(PickerKind::Queue, items, None));
@@ -1240,14 +1307,10 @@ impl App {
             .followups
             .iter()
             .enumerate()
-            .map(|(index, text)| {
-                let first = text.lines().next().unwrap_or("").trim();
-                let preview: String = first.chars().take(72).collect();
-                PickerItem {
-                    value: index.to_string(),
-                    label: format!("#{} · {preview}", index + 1),
-                    detail: text.clone(),
-                }
+            .map(|(index, queued)| PickerItem {
+                value: index.to_string(),
+                label: format!("#{} · {}", index + 1, queued.preview()),
+                detail: queued.detail(),
             })
             .collect();
         let mut picker = Picker::new(PickerKind::Queue, items, None);
@@ -1260,7 +1323,7 @@ impl App {
         Ok(())
     }
 
-    pub fn remove_followup(&mut self, index: usize) -> Option<String> {
+    pub fn remove_followup(&mut self, index: usize) -> Option<QueuedMessage> {
         if index < self.followups.len() {
             Some(self.followups.remove(index))
         } else {
@@ -2449,6 +2512,63 @@ fn truncate_inline(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
+    let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut images = Vec::new();
+    for part in parts {
+        if part.get("type").and_then(serde_json::Value::as_str) != Some("input_image") {
+            continue;
+        }
+        let index = images.len() + 1;
+        let raw = part.get("image_url");
+        let url = match raw {
+            Some(serde_json::Value::String(url)) => Some(url.as_str()),
+            Some(serde_json::Value::Object(source)) => {
+                source.get("url").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        };
+        let summary = match url.map(images::parse_image_url) {
+            Some(Ok(images::ImageUrl::Data {
+                mime, decoded_len, ..
+            })) => ImageSummary {
+                name: format!("image {index}"),
+                mime: mime.to_string(),
+                bytes: decoded_len as u64,
+                original_bytes: 0,
+                resized: false,
+                width: 0,
+                height: 0,
+                data_url: None,
+            },
+            Some(Ok(images::ImageUrl::Remote(_))) => ImageSummary {
+                name: format!("image {index}"),
+                mime: "remote".to_string(),
+                bytes: 0,
+                original_bytes: 0,
+                resized: false,
+                width: 0,
+                height: 0,
+                data_url: None,
+            },
+            _ => ImageSummary {
+                name: format!("image {index}"),
+                mime: "unknown".to_string(),
+                bytes: 0,
+                original_bytes: 0,
+                resized: false,
+                width: 0,
+                height: 0,
+                data_url: None,
+            },
+        };
+        images.push(summary);
+    }
+    images
+}
+
 pub fn history_from_session(session: &Session) -> Vec<Item> {
     let text = match std::fs::read_to_string(session.dir.join("transcript.json")) {
         Ok(text) => text,
@@ -2471,8 +2591,9 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
                 let text = context::item_text(item);
-                if role == "user" && !text.trim().is_empty() {
-                    items.push(Item::User(text));
+                let images = user_message_images(item);
+                if role == "user" && (!text.trim().is_empty() || !images.is_empty()) {
+                    items.push(Item::User { text, images });
                 } else if role == "assistant" && !text.trim().is_empty() {
                     if let Some(Item::Assistant(existing)) = items.last_mut() {
                         existing.push_str(&text);
@@ -2668,6 +2789,7 @@ mod tests {
 #[cfg(test)]
 mod slash_tests {
     use super::*;
+    use base64::Engine as _;
     use std::sync::mpsc::channel;
 
     fn app() -> App {
@@ -2825,7 +2947,10 @@ mod slash_tests {
             true,
         )
         .unwrap();
-        app.items.push(Item::User("hello".into()));
+        app.items.push(Item::User {
+            text: "hello".into(),
+            images: Vec::new(),
+        });
         app.auto_scroll = false;
         app.clear_context().unwrap();
         assert!(app.items.is_empty());
@@ -2879,16 +3004,71 @@ mod slash_tests {
     #[test]
     fn queue_management_moves_removes_and_reorders() {
         let mut app = app();
-        app.followups = vec!["one".into(), "two".into(), "three".into()];
+        let queued = |text: &str| QueuedMessage {
+            text: text.into(),
+            images: Vec::new(),
+        };
+        app.followups = vec![queued("one"), queued("two"), queued("three")];
         let target = app.move_followup(2, -2);
         assert_eq!(target, 0);
-        assert_eq!(app.followups, vec!["three", "one", "two"]);
+        assert_eq!(
+            app.followups
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["three", "one", "two"]
+        );
         let target = app.move_followup(0, 1);
         assert_eq!(target, 1);
-        assert_eq!(app.followups, vec!["one", "three", "two"]);
-        assert_eq!(app.remove_followup(1).as_deref(), Some("three"));
-        assert_eq!(app.followups, vec!["one", "two"]);
+        assert_eq!(
+            app.followups
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one", "three", "two"]
+        );
+        assert_eq!(
+            app.remove_followup(1).map(|item| item.text).as_deref(),
+            Some("three")
+        );
+        assert_eq!(
+            app.followups
+                .iter()
+                .map(|item| item.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
         assert!(app.remove_followup(99).is_none());
+    }
+
+    #[test]
+    fn image_attachments_are_prepared_limited_and_cleared_with_composer() {
+        let mut app = app();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        app.insert_str("describe this");
+        app.attach_image("shot.png".into(), &png).unwrap();
+        assert_eq!(app.attachments.len(), 1);
+        let summary = app.attachments[0].summary();
+        assert_eq!(summary.name, "shot.png");
+        assert_eq!(summary.mime, "image/png");
+        assert_eq!(summary.bytes, png.len() as u64);
+        assert_eq!((summary.width, summary.height), (1, 1));
+        for index in 1..images::MAX_IMAGES {
+            app.attach_image(format!("shot-{index}.png"), &png).unwrap();
+        }
+        assert!(
+            app.attach_image("overflow.png".into(), &png)
+                .unwrap_err()
+                .contains("at most 8 images")
+        );
+        assert!(app.attach_image("bad.png".into(), b"not an image").is_err());
+        let removed = app.remove_last_attachment().unwrap();
+        assert_eq!(removed.name, "shot-7.png");
+        app.clear_composer();
+        assert!(app.attachments.is_empty());
+        assert_eq!(app.composer_text(), "");
     }
 
     #[test]
