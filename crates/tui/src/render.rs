@@ -14,6 +14,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Clear, Paragraph};
+use ratatui_image::{FilterType, Resize, StatefulImage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -375,18 +376,8 @@ const DIFF_BASE_BG: Color = Color::Rgb(27, 30, 32);
 const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
 
-fn image_chip(summary: &ImageSummary) -> String {
-    let mut label = summary.name.clone();
-    if summary.width > 0 && summary.height > 0 {
-        label.push_str(&format!(" {}×{}", summary.width, summary.height));
-    }
-    if summary.bytes > 0 {
-        label.push_str(&format!(" {}", format_size(summary.bytes as usize)));
-    }
-    if summary.resized {
-        label.push_str(" · resized");
-    }
-    format!("◆ {label}")
+fn image_badge(index: usize) -> String {
+    format!("◆ {}", index + 1)
 }
 
 fn push_slab_line(
@@ -441,7 +432,7 @@ fn render_user_message(
             );
         }
     }
-    for (index, image) in images.iter().enumerate() {
+    for index in 0..images.len() {
         let prefix = if text.is_empty() && index == 0 {
             "❯ "
         } else {
@@ -452,7 +443,7 @@ fn render_user_message(
         } else {
             image_style
         };
-        let label = truncate_display(&image_chip(image), wrap_width);
+        let label = truncate_display(&image_badge(index), wrap_width);
         push_slab_line(
             lines,
             width,
@@ -1437,13 +1428,10 @@ fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let dim = dim_style();
     let hpad = 2usize.min(width.saturating_sub(3));
     let inner = width.saturating_sub(hpad * 2).max(1);
-    let mut combined = String::new();
-    for (index, image) in app.attachments.iter().enumerate() {
-        if index > 0 {
-            combined.push_str("  ");
-        }
-        combined.push_str(&image_chip(&image.summary()));
-    }
+    let combined = (0..app.attachments.len())
+        .map(image_badge)
+        .collect::<Vec<_>>()
+        .join("  ");
     wrap_text(&combined, inner.max(8))
         .into_iter()
         .map(|line| {
@@ -1505,34 +1493,180 @@ fn apply_hover_highlight(frame: &mut Frame, app: &App) {
     }
 }
 
+const IMAGE_PREVIEW_GAP: u16 = 2;
+const IMAGE_PREVIEW_MIN_ROWS: u16 = 4;
+const IMAGE_PREVIEW_MAX_ROWS: u16 = 24;
+
+/// Image rows available for the preview sheet above the composer. The sheet keeps one row for
+/// numbered captions and one pad row, and never takes more than 40% of the terminal height.
+fn image_preview_image_rows(app: &App, width: u16, height: u16, composer_height: u16) -> u16 {
+    if app.attachments.is_empty() || width < 28 || height < 16 {
+        return 0;
+    }
+    let fixed = 9 + composer_height;
+    let Some(budget) = height.checked_sub(fixed + 2) else {
+        return 0;
+    };
+    if budget < IMAGE_PREVIEW_MIN_ROWS {
+        return 0;
+    }
+    let cap = (height * 2 / 5).max(IMAGE_PREVIEW_MIN_ROWS);
+    budget.min(cap).min(IMAGE_PREVIEW_MAX_ROWS)
+}
+
+fn image_preview_widths(app: &App, available_width: u16, image_rows: u16) -> Vec<u16> {
+    let count = app.attachments.len();
+    if count == 0 || available_width == 0 || image_rows == 0 {
+        return Vec::new();
+    }
+    let font = app.image_picker.font_size();
+    let font_w = f64::from(font.width.max(1));
+    let font_h = f64::from(font.height.max(1));
+    let gaps = IMAGE_PREVIEW_GAP * count.saturating_sub(1) as u16;
+    let available = available_width.saturating_sub(gaps);
+    if available == 0 {
+        return Vec::new();
+    }
+    let mut widths: Vec<u16> = app
+        .attachments
+        .iter()
+        .map(|attachment| {
+            let width = f64::from(attachment.prepared.width.max(1));
+            let height = f64::from(attachment.prepared.height.max(1));
+            let ratio = width * font_h / (height * font_w);
+            (f64::from(image_rows) * ratio)
+                .round()
+                .clamp(4.0, f64::from(available)) as u16
+        })
+        .collect();
+    if widths.iter().sum::<u16>() > available {
+        let scale = f64::from(available) / f64::from(widths.iter().sum::<u16>());
+        widths = widths
+            .iter()
+            .map(|width| ((f64::from(*width) * scale).floor() as u16).max(3))
+            .collect();
+        while widths.iter().sum::<u16>() > available {
+            if let Some(slot) = widths
+                .iter_mut()
+                .filter(|width| **width > 3)
+                .max_by_key(|width| **width)
+            {
+                *slot -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    widths
+}
+
+fn draw_image_preview(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.width == 0 || area.height < 3 {
+        return;
+    }
+    fill_slab(frame, area);
+    app.sync_attachment_previews();
+    let content_x = area.x + 2;
+    let content_width = area.width.saturating_sub(4);
+    let image_rows = area.height.saturating_sub(2);
+    if content_width == 0 || image_rows == 0 {
+        return;
+    }
+    let widths = image_preview_widths(app, content_width, image_rows);
+    if widths.is_empty() {
+        return;
+    }
+    let accent = accent_style().bg(SLAB_BG);
+    let dim = dim_style().bg(SLAB_BG);
+    let caption_y = area.y;
+    let mut x = content_x;
+    let mut last_caption_end = content_x;
+    for (index, width) in widths.iter().enumerate() {
+        let label = format!("{}", index + 1);
+        frame.buffer_mut().set_string(x, caption_y, &label, accent);
+        last_caption_end = x + UnicodeWidthStr::width(label.as_str()) as u16;
+        x += width + IMAGE_PREVIEW_GAP;
+    }
+    let hint = "Backspace removes";
+    let hint_width = UnicodeWidthStr::width(hint) as u16;
+    let hint_x = area
+        .x
+        .saturating_add(area.width)
+        .saturating_sub(2 + hint_width);
+    if hint_x >= last_caption_end + 2 && hint_x >= content_x {
+        frame.buffer_mut().set_string(hint_x, caption_y, hint, dim);
+    }
+    let image_y = area.y + 1;
+    let mut x = content_x;
+    for (index, width) in widths.into_iter().enumerate() {
+        let rect = Rect::new(x, image_y, width, image_rows);
+        if let Some(state) = app
+            .attachment_previews
+            .get_mut(index)
+            .and_then(|(_, preview)| preview.as_mut())
+        {
+            let widget = StatefulImage::<ratatui_image::protocol::StatefulProtocol>::default()
+                .resize(Resize::Fit(Some(FilterType::Lanczos3)));
+            frame.render_stateful_widget(widget, rect, state);
+        } else {
+            let label = format!("#{}", index + 1);
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    truncate_display(&label, width as usize),
+                    dim,
+                )))
+                .style(Style::default().bg(SLAB_BG)),
+                Rect::new(x, image_y, width, 1),
+            );
+        }
+        x += width + IMAGE_PREVIEW_GAP;
+    }
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.click_regions.clear();
     let attachment_lines = composer_attachment_lines(app, area.width as usize);
     let composer_height = 3 + attachment_lines.len() as u16;
-    let chunks = Layout::vertical([
+    let image_rows = image_preview_image_rows(app, area.width, area.height, composer_height);
+    let preview_height = if image_rows > 0 { image_rows + 2 } else { 0 };
+    let mut constraints = vec![
         Constraint::Length(3),
         Constraint::Min(3),
         Constraint::Length(1),
+    ];
+    if preview_height > 0 {
+        constraints.push(Constraint::Length(preview_height));
+    }
+    constraints.extend([
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
-    ])
-    .split(area);
+    ]);
+    let chunks = Layout::vertical(constraints).split(area);
+    let preview_area = (preview_height > 0).then(|| chunks[3]);
+    let (composer_area, info_area, hints_area) = if preview_height > 0 {
+        (chunks[4], chunks[5], chunks[6])
+    } else {
+        (chunks[3], chunks[4], chunks[5])
+    };
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
+    if let Some(preview_area) = preview_area {
+        draw_image_preview(frame, preview_area, app);
+    }
     // One blank row keeps the running/thinking overlay off the composer slab.
-    draw_composer(frame, chunks[3], app, &attachment_lines);
-    draw_info_line(frame, chunks[4], app);
-    draw_hints_line(frame, chunks[5], app);
+    draw_composer(frame, composer_area, app, &attachment_lines);
+    draw_info_line(frame, info_area, app);
+    draw_hints_line(frame, hints_area, app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[3], area, app, &matches);
+            draw_slash_palette(frame, composer_area, area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -3737,7 +3871,8 @@ mod tests {
         assert_eq!(lines.len(), 4, "top pad, text, image chip, bottom pad");
         assert!(line_text(&lines[1]).contains("❯ look"));
         let chip = line_text(&lines[2]);
-        assert!(chip.contains("◆ shot.png 800×600 2.0KB"));
+        assert!(chip.contains("◆ 1"));
+        assert!(!chip.contains("shot.png"), "filenames are not shown");
         for line in &lines {
             let total: usize = line
                 .spans
@@ -3748,9 +3883,14 @@ mod tests {
         }
 
         let mut image_only = Vec::new();
-        render_user_message(&mut image_only, "", &[image], 60);
-        assert_eq!(image_only.len(), 3);
-        assert!(line_text(&image_only[1]).contains("❯ ◆ shot.png"));
+        render_user_message(&mut image_only, "", &[image.clone(), image], 60);
+        assert_eq!(
+            image_only.len(),
+            4,
+            "top pad, two numbered chips, bottom pad"
+        );
+        assert!(line_text(&image_only[1]).contains("❯ ◆ 1"));
+        assert!(line_text(&image_only[2]).contains("  ◆ 2"));
     }
 
     #[test]
@@ -4053,6 +4193,79 @@ mod tests {
         });
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         assert!(!app.screen_cells.is_empty());
+    }
+
+    #[test]
+    fn attached_images_render_preview_sheet() {
+        use base64::Engine as _;
+
+        let mut app = test_app();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        app.attach_image("shot.png".into(), &png).unwrap();
+        app.set_composer_text("look");
+        let rows = render_rows(&mut app, 80, 30);
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("shot.png")),
+            "preview hides filenames: {:?}",
+            rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
+        );
+        let caption = rows
+            .iter()
+            .find(|(row, _)| row.contains("Backspace removes"))
+            .expect("preview hint row");
+        assert!(
+            caption.0.starts_with("  1"),
+            "caption must be left aligned with the thumbnail: {:?}",
+            caption.0
+        );
+        assert!(caption.0.trim_end().ends_with("Backspace removes"));
+        assert_eq!(app.attachment_previews.len(), 1);
+        assert!(
+            app.attachment_previews[0].1.is_some(),
+            "attachment decoded into a ratatui-image protocol"
+        );
+    }
+
+    #[test]
+    fn preview_numbers_thumbnails_left_aligned_without_filenames() {
+        use base64::Engine as _;
+
+        let mut app = test_app();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        app.attach_image("first-secret-name.png".into(), &png)
+            .unwrap();
+        app.attach_image("second-secret-name.png".into(), &png)
+            .unwrap();
+        let rows = render_rows(&mut app, 90, 30);
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("secret-name")),
+            "preview and composer hide filenames: {:?}",
+            rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
+        );
+        let caption = rows
+            .iter()
+            .find(|(row, _)| row.contains("Backspace removes"))
+            .expect("preview hint row");
+        assert!(
+            caption.0.starts_with("  1"),
+            "first number on the left: {:?}",
+            caption.0
+        );
+        let second = caption.0[3..].find('2').map(|index| index + 3);
+        assert!(
+            second.is_some_and(|index| index > 4),
+            "second number follows the first thumbnail: {:?}",
+            caption.0
+        );
+        let composer = rows
+            .iter()
+            .find(|(row, _)| row.contains("◆ 1"))
+            .expect("composer badges");
+        assert!(composer.0.contains("◆ 2"), "second badge: {:?}", composer.0);
     }
 
     #[test]

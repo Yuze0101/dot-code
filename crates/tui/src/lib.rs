@@ -25,6 +25,7 @@ use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui_image::picker::{Picker as ImagePicker, ProtocolType as ImageProtocolType};
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -134,6 +135,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
         terminal.clear()?;
+        app.image_picker = detect_image_picker();
         let result = event_loop(&mut terminal, &mut app, rx);
         drop(terminal);
         result
@@ -144,6 +146,37 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         println!("  dot-code tui --session {resume_session_id}");
     }
     result
+}
+
+fn detect_image_picker() -> ImagePicker {
+    let query = ratatui_image::picker::cap_parser::QueryStdioOptions {
+        timeout_ms: 500,
+        ..Default::default()
+    };
+    let mut picker = ImagePicker::from_query_stdio_with_options(query)
+        .unwrap_or_else(|_| ImagePicker::halfblocks());
+    let kitty_window = std::env::var("KITTY_WINDOW_ID").is_ok_and(|value| !value.is_empty());
+    if picker.protocol_type() == ImageProtocolType::Halfblocks
+        && kitty_graphics_hint(
+            &std::env::var("TERM_PROGRAM").unwrap_or_default(),
+            &std::env::var("TERM").unwrap_or_default(),
+            kitty_window,
+        )
+    {
+        picker.set_protocol_type(ImageProtocolType::Kitty);
+    }
+    picker
+}
+
+/// Capability queries are not answered by every graphics-capable terminal (herdr/ghostty only
+/// reports cell size), so fall back to environment hints before settling on halfblocks.
+fn kitty_graphics_hint(term_program: &str, term: &str, kitty_window: bool) -> bool {
+    let program = term_program.to_ascii_lowercase();
+    let term = term.to_ascii_lowercase();
+    kitty_window
+        || matches!(program.as_str(), "ghostty" | "kitty")
+        || term.contains("kitty")
+        || term.contains("ghostty")
 }
 
 fn event_loop(
@@ -985,9 +1018,9 @@ fn submit(app: &mut App) {
 }
 
 fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
-    match app.attach_image(name.clone(), bytes) {
+    match app.attach_image(name, bytes) {
         Ok(()) => app.notice(format!(
-            "attached {name} · {}/{} images · Ctrl+V paste · Backspace removes",
+            "attached image {}/{} · Ctrl+V paste · Backspace removes",
             app.attachments.len(),
             dot_code_core::images::MAX_IMAGES
         )),
@@ -1616,5 +1649,21 @@ fn handle_command(app: &mut App, line: &str) {
             app.notice("refreshed models, peers and sessions");
         }
         other => app.notice(format!("Unknown command /{other}; try /help")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghostty_and_kitty_env_hints_request_kitty_graphics() {
+        assert!(kitty_graphics_hint("ghostty", "xterm-256color", false));
+        assert!(kitty_graphics_hint("kitty", "xterm-256color", false));
+        assert!(kitty_graphics_hint("", "xterm-kitty", false));
+        assert!(kitty_graphics_hint("", "xterm-ghostty", false));
+        assert!(kitty_graphics_hint("", "xterm-256color", true));
+        assert!(!kitty_graphics_hint("", "xterm-256color", false));
+        assert!(!kitty_graphics_hint("wezterm", "xterm-256color", false));
     }
 }

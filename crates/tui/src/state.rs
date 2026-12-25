@@ -14,7 +14,10 @@ use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
 use ratatui::layout::Rect;
 use ratatui::text::Line;
+use ratatui_image::picker::Picker as ImagePicker;
+use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
@@ -218,6 +221,7 @@ impl ListOverlay {
 pub struct ComposerImage {
     pub name: String,
     pub prepared: PreparedImage,
+    pub preview_key: u64,
 }
 
 impl ComposerImage {
@@ -842,6 +846,8 @@ pub struct App {
     pub composer: Vec<char>,
     pub composer_cursor: usize,
     pub attachments: Vec<ComposerImage>,
+    pub attachment_previews: Vec<(u64, Option<ImageProtocol>)>,
+    pub image_picker: ImagePicker,
     pub followups: Vec<QueuedMessage>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
@@ -914,6 +920,8 @@ impl App {
             composer: Vec::new(),
             composer_cursor: 0,
             attachments: Vec::new(),
+            attachment_previews: Vec::new(),
+            image_picker: ImagePicker::halfblocks(),
             followups: Vec::new(),
             models: Vec::new(),
             model_error: None,
@@ -981,8 +989,46 @@ impl App {
             return Err(format!("at most {} images per message", images::MAX_IMAGES));
         }
         let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
-        self.attachments.push(ComposerImage { name, prepared });
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        name.hash(&mut hasher);
+        prepared.mime.hash(&mut hasher);
+        prepared.width.hash(&mut hasher);
+        prepared.height.hash(&mut hasher);
+        prepared.bytes.hash(&mut hasher);
+        let preview_key = hasher.finish();
+        self.attachments.push(ComposerImage {
+            name,
+            prepared,
+            preview_key,
+        });
         Ok(())
+    }
+
+    pub fn sync_attachment_previews(&mut self) {
+        let unchanged = self.attachments.len() == self.attachment_previews.len()
+            && self
+                .attachments
+                .iter()
+                .zip(&self.attachment_previews)
+                .all(|(attachment, (key, _))| attachment.preview_key == *key);
+        if unchanged {
+            return;
+        }
+        let mut old = std::mem::take(&mut self.attachment_previews);
+        let mut next = Vec::with_capacity(self.attachments.len());
+        for attachment in &self.attachments {
+            let key = attachment.preview_key;
+            let protocol =
+                if let Some(index) = old.iter().position(|(slot_key, _)| *slot_key == key) {
+                    old.remove(index).1
+                } else {
+                    image::load_from_memory(&attachment.prepared.bytes)
+                        .ok()
+                        .map(|image| self.image_picker.new_resize_protocol(image))
+                };
+            next.push((key, protocol));
+        }
+        self.attachment_previews = next;
     }
 
     pub fn remove_last_attachment(&mut self) -> Option<ComposerImage> {

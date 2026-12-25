@@ -470,6 +470,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   tick), and `shimmer_line` now uses a fractional moving center with 3 soft brightness tiers
   (dim -> default -> bold) instead of a 2-tick hard-jump 5-char band.
 
+- 2026-12-26: `ratatui-image` integration: TUI startup queries terminal graphics support
+  (500ms query cap, halfblocks fallback) into `App.image_picker`, and Ghostty/Kitty env hints
+  upgrade a halfblock-only probe (herdr/Ghostty answers only the cell-size query) to Kitty
+  graphics; composer attachments are decoded lazily and cached as `StatefulProtocol`
+  (`App.attachment_previews` keyed by attachment preview hash) and drawn as a full-width bottom
+  preview sheet above the composer with left-aligned aspect-correct thumbnails, numbered 1..n
+  captions instead of filename/size labels, and a `Backspace removes` hint. `ratatui-image` 12
+  is built with only `crossterm` (no chafa/system lib requirement). Tests cover attached-PNG
+  preview sheet, left-aligned numbered captions and protocol creation.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

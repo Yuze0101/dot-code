@@ -60,6 +60,7 @@ oxc_parser = "0.163"
 oxc_span = "0.163"
 pulldown-cmark = "0.13"
 ratatui = "0.30"
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 regex = "1"
 rustix = { version = "1", features = ["stdio"] }
 schemars = "1"
