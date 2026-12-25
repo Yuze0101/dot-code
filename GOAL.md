@@ -233,6 +233,11 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   on load (unit test); `Session::run_turn` wraps setup errors into turn_error journal and
   records `meta_save_failed` instead of silencing save errors.
 
+- 2026-12-25: Cache-rate and token-speed display: StatsSummary gains `cache_hit_rate` and
+  `output_tokens_per_sec`; CLI stats and `/stats` KPI cards/detail show cache % and tok/s;
+  per-request detail shows tok/s; live running status shows tok/s; info strip shows live cache %
+  when usage known. Tests updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

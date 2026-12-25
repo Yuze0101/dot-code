@@ -716,24 +716,34 @@ fn draw_status_line(frame: &mut Frame, area: Rect, app: &App) {
         return;
     };
     let secs = running.started.elapsed().as_secs();
+    let elapsed = running.started.elapsed().as_secs_f64().max(0.001);
+    let token_rate = app.output_tokens as f64 / elapsed;
     let verb = running_verb(app, secs);
     let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
     let mut spans = vec![Span::styled(format!(" {spinner} "), accent_style())];
     spans.extend(shimmer_line(&verb, app.tick));
     spans.push(Span::styled(
-        format!(" · {secs}s · ↓ {} tokens", format_tokens(app.output_tokens)),
+        format!(
+            " · {secs}s · ↓ {} tokens · {:.1} tok/s",
+            format_tokens(app.output_tokens),
+            token_rate
+        ),
         dim_style(),
     ));
     let width = area.width as usize;
     let plain = format!(
-        " {spinner} {verb} · {secs}s · ↓ {} tokens",
-        format_tokens(app.output_tokens)
+        " {spinner} {verb} · {secs}s · ↓ {} tokens · {:.1} tok/s",
+        format_tokens(app.output_tokens),
+        token_rate
     );
     let spans = if UnicodeWidthStr::width(plain.as_str()) > width {
         // Drop token count on narrow panes but keep the shimmering verb.
         let mut parts = vec![Span::styled(format!(" {spinner} "), accent_style())];
         parts.extend(shimmer_line(&verb, app.tick));
-        parts.push(Span::styled(format!(" · {secs}s"), dim_style()));
+        parts.push(Span::styled(
+            format!(" · {secs}s · {:.1} tok/s", token_rate),
+            dim_style(),
+        ));
         parts
     } else {
         spans
@@ -1652,8 +1662,9 @@ fn draw_kpi_cards(frame: &mut Frame, area: Rect, summary: &dot_code_core::metric
             "time",
             format_duration(summary.duration_ms),
             format!(
-                "avg {}",
-                format_duration(summary.avg_turn_ms.round() as u64)
+                "avg {} · {:.1} tok/s",
+                format_duration(summary.avg_turn_ms.round() as u64),
+                summary.output_tokens_per_sec
             ),
         ),
         (
@@ -1663,7 +1674,11 @@ fn draw_kpi_cards(frame: &mut Frame, area: Rect, summary: &dot_code_core::metric
                 format_tokens(summary.input_tokens),
                 format_tokens(summary.output_tokens)
             ),
-            format!("cached {}", format_tokens(summary.cached_tokens)),
+            format!(
+                "cached {} ({:.0}%)",
+                format_tokens(summary.cached_tokens),
+                summary.cache_hit_rate * 100.0
+            ),
         ),
         (
             "requests",
@@ -2099,6 +2114,11 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
                 format!(" {}/{}", format_tokens(tokens), format_tokens(window)),
                 dim,
             ));
+        }
+        if app.input_tokens > 0 && app.cached_tokens > 0 {
+            let cache = app.cached_tokens as f64 / app.input_tokens as f64 * 100.0;
+            parts.push((" · cache ".to_string(), dim));
+            parts.push((format!("{cache:.0}%"), Style::default()));
         }
     } else {
         parts.push((" · ctx ".to_string(), dim));

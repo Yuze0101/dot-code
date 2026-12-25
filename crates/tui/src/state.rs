@@ -573,6 +573,8 @@ pub struct App {
     pub context_tokens: u64,
     pub context_window: Option<u64>,
     pub output_tokens: u64,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
@@ -641,6 +643,8 @@ impl App {
             context_tokens: 0,
             context_window: None,
             output_tokens: 0,
+            input_tokens: 0,
+            cached_tokens: 0,
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
@@ -1532,6 +1536,25 @@ last edit: {}",
                 compact_count(record.usage.output_tokens),
                 compact_count(record.usage.cached_tokens)
             ));
+            let cache_rate = if record.usage.input_tokens > 0 {
+                record.usage.cached_tokens as f64 / record.usage.input_tokens as f64 * 100.0
+            } else {
+                0.0
+            };
+            let request_ms: u64 = record
+                .requests
+                .iter()
+                .map(|request| request.duration_ms)
+                .sum();
+            let token_rate = if request_ms > 0 {
+                record.usage.output_tokens as f64 / (request_ms as f64 / 1000.0)
+            } else {
+                0.0
+            };
+            detail.push_str(&format!(
+                "  cache   {:.1}% · speed {:.1} tok/s\n",
+                cache_rate, token_rate
+            ));
             detail.push_str(&format!(
                 "  cost    {}\n\n",
                 record
@@ -1560,10 +1583,16 @@ last edit: {}",
                     .first_delta_ms
                     .map(|ms| format!("{:.2}s", ms as f64 / 1000.0))
                     .unwrap_or_else(|| "-".to_string());
+                let speed = if request.duration_ms > 0 {
+                    request.output_tokens as f64 / (request.duration_ms as f64 / 1000.0)
+                } else {
+                    0.0
+                };
                 detail.push_str(&format!(
-                    "  step {} · {:.2}s · first {}\n",
+                    "  step {} · {:.2}s · {:.1} tok/s · first {}\n",
                     request.step,
                     request.duration_ms as f64 / 1000.0,
+                    speed,
                     first
                 ));
                 detail.push_str(&format!(
@@ -2032,6 +2061,8 @@ last edit: {}",
                 cost_usd,
             } => {
                 self.output_tokens = usage.output_tokens;
+                self.input_tokens = usage.input_tokens;
+                self.cached_tokens = usage.cached_tokens;
                 self.context_tokens = context_tokens;
                 self.context_window = context_window;
                 self.cost_usd = cost_usd;

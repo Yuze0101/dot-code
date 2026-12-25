@@ -407,6 +407,10 @@ pub struct StatsSummary {
     pub cost_usd: f64,
     #[serde(default)]
     pub priced_turns: usize,
+    #[serde(default)]
+    pub cache_hit_rate: f64,
+    #[serde(default)]
+    pub output_tokens_per_sec: f64,
     pub by_model: BTreeMap<String, ModelStats>,
     pub by_tool: BTreeMap<String, ToolStats>,
     pub by_tool_action: BTreeMap<String, ActionStats>,
@@ -549,6 +553,13 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
     if first_delta_count > 0 {
         summary.avg_first_delta_ms = Some(first_delta_sum as f64 / first_delta_count as f64);
     }
+    if summary.input_tokens > 0 {
+        summary.cache_hit_rate = summary.cached_tokens as f64 / summary.input_tokens as f64;
+    }
+    if summary.model_request_ms > 0 {
+        summary.output_tokens_per_sec =
+            summary.output_tokens as f64 / (summary.model_request_ms as f64 / 1000.0);
+    }
     summary
 }
 
@@ -650,10 +661,12 @@ pub fn format_visual_summary(summary: &StatsSummary, turn_durations: &[u64]) -> 
         summary.provider_errors
     ));
     out.push_str(&format!(
-        "tokens in {} · out {} · cached {} · cost {}\n",
+        "tokens in {} · out {} · cached {} ({:.1}%) · {:.1} tok/s · cost {}\n",
         summary.input_tokens,
         summary.output_tokens,
         summary.cached_tokens,
+        summary.cache_hit_rate * 100.0,
+        summary.output_tokens_per_sec,
         if summary.priced_turns > 0 {
             format!("${:.4}", summary.cost_usd)
         } else {
@@ -754,10 +767,12 @@ pub fn format_summary(summary: &StatsSummary) -> String {
         summary.provider_retries, summary.provider_errors
     ));
     out.push_str(&format!(
-        "tokens: in {} · out {} · cached {} · cost {}\n",
+        "tokens: in {} · out {} · cached {} ({:.1}%) · {:.1} tok/s · cost {}\n",
         summary.input_tokens,
         summary.output_tokens,
         summary.cached_tokens,
+        summary.cache_hit_rate * 100.0,
+        summary.output_tokens_per_sec,
         if summary.priced_turns > 0 {
             format!("${:.4}", summary.cost_usd)
         } else {
@@ -994,6 +1009,8 @@ mod tests {
         assert_eq!(summary.context_rollbacks, 1);
         assert_eq!(summary.effort_changes, 1);
         assert_eq!(summary.input_tokens, 100);
+        assert!((summary.cache_hit_rate - 0.10).abs() < 1e-9);
+        assert!(summary.output_tokens_per_sec > 0.0);
         assert_eq!(summary.by_model["m1"].turns, 2);
         assert_eq!(summary.by_model["m1"].requests, 3);
         assert_eq!(summary.by_tool["bash"].calls, 2);
