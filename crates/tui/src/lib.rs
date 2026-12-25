@@ -90,6 +90,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     let mode_warnings = dot_code_host::available_modes(&options.extra_dirs).warnings;
     let runtime = session.runtime(&options.extra_dirs)?;
     let peer = session.open_peer(&home)?;
+    let resume_session_id = session.meta.id.clone();
     let handle = Handle {
         session,
         runtime,
@@ -120,20 +121,28 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         anyhow::bail!("TUI requires an active session");
     }
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        crossterm::event::EnableBracketedPaste
-    )?;
-    let _guard = TermGuard;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
-    terminal.clear()?;
-    let result = event_loop(&mut terminal, &mut app, rx);
-    drop(terminal);
+    let result = {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        execute!(
+            stdout,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            crossterm::event::EnableBracketedPaste
+        )?;
+        let _guard = TermGuard;
+        let backend = CrosstermBackend::new(stdout);
+        let mut terminal = Terminal::new(backend)?;
+        terminal.clear()?;
+        let result = event_loop(&mut terminal, &mut app, rx);
+        drop(terminal);
+        result
+    };
+    if !resume_session_id.is_empty() {
+        println!();
+        println!("To continue this session, run:");
+        println!("  dot-code tui --session {resume_session_id}");
+    }
     result
 }
 

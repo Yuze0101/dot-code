@@ -450,6 +450,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   (`ctx used/window (%)`, warning/error colors at >=70/90%) and cache hit rate (`cache N%`, from
   `cached_tokens/input_tokens`) instead of only showing ctx when high.
 
+- 2026-12-25: TUI exit prints a Codex-style resume hint after leaving the alternate screen:
+  `To continue this session, run:` + `dot-code tui --session <full-session-id>`, captured before
+  the handle moves into App so it also works when the active session switches during the run.
+
+- 2026-12-25: Footer ctx/cache stats persist across reopen: `install_session(reload_history)`
+  resets usage fields and restores the latest session metrics record (`context_tokens`,
+  `context_window`, usage tokens/cached tokens/cost), falls back to the last record with
+  positive input tokens for the cache rate, estimates context tokens from the loaded transcript
+  when metrics are absent, and uses model metadata for the context window when not recorded.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

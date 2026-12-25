@@ -266,7 +266,9 @@ header badge; while running a compact overlay sits at the transcript's bottom-le
 scrolled up a `↓ Back to bottom` pill sits bottom-right. Overlays are borderless, rule-free
 full-width bottom sheets sharing the composer's slab background, sized to fit their content up
 to a compact cap; full metrics live in `/stats`, peers in `/peers`. Success notices are
-transient footer text; errors/conflicts stay in the transcript.
+transient footer text; errors/conflicts stay in the transcript. On exit the restored terminal
+prints `To continue this session, run:` followed by `dot-code tui --session <id>` (Codex-style
+resume hint).
 
 Typing `/` in the composer opens the live **slash command palette** as a full-width bottom sheet
 with usage and descriptions for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,

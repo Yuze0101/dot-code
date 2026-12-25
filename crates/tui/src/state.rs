@@ -1204,6 +1204,12 @@ impl App {
             self.stats_overlay = None;
             self.search = None;
             self.selection = None;
+            self.context_tokens = 0;
+            self.context_window = None;
+            self.output_tokens = 0;
+            self.input_tokens = 0;
+            self.cached_tokens = 0;
+            self.cost_usd = None;
         }
         self.available_tools = handle
             .runtime
@@ -1213,9 +1219,50 @@ impl App {
             .collect::<Vec<_>>();
         self.active = Some(handle);
         self.refresh_context();
+        if reload_history {
+            self.restore_usage_from_active();
+        }
         self.refresh_peers();
         self.refresh_sessions();
         Ok(())
+    }
+
+    fn restore_usage_from_active(&mut self) {
+        let Some(dir) = self
+            .active
+            .as_ref()
+            .map(|handle| handle.session.dir.clone())
+        else {
+            return;
+        };
+        let records = read_session_metrics(&dir);
+        if let Some(last) = records.last() {
+            self.context_tokens = last.context_tokens;
+            self.context_window = last.context_window;
+            self.output_tokens = last.usage.output_tokens;
+            self.input_tokens = last.usage.input_tokens;
+            self.cached_tokens = last.usage.cached_tokens;
+            self.cost_usd = last.cost_usd;
+        }
+        if self.input_tokens == 0
+            && let Some(record) = records
+                .iter()
+                .rev()
+                .find(|record| record.usage.input_tokens > 0)
+        {
+            self.output_tokens = record.usage.output_tokens;
+            self.input_tokens = record.usage.input_tokens;
+            self.cached_tokens = record.usage.cached_tokens;
+            self.cost_usd = record.cost_usd;
+        }
+        if self.context_tokens == 0 && !self.context_items.is_empty() {
+            self.context_tokens = context::estimate_tokens(&self.context_items);
+        }
+        if self.context_window.is_none() {
+            self.context_window = self
+                .current_model_info()
+                .and_then(|info| info.context_window);
+        }
     }
 
     pub fn sync_info_from_active(&mut self) {
@@ -2312,6 +2359,11 @@ last edit: {}",
                 self.models = models;
                 self.model_error = None;
                 self.last_models_refresh = Some(Instant::now());
+                if self.context_window.is_none() {
+                    self.context_window = self
+                        .current_model_info()
+                        .and_then(|info| info.context_window);
+                }
             }
             Err(error) => {
                 self.model_error = Some(error.clone());
