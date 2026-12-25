@@ -247,8 +247,7 @@ queues follow-ups until `Done` restores the handle. Periodic polling refreshes p
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 Visual language follows the terminal theme (default foreground + bold/dim/reverse, restrained
 ANSI semantic colors); the header is compact (badge/title/name left, status+spinner+elapsed
-right) and id/cwd/model details sit in the info strip; transcript items use a dim left rail and
-Unicode-minimal markers; reasoning is collapsed to the last two lines with `+N lines` and
+right) and id/cwd/model details sit in the info strip; transcript items use Unicode-minimal markers; reasoning is collapsed to the last two lines with `+N lines` and
 expands on click or `Ctrl+R`; failed/conflict cells auto-expand; empty sessions show a welcome
 panel with workspace/model summary, key hints and recent sessions; overlays share thin dim
 borders and reversed selection; notices are transient footer status (4 s) while errors/events

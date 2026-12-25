@@ -314,15 +314,6 @@ fn render_item(
     }
 }
 
-fn prefix_rail(lines: &mut [Line<'static>]) {
-    let rail = dim_style();
-    for line in lines {
-        if !line_text(line).trim().is_empty() {
-            line.spans.insert(0, Span::styled("│ ", rail));
-        }
-    }
-}
-
 fn horizontal_rule(width: usize) -> Line<'static> {
     Line::from(Span::styled("─".repeat(width.max(1)), dim_style()))
 }
@@ -549,14 +540,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             None => {
                 let mut lines = Vec::new();
                 let mut cell_headers = Vec::new();
-                render_item(
-                    item,
-                    width.saturating_sub(2),
-                    spinner,
-                    &mut lines,
-                    &mut cell_headers,
-                );
-                prefix_rail(&mut lines);
+                render_item(item, width, spinner, &mut lines, &mut cell_headers);
                 lines.push(Line::from(""));
                 CachedRender {
                     key,

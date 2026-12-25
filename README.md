@@ -219,7 +219,7 @@ the terminal default foreground with restrained ANSI semantic colors (green succ
 yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
 the `dot-code` badge, title/name and right-aligned running status (spinner + elapsed seconds);
 workspace, id, model, effort, mode, context and peers live in the two-line info strip above the
-composer. The transcript uses a dim left rail, Unicode-minimal icons, collapsed reasoning
+composer. The transcript uses Unicode-minimal icons, collapsed reasoning
 (summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
 cells. The empty session shows a designed welcome panel (session/workspace/model summary,
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
