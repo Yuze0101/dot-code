@@ -247,16 +247,21 @@ Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives
 `sessions archive <id>`, `sessions unarchive <id>`, `sessions rm <id> --yes`.
 
 Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear input,
-`Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll, `Home/End` move the
-composer cursor, `Ctrl+O` expand/collapse cells, `F2` model picker, `F3` effort picker,
-`F4` code mode picker, `F5` refresh. Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn`
-select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.
+`Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll (streaming no longer
+snaps you back while scrolled up), `Ctrl+End` follow the bottom again, `Home/End` move the
+composer cursor, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
+expand/collapse cells, `F2` model picker, `F3` effort picker, `F4` code mode picker, `F5`
+refresh. Inside a picker: type to filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc`
+cancel, `Backspace` edit the filter. The header, info strip and footer are width-clipped with
+right-aligned running status/timer; footer notices are temporary priority text. The info
+strip shows compact context counts (e.g. `~3.8k/1M`) and keeps the conflict marker visible.
 
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume [id|prefix]`, `/rename <title>`,
 `/rm [id|prefix]`, `/archive [id|prefix]`, `/unarchive <id|prefix>`, `/model` (or `/model refresh`,
 `/model <id>`), `/effort` (or `/effort <level>`), `/tool` (or `/tool <auto|mode>`),
-`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/peers`, `/plan <text>`,
-`/say <id> <text>`, `/refresh`, `/quit`.
+`/run <tool> <code>`, `/context`, `/drop <n>`, `/restore`, `/stats`, `/peers`, `/plan <text>`,
+`/say <id> <text>`, `/refresh`, `/quit`. `/stats` prints the current session's harness metrics
+summary (model, code modes, actions, durations, tokens) into the transcript.
 
 ## ACP v1
 

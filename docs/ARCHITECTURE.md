@@ -248,9 +248,14 @@ models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fat
 The layout has no side tab panel: header, transcript (user/assistant/reasoning/cells with
 expandable code/output/tables; assistant Markdown rendered by `markdown.rs` using
 `pulldown-cmark` into styled Ratatui lines with wrapping, headings, emphasis, inline/block code,
-lists, quotes, links, rules and task markers), a two-line near-composer info strip (model/effort/mode/context/
-cost on line 1; live bindings summary, cell count, peer presence/plan and conflict marker on
-line 2), composer and footer. Secondary content moved into centered filterable overlays:
+lists, quotes, links, rules and task markers), a two-line near-composer info strip (model/effort/mode/compact
+context/cost on line 1; live bindings summary, cell count, peer presence/plan and conflict marker on
+line 2), composer and footer. Header/info/footer lines are width-fitted with styled-span
+truncation; running header shows a spinner and elapsed seconds; footer shows temporary notices
+(6 s), queue/scroll state, and adaptive key hints. Streaming events keep the user's scroll
+position; `Ctrl+End` follows the bottom again and `Down` at the bottom re-enables auto-scroll.
+Composer supports `Ctrl+U` clear and `Ctrl+W` delete-word; `/stats` prints the session's
+harness metrics summary. Secondary content moved into centered filterable overlays:
 `/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
 sessions; Enter resume, Ctrl+A archive/unarchive, Ctrl+D/Delete twice delete), `/context`
 (view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (online peers by name/role +

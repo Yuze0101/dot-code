@@ -130,6 +130,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: false,
     },
     SlashCommand {
+        name: "stats",
+        usage: "/stats",
+        description: "show harness metrics for this session",
+        takes_arg: false,
+    },
+    SlashCommand {
         name: "peers",
         usage: "/peers",
         description: "browse peers, messages and conflict alerts",
@@ -360,6 +366,7 @@ pub struct App {
     pub running: Option<RunningState>,
     pub items: Vec<Item>,
     pub scroll: usize,
+    pub max_scroll: usize,
     pub auto_scroll: bool,
     pub composer: Vec<char>,
     pub composer_cursor: usize,
@@ -373,6 +380,7 @@ pub struct App {
     pub context_items: Vec<serde_json::Value>,
     pub context_error: Option<String>,
     pub notices: Vec<String>,
+    pub last_notice_at: Option<Instant>,
     pub status: String,
     pub ticket: u64,
     pub tick: u64,
@@ -409,6 +417,7 @@ impl App {
             running: None,
             items: Vec::new(),
             scroll: 0,
+            max_scroll: 0,
             auto_scroll: true,
             composer: Vec::new(),
             composer_cursor: 0,
@@ -422,6 +431,7 @@ impl App {
             context_items: Vec::new(),
             context_error: None,
             notices: Vec::new(),
+            last_notice_at: None,
             status: "idle".to_string(),
             ticket: 0,
             tick: 0,
@@ -482,6 +492,40 @@ impl App {
         }
     }
 
+    pub fn delete_word_back(&mut self) {
+        while self.composer_cursor > 0 && self.composer[self.composer_cursor - 1].is_whitespace() {
+            self.composer_cursor -= 1;
+            self.composer.remove(self.composer_cursor);
+        }
+        while self.composer_cursor > 0 && !self.composer[self.composer_cursor - 1].is_whitespace() {
+            self.composer_cursor -= 1;
+            self.composer.remove(self.composer_cursor);
+        }
+        self.slash_selected = 0;
+    }
+
+    pub fn scroll_up(&mut self, lines: usize) {
+        if self.max_scroll == 0 {
+            return;
+        }
+        self.scroll = self.scroll.saturating_sub(lines);
+        self.auto_scroll = false;
+    }
+
+    pub fn scroll_down(&mut self, lines: usize) {
+        if self.auto_scroll {
+            return;
+        }
+        self.scroll = (self.scroll.saturating_add(lines)).min(self.max_scroll);
+        if self.scroll >= self.max_scroll {
+            self.auto_scroll = true;
+        }
+    }
+
+    pub fn follow_bottom(&mut self) {
+        self.auto_scroll = true;
+    }
+
     pub fn move_left(&mut self) {
         self.composer_cursor = self.composer_cursor.saturating_sub(1);
     }
@@ -497,6 +541,14 @@ impl App {
         if self.notices.len() > 50 {
             self.notices.remove(0);
         }
+        self.last_notice_at = Some(Instant::now());
+    }
+
+    pub fn active_notice(&self) -> Option<&str> {
+        self.last_notice_at
+            .filter(|at| at.elapsed() < std::time::Duration::from_secs(6))
+            .and_then(|_| self.notices.last())
+            .map(String::as_str)
     }
 
     pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
@@ -1099,7 +1151,6 @@ impl App {
                 } else {
                     self.items.push(Item::Assistant(delta));
                 }
-                self.auto_scroll = true;
             }
             AgentEvent::ReasoningDelta { delta } => {
                 if let Some(Item::Reasoning(text)) = self.items.last_mut() {
@@ -1107,7 +1158,6 @@ impl App {
                 } else {
                     self.items.push(Item::Reasoning(delta));
                 }
-                self.auto_scroll = true;
             }
             AgentEvent::AssistantMessage { text } => {
                 if let Some(Item::Assistant(existing)) = self.items.last_mut() {
@@ -1143,7 +1193,6 @@ impl App {
                     conflict: false,
                     expanded: false,
                 }));
-                self.auto_scroll = true;
             }
             AgentEvent::ToolFinished {
                 call_id,
@@ -1214,13 +1263,11 @@ impl App {
                     self.peer_alerts.remove(0);
                 }
                 self.items.push(Item::PeerConflict(message));
-                self.auto_scroll = true;
                 self.refresh_peers();
             }
             AgentEvent::Notice { message } => {
                 self.items.push(Item::Notice(message.clone()));
                 self.notice(message);
-                self.auto_scroll = true;
             }
             AgentEvent::EffortChanged { effort } => {
                 let label = effort.unwrap_or_else(|| "auto".to_string());
@@ -1232,7 +1279,6 @@ impl App {
             AgentEvent::Error { message } => {
                 self.items.push(Item::Error(message.clone()));
                 self.notice(format!("error: {message}"));
-                self.auto_scroll = true;
             }
             AgentEvent::TurnFinished { status } => {
                 self.status = status;
@@ -1601,6 +1647,44 @@ mod slash_tests {
         app.clear_composer();
         app.insert_str("/run bash echo hi");
         assert!(app.slash_palette().is_none());
+    }
+
+    #[test]
+    fn streaming_does_not_steal_scroll_when_user_scrolled_up() {
+        let mut app = app();
+        app.max_scroll = 100;
+        app.auto_scroll = true;
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "first".into(),
+        });
+        assert!(app.auto_scroll);
+        app.scroll_up(10);
+        assert!(!app.auto_scroll);
+        app.apply_event(AgentEvent::TextDelta {
+            delta: " more".into(),
+        });
+        assert!(
+            !app.auto_scroll,
+            "streaming must preserve a scrolled-up view"
+        );
+        app.scroll_down(100);
+        assert!(app.auto_scroll);
+        app.scroll_up(1);
+        app.follow_bottom();
+        assert!(app.auto_scroll);
+    }
+
+    #[test]
+    fn delete_word_back_removes_whitespace_and_word() {
+        let mut app = app();
+        app.insert_str("hello world  ");
+        app.delete_word_back();
+        assert_eq!(app.composer_text(), "hello ");
+        app.delete_word_back();
+        assert_eq!(app.composer_text(), "");
+        app.insert_str("abc");
+        app.clear_composer();
+        assert_eq!(app.composer_text(), "");
     }
 
     #[test]

@@ -152,6 +152,13 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   by model/tool/action/selection with timings and tokens. Unit + CLI e2e tests cover all three
   code modes and stats filtering; docs updated.
 
+- 2026-12-25: TUI experience pass: streaming no longer yanks a scrolled-up transcript;
+  `Ctrl+End` follows bottom and `Down` at bottom re-enables auto-scroll with a footer scroll
+  indicator; width-fitted header/info/footer with right-aligned spinner + elapsed seconds;
+  compact context token formatting; conflict marker prioritized; temporary 6 s footer notices;
+  composer `Ctrl+U`/`Ctrl+W`; `/stats` prints session harness metrics; tests added for
+  scroll preservation, word delete, span fitting/token formatting.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

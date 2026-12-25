@@ -1,7 +1,7 @@
 use crate::markdown::render_markdown;
 use crate::state::{App, CellView, Item, SlashCommand};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -60,6 +60,50 @@ fn truncate_display(text: &str, max: usize) -> String {
     }
     out.push('…');
     out
+}
+
+fn fit_spans(parts: Vec<(String, Style)>, max_width: usize) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut used = 0usize;
+    for (text, style) in parts {
+        if used >= max_width {
+            break;
+        }
+        let remaining = max_width - used;
+        let width = UnicodeWidthStr::width(text.as_str());
+        if width <= remaining {
+            used += width;
+            spans.push(Span::styled(text, style));
+        } else {
+            let clipped = truncate_display(&text, remaining);
+            if !clipped.is_empty() {
+                spans.push(Span::styled(clipped, style));
+            }
+            break;
+        }
+    }
+    spans
+}
+
+fn format_tokens(tokens: u64) -> String {
+    if tokens < 1000 {
+        return tokens.to_string();
+    }
+    if tokens < 1_000_000 {
+        let value = tokens as f64 / 1000.0;
+        if (value.fract() * 10.0).round() == 0.0 {
+            format!("{value:.0}k")
+        } else {
+            format!("{value:.1}k")
+        }
+    } else {
+        let value = tokens as f64 / 1_000_000.0;
+        if (value.fract() * 10.0).round() == 0.0 {
+            format!("{value:.0}M")
+        } else {
+            format!("{value:.1}M")
+        }
+    }
 }
 
 fn push_text_lines(
@@ -127,11 +171,12 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
                 .to_string()
         })
         .unwrap_or_else(|| "workspace".to_string());
-    let status = if app.running.is_some() {
+    let status = if let Some(running) = &app.running {
         format!(
-            "{} {}",
+            "{} {} · {}s",
             SPINNER[(app.tick as usize) % SPINNER.len()],
-            app.status
+            app.status,
+            running.started.elapsed().as_secs()
         )
     } else {
         app.status.clone()
@@ -142,30 +187,48 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         "idle" | "completed" => Color::Green,
         _ => Color::Cyan,
     };
-    let spans = vec![
-        Span::styled(
-            " dot-code ",
+    let status_text = format!("{status} ");
+    let right_width = UnicodeWidthStr::width(status_text.as_str()).min(area.width as usize) as u16;
+    let cols =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).split(area);
+    let left_width = cols[0].width as usize;
+    let title_budget = left_width.saturating_sub(30).clamp(8, 48);
+    let title = truncate_display(title, title_budget);
+    let cwd_budget = left_width
+        .saturating_sub(10 + UnicodeWidthStr::width(title.as_str()) + 16)
+        .clamp(8, 32);
+    let cwd = truncate_display(&cwd, cwd_budget);
+    let parts = vec![
+        (
+            " dot-code ".to_string(),
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
+        (
             format!(" {title} "),
             Style::default().add_modifier(Modifier::BOLD),
         ),
-        Span::styled(
+        (
             format!("· {id} · {cwd} "),
             Style::default().fg(Color::DarkGray),
         ),
-        Span::styled(
-            format!("· {status}"),
+    ];
+    frame.render_widget(
+        Paragraph::new(Line::from(fit_spans(parts, left_width))),
+        cols[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            status_text,
             Style::default()
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
-        ),
-    ];
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        )))
+        .alignment(Alignment::Right),
+        cols[1],
+    );
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -267,6 +330,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
 
     let height = area.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
+    app.max_scroll = max_scroll;
     if app.auto_scroll {
         app.scroll = max_scroll;
     } else if app.scroll > max_scroll {
@@ -453,25 +517,40 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let queued = if app.followups.is_empty() {
-        String::new()
-    } else {
-        format!(" · queued:{}", app.followups.len())
-    };
-    let mut spans = vec![Span::styled(
-        " Enter send · / commands · Ctrl+J newline · F2 model · F3 effort · F4 tool · Ctrl+O cells · Esc interrupt · double Ctrl+C quit · Ctrl+Q quit",
-        Style::default().fg(Color::DarkGray),
-    )];
-    if !queued.is_empty() {
-        spans.push(Span::styled(queued, Style::default().fg(Color::Yellow)));
-    }
-    if let Some(notice) = app.notices.last() {
-        let remaining = (area.width as usize).saturating_sub(70).max(20);
-        spans.push(Span::styled(
-            format!(" · {}", truncate_display(notice, remaining)),
+    let width = area.width as usize;
+    let dim = Style::default().fg(Color::DarkGray);
+    let mut parts: Vec<(String, Style)> = Vec::new();
+    if !app.auto_scroll {
+        parts.push((
+            " ↑ scrolled · Ctrl+End follow".to_string(),
             Style::default().fg(Color::Yellow),
         ));
     }
+    if !app.followups.is_empty() {
+        parts.push((
+            format!(" · queued:{}", app.followups.len()),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    if let Some(notice) = app.active_notice() {
+        parts.push((
+            format!(" · {}", notice.replace('\n', " ⏎ ")),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    let hints = if app.running.is_some() {
+        "Enter queue · Esc/Ctrl+C cancel · / commands · F2/F3/F4 after turn"
+    } else if width >= 110 {
+        "Enter send · / commands · Ctrl+J newline · F2 model · F3 effort · F4 tool · Ctrl+O cells · Ctrl+Q quit"
+    } else {
+        "Enter send · / commands · Ctrl+J newline · F2/F3/F4 pickers · Ctrl+Q quit"
+    };
+    if parts.is_empty() {
+        parts.push((format!(" {hints}"), dim));
+    } else {
+        parts.push((format!(" · {hints}"), dim));
+    }
+    let spans = fit_spans(parts, width);
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
@@ -662,9 +741,9 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
     let ctx = if app.context_tokens > 0 {
         format!(
             "~{}{}",
-            app.context_tokens,
+            format_tokens(app.context_tokens),
             app.context_window
-                .map(|window| format!("/{window}"))
+                .map(|window| format!("/{}", format_tokens(window)))
                 .unwrap_or_default()
         )
     } else {
@@ -672,24 +751,29 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
     };
     let cost = app
         .cost_usd
+        .filter(|cost| *cost > 0.0)
         .map(|cost| format!(" · ${cost:.3}"))
         .unwrap_or_default();
-    let line1 = Line::from(vec![
-        Span::styled(" model ", dim),
-        Span::styled(
-            truncate_display(&model, 32),
+    let parts1 = vec![
+        (" model ".to_string(), dim),
+        (
+            truncate_display(&model, 36),
             Style::default()
                 .fg(Color::Blue)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(" · effort ", dim),
-        Span::styled(effort, Style::default().fg(Color::Gray)),
-        Span::styled(" · mode ", dim),
-        Span::styled(tool.to_string(), Style::default().fg(Color::Magenta)),
-        Span::styled(" · ctx ", dim),
-        Span::styled(ctx, Style::default().fg(Color::Gray)),
-        Span::styled(cost, dim),
-    ]);
+        (" · effort ".to_string(), dim),
+        (
+            truncate_display(&effort, 14),
+            Style::default().fg(Color::Gray),
+        ),
+        (" · mode ".to_string(), dim),
+        (tool.to_string(), Style::default().fg(Color::Magenta)),
+        (" · ctx ".to_string(), dim),
+        (ctx, Style::default().fg(Color::Gray)),
+        (cost, dim),
+    ];
+    let line1 = Line::from(fit_spans(parts1, width));
 
     let bindings = app.latest_bindings();
     let mut env_parts = Vec::new();
@@ -758,24 +842,54 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
         }
         text
     };
-    let env_budget = width.saturating_sub(34).max(18);
-    let mut spans = vec![
-        Span::styled(" env ", dim),
-        Span::styled(
-            truncate_display(&env_text, env_budget),
-            Style::default().fg(Color::Gray),
-        ),
-        Span::styled(" · cells ", dim),
-        Span::styled(cells.to_string(), Style::default().fg(Color::Gray)),
-        Span::styled(" · peers ", dim),
-        Span::styled(peer_text, Style::default().fg(Color::Yellow)),
-    ];
+    let env_budget = width.saturating_sub(34).clamp(18, 56);
+    let mut parts2: Vec<(String, Style)> = Vec::new();
     if !app.peer_alerts.is_empty() {
-        spans.push(Span::styled(
-            " ! conflict",
+        parts2.push((
+            " ! conflict".to_string(),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ));
     }
-    let lines = vec![line1, Line::from(spans)];
+    parts2.push((" env ".to_string(), dim));
+    parts2.push((
+        truncate_display(&env_text, env_budget),
+        Style::default().fg(Color::Gray),
+    ));
+    parts2.push((" · cells ".to_string(), dim));
+    parts2.push((cells.to_string(), Style::default().fg(Color::Gray)));
+    parts2.push((" · peers ".to_string(), dim));
+    parts2.push((
+        truncate_display(&peer_text, width.saturating_sub(20).max(12)),
+        Style::default().fg(Color::Yellow),
+    ));
+    let line2 = Line::from(fit_spans(parts2, width));
+    let lines = vec![line1, line2];
     frame.render_widget(Paragraph::new(Text::from(lines)), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_spans_never_exceeds_width() {
+        let spans = fit_spans(
+            vec![
+                ("hello".to_string(), Style::default()),
+                (" world, this is long".to_string(), Style::default()),
+            ],
+            10,
+        );
+        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(UnicodeWidthStr::width(text.as_str()) <= 10);
+        assert!(text.ends_with('…'));
+    }
+
+    #[test]
+    fn token_formatting_is_compact() {
+        assert_eq!(format_tokens(42), "42");
+        assert_eq!(format_tokens(1500), "1.5k");
+        assert_eq!(format_tokens(1_000_000), "1M");
+        assert_eq!(format_tokens(1_250_000), "1.2M");
+    }
 }

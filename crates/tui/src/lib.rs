@@ -12,6 +12,7 @@ use crossterm::terminal::{
 use dot_code_core::agent::AgentEvent;
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::{CellAction, CellArgs};
+use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -151,7 +152,13 @@ fn event_loop(
         if last_tick.elapsed() >= Duration::from_millis(100) {
             app.tick = app.tick.wrapping_add(1);
             last_tick = Instant::now();
-            if app.running.is_some() {
+            let notice_expired = app
+                .last_notice_at
+                .is_some_and(|at| at.elapsed() >= Duration::from_secs(6));
+            if notice_expired {
+                app.last_notice_at = None;
+            }
+            if app.running.is_some() || notice_expired {
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
@@ -335,6 +342,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Char('o') if ctrl => app.toggle_cells(),
         KeyCode::Char('j') if ctrl => app.insert_char('\n'),
+        KeyCode::Char('u') if ctrl => app.clear_composer(),
+        KeyCode::Char('w') if ctrl => app.delete_word_back(),
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
@@ -345,6 +354,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
         KeyCode::Home => app.composer_cursor = 0,
+        KeyCode::End if ctrl => app.follow_bottom(),
         KeyCode::End => app.composer_cursor = app.composer.len(),
         KeyCode::Char(c) if !ctrl => app.insert_char(c),
         KeyCode::Esc => {
@@ -355,22 +365,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.clear_composer();
             }
         }
-        KeyCode::Up => {
-            app.scroll = app.scroll.saturating_sub(1);
-            app.auto_scroll = false;
-        }
-        KeyCode::Down => {
-            app.scroll = app.scroll.saturating_add(1);
-            app.auto_scroll = false;
-        }
-        KeyCode::PageUp => {
-            app.scroll = app.scroll.saturating_sub(10);
-            app.auto_scroll = false;
-        }
-        KeyCode::PageDown => {
-            app.scroll = app.scroll.saturating_add(10);
-            app.auto_scroll = false;
-        }
+        KeyCode::Up => app.scroll_up(1),
+        KeyCode::Down => app.scroll_down(1),
+        KeyCode::PageUp => app.scroll_up(10),
+        KeyCode::PageDown => app.scroll_down(10),
         KeyCode::F(2) => open_picker_command(app, PickerKind::Model),
         KeyCode::F(3) => open_picker_command(app, PickerKind::Effort),
         KeyCode::F(4) => open_picker_command(app, PickerKind::Tool),
@@ -674,6 +672,7 @@ fn help_text() -> String {
         "/run <tool> <code> · run a cell directly in the live notebook",
         "/context · browse transcript items; Ctrl+D/Delete removes one",
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
+        "/stats · show harness metrics for this session",
         "/peers · browse peers, messages and conflict alerts",
         "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
@@ -686,7 +685,8 @@ fn help_text() -> String {
         "/quit · leave the TUI",
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "      Up/Down/PageUp/PageDown scroll · Ctrl+O expand cells",
+        "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand cells",
+        "      Ctrl+U clear line · Ctrl+W delete word",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
         "Info above the composer shows model, effort, mode, context, cost, bindings, cells and peers.",
@@ -1126,6 +1126,20 @@ fn handle_command(app: &mut App, line: &str) {
                 "user cell {tool} finished with status {}",
                 outcome.status
             ));
+        }
+        "stats" => {
+            let Some(info) = app.info.as_ref() else {
+                app.notice("No active session");
+                return;
+            };
+            let records = read_session_metrics(&info.dir);
+            if records.is_empty() {
+                app.notice("No harness metrics recorded yet for this session");
+            } else {
+                let summary = format_summary(&aggregate(&records));
+                app.items.push(Item::Notice(summary));
+                app.auto_scroll = true;
+            }
         }
         "peers" => {
             if let Err(error) = app.open_picker(PickerKind::Peers) {
