@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use dot_code_core::agent::{AgentEvent, TurnOutcome};
 use dot_code_core::cancel::CancelToken;
 use dot_code_core::code_mode::CodeModeRuntime;
@@ -88,6 +89,13 @@ pub struct CachedRender {
     pub key: u64,
     pub lines: Vec<Line<'static>>,
     pub cell_headers: Vec<(ClickAction, usize)>,
+    pub image_block: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ComposerHitLine {
+    pub y: u16,
+    pub boundaries: Vec<(u16, usize)>,
 }
 
 #[derive(Default)]
@@ -217,17 +225,44 @@ impl ListOverlay {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposerPiece {
+    Char(char),
+    Image(u64),
+}
+
 #[derive(Clone, Debug)]
 pub struct ComposerImage {
+    pub id: u64,
     pub name: String,
     pub prepared: PreparedImage,
-    pub preview_key: u64,
 }
 
 impl ComposerImage {
     pub fn summary(&self) -> ImageSummary {
-        self.prepared.summary(&self.name)
+        let mut summary = self.prepared.summary(&self.name);
+        summary.data_url = Some(self.prepared.data_url());
+        summary
     }
+}
+
+pub fn image_summary_key(summary: &ImageSummary) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    summary.name.hash(&mut hasher);
+    summary.mime.hash(&mut hasher);
+    summary.bytes.hash(&mut hasher);
+    summary.width.hash(&mut hasher);
+    summary.height.hash(&mut hasher);
+    // Hash only a compact fingerprint of the data URL: hashing megabytes of base64 on every
+    // redraw would stall the 60fps transcript loop.
+    if let Some(url) = summary.data_url.as_deref() {
+        let bytes = url.as_bytes();
+        bytes.len().hash(&mut hasher);
+        let edge = bytes.len().min(64);
+        bytes[..edge].hash(&mut hasher);
+        bytes[bytes.len() - edge..].hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 #[derive(Clone, Debug)]
@@ -843,10 +878,13 @@ pub struct App {
     pub scroll: usize,
     pub max_scroll: usize,
     pub auto_scroll: bool,
-    pub composer: Vec<char>,
+    pub composer: Vec<ComposerPiece>,
     pub composer_cursor: usize,
     pub attachments: Vec<ComposerImage>,
-    pub attachment_previews: Vec<(u64, Option<ImageProtocol>)>,
+    pub next_image_id: u64,
+    pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
+    pub composer_area: Rect,
+    pub composer_hit_lines: Vec<ComposerHitLine>,
     pub image_picker: ImagePicker,
     pub followups: Vec<QueuedMessage>,
     pub models: Vec<ModelInfo>,
@@ -920,7 +958,10 @@ impl App {
             composer: Vec::new(),
             composer_cursor: 0,
             attachments: Vec::new(),
-            attachment_previews: Vec::new(),
+            next_image_id: 0,
+            transcript_images: Vec::new(),
+            composer_area: Rect::default(),
+            composer_hit_lines: Vec::new(),
             image_picker: ImagePicker::halfblocks(),
             followups: Vec::new(),
             models: Vec::new(),
@@ -973,7 +1014,13 @@ impl App {
     }
 
     pub fn composer_text(&self) -> String {
-        self.composer.iter().collect()
+        self.composer
+            .iter()
+            .filter_map(|piece| match piece {
+                ComposerPiece::Char(ch) => Some(*ch),
+                ComposerPiece::Image(_) => None,
+            })
+            .collect()
     }
 
     pub fn clear_composer(&mut self) {
@@ -989,55 +1036,140 @@ impl App {
             return Err(format!("at most {} images per message", images::MAX_IMAGES));
         }
         let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        name.hash(&mut hasher);
-        prepared.mime.hash(&mut hasher);
-        prepared.width.hash(&mut hasher);
-        prepared.height.hash(&mut hasher);
-        prepared.bytes.hash(&mut hasher);
-        let preview_key = hasher.finish();
-        self.attachments.push(ComposerImage {
-            name,
-            prepared,
-            preview_key,
-        });
+        self.next_image_id = self.next_image_id.wrapping_add(1).max(1);
+        let id = self.next_image_id;
+        self.attachments.push(ComposerImage { id, name, prepared });
+        let at = self.composer_cursor.min(self.composer.len());
+        let prev_needs_space = at > 0
+            && !matches!(
+                self.composer[at - 1],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let next_needs_space = at < self.composer.len()
+            && !matches!(
+                self.composer[at],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let mut inserted = Vec::new();
+        if prev_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        inserted.push(ComposerPiece::Image(id));
+        if next_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        let count = inserted.len();
+        self.composer.splice(at..at, inserted);
+        self.composer_cursor = at + count;
+        self.slash_selected = 0;
+        self.history_index = None;
         Ok(())
     }
 
-    pub fn sync_attachment_previews(&mut self) {
-        let unchanged = self.attachments.len() == self.attachment_previews.len()
-            && self
-                .attachments
-                .iter()
-                .zip(&self.attachment_previews)
-                .all(|(attachment, (key, _))| attachment.preview_key == *key);
-        if unchanged {
-            return;
-        }
-        let mut old = std::mem::take(&mut self.attachment_previews);
-        let mut next = Vec::with_capacity(self.attachments.len());
-        for attachment in &self.attachments {
-            let key = attachment.preview_key;
-            let protocol =
-                if let Some(index) = old.iter().position(|(slot_key, _)| *slot_key == key) {
-                    old.remove(index).1
-                } else {
-                    image::load_from_memory(&attachment.prepared.bytes)
-                        .ok()
-                        .map(|image| self.image_picker.new_resize_protocol(image))
-                };
-            next.push((key, protocol));
-        }
-        self.attachment_previews = next;
+    pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
+        let ids: Vec<u64> = self
+            .composer
+            .iter()
+            .filter_map(|piece| match piece {
+                ComposerPiece::Image(id) => Some(*id),
+                ComposerPiece::Char(_) => None,
+            })
+            .collect();
+        let attachments = std::mem::take(&mut self.attachments);
+        let mut by_id: std::collections::HashMap<u64, ComposerImage> = attachments
+            .into_iter()
+            .map(|image| (image.id, image))
+            .collect();
+        ids.into_iter().filter_map(|id| by_id.remove(&id)).collect()
     }
 
-    pub fn remove_last_attachment(&mut self) -> Option<ComposerImage> {
-        self.attachments.pop()
+    pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
+        self.composer = text.chars().map(ComposerPiece::Char).collect();
+        self.attachments = images;
+        for image in &self.attachments {
+            self.next_image_id = self.next_image_id.max(image.id);
+            if self.composer.last().is_some_and(
+                |piece| !matches!(piece, ComposerPiece::Char(ch) if ch.is_whitespace()),
+            ) {
+                self.composer.push(ComposerPiece::Char(' '));
+            }
+            self.composer.push(ComposerPiece::Image(image.id));
+        }
+        self.composer_cursor = self.composer.len();
+        self.slash_selected = 0;
+    }
+
+    pub fn image_protocol_for(
+        &mut self,
+        key: u64,
+        summary: &ImageSummary,
+    ) -> Option<&mut ImageProtocol> {
+        if !self
+            .transcript_images
+            .iter()
+            .any(|(cached, _)| *cached == key)
+        {
+            let protocol =
+                summary.data_url.as_deref().and_then(|url| {
+                    match images::parse_image_url(url).ok()? {
+                        images::ImageUrl::Data { payload, .. } => {
+                            let bytes = base64::engine::general_purpose::STANDARD
+                                .decode(payload)
+                                .ok()?;
+                            let image = image::load_from_memory(&bytes).ok()?;
+                            Some(self.image_picker.new_resize_protocol(image))
+                        }
+                        images::ImageUrl::Remote(_) => None,
+                    }
+                });
+            if self.transcript_images.len() >= 64 {
+                self.transcript_images.remove(0);
+            }
+            self.transcript_images.push((key, protocol));
+        }
+        self.transcript_images
+            .iter_mut()
+            .find(|(cached, _)| *cached == key)
+            .and_then(|(_, protocol)| protocol.as_mut())
+    }
+
+    pub fn composer_cursor_from_point(&mut self, column: u16, row: u16) -> bool {
+        let area = self.composer_area;
+        if column < area.x
+            || column >= area.x + area.width
+            || row < area.y
+            || row >= area.y + area.height
+        {
+            return false;
+        }
+        let Some(line) = self
+            .composer_hit_lines
+            .iter()
+            .min_by_key(|line| line.y.abs_diff(row))
+        else {
+            self.composer_cursor = self.composer.len();
+            return true;
+        };
+        if let Some((_, cursor)) = line
+            .boundaries
+            .iter()
+            .min_by_key(|(x, _)| (x.abs_diff(column), std::cmp::Reverse(*x)))
+        {
+            self.composer_cursor = (*cursor).min(self.composer.len());
+        }
+        self.slash_selected = 0;
+        true
+    }
+
+    fn remove_composer_piece_image(&mut self, piece: ComposerPiece) {
+        if let ComposerPiece::Image(id) = piece {
+            self.attachments.retain(|image| image.id != id);
+        }
     }
 
     pub fn insert_char(&mut self, ch: char) {
         let at = self.composer_cursor.min(self.composer.len());
-        self.composer.insert(at, ch);
+        self.composer.insert(at, ComposerPiece::Char(ch));
         self.composer_cursor = at + 1;
         self.slash_selected = 0;
         self.history_index = None;
@@ -1045,9 +1177,9 @@ impl App {
 
     pub fn insert_str(&mut self, text: &str) {
         let at = self.composer_cursor.min(self.composer.len());
-        let chars: Vec<char> = text.chars().collect();
-        let count = chars.len();
-        self.composer.splice(at..at, chars);
+        let pieces: Vec<ComposerPiece> = text.chars().map(ComposerPiece::Char).collect();
+        let count = pieces.len();
+        self.composer.splice(at..at, pieces);
         self.composer_cursor = at + count;
         self.slash_selected = 0;
         self.history_index = None;
@@ -1056,7 +1188,8 @@ impl App {
     pub fn backspace(&mut self) {
         if self.composer_cursor > 0 && !self.composer.is_empty() {
             self.composer_cursor -= 1;
-            self.composer.remove(self.composer_cursor);
+            let piece = self.composer.remove(self.composer_cursor);
+            self.remove_composer_piece_image(piece);
             self.slash_selected = 0;
             self.history_index = None;
         }
@@ -1064,7 +1197,8 @@ impl App {
 
     pub fn delete(&mut self) {
         if self.composer_cursor < self.composer.len() {
-            self.composer.remove(self.composer_cursor);
+            let piece = self.composer.remove(self.composer_cursor);
+            self.remove_composer_piece_image(piece);
             self.slash_selected = 0;
             self.history_index = None;
         }
@@ -1086,7 +1220,14 @@ impl App {
     }
 
     pub fn set_composer_text(&mut self, text: &str) {
-        self.composer = text.chars().collect();
+        let images: Vec<ComposerPiece> = self
+            .composer
+            .iter()
+            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .cloned()
+            .collect();
+        self.composer = text.chars().map(ComposerPiece::Char).collect();
+        self.composer.extend(images);
         self.composer_cursor = self.composer.len();
         self.slash_selected = 0;
     }
@@ -1124,13 +1265,29 @@ impl App {
     }
 
     pub fn delete_word_back(&mut self) {
-        while self.composer_cursor > 0 && self.composer[self.composer_cursor - 1].is_whitespace() {
+        while self.composer_cursor > 0
+            && matches!(
+                self.composer[self.composer_cursor - 1],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            )
+        {
             self.composer_cursor -= 1;
             self.composer.remove(self.composer_cursor);
         }
-        while self.composer_cursor > 0 && !self.composer[self.composer_cursor - 1].is_whitespace() {
-            self.composer_cursor -= 1;
-            self.composer.remove(self.composer_cursor);
+        while self.composer_cursor > 0 {
+            match self.composer[self.composer_cursor - 1] {
+                ComposerPiece::Char(ch) if !ch.is_whitespace() => {
+                    self.composer_cursor -= 1;
+                    self.composer.remove(self.composer_cursor);
+                }
+                ComposerPiece::Image(_) => {
+                    self.composer_cursor -= 1;
+                    let piece = self.composer.remove(self.composer_cursor);
+                    self.remove_composer_piece_image(piece);
+                    break;
+                }
+                ComposerPiece::Char(_) => break,
+            }
         }
         self.slash_selected = 0;
         self.history_index = None;
@@ -1354,11 +1511,20 @@ impl App {
     }
 
     pub fn complete_slash_command(&mut self, command: &SlashCommand) {
-        self.composer.clear();
-        self.composer.extend(format!("/{}", command.name).chars());
+        let images: Vec<ComposerPiece> = self
+            .composer
+            .iter()
+            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .cloned()
+            .collect();
+        self.composer = format!("/{}", command.name)
+            .chars()
+            .map(ComposerPiece::Char)
+            .collect();
         if command.takes_arg {
-            self.composer.push(' ');
+            self.composer.push(ComposerPiece::Char(' '));
         }
+        self.composer.extend(images);
         self.composer_cursor = self.composer.len();
         self.slash_selected = 0;
     }
@@ -2990,7 +3156,7 @@ fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
                 resized: false,
                 width: 0,
                 height: 0,
-                data_url: None,
+                data_url: url.map(str::to_string),
             },
             Some(Ok(images::ImageUrl::Remote(_))) => ImageSummary {
                 name: format!("image {index}"),
@@ -3321,7 +3487,6 @@ mod tests {
 #[cfg(test)]
 mod slash_tests {
     use super::*;
-    use base64::Engine as _;
     use std::sync::mpsc::channel;
 
     fn app() -> App {
@@ -3619,11 +3784,55 @@ mod slash_tests {
                 .contains("at most 8 images")
         );
         assert!(app.attach_image("bad.png".into(), b"not an image").is_err());
-        let removed = app.remove_last_attachment().unwrap();
-        assert_eq!(removed.name, "shot-7.png");
+        let before = app.attachments.len();
+        app.backspace();
+        assert_eq!(app.attachments.len(), before - 1);
+        assert!(
+            app.attachments
+                .iter()
+                .all(|image| image.name != "shot-7.png"),
+            "deleting an image token removes its attachment"
+        );
+        assert!(!app.composer_text().contains("[Image"));
         app.clear_composer();
         assert!(app.attachments.is_empty());
         assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
+    fn composer_image_tokens_are_ordered_and_atomic() {
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        let mut first = app();
+        first.insert_str("a ");
+        first.attach_image("one.png".into(), &png).unwrap();
+        first.insert_str(" b");
+        first.attach_image("two.png".into(), &png).unwrap();
+        assert_eq!(first.attachments.len(), 2);
+        let images = first.take_composer_images();
+        assert_eq!(
+            images
+                .iter()
+                .map(|image| image.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one.png", "two.png"],
+            "images follow token order in the composer"
+        );
+        assert!(first.attachments.is_empty());
+        assert!(
+            !first.composer_text().contains("[Image"),
+            "composer_text excludes inline image tokens"
+        );
+        let mut second = app();
+        second.insert_str("hi ");
+        second.attach_image("one.png".into(), &png).unwrap();
+        second.backspace();
+        assert!(
+            second.attachments.is_empty(),
+            "backspace removes a token atomically"
+        );
+        assert_eq!(second.composer_text(), "hi ");
     }
 
     #[test]

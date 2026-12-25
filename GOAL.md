@@ -473,13 +473,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
 - 2026-12-26: `ratatui-image` integration: TUI startup queries terminal graphics support
   (500ms query cap, halfblocks fallback) into `App.image_picker`, and Ghostty/Kitty env hints
   upgrade a halfblock-only probe (herdr/Ghostty answers only the cell-size query) to Kitty
-  graphics; composer attachments are decoded lazily and cached as `StatefulProtocol`
-  (`App.attachment_previews` keyed by attachment preview hash) and drawn as a full-width bottom
-  preview sheet above the composer with left-aligned aspect-correct thumbnails, compact
-  `[1]`-`[n]` captions (no filename/size labels) and a `Backspace removes` hint; preview image
-  rows are capped at a quarter of terminal height (max 12) with no extra pad row. `ratatui-image` 12
-  is built with only `crossterm` (no chafa/system lib requirement). Tests cover attached-PNG
-  preview sheet, left-aligned numbered captions, compact height and protocol creation.
+  graphics. Composer images are inline atomic tokens (`ComposerPiece::Image`, shown as
+  `[Image1]` `[Image2]`); the separate preview sheet was removed. Backspace/Delete removes a
+  token and its attachment atomically, and submit sends images in token order. The composer is
+  now a dynamic multiline editor: newlines/soft wraps grow its height (no fixed 3 rows), and
+  mouse clicks map screen cells to composer cursor boundaries (`composer_hit_lines`).
+  Sent user messages decode `data_url` images lazily into `StatefulProtocol`s
+  (`App.transcript_images`) and render real thumbnails in the transcript with numbered `[1]`
+  captions, clipped cleanly while scrolling. `ratatui-image` 12 is built with only
+  `crossterm` (no chafa/system lib requirement). Tests cover inline token deletion, token
+  ordering, click-to-caret, newline growth, transcript thumbnail rendering and Kitty probing.
 
 ## Next
 

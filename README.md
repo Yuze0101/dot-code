@@ -316,12 +316,12 @@ Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives
 
 Image input: `Ctrl+V` reads an image from the OS clipboard (Wayland `wl-paste`, X11 `xclip`,
 macOS `pngpaste`, Windows PowerShell) and attaches it to the composer; pasting or dragging an
-image file path (including `file://` URIs) also attaches it. Attachments show as `[1] [2]`
-chips above the input plus a compact left-aligned `ratatui-image` preview sheet (at most a
-quarter of the terminal height) above the composer without filename/size labels
-(Kitty/Sixel/iTerm2 when detected at startup; a
-Ghostty/Kitty environment hint upgrades halfblock-only capability probes to Kitty graphics;
-halfblock fallback otherwise), accept up to 8
+image file path (including `file://` URIs) also attaches it. Images appear inline in the
+composer as atomic `[Image1]` `[Image2]` tokens (Backspace/Delete removes the whole token) and
+are rendered as real thumbnails in the sent chat message; the composer grows with newlines and
+soft wraps, and clicking anywhere in the input places the caret at that word/position. Images
+use Kitty/Sixel/iTerm2 when detected at startup (a Ghostty/Kitty environment hint upgrades
+halfblock-only capability probes to Kitty graphics; halfblock fallback otherwise), accept up to 8
 images per message (input limit 20 MB, prepared/resized within 4 MB), send as canonical
 `input_image` blocks across Responses/Chat/Anthropic, stay in
 `transcript.json` as data URLs, and can be removed with `Backspace` on an empty composer or

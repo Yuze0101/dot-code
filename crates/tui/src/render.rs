@@ -1,7 +1,8 @@
 use crate::markdown::render_markdown;
 use crate::state::{
-    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion, Item,
-    ListOverlay, OverlayKind, SlashCommand, TurnView, WorkItem,
+    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion,
+    ComposerHitLine, ComposerPiece, Item, ListOverlay, OverlayKind, SlashCommand, TurnView,
+    WorkItem, image_summary_key,
 };
 use crate::widgets;
 use chrono::{Local, TimeZone};
@@ -10,10 +11,10 @@ use dot_code_core::images::ImageSummary;
 use dot_code_core::metrics::{format_duration, progress_bar, sparkline};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph, StatefulWidget};
 use ratatui_image::{FilterType, Resize, StatefulImage};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -329,11 +330,7 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
             1u8.hash(&mut hasher);
             text.hash(&mut hasher);
             for image in images {
-                image.name.hash(&mut hasher);
-                image.mime.hash(&mut hasher);
-                image.bytes.hash(&mut hasher);
-                image.width.hash(&mut hasher);
-                image.height.hash(&mut hasher);
+                image_summary_key(image).hash(&mut hasher);
             }
         }
         Item::Turn(turn) => {
@@ -380,6 +377,9 @@ fn image_badge(index: usize) -> String {
     format!("[{}]", index + 1)
 }
 
+const TRANSCRIPT_IMAGE_ROWS: usize = 10;
+const TRANSCRIPT_IMAGE_GAP: u16 = 2;
+
 fn push_slab_line(
     lines: &mut Vec<Line<'static>>,
     width: usize,
@@ -404,11 +404,10 @@ fn render_user_message(
     text: &str,
     images: &[ImageSummary],
     width: usize,
-) {
+) -> Option<usize> {
     let bg = Style::default().bg(SLAB_BG);
     let text_style = Style::default().bg(SLAB_BG);
     let prefix_style = accent_style().bg(SLAB_BG);
-    let image_style = dim_style().bg(SLAB_BG);
     let hpad = 2usize.min(width.saturating_sub(3));
     let prefix_width = 2usize;
     let wrap_width = width.saturating_sub(hpad * 2 + prefix_width).max(1);
@@ -432,30 +431,16 @@ fn render_user_message(
             );
         }
     }
-    for index in 0..images.len() {
-        let prefix = if text.is_empty() && index == 0 {
-            "❯ "
-        } else {
-            "  "
-        };
-        let prefix_style = if text.is_empty() && index == 0 {
-            prefix_style
-        } else {
-            image_style
-        };
-        let label = truncate_display(&image_badge(index), wrap_width);
-        push_slab_line(
-            lines,
-            width,
-            hpad,
-            bg,
-            vec![
-                Span::styled(prefix.to_string(), prefix_style),
-                Span::styled(label, image_style),
-            ],
-        );
+    let mut image_block = None;
+    if !images.is_empty() {
+        image_block = Some(lines.len());
+        lines.push(blank()); // caption row drawn with image overlay
+        for _ in 0..TRANSCRIPT_IMAGE_ROWS {
+            lines.push(blank());
+        }
     }
     lines.push(blank());
+    image_block
 }
 
 fn indent_lines(lines: &mut [Line<'static>], spaces: usize) {
@@ -1073,11 +1058,11 @@ fn render_item_at(
     spinner: &str,
     lines: &mut Vec<Line<'static>>,
     cell_headers: &mut Vec<(ClickAction, usize)>,
-) {
+) -> Option<usize> {
     let dim = dim_style();
     let inner_width = width.saturating_sub(4).max(8);
     match item {
-        Item::User { text, images } => render_user_message(lines, text, images, width),
+        Item::User { text, images } => return render_user_message(lines, text, images, width),
         Item::Turn(turn) => {
             let start = lines.len();
             render_turn(lines, item_index, turn, inner_width, spinner, cell_headers);
@@ -1130,6 +1115,7 @@ fn render_item_at(
             indent_lines(&mut lines[start..], 2);
         }
     }
+    None
 }
 
 const DOT_GLYPH_HEIGHT: usize = 5;
@@ -1421,28 +1407,6 @@ fn push_text_lines(
     }
 }
 
-fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    if app.attachments.is_empty() {
-        return Vec::new();
-    }
-    let dim = dim_style();
-    let hpad = 2usize.min(width.saturating_sub(3));
-    let inner = width.saturating_sub(hpad * 2).max(1);
-    let combined = (0..app.attachments.len())
-        .map(image_badge)
-        .collect::<Vec<_>>()
-        .join(" ");
-    wrap_text(&combined, inner.max(8))
-        .into_iter()
-        .map(|line| {
-            Line::from(vec![
-                Span::styled(" ".repeat(hpad), Style::default()),
-                Span::styled(line, dim),
-            ])
-        })
-        .collect()
-}
-
 fn apply_hover_highlight(frame: &mut Frame, app: &App) {
     let Some((column, row)) = app.hover else {
         return;
@@ -1493,180 +1457,33 @@ fn apply_hover_highlight(frame: &mut Frame, app: &App) {
     }
 }
 
-const IMAGE_PREVIEW_GAP: u16 = 2;
-const IMAGE_PREVIEW_MIN_ROWS: u16 = 4;
-const IMAGE_PREVIEW_MAX_ROWS: u16 = 12;
-
-/// Image rows available for the preview sheet above the composer. The sheet keeps one compact
-/// caption row ([1] [2]) and never takes more than a quarter of the terminal height.
-fn image_preview_image_rows(app: &App, width: u16, height: u16, composer_height: u16) -> u16 {
-    if app.attachments.is_empty() || width < 28 || height < 16 {
-        return 0;
-    }
-    let fixed = 9 + composer_height;
-    let Some(budget) = height.checked_sub(fixed + 1) else {
-        return 0;
-    };
-    if budget < IMAGE_PREVIEW_MIN_ROWS {
-        return 0;
-    }
-    let cap = (height / 4).max(IMAGE_PREVIEW_MIN_ROWS);
-    budget.min(cap).min(IMAGE_PREVIEW_MAX_ROWS)
-}
-
-fn image_preview_widths(app: &App, available_width: u16, image_rows: u16) -> Vec<u16> {
-    let count = app.attachments.len();
-    if count == 0 || available_width == 0 || image_rows == 0 {
-        return Vec::new();
-    }
-    let font = app.image_picker.font_size();
-    let font_w = f64::from(font.width.max(1));
-    let font_h = f64::from(font.height.max(1));
-    let gaps = IMAGE_PREVIEW_GAP * count.saturating_sub(1) as u16;
-    let available = available_width.saturating_sub(gaps);
-    if available == 0 {
-        return Vec::new();
-    }
-    let mut widths: Vec<u16> = app
-        .attachments
-        .iter()
-        .map(|attachment| {
-            let width = f64::from(attachment.prepared.width.max(1));
-            let height = f64::from(attachment.prepared.height.max(1));
-            let ratio = width * font_h / (height * font_w);
-            (f64::from(image_rows) * ratio)
-                .round()
-                .clamp(4.0, f64::from(available)) as u16
-        })
-        .collect();
-    if widths.iter().sum::<u16>() > available {
-        let scale = f64::from(available) / f64::from(widths.iter().sum::<u16>());
-        widths = widths
-            .iter()
-            .map(|width| ((f64::from(*width) * scale).floor() as u16).max(3))
-            .collect();
-        while widths.iter().sum::<u16>() > available {
-            if let Some(slot) = widths
-                .iter_mut()
-                .filter(|width| **width > 3)
-                .max_by_key(|width| **width)
-            {
-                *slot -= 1;
-            } else {
-                break;
-            }
-        }
-    }
-    widths
-}
-
-fn draw_image_preview(frame: &mut Frame, area: Rect, app: &mut App) {
-    if area.width == 0 || area.height < 3 {
-        return;
-    }
-    fill_slab(frame, area);
-    app.sync_attachment_previews();
-    let content_x = area.x + 2;
-    let content_width = area.width.saturating_sub(4);
-    let image_rows = area.height.saturating_sub(1);
-    if content_width == 0 || image_rows == 0 {
-        return;
-    }
-    let widths = image_preview_widths(app, content_width, image_rows);
-    if widths.is_empty() {
-        return;
-    }
-    let accent = accent_style().bg(SLAB_BG);
-    let dim = dim_style().bg(SLAB_BG);
-    let caption_y = area.y;
-    let mut x = content_x;
-    let mut last_caption_end = content_x;
-    for (index, width) in widths.iter().enumerate() {
-        let label = image_badge(index);
-        frame.buffer_mut().set_string(x, caption_y, &label, accent);
-        last_caption_end = x + UnicodeWidthStr::width(label.as_str()) as u16;
-        x += width + IMAGE_PREVIEW_GAP;
-    }
-    let hint = "Backspace removes";
-    let hint_width = UnicodeWidthStr::width(hint) as u16;
-    let hint_x = area
-        .x
-        .saturating_add(area.width)
-        .saturating_sub(2 + hint_width);
-    if hint_x >= last_caption_end + 2 && hint_x >= content_x {
-        frame.buffer_mut().set_string(hint_x, caption_y, hint, dim);
-    }
-    let image_y = area.y + 1;
-    let mut x = content_x;
-    for (index, width) in widths.into_iter().enumerate() {
-        let rect = Rect::new(x, image_y, width, image_rows);
-        if let Some(state) = app
-            .attachment_previews
-            .get_mut(index)
-            .and_then(|(_, preview)| preview.as_mut())
-        {
-            let widget = StatefulImage::<ratatui_image::protocol::StatefulProtocol>::default()
-                .resize(Resize::Fit(Some(FilterType::Lanczos3)));
-            frame.render_stateful_widget(widget, rect, state);
-        } else {
-            let label = format!("#{}", index + 1);
-            frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(
-                    truncate_display(&label, width as usize),
-                    dim,
-                )))
-                .style(Style::default().bg(SLAB_BG)),
-                Rect::new(x, image_y, width, 1),
-            );
-        }
-        x += width + IMAGE_PREVIEW_GAP;
-    }
-}
-
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.click_regions.clear();
-    let attachment_lines = composer_attachment_lines(app, area.width as usize);
-    let composer_height = 3 + attachment_lines.len() as u16;
-    let image_rows = image_preview_image_rows(app, area.width, area.height, composer_height);
-    let preview_height = if image_rows > 0 { image_rows + 1 } else { 0 };
-    let mut constraints = vec![
+    let composer_height = composer_height_for(app, area.width, area.height);
+    let chunks = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(3),
         Constraint::Length(1),
-    ];
-    if preview_height > 0 {
-        constraints.push(Constraint::Length(preview_height));
-    }
-    constraints.extend([
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
-    ]);
-    let chunks = Layout::vertical(constraints).split(area);
-    let preview_area = (preview_height > 0).then(|| chunks[3]);
-    let (composer_area, info_area, hints_area) = if preview_height > 0 {
-        (chunks[4], chunks[5], chunks[6])
-    } else {
-        (chunks[3], chunks[4], chunks[5])
-    };
+    ])
+    .split(area);
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
-    if let Some(preview_area) = preview_area {
-        draw_image_preview(frame, preview_area, app);
-    }
     // One blank row keeps the running/thinking overlay off the composer slab.
-    draw_composer(frame, composer_area, app, &attachment_lines);
-    draw_info_line(frame, info_area, app);
-    draw_hints_line(frame, hints_area, app);
+    draw_composer(frame, chunks[3], app);
+    draw_info_line(frame, chunks[4], app);
+    draw_hints_line(frame, chunks[5], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, composer_area, area, app, &matches);
+            draw_slash_palette(frame, chunks[3], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -1868,6 +1685,143 @@ fn item_has_running_work(item: &Item) -> bool {
     }
 }
 
+fn scale_cell_widths(mut widths: Vec<u16>, available: u16) -> Vec<u16> {
+    if widths.iter().sum::<u16>() > available {
+        let scale = f64::from(available) / f64::from(widths.iter().sum::<u16>());
+        widths = widths
+            .iter()
+            .map(|width| ((f64::from(*width) * scale).floor() as u16).max(3))
+            .collect();
+        while widths.iter().sum::<u16>() > available {
+            if let Some(slot) = widths
+                .iter_mut()
+                .filter(|width| **width > 3)
+                .max_by_key(|width| **width)
+            {
+                *slot -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    widths
+}
+
+struct TranscriptImageDraw {
+    key: u64,
+    summary: ImageSummary,
+    x: u16,
+    width: u16,
+}
+
+fn render_transcript_images(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    blocks: &[(usize, Vec<ImageSummary>)],
+    visible_start: usize,
+    visible_end: usize,
+) {
+    if area.width < 16 || area.height == 0 {
+        return;
+    }
+    let width = area.width as usize;
+    let hpad = 2usize.min(width.saturating_sub(3));
+    let content_x = area.x + (hpad + 2) as u16;
+    let content_width = width.saturating_sub(hpad * 2 + 2).max(4) as u16;
+    let image_rows = TRANSCRIPT_IMAGE_ROWS as u16;
+    let mut layout: Vec<(usize, Vec<TranscriptImageDraw>)> = Vec::new();
+    for (block_start, images) in blocks {
+        let count = images.len();
+        if count == 0 {
+            continue;
+        }
+        let gaps = TRANSCRIPT_IMAGE_GAP * count.saturating_sub(1) as u16;
+        let available = content_width.saturating_sub(gaps).max(4);
+        let mut widths = Vec::with_capacity(count);
+        let mut keys = Vec::with_capacity(count);
+        for image in images {
+            let key = image_summary_key(image);
+            keys.push(key);
+            let width = app
+                .image_protocol_for(key, image)
+                .map(|protocol| {
+                    protocol
+                        .size_for(
+                            Resize::Fit(Some(FilterType::Lanczos3)),
+                            Size::new(content_width, image_rows),
+                        )
+                        .width
+                })
+                .unwrap_or(0)
+                .max(4);
+            widths.push(width);
+        }
+        let widths = scale_cell_widths(widths, available);
+        let mut x = content_x;
+        let mut draws = Vec::with_capacity(count);
+        for (index, width) in widths.into_iter().enumerate() {
+            draws.push(TranscriptImageDraw {
+                key: keys[index],
+                summary: images[index].clone(),
+                x,
+                width,
+            });
+            x += width + TRANSCRIPT_IMAGE_GAP;
+        }
+        layout.push((*block_start, draws));
+    }
+    for (block_start, draws) in &layout {
+        if *block_start >= visible_start && *block_start < visible_end {
+            let y = area.y + (*block_start - visible_start) as u16;
+            for (index, draw) in draws.iter().enumerate() {
+                let label = image_badge(index);
+                frame
+                    .buffer_mut()
+                    .set_string(draw.x, y, &label, accent_style().bg(SLAB_BG));
+            }
+        }
+    }
+    let pad = image_rows + 2;
+    let temp_height = area.height.saturating_add(pad.saturating_mul(2));
+    let temp_area = Rect::new(0, 0, area.width, temp_height);
+    let mut temp = Buffer::empty(temp_area);
+    {
+        let frame_buffer = frame.buffer_mut();
+        for sy in 0..area.height {
+            for sx in 0..area.width {
+                temp[(sx, pad + sy)] = frame_buffer[(area.x + sx, area.y + sy)].clone();
+            }
+        }
+    }
+    let mut drew = false;
+    for (block_start, draws) in &layout {
+        let image_top = block_start + 1;
+        let rel_top = image_top as i64 - visible_start as i64;
+        if rel_top >= area.height as i64 || rel_top + image_rows as i64 <= 0 {
+            continue;
+        }
+        let y = (pad as i64 + rel_top) as u16;
+        for draw in draws {
+            let rect = Rect::new(draw.x - area.x, y, draw.width, image_rows);
+            if let Some(state) = app.image_protocol_for(draw.key, &draw.summary) {
+                let widget = StatefulImage::<ratatui_image::protocol::StatefulProtocol>::default()
+                    .resize(Resize::Fit(Some(FilterType::Lanczos3)));
+                StatefulWidget::render(widget, rect, &mut temp, state);
+                drew = true;
+            }
+        }
+    }
+    if drew {
+        let frame_buffer = frame.buffer_mut();
+        for sy in 0..area.height {
+            for sx in 0..area.width {
+                frame_buffer[(area.x + sx, area.y + sy)] = temp[(sx, pad + sy)].clone();
+            }
+        }
+    }
+}
+
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
     let spinner = SPINNER[(app.tick as usize / 2) % SPINNER.len()];
@@ -1899,7 +1853,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                 None => {
                     let mut lines = Vec::new();
                     let mut cell_headers = Vec::new();
-                    render_item_at(
+                    let mut image_block = render_item_at(
                         item,
                         Some(index),
                         width,
@@ -1909,12 +1863,14 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                     );
                     if index > 0 && matches!(item, Item::User { .. }) {
                         lines.insert(0, Line::from(""));
+                        image_block = image_block.map(|start| start + 1);
                     }
                     lines.push(Line::from(""));
                     CachedRender {
                         key,
                         lines,
                         cell_headers,
+                        image_block,
                     }
                 }
             };
@@ -1994,6 +1950,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let visible_start = app.scroll;
     let visible_end = (app.scroll + height).min(content_lines);
     let mut visible: Vec<Line<'static>> = Vec::new();
+    let mut image_blocks: Vec<(usize, Vec<ImageSummary>)> = Vec::new();
     if app.items.is_empty() {
         for (index, line) in intro.iter().enumerate() {
             if index >= visible_start && index < visible_end {
@@ -2002,13 +1959,24 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
         }
     } else {
         let mut offset = 0usize;
-        for entry in entries.iter() {
+        for (entry_index, entry) in entries.iter().enumerate() {
             let entry_end = offset + entry.lines.len();
             if entry_end > visible_start && offset < visible_end {
                 for (local_index, line) in entry.lines.iter().enumerate() {
                     let global = offset + local_index;
                     if global >= visible_start && global < visible_end {
                         visible.push(line.clone());
+                    }
+                }
+                if let Some(local_start) = entry.image_block {
+                    let block_start = offset + local_start;
+                    let block_end = block_start + 1 + TRANSCRIPT_IMAGE_ROWS;
+                    if block_end > visible_start && block_start < visible_end {
+                        if let Some(Item::User { images, .. }) = app.items.get(entry_index) {
+                            if !images.is_empty() {
+                                image_blocks.push((block_start, images.clone()));
+                            }
+                        }
                     }
                 }
             }
@@ -2040,6 +2008,9 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
         }
     }
     frame.render_widget(Paragraph::new(Text::from(visible)), area);
+    if !image_blocks.is_empty() {
+        render_transcript_images(frame, area, app, &image_blocks, visible_start, visible_end);
+    }
     app.render_cache.entries = entries;
     app.render_cache.items_version = items_version;
     app.render_cache.spinner = spinner;
@@ -2331,7 +2302,145 @@ fn draw_cell(
     }
 }
 
-fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Line<'static>]) {
+struct ComposerGlyph {
+    text: String,
+    image: bool,
+    cursor_before: usize,
+    width: usize,
+}
+
+struct ComposerLayoutLine {
+    glyphs: Vec<ComposerGlyph>,
+    start_cursor: usize,
+    end_cursor: usize,
+}
+
+fn composer_hpad(width: u16) -> usize {
+    2usize.min(width.saturating_sub(3) as usize)
+}
+
+fn composer_wrap_width(width: u16) -> usize {
+    let hpad = composer_hpad(width);
+    (width as usize).saturating_sub(hpad * 2 + 2).max(4)
+}
+
+fn composer_image_ordinals(pieces: &[ComposerPiece]) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::Image(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
+fn composer_layout(pieces: &[ComposerPiece], wrap_width: usize) -> Vec<ComposerLayoutLine> {
+    let wrap_width = wrap_width.max(1);
+    let ordinals = composer_image_ordinals(pieces);
+    let mut lines: Vec<ComposerLayoutLine> = Vec::new();
+    let mut glyphs: Vec<ComposerGlyph> = Vec::new();
+    let mut width = 0usize;
+    let mut start_cursor = 0usize;
+    for (index, piece) in pieces.iter().enumerate() {
+        match piece {
+            ComposerPiece::Char('\n') => {
+                lines.push(ComposerLayoutLine {
+                    glyphs: std::mem::take(&mut glyphs),
+                    start_cursor,
+                    end_cursor: index,
+                });
+                width = 0;
+                start_cursor = index + 1;
+            }
+            ComposerPiece::Char(ch) => {
+                let ch_width = ch.width().unwrap_or(0);
+                if width + ch_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: ch.to_string(),
+                    image: false,
+                    cursor_before: index,
+                    width: ch_width,
+                });
+                width += ch_width;
+            }
+            ComposerPiece::Image(id) => {
+                let ordinal = ordinals.get(id).copied().unwrap_or(1);
+                let label = format!("[Image{ordinal}]");
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    image: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+        }
+    }
+    lines.push(ComposerLayoutLine {
+        glyphs,
+        start_cursor,
+        end_cursor: pieces.len(),
+    });
+    lines
+}
+
+fn composer_line_boundaries(line: &ComposerLayoutLine) -> Vec<(usize, usize)> {
+    let mut boundaries = Vec::with_capacity(line.glyphs.len() + 1);
+    boundaries.push((0, line.start_cursor));
+    let mut col = 0usize;
+    for glyph in &line.glyphs {
+        col += glyph.width;
+        boundaries.push((col, glyph.cursor_before + 1));
+    }
+    if boundaries.last().map(|(_, cursor)| *cursor) != Some(line.end_cursor) {
+        boundaries.push((col, line.end_cursor));
+    }
+    boundaries
+}
+
+fn composer_cursor_position(lines: &[ComposerLayoutLine], cursor: usize) -> (usize, usize) {
+    let mut found = (0, 0);
+    for (line_index, line) in lines.iter().enumerate() {
+        for (col, boundary) in composer_line_boundaries(line) {
+            if boundary == cursor {
+                found = (line_index, col);
+            }
+        }
+    }
+    found
+}
+
+fn composer_height_for(app: &App, width: u16, terminal_height: u16) -> u16 {
+    let lines = composer_layout(&app.composer, composer_wrap_width(width))
+        .len()
+        .max(1);
+    let max_height = terminal_height.saturating_sub(3 + 3 + 1 + 1 + 1).max(3);
+    ((lines + 2) as u16).clamp(3, max_height)
+}
+
+fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
+    app.composer_area = area;
+    app.composer_hit_lines.clear();
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -2339,93 +2448,99 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
     frame
         .buffer_mut()
         .set_style(area, Style::default().bg(SLAB_BG));
-    let attachment_count = attachments.len() as u16;
-    let input = if attachment_count > 0 {
-        let attach_rect = Rect::new(area.x, area.y, area.width, attachment_count);
-        frame.render_widget(
-            Paragraph::new(Text::from(attachments.to_vec())).style(Style::default().bg(SLAB_BG)),
-            attach_rect,
-        );
-        Rect::new(
-            area.x,
-            area.y + attachment_count,
-            area.width,
-            area.height.saturating_sub(attachment_count),
-        )
+    let height = area.height as usize;
+    let hpad = composer_hpad(area.width);
+    let wrap_width = composer_wrap_width(area.width);
+    let layout = composer_layout(&app.composer, wrap_width);
+    let visible_rows = height.saturating_sub(2).max(1);
+    let cursor_line = composer_cursor_position(&layout, app.composer_cursor).0;
+    let start = if layout.len() <= visible_rows {
+        0
     } else {
-        area
+        cursor_line
+            .saturating_sub(visible_rows - 1)
+            .min(layout.len() - visible_rows)
     };
-    if input.height == 0 || input.width == 0 {
-        return;
-    }
-    let width = input.width as usize;
-    let hpad = 2usize.min(input.width.saturating_sub(3) as usize);
-    let wrap_width = width.saturating_sub(hpad * 2 + 2).max(4);
-    let height = input.height as usize;
-    let text = app.composer_text();
-    let wrapped = wrap_text(&text, wrap_width);
-    let start = wrapped.len().saturating_sub(height);
     let placeholder = if app.running.is_some() {
         "queued follow-up… Esc/Ctrl+C to interrupt"
     } else {
         "Ask dot-code to do anything"
     };
-    let mut lines: Vec<Line> = Vec::new();
-    let placeholder_pad = hpad;
-    let placeholder_row = height.saturating_sub(1) / 2;
+    let x_origin = area.x + (hpad + 2) as u16;
+    let mut lines: Vec<Line<'static>> = Vec::new();
     if app.composer.is_empty() {
-        for _ in 0..placeholder_row {
-            lines.push(Line::from(""));
-        }
+        lines.push(Line::from(""));
         lines.push(Line::from(vec![
-            Span::styled(" ".repeat(placeholder_pad), Style::default()),
+            Span::styled(" ".repeat(hpad), Style::default()),
             Span::styled("❯ ", accent_style()),
             Span::styled(placeholder.to_string(), dim_style()),
         ]));
+        let y = area.y + 1;
+        app.composer_hit_lines.push(ComposerHitLine {
+            y,
+            boundaries: vec![(x_origin, 0)],
+        });
     } else {
-        let visible = wrapped.len().min(height);
-        let top_pad = height.saturating_sub(visible) / 2;
-        for _ in 0..top_pad {
-            lines.push(Line::from(""));
-        }
-        for (offset, line) in wrapped.iter().skip(start).take(height).enumerate() {
-            let index = start + offset;
-            let is_first = index == 0;
-            let prefix = if is_first { "❯ " } else { "  " };
-            let pad = hpad;
-            lines.push(Line::from(vec![
-                Span::styled(" ".repeat(pad), Style::default()),
+        lines.push(Line::from(""));
+        for (visible_offset, line) in layout.iter().skip(start).take(visible_rows).enumerate() {
+            let line_index = start + visible_offset;
+            let prefix = if line_index == 0 { "❯ " } else { "  " };
+            let mut spans = vec![
+                Span::styled(" ".repeat(hpad), Style::default()),
                 Span::styled(
                     prefix.to_string(),
-                    if is_first {
+                    if line_index == 0 {
                         accent_style()
                     } else {
                         dim_style()
                     },
                 ),
-                Span::styled(line.clone(), Style::default()),
-            ]));
+            ];
+            for glyph in &line.glyphs {
+                let style = if glyph.image {
+                    accent_style()
+                } else {
+                    Style::default()
+                };
+                spans.push(Span::styled(glyph.text.clone(), style));
+            }
+            lines.push(Line::from(spans));
+            let y = area.y + 1 + visible_offset as u16;
+            let mut boundaries = Vec::with_capacity(line.glyphs.len() + 1);
+            let mut col = 0usize;
+            boundaries.push((x_origin, line.start_cursor));
+            for glyph in &line.glyphs {
+                col += glyph.width;
+                boundaries.push((x_origin.saturating_add(col as u16), glyph.cursor_before + 1));
+            }
+            if boundaries.last().map(|(_, cursor)| *cursor) != Some(line.end_cursor) {
+                boundaries.push((x_origin.saturating_add(col as u16), line.end_cursor));
+            }
+            app.composer_hit_lines
+                .push(ComposerHitLine { y, boundaries });
         }
+    }
+    while lines.len() < height {
+        lines.push(Line::from(""));
     }
     frame.render_widget(
         Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
-        input,
+        area,
     );
     if app.composer.is_empty() {
-        let col = (placeholder_pad + 2).min(width.saturating_sub(1)) as u16;
-        frame.set_cursor_position((input.x + col, input.y + placeholder_row as u16));
+        let y = area.y + 1;
+        frame.set_cursor_position((x_origin, y.min(area.y + area.height - 1)));
     } else {
-        let prefix: String = app.composer.iter().take(app.composer_cursor).collect();
-        let cursor_lines = wrap_text(&prefix, wrap_width.max(4));
-        let cursor_line = cursor_lines.len().saturating_sub(1);
-        let visible = wrapped.len().min(height);
-        let top_pad = height.saturating_sub(visible) / 2;
-        let cursor_row = top_pad + cursor_line.saturating_sub(start);
-        if cursor_line >= start && cursor_row < height {
-            let last = cursor_lines.last().cloned().unwrap_or_default();
-            let col = (hpad + 2 + UnicodeWidthStr::width(last.as_str()))
-                .min(width.saturating_sub(1)) as u16;
-            frame.set_cursor_position((input.x + col, input.y + cursor_row as u16));
+        let (line_index, col) = composer_cursor_position(&layout, app.composer_cursor);
+        if let Some(rel) = line_index.checked_sub(start) {
+            if rel < visible_rows {
+                let y = area.y + 1 + rel as u16;
+                let x = x_origin.saturating_add(col as u16);
+                frame.set_cursor_position((
+                    x.min(area.x + area.width.saturating_sub(1)),
+                    y.min(area.y + area.height.saturating_sub(1)),
+                ));
+            }
         }
     }
 }
@@ -3822,7 +3937,8 @@ mod tests {
     #[test]
     fn user_message_is_a_padded_soft_card() {
         let mut lines = Vec::new();
-        render_user_message(&mut lines, "hello world", &[], 40);
+        let block = render_user_message(&mut lines, "hello world", &[], 40);
+        assert!(block.is_none());
         assert_eq!(lines.len(), 3, "top padding, content, bottom padding");
         for line in &lines {
             let total: usize = line
@@ -3855,7 +3971,7 @@ mod tests {
     }
 
     #[test]
-    fn user_message_renders_image_chips_inside_the_card() {
+    fn user_message_reserves_image_block_inside_the_card() {
         let image = ImageSummary {
             name: "shot.png".into(),
             mime: "image/png".into(),
@@ -3867,12 +3983,14 @@ mod tests {
             data_url: None,
         };
         let mut lines = Vec::new();
-        render_user_message(&mut lines, "look", &[image.clone()], 60);
-        assert_eq!(lines.len(), 4, "top pad, text, image chip, bottom pad");
+        let block = render_user_message(&mut lines, "look", &[image.clone()], 60);
+        assert_eq!(block, Some(2), "caption row follows the text");
+        assert_eq!(
+            lines.len(),
+            2 + 1 + TRANSCRIPT_IMAGE_ROWS + 1,
+            "top pad, text, caption, image rows, bottom pad"
+        );
         assert!(line_text(&lines[1]).contains("❯ look"));
-        let chip = line_text(&lines[2]);
-        assert!(chip.contains("[1]"));
-        assert!(!chip.contains("shot.png"), "filenames are not shown");
         for line in &lines {
             let total: usize = line
                 .spans
@@ -3883,14 +4001,18 @@ mod tests {
         }
 
         let mut image_only = Vec::new();
-        render_user_message(&mut image_only, "", &[image.clone(), image], 60);
+        let block = render_user_message(&mut image_only, "", &[image.clone(), image], 60);
+        assert_eq!(block, Some(1));
         assert_eq!(
             image_only.len(),
-            4,
-            "top pad, two numbered chips, bottom pad"
+            1 + 1 + TRANSCRIPT_IMAGE_ROWS + 1,
+            "top pad, caption, image rows, bottom pad"
         );
-        assert!(line_text(&image_only[1]).contains("❯ [1]"));
-        assert!(line_text(&image_only[2]).contains("  [2]"));
+        assert!(
+            image_only
+                .iter()
+                .all(|line| !line_text(line).contains("shot.png"))
+        );
     }
 
     #[test]
@@ -4196,91 +4318,147 @@ mod tests {
     }
 
     #[test]
-    fn attached_images_render_preview_sheet() {
+    fn composer_inline_image_tokens_render_and_delete_as_blocks() {
         use base64::Engine as _;
 
         let mut app = test_app();
         let png = base64::engine::general_purpose::STANDARD
             .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
             .unwrap();
+        app.insert_str("look");
         app.attach_image("shot.png".into(), &png).unwrap();
-        app.set_composer_text("look");
-        let rows = render_rows(&mut app, 80, 30);
+        app.attach_image("two.png".into(), &png).unwrap();
+        assert_eq!(app.composer_text().trim(), "look");
+        assert_eq!(app.attachments.len(), 2);
+        let rows = render_rows(&mut app, 80, 24);
+        let composer_row = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("[Image1]"))
+            .expect("image tokens in composer");
+        assert!(
+            composer_row.contains("[Image1]") && composer_row.contains("[Image2]"),
+            "{composer_row:?}"
+        );
         assert!(
             rows.iter().all(|(row, _)| !row.contains("shot.png")),
-            "preview hides filenames: {:?}",
-            rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
+            "composer tokens do not show filenames"
         );
-        let caption = rows
-            .iter()
-            .find(|(row, _)| row.contains("Backspace removes"))
-            .expect("preview hint row");
         assert!(
-            caption.0.starts_with("  [1]"),
-            "caption must be left aligned with the thumbnail: {:?}",
-            caption.0
+            rows.iter()
+                .all(|(row, _)| !row.contains("Backspace removes")),
+            "the old preview sheet is gone"
         );
-        assert!(caption.0.trim_end().ends_with("Backspace removes"));
-        let caption_y = rows
-            .iter()
-            .position(|(row, _)| row.contains("Backspace removes"))
-            .unwrap();
-        let composer_y = rows
-            .iter()
-            .position(|(row, _)| row.contains("[1]") && !row.contains("Backspace removes"))
-            .expect("composer badge row");
-        assert!(
-            composer_y - caption_y <= 9,
-            "preview stays compact on a 30-row terminal (was {} rows tall)",
-            composer_y - caption_y
+        app.backspace();
+        assert_eq!(
+            app.attachments.len(),
+            1,
+            "backspace deletes the whole token"
         );
-        assert_eq!(app.attachment_previews.len(), 1);
-        assert!(
-            app.attachment_previews[0].1.is_some(),
-            "attachment decoded into a ratatui-image protocol"
-        );
+        assert_eq!(app.composer_text().trim(), "look");
+        app.backspace();
+        app.backspace();
+        assert!(app.attachments.is_empty());
+        assert_eq!(app.composer_text().trim(), "look");
     }
 
     #[test]
-    fn preview_numbers_thumbnails_left_aligned_without_filenames() {
+    fn composer_click_positions_cursor_after_word() {
+        let mut app = test_app();
+        app.insert_str("hello world");
+        let rows = render_rows(&mut app, 60, 24);
+        let (row_index, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, (row, _))| row.contains("❯ hello world"))
+            .map(|(index, (row, _))| (index, row.clone()))
+            .expect("composer row");
+        let display_col = |byte_index: usize| UnicodeWidthStr::width(&row[..byte_index]) as u16;
+        let hello_end = display_col(row.find("hello").unwrap()) + 5;
+        assert!(app.composer_cursor_from_point(hello_end, row_index as u16));
+        assert_eq!(app.composer_cursor, 5);
+        app.insert_str("!");
+        assert_eq!(app.composer_text(), "hello! world");
+        let rows = render_rows(&mut app, 60, 24);
+        let (row_index, row) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, (row, _))| row.contains("❯ hello! world"))
+            .map(|(index, (row, _))| (index, row.clone()))
+            .expect("composer row");
+        let world_end = UnicodeWidthStr::width(&row[..row.find("world").unwrap()]) as u16 + 5;
+        assert!(app.composer_cursor_from_point(world_end, row_index as u16));
+        assert_eq!(app.composer_cursor, app.composer.len());
+    }
+
+    #[test]
+    fn composer_grows_with_newlines() {
+        let mut app = test_app();
+        app.insert_str("line one");
+        let single = render_rows(&mut app, 60, 24);
+        let single_y = single
+            .iter()
+            .position(|(row, _)| row.contains("❯ line one"))
+            .expect("single-line composer");
+        app.insert_char('\n');
+        app.insert_str("line two");
+        let multi = render_rows(&mut app, 60, 24);
+        let y1 = multi
+            .iter()
+            .position(|(row, _)| row.contains("❯ line one"))
+            .expect("first line");
+        let y2 = multi
+            .iter()
+            .position(|(row, _)| row.contains("line two"))
+            .expect("second line");
+        assert_eq!(y1 + 1, y2, "second line sits directly under the first");
+        assert_eq!(
+            y2, single_y,
+            "the composer grows upward, the new line fills the old row"
+        );
+        app.insert_char('\n');
+        app.insert_str("line three");
+        let tall = render_rows(&mut app, 60, 24);
+        assert!(tall.iter().any(|(row, _)| row.contains("❯ line one")));
+        assert!(tall.iter().any(|(row, _)| row.contains("line three")));
+    }
+
+    #[test]
+    fn sent_message_renders_image_thumbnail_in_transcript() {
         use base64::Engine as _;
 
         let mut app = test_app();
         let png = base64::engine::general_purpose::STANDARD
             .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
             .unwrap();
-        app.attach_image("first-secret-name.png".into(), &png)
-            .unwrap();
-        app.attach_image("second-secret-name.png".into(), &png)
-            .unwrap();
-        let rows = render_rows(&mut app, 90, 30);
+        let data_url = dot_code_core::images::data_url("image/png", &png);
+        let summary = ImageSummary {
+            name: "shot.png".into(),
+            mime: "image/png".into(),
+            bytes: png.len() as u64,
+            original_bytes: png.len() as u64,
+            resized: false,
+            width: 1,
+            height: 1,
+            data_url: Some(data_url),
+        };
+        app.items.push(Item::User {
+            text: "look".into(),
+            images: vec![summary],
+        });
+        let rows = render_rows(&mut app, 80, 30);
+        assert!(rows.iter().any(|(row, _)| row.contains("❯ look")));
         assert!(
-            rows.iter().all(|(row, _)| !row.contains("secret-name")),
-            "preview and composer hide filenames: {:?}",
+            rows.iter().any(|(row, _)| row.contains("[1]")),
+            "transcript shows the image caption: {:?}",
             rows.iter().map(|(row, _)| row.trim()).collect::<Vec<_>>()
         );
-        let caption = rows
-            .iter()
-            .find(|(row, _)| row.contains("Backspace removes"))
-            .expect("preview hint row");
+        assert!(rows.iter().all(|(row, _)| !row.contains("shot.png")));
+        assert_eq!(app.transcript_images.len(), 1);
         assert!(
-            caption.0.starts_with("  [1]"),
-            "first number on the left: {:?}",
-            caption.0
+            app.transcript_images[0].1.is_some(),
+            "transcript image decoded into a protocol"
         );
-        let second = caption.0[5..].find("[2]").map(|index| index + 5);
-        assert!(
-            second.is_some_and(|index| index > 6),
-            "second number follows the first thumbnail: {:?}",
-            caption.0
-        );
-        let composer = rows
-            .iter()
-            .find(|(row, _)| {
-                row.contains("[1]") && row.contains("[2]") && !row.contains("Backspace removes")
-            })
-            .expect("composer badges");
-        assert!(composer.0.contains("[1] [2]"), "badges: {:?}", composer.0);
     }
 
     #[test]
@@ -4469,7 +4647,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                draw_composer(frame, area, &mut app, &[]);
+                draw_composer(frame, area, &mut app);
             })
             .unwrap();
         let mut placeholder_row = None;
@@ -4493,7 +4671,7 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                draw_composer(frame, area, &mut app, &[]);
+                draw_composer(frame, area, &mut app);
             })
             .unwrap();
         let mut typed_row = None;

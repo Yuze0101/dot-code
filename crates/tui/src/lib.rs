@@ -421,6 +421,17 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
         }
         MouseEventKind::Down(MouseButton::Left) => {
             let action = click_action_at(app, mouse.column, mouse.row);
+            if action.is_none()
+                && app.picker.is_none()
+                && app.active_overlay().is_none()
+                && app.search.is_none()
+                && app.composer_cursor_from_point(mouse.column, mouse.row)
+            {
+                app.pending_click = None;
+                app.drag_start = None;
+                app.selection = None;
+                return;
+            }
             app.pending_click = action;
             app.drag_start = Some((mouse.column, mouse.row));
             app.selection = None;
@@ -567,17 +578,11 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
-        KeyCode::Enter if ctrl || alt => app.insert_char('\n'),
-        KeyCode::Enter => submit(app),
-        KeyCode::Backspace => {
-            if app.composer.is_empty() {
-                if let Some(image) = app.remove_last_attachment() {
-                    app.notice(format!("removed image {}", image.name));
-                }
-            } else {
-                app.backspace();
-            }
+        KeyCode::Enter if ctrl || alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.insert_char('\n')
         }
+        KeyCode::Enter => submit(app),
+        KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete(),
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
@@ -691,8 +696,7 @@ fn confirm_picker(app: &mut App) {
             && let Ok(index) = item.value.parse::<usize>()
             && let Some(draft) = app.remove_followup(index)
         {
-            app.set_composer_text(&draft.text);
-            app.attachments = draft.images;
+            app.set_composer_draft(&draft.text, draft.images);
             app.notice(format!("editing queued message #{} in composer", index + 1));
         }
         return;
@@ -994,7 +998,7 @@ fn submit_slash(app: &mut App) {
 
 fn submit(app: &mut App) {
     let text = app.composer_text().trim().to_string();
-    let images = std::mem::take(&mut app.attachments);
+    let images = app.take_composer_images();
     if text.is_empty() && images.is_empty() {
         return;
     }
