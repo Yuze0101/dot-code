@@ -64,9 +64,14 @@ pub struct CellArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawCell {
-    action: String,
+    #[serde(default)]
+    action: Option<String>,
     #[serde(default)]
     code: String,
+    /// Some models naturally call the bash payload `command`; accept it as an
+    /// alias for `code` instead of failing the whole tool call.
+    #[serde(default)]
+    command: Option<String>,
     #[serde(default)]
     description: String,
     #[serde(default)]
@@ -78,13 +83,26 @@ struct RawCell {
 impl CellArgs {
     pub fn parse(json: &str, manifest: &Manifest) -> Result<Self, String> {
         let raw: RawCell = serde_json::from_str(json).map_err(|error| error.to_string())?;
-        let action = match raw.action.as_str() {
+        let action_name = raw.action.as_deref().unwrap_or("eval");
+        let action = match action_name {
             "eval" => CellAction::Eval,
             "inspect" => CellAction::Inspect,
             "stack" => CellAction::Stack,
             "pop" => CellAction::Pop,
             "help" => CellAction::Help,
             other => return Err(format!("Unknown action {other:?}")),
+        };
+        let raw = RawCell {
+            action: raw.action,
+            code: if raw.code.trim().is_empty() {
+                raw.command.unwrap_or_default()
+            } else {
+                raw.code
+            },
+            command: None,
+            description: raw.description,
+            editing: raw.editing,
+            timeout_s: raw.timeout_s,
         };
         let caps = manifest.capabilities;
         if let Some(worker_action) = action.protocol()
@@ -776,5 +794,68 @@ impl JobManager {
 impl Drop for JobManager {
     fn drop(&mut self) {
         self.cancel_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::code_mode::manifest::Manifest;
+    use dot_code_protocol::Capabilities;
+
+    fn bash_manifest() -> Manifest {
+        Manifest {
+            name: "bash".into(),
+            protocol: dot_code_protocol::VERSION,
+            command: std::path::PathBuf::from("bash"),
+            args: Vec::new(),
+            startup_timeout_s: None,
+            prewarm_inspect: false,
+            table_cache: false,
+            label: None,
+            description: None,
+            auto_description: None,
+            command_description: None,
+            turn_scoped: true,
+            priority: 0,
+            terminator: String::new(),
+            capabilities: Capabilities {
+                inspect: true,
+                ..Default::default()
+            },
+            editor: Default::default(),
+        }
+    }
+
+    #[test]
+    fn bash_command_field_is_accepted_as_code_alias() {
+        let manifest = bash_manifest();
+        let args = CellArgs::parse(
+            r#"{"action":"eval","command":"echo hi","description":"say hi"}"#,
+            &manifest,
+        )
+        .unwrap();
+        assert_eq!(args.action, CellAction::Eval);
+        assert_eq!(args.code, "echo hi");
+        assert_eq!(args.description, "say hi");
+
+        let args = CellArgs::parse(r#"{"command":"sed -n '1p' README.md"}"#, &manifest).unwrap();
+        assert_eq!(args.action, CellAction::Eval);
+        assert_eq!(args.code, "sed -n '1p' README.md");
+
+        let args = CellArgs::parse(
+            r#"{"action":"eval","code":"pwd","description":""}"#,
+            &manifest,
+        )
+        .unwrap();
+        assert_eq!(args.code, "pwd");
+
+        let args = CellArgs::parse(
+            r#"{"action":"inspect","command":"git status","description":"status"}"#,
+            &manifest,
+        )
+        .unwrap();
+        assert_eq!(args.action, CellAction::Inspect);
+        assert_eq!(args.code, "git status");
     }
 }

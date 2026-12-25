@@ -339,6 +339,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   added/removed tokens while keywords/strings/numbers/comments keep syntax colors. Unknown
   extensions fall back to plain +/- coloring. Tests assert Rust diff keyword tokens + bg.
 
+- 2026-12-25: Bash argument compatibility: `CellArgs::parse` now accepts `command` as an alias
+  for `code` and defaults missing `action` to `eval`, so model calls shaped like
+  `{"action":"eval","command":"..."}` or `{"command":"..."}` execute instead of failing with
+  `unknown field command`; tests cover both shapes.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
