@@ -776,14 +776,24 @@ fn draw_cell(
     spinner: &str,
     cell_headers: &mut Vec<(String, usize)>,
 ) {
-    let (marker, color) = if cell.running {
-        (spinner.to_string(), Color::Cyan)
+    let subtle_action = matches!(cell.action.as_str(), "inspect" | "stack" | "pop" | "help");
+    let (marker, base_style) = if cell.running {
+        (spinner.to_string(), accent_style())
     } else if cell.conflict {
-        ("!".to_string(), Color::Yellow)
-    } else if cell.status == 0 {
-        ("✓".to_string(), Color::Green)
+        ("!".to_string(), warn_style())
+    } else if cell.status != 0 {
+        ("✗".to_string(), error_style())
+    } else if subtle_action {
+        let glyph = match cell.action.as_str() {
+            "inspect" => "◇",
+            "stack" => "≡",
+            "pop" => "↩",
+            "help" => "?",
+            _ => "·",
+        };
+        (glyph.to_string(), dim_style())
     } else {
-        ("✗".to_string(), Color::Red)
+        ("✓".to_string(), success_style())
     };
     let mut header = format!(" {marker} {} · {}", cell.tool, cell.action);
     if !cell.description.trim().is_empty() {
@@ -811,7 +821,7 @@ fn draw_cell(
     cell_headers.push((cell.call_id.clone(), lines.len()));
     lines.push(Line::from(Span::styled(
         truncate_display(&header, width),
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
+        base_style.add_modifier(Modifier::BOLD),
     )));
     let code_style = Style::default();
     let output_style = if cell.status == 0 {
@@ -887,7 +897,12 @@ fn draw_cell(
                 cell.code.lines().take(1).collect::<Vec<_>>().join(" ")
             }
         } else {
-            cell.output.lines().take(2).collect::<Vec<_>>().join(" ⏎ ")
+            let preview_lines = if subtle_action { 1 } else { 2 };
+            cell.output
+                .lines()
+                .take(preview_lines)
+                .collect::<Vec<_>>()
+                .join(" ⏎ ")
         };
         if !preview.trim().is_empty() {
             let preview = truncate_display(&preview, width.saturating_sub(6));

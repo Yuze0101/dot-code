@@ -219,7 +219,7 @@ the terminal default foreground with restrained ANSI semantic colors (green succ
 yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
 the `dot-code` badge, title/name and right-aligned running status (spinner + elapsed seconds);
 workspace, id, model, effort, mode, context and peers live in the two-line info strip above the
-composer. The transcript uses Unicode-minimal icons, collapsed reasoning
+composer. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons, collapsed reasoning
 (summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
 cells. The empty session shows a designed welcome panel (session/workspace/model summary,
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection

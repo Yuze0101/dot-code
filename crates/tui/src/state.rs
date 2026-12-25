@@ -1406,8 +1406,14 @@ last edit: {}",
             .map(|(tool, stats)| format!("{tool} {}", stats.calls))
             .collect::<Vec<_>>()
             .join(" · ");
+        let action_bits = summary
+            .by_action_category
+            .iter()
+            .map(|(category, stats)| format!("{category} {}", stats.calls))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let header = format!(
-            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}\n{}",
+            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}\n{}\nactions: {}",
             summary.turns,
             summary.completed,
             summary.cancelled,
@@ -1424,6 +1430,11 @@ last edit: {}",
                 "tools: -".to_string()
             } else {
                 format!("tools: {tool_bits}")
+            },
+            if action_bits.is_empty() {
+                "-".to_string()
+            } else {
+                action_bits
             }
         );
         let mut items = Vec::new();
@@ -2473,6 +2484,7 @@ mod slash_tests {
         assert_eq!(overlay.items.len(), 1);
         assert!(overlay.header.contains("turns 1"));
         assert!(overlay.header.contains("bash 1"));
+        assert!(overlay.header.contains("actions: work 1"));
         let detail = &overlay.selected_item().unwrap().detail;
         assert!(detail.contains("model: fake-model"));
         assert!(detail.contains("bash:eval"));

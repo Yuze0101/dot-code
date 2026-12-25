@@ -408,7 +408,19 @@ pub struct StatsSummary {
     pub by_model: BTreeMap<String, ModelStats>,
     pub by_tool: BTreeMap<String, ToolStats>,
     pub by_tool_action: BTreeMap<String, ActionStats>,
+    pub by_action_category: BTreeMap<String, ActionStats>,
     pub by_tool_selection: BTreeMap<String, usize>,
+}
+
+/// Group protocol actions into TUI/stat categories.
+pub fn action_category(action: &str) -> &'static str {
+    match action {
+        "eval" => "work",
+        "inspect" => "probe",
+        "stack" | "pop" => "notebook",
+        "help" => "help",
+        _ => "error",
+    }
 }
 
 pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
@@ -503,6 +515,24 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
                 action.posthoc_conflicts += 1;
             }
             action.duration_ms += call.duration_ms;
+
+            let category = summary
+                .by_action_category
+                .entry(action_category(&call.action).to_string())
+                .or_default();
+            category.calls += 1;
+            if ok {
+                category.ok += 1;
+            } else {
+                category.failed += 1;
+            }
+            if call.conflict {
+                category.conflicts += 1;
+            }
+            if call.posthoc_conflict {
+                category.posthoc_conflicts += 1;
+            }
+            category.duration_ms += call.duration_ms;
         }
     }
     if summary.turns > 0 {
@@ -590,6 +620,15 @@ pub fn format_summary(summary: &StatsSummary) -> String {
                 duration_text(stats.duration_ms)
             ));
         }
+    }
+    if !summary.by_action_category.is_empty() {
+        let categories = summary
+            .by_action_category
+            .iter()
+            .map(|(category, stats)| format!("{category} {}", stats.calls))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        out.push_str(&format!("action categories: {categories}\n"));
     }
     if !summary.by_tool.is_empty() {
         out.push_str("tools:\n");
@@ -794,11 +833,19 @@ mod tests {
         assert_eq!(summary.by_tool_action["bash:eval"].calls, 1);
         assert_eq!(summary.by_tool_action["bash:inspect"].calls, 1);
         assert_eq!(summary.by_tool_action["javascript:eval"].failed, 1);
+        assert_eq!(summary.by_action_category["work"].calls, 2);
+        assert_eq!(summary.by_action_category["work"].failed, 1);
+        assert_eq!(summary.by_action_category["probe"].calls, 1);
+        assert_eq!(action_category("pop"), "notebook");
+        assert_eq!(action_category("weird"), "error");
         assert_eq!(summary.by_tool_selection["bash"], 1);
         assert_eq!(summary.by_tool_selection["auto:bash,javascript,sql"], 1);
         let text = format_summary(&summary);
         assert!(text.contains("turns: 2"));
         assert!(text.contains("bash: 2 calls"));
+        assert!(text.contains("action categories:"));
+        assert!(text.contains("work 2"));
+        assert!(text.contains("probe 1"));
         assert!(text.contains("auto:bash,javascript,sql"));
     }
 

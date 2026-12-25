@@ -184,6 +184,11 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   `/restore` can still recover last_good), clears pending checkpoint, journals `context_cleared`,
   empties visible items/scroll/search/overlays; slash palette + help + README updated; state test.
 
+- 2026-12-25: TUI action classification (simple visual semantics): `eval` normal success/failure
+  marker, `inspect` dim `◇`, `stack`/`pop` dim `≡`/`↩`, `help` dim `?`; non-work success cells
+  collapse to one-line previews; metrics `StatsSummary.by_action_category` groups actions into
+  work/probe/notebook/help/error, shown in `/stats` overlay and `dot-code stats`.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
