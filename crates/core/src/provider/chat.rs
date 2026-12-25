@@ -46,9 +46,17 @@ impl Provider for ChatProvider {
         request: &ProviderRequest<'_>,
         emit: &mut dyn FnMut(StreamEvent),
     ) -> Result<ProviderOutput, ProviderError> {
+        let mut messages = to_chat_messages(request.items, request.instructions);
+        if let Some(context) = request
+            .wire_context
+            .map(str::trim)
+            .filter(|context| !context.is_empty())
+        {
+            messages.push(json!({"role": "user", "content": context}));
+        }
         let mut body = json!({
             "model": self.config.model,
-            "messages": to_chat_messages(request.items, request.instructions),
+            "messages": messages,
             "stream": true,
             "stream_options": {"include_usage": true}
         });
@@ -503,6 +511,7 @@ mod tests {
                 &ProviderRequest {
                     instructions: "",
                     items: &[],
+                    wire_context: None,
                     tools: &[],
                     trace: None,
                     cancel: &cancel,

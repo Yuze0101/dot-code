@@ -47,7 +47,18 @@ impl Provider for AnthropicProvider {
         request: &ProviderRequest<'_>,
         emit: &mut dyn FnMut(StreamEvent),
     ) -> Result<ProviderOutput, ProviderError> {
-        let messages = to_anthropic_messages(request.items);
+        let mut messages = to_anthropic_messages(request.items);
+        if let Some(context) = request
+            .wire_context
+            .map(str::trim)
+            .filter(|context| !context.is_empty())
+        {
+            push_block(
+                &mut messages,
+                "user",
+                json!({"type": "text", "text": context}),
+            );
+        }
         let mut body = json!({
             "model": self.config.model,
             "max_tokens": self.config.max_output_tokens.unwrap_or(8192),

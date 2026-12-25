@@ -159,7 +159,7 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
-    fn instructions(&mut self, peer_digest: &str, peering_enabled: bool) -> Result<String, String> {
+    fn instructions(&mut self, peering_enabled: bool) -> Result<String, String> {
         let manifests = self.manifests();
         let tool_section = if self.config.auto {
             let names = manifests
@@ -213,10 +213,6 @@ impl<'a> Agent<'a> {
                 "\n\nPeering is active in this workspace. Your session ID is {session_id}. You may be alone or one of several concurrent sessions (including identical ones) sharing this checkout; peers can change files while you work. `$DOT_CODE_EXE` is available to your code tool, and workers inherit DOT_CODE_SESSION_ID, DOT_CODE_SESSION_DIR, DOT_CODE_WORKSPACE and a private DOT_CODE_SESSION_TMP directory. Environment capabilities (all through your existing code tool; `\"$DOT_CODE_EXE\" peer help` prints details): `\"$DOT_CODE_EXE\" peer list` (who is online, status, plan), `peer show <name|id>`, `peer log [--since <cursor>]`, `peer inbox [--all]`, `peer say --session {session_id} --to <peer-name-or-id|all> \"short message\"`, and `peer label --session {session_id} --name <name> --role <role>`. Your plan's single source of truth is {} (at most 1 KiB; peers see changes; clear it to withdraw). Declare every deliberately edited relative path in `editing` on eval calls. A stale overlapping write is rejected with `[conflict]` and a diff; simultaneous overlaps produce a `[peer conflict]` warning. After either, re-read the affected files. How you coordinate — whether to check peers, plan, message, wait, edit around peers, or just edit and rely on conflict feedback — is your decision; there is no required workflow. Build caches, ports, databases and git index are shared resources outside file peering.",
                 outbox_path.display()
             ));
-        }
-        if !peer_digest.trim().is_empty() {
-            instructions.push_str("\n\n");
-            instructions.push_str(peer_digest);
         }
         Ok(instructions)
     }
@@ -343,7 +339,8 @@ impl<'a> Agent<'a> {
                 }
                 None => (String::new(), None),
             };
-            let instructions = self.instructions(&peer_digest, peering_enabled)?;
+            let instructions = self.instructions(peering_enabled)?;
+            let wire_context = (!peer_digest.trim().is_empty()).then_some(peer_digest.as_str());
             let effort_before = self.applied_effort.clone();
             self.apply_effort_knob(emit)?;
             if self.applied_effort != effort_before {
@@ -374,6 +371,7 @@ impl<'a> Agent<'a> {
                     &ProviderRequest {
                         instructions: &instructions,
                         items: &request_items,
+                        wire_context,
                         tools: &tools,
                         trace: None,
                         cancel,

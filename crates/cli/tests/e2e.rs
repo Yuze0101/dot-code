@@ -160,6 +160,29 @@ fn peering_rejects_stale_edit_and_agent_replans() {
             .as_str()
             .is_some_and(|text| text.contains("peer say --session"))
     }));
+    // Dynamic peer digest is appended as trailing wire context, not into the
+    // stable instructions prefix (keeps prompt caching viable).
+    assert!(log.iter().any(|request| {
+        request["input"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item.get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part.get("text")
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| text.contains("<peers>"))
+                        })
+                    })
+            })
+        })
+    }));
+    assert!(log.iter().all(|request| {
+        !request["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .contains("<peers>")
+    }));
 }
 
 #[test]

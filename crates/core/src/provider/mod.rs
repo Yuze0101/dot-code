@@ -278,6 +278,10 @@ pub trait TraceSink: Send + Sync {
 pub struct ProviderRequest<'a> {
     pub instructions: &'a str,
     pub items: &'a [Value],
+    /// Ephemeral, wire-only context appended after the transcript (e.g. peer
+    /// digest). Keeping it at the tail preserves the stable prefix for prompt
+    /// caching while still showing it to the model.
+    pub wire_context: Option<&'a str>,
     pub tools: &'a [ToolSpec],
     pub trace: Option<&'a dyn TraceSink>,
     pub cancel: &'a CancelToken,

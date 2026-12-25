@@ -33,7 +33,7 @@ call the same `Session::run_turn` → `Agent::run_turn` path.
 - `anthropic.rs`: Anthropic Messages SSE (`/messages`).
 - `http.rs`: ureq-based SSE reader with cancellation, idle-timeout grace, keepalive handling,
   HTTP status error parsing, retry-after, and context-overflow/unpaired-tool detection.
-- `provider/mod.rs`: canonical `ProviderRequest { instructions, items, tools, trace, cancel }`,
+- `provider/mod.rs`: canonical `ProviderRequest { instructions, items, wire_context, tools, trace, cancel }`,
   `ProviderOutput { items, text, usage, truncated, refused }`, model metadata extraction and
   reasoning-effort normalization/clamping.
 - `crates/core/src/magpie.rs`: discovers the local gateway in this order:

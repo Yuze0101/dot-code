@@ -38,10 +38,22 @@ impl Provider for ResponsesProvider {
         request: &ProviderRequest<'_>,
         emit: &mut dyn FnMut(StreamEvent),
     ) -> Result<ProviderOutput, ProviderError> {
+        let mut input = to_responses_input(request.items);
+        if let Some(context) = request
+            .wire_context
+            .map(str::trim)
+            .filter(|context| !context.is_empty())
+        {
+            input.push(json!({
+                "type": "message",
+                "role": "developer",
+                "content": [{"type": "input_text", "text": context}]
+            }));
+        }
         let mut body = json!({
             "model": self.config.model,
             "instructions": request.instructions,
-            "input": to_responses_input(request.items),
+            "input": input,
             "stream": true
         });
         if !request.tools.is_empty() {

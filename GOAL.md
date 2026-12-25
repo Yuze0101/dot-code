@@ -222,6 +222,11 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   `$0.0000`; `peer list` no longer duplicates unnamed short IDs and marks `(you)` / JSON `self`.
   Tests updated.
 
+- 2026-12-25: Prompt-cache prefix optimization: dynamic peer digest moved out of `instructions`
+  into `ProviderRequest::wire_context` appended at the request tail (Responses developer message,
+  Chat user message, Anthropic user block); static system/instructions/tools/history prefix stays
+  stable across steps/peer changes. E2E verifies digest is in input not instructions.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
