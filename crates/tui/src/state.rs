@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+pub const TOOL_GROUP_SIZE: usize = 5;
+
 pub struct Handle {
     pub session: Session,
     pub runtime: CodeModeRuntime,
@@ -55,6 +57,7 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClickAction {
     ToggleCell(String),
+    ToggleCellGroup(String),
     PickerRow(usize),
     OverlayRow(usize),
     FollowBottom,
@@ -70,7 +73,7 @@ pub struct ClickRegion {
 pub struct CachedRender {
     pub key: u64,
     pub lines: Vec<Line<'static>>,
-    pub cell_headers: Vec<(String, usize)>,
+    pub cell_headers: Vec<(ClickAction, usize)>,
 }
 
 #[derive(Default)]
@@ -202,12 +205,22 @@ impl ListOverlay {
 pub enum Item {
     User(String),
     Assistant(String),
-    Reasoning { text: String, expanded: bool },
+    Reasoning {
+        text: String,
+        expanded: bool,
+    },
     Cell(CellView),
+    CellGroup {
+        cells: Vec<CellView>,
+        collapsed: bool,
+    },
     Notice(String),
     Error(String),
     PeerConflict(String),
-    ContextEdited { accepted: bool, text: String },
+    ContextEdited {
+        accepted: bool,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1664,10 +1677,29 @@ last edit: {}",
 
     pub fn toggle_cell(&mut self, call_id: &str) {
         for item in &mut self.items {
-            if let Item::Cell(cell) = item
-                && cell.call_id == call_id
+            match item {
+                Item::Cell(cell) if cell.call_id == call_id => {
+                    cell.expanded = !cell.expanded;
+                    return;
+                }
+                Item::CellGroup { cells, .. } => {
+                    if let Some(cell) = cells.iter_mut().find(|cell| cell.call_id == call_id) {
+                        cell.expanded = !cell.expanded;
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn toggle_group(&mut self, call_id: &str) {
+        for item in &mut self.items {
+            if let Item::CellGroup { cells, collapsed } = item
+                && cells.iter().any(|cell| cell.call_id == call_id)
             {
-                cell.expanded = !cell.expanded;
+                *collapsed = !*collapsed;
+                return;
             }
         }
     }
@@ -2007,7 +2039,8 @@ last edit: {}",
             } => {
                 self.status = format!("{tool} {action}");
                 self.ticket = 0;
-                self.items.push(Item::Cell(CellView {
+                let expanded = self.expand_all_cells;
+                let cell = CellView {
                     call_id,
                     tool,
                     action,
@@ -2021,8 +2054,36 @@ last edit: {}",
                     bindings: Vec::new(),
                     table: None,
                     conflict: false,
-                    expanded: self.expand_all_cells,
-                }));
+                    expanded,
+                };
+                let can_group = !self.expand_all_cells && !cell.expanded;
+                let append_to_group = can_group
+                    && matches!(
+                        self.items.last(),
+                        Some(Item::CellGroup { cells, collapsed: true })
+                            if cells.len() < TOOL_GROUP_SIZE
+                    );
+                let pair_with_prev = can_group
+                    && matches!(
+                        self.items.last(),
+                        Some(Item::Cell(prev)) if !prev.running && !prev.expanded
+                    );
+                if append_to_group {
+                    if let Some(Item::CellGroup { cells, .. }) = self.items.last_mut() {
+                        cells.push(cell);
+                    }
+                } else if pair_with_prev {
+                    if let Some(Item::Cell(prev)) = self.items.pop() {
+                        self.items.push(Item::CellGroup {
+                            cells: vec![prev, cell],
+                            collapsed: true,
+                        });
+                    } else {
+                        self.items.push(Item::Cell(cell));
+                    }
+                } else {
+                    self.items.push(Item::Cell(cell));
+                }
             }
             AgentEvent::ToolFinished {
                 call_id,
@@ -2036,19 +2097,47 @@ last edit: {}",
                 table,
                 conflict,
             } => {
-                if let Some(cell) = self.cells_mut().rev().find(|cell| cell.call_id == call_id) {
-                    cell.running = false;
-                    cell.status = status;
-                    cell.duration_ms = duration_ms;
-                    cell.output_path = output_path;
-                    cell.output = output_preview;
-                    cell.bindings = bindings;
-                    cell.table = table;
-                    cell.conflict = conflict;
-                    cell.action = action;
-                    cell.tool = tool;
-                    if status != 0 || conflict {
-                        cell.expanded = true;
+                let failed = status != 0 || conflict;
+                for item in self.items.iter_mut().rev() {
+                    match item {
+                        Item::Cell(cell) if cell.call_id == call_id => {
+                            cell.running = false;
+                            cell.status = status;
+                            cell.duration_ms = duration_ms;
+                            cell.output_path = output_path;
+                            cell.output = output_preview;
+                            cell.bindings = bindings;
+                            cell.table = table;
+                            cell.conflict = conflict;
+                            cell.action = action;
+                            cell.tool = tool;
+                            if failed {
+                                cell.expanded = true;
+                            }
+                            break;
+                        }
+                        Item::CellGroup { cells, collapsed } => {
+                            if let Some(cell) =
+                                cells.iter_mut().rev().find(|cell| cell.call_id == call_id)
+                            {
+                                cell.running = false;
+                                cell.status = status;
+                                cell.duration_ms = duration_ms;
+                                cell.output_path = output_path.clone();
+                                cell.output = output_preview.clone();
+                                cell.bindings = bindings.clone();
+                                cell.table = table.clone();
+                                cell.conflict = conflict;
+                                cell.action = action.clone();
+                                cell.tool = tool.clone();
+                                if failed {
+                                    cell.expanded = true;
+                                    *collapsed = false;
+                                }
+                                break;
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 self.refresh_context();
@@ -2121,23 +2210,19 @@ last edit: {}",
         }
     }
 
-    pub fn cells_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut CellView> {
-        self.items.iter_mut().filter_map(|item| match item {
-            Item::Cell(cell) => Some(cell),
-            _ => None,
-        })
-    }
-
     pub fn toggle_cells(&mut self) {
-        let any_expanded = self
-            .items
-            .iter()
-            .any(|item| matches!(item, Item::Cell(cell) if cell.expanded));
+        let any_expanded = self.items.iter().any(|item| match item {
+            Item::Cell(cell) => cell.expanded,
+            Item::CellGroup { collapsed, .. } => !*collapsed,
+            _ => false,
+        });
         let target = !any_expanded;
         self.expand_all_cells = target;
         for item in &mut self.items {
-            if let Item::Cell(cell) = item {
-                cell.expanded = target;
+            match item {
+                Item::Cell(cell) => cell.expanded = target,
+                Item::CellGroup { collapsed, .. } => *collapsed = !target,
+                _ => {}
             }
         }
     }
@@ -2145,10 +2230,20 @@ last edit: {}",
     pub fn latest_bindings(&self) -> BTreeMap<String, Vec<dot_code_protocol::Binding>> {
         let mut bindings: BTreeMap<String, Vec<dot_code_protocol::Binding>> = BTreeMap::new();
         for item in &self.items {
-            if let Item::Cell(cell) = item {
-                if !cell.bindings.is_empty() {
-                    bindings.insert(cell.tool.clone(), cell.bindings.clone());
+            match item {
+                Item::Cell(cell) => {
+                    if !cell.bindings.is_empty() {
+                        bindings.insert(cell.tool.clone(), cell.bindings.clone());
+                    }
                 }
+                Item::CellGroup { cells, .. } => {
+                    for cell in cells {
+                        if !cell.bindings.is_empty() {
+                            bindings.insert(cell.tool.clone(), cell.bindings.clone());
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         for name in &self.available_tools {
@@ -2468,7 +2563,41 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
             _ => {}
         }
     }
-    items
+    group_history_items(items)
+}
+
+fn group_history_items(items: Vec<Item>) -> Vec<Item> {
+    let mut out = Vec::new();
+    let mut pending: Vec<CellView> = Vec::new();
+    let flush = |pending: &mut Vec<CellView>, out: &mut Vec<Item>| {
+        if pending.is_empty() {
+            return;
+        }
+        if pending.len() == 1 {
+            out.push(Item::Cell(pending.pop().unwrap()));
+        } else {
+            out.push(Item::CellGroup {
+                cells: std::mem::take(pending),
+                collapsed: true,
+            });
+        }
+    };
+    for item in items {
+        match item {
+            Item::Cell(cell) if !cell.expanded && !cell.running => {
+                pending.push(cell);
+                if pending.len() >= TOOL_GROUP_SIZE {
+                    flush(&mut pending, &mut out);
+                }
+            }
+            other => {
+                flush(&mut pending, &mut out);
+                out.push(other);
+            }
+        }
+    }
+    flush(&mut pending, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -2845,13 +2974,90 @@ mod slash_tests {
         let cells: Vec<&CellView> = app
             .items
             .iter()
-            .filter_map(|item| match item {
-                Item::Cell(cell) => Some(cell),
-                _ => None,
+            .flat_map(|item| match item {
+                Item::Cell(cell) => vec![cell],
+                Item::CellGroup { cells, .. } => cells.iter().collect(),
+                _ => Vec::new(),
             })
             .collect();
+        assert_eq!(cells.len(), 2);
         assert!(!cells[0].expanded);
         assert!(cells[1].expanded);
+        let group = app
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::CellGroup { cells, collapsed } => Some((cells, collapsed)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(!group.1, "failed call must expand its group for visibility");
+    }
+
+    #[test]
+    fn consecutive_tool_calls_group_in_chunks_and_toggle() {
+        let mut app = app();
+        for index in 0..7 {
+            let id = format!("c{index}");
+            app.apply_event(AgentEvent::ToolStarted {
+                call_id: id.clone(),
+                tool: "bash".into(),
+                action: "eval".into(),
+                description: if index == 0 {
+                    "prepare build".into()
+                } else {
+                    String::new()
+                },
+                code: format!("echo {index}"),
+            });
+            app.apply_event(AgentEvent::ToolFinished {
+                call_id: id,
+                tool: "bash".into(),
+                action: "eval".into(),
+                status: 0,
+                duration_ms: 10,
+                output_path: String::new(),
+                output_preview: "ok".into(),
+                bindings: Vec::new(),
+                table: None,
+                conflict: false,
+            });
+        }
+        let groups: Vec<&Item> = app
+            .items
+            .iter()
+            .filter(|item| matches!(item, Item::CellGroup { .. }))
+            .collect();
+        assert_eq!(groups.len(), 2);
+        match groups[0] {
+            Item::CellGroup { cells, collapsed } => {
+                assert_eq!(cells.len(), TOOL_GROUP_SIZE);
+                assert!(collapsed);
+            }
+            _ => unreachable!(),
+        }
+        match groups[1] {
+            Item::CellGroup { cells, collapsed } => {
+                assert_eq!(cells.len(), 7 - TOOL_GROUP_SIZE);
+                assert!(collapsed);
+            }
+            _ => unreachable!(),
+        }
+        app.toggle_group("c0");
+        assert!(matches!(
+            app.items[0],
+            Item::CellGroup {
+                collapsed: false,
+                ..
+            }
+        ));
+        app.toggle_cell("c1");
+        match &app.items[0] {
+            Item::CellGroup { cells, .. } => assert!(cells[1].expanded),
+            _ => unreachable!(),
+        }
+        app.toggle_cells();
+        assert!(matches!(app.items[0], Item::CellGroup { .. }));
     }
 
     #[test]

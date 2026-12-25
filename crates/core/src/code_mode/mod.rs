@@ -66,7 +66,7 @@ pub fn tool_specs(manifests: &[Manifest], auto: bool) -> Vec<ToolSpec> {
                     },
                     "description": {
                         "type": "string",
-                        "description": "Briefly describe the purpose of this cell in the user's language."
+                        "description": "Briefly describe the purpose of this cell or the batch it starts in the user's language. Optional per call; in a run of consecutive calls, the first call of each batch (up to 5) must describe what the batch is doing."
                     },
                     "editing": {
                         "type": "array",

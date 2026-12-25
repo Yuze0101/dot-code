@@ -300,6 +300,7 @@ fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
 fn execute_click_action(app: &mut App, action: ClickAction) {
     match action {
         ClickAction::ToggleCell(call_id) => app.toggle_cell(&call_id),
+        ClickAction::ToggleCellGroup(call_id) => app.toggle_group(&call_id),
         ClickAction::FollowBottom => app.follow_bottom(),
         ClickAction::ToggleReasoning(index) => app.toggle_reasoning_item(index),
         ClickAction::PickerRow(rank) => {

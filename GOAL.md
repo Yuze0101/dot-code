@@ -238,6 +238,13 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   per-request detail shows tok/s; live running status shows tok/s; info strip shows live cache %
   when usage known. Tests updated.
 
+- 2026-12-25: Tool-call grouping: consecutive successful calls collapse into `Item::CellGroup`
+  (max `TOOL_GROUP_SIZE` = 5) rendered as one summary header (`bash ×5 · batch description ·
+  total ms · ▸`); click toggles group, expanded groups indent cells whose headers still toggle
+  individually; failed/conflict auto-expands group; history resume groups too; prompt/tool schema
+  make per-call descriptions optional but require a batch description on the first call of each
+  batch (up to 5). Tests for grouping, toggling, rendering/cache key.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -234,11 +234,15 @@ outputs are pretty-printed and token-colored, SQL/table previews use box-drawn a
 and cell headers show diff stats (`+N/-M`) and output size; expanded code uses lightweight
 syntax coloring for JavaScript/SQL/Bash/JSON. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons, collapsed reasoning
 (summary of the last two lines, `Ctrl+R` or click to expand), and auto-expanding failed/conflict
-cells. The empty session shows a designed welcome panel (session/workspace/model summary,
+cells. Consecutive successful tool calls auto-collapse into a group of up to 5
+(`✓ bash ×5 · <batch description> · total ms · ▸`); clicking the group header expands
+its calls, and per-call descriptions are optional while the first call of each batch carries
+the batch description. The empty session shows a designed welcome panel (session/workspace/model summary,
 shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
 bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
 next notice); errors and important events stay in the transcript. Collapsed tool cells render
-as a single dim line (header only); expand with click or `Ctrl+O`. User messages render as a shaded full-width prompt block with `❯`; successful expandable
+as a single dim line (header only); expand with click or `Ctrl+O`; groups of consecutive calls
+collapse into one summary line and expand to indented cells. User messages render as a shaded full-width prompt block with `❯`; successful expandable
 content (code/output/table) is dim; normal user/assistant body text stays at default brightness;
 errors keep semantic red/yellow. The system guidance asks the model to send a brief one/two
 sentence message explaining what it is about to do before its first tool call or extended
@@ -260,7 +264,7 @@ the input. The palette stays open while the command name has no whitespace.
 Mouse support is enabled: **drag to select text and it is copied automatically on release**
 (highlighted while selected; `Esc` clears selection). Copy uses the native clipboard helper
 (`wl-copy`, `xclip`/`xsel`, `pbcopy`, `clip.exe`) with an OSC 52 terminal fallback for SSH or
-multiplexers. A plain click still works: click a cell header to expand/collapse that cell,
+multiplexers. A plain click still works: click a cell header (or a collapsed cell-group header) to expand/collapse it,
 wheel scrolls the transcript (or moves selection inside pickers and overlays), click picker
 rows to select and click again to apply, and click rows in `/peers` or `/stats` to select them.
 `Shift+drag` remains available for terminal-native selection. Failed/conflicting cells auto-expand; successful cells stay collapsed

@@ -218,6 +218,32 @@ fn highlight_line(line: Line<'static>, query: &str) -> Line<'static> {
     Line::from(spans)
 }
 
+fn hash_cell(cell: &CellView, spinner: &str, hasher: &mut DefaultHasher) {
+    cell.call_id.hash(hasher);
+    cell.tool.hash(hasher);
+    cell.action.hash(hasher);
+    cell.description.hash(hasher);
+    cell.code.hash(hasher);
+    cell.running.hash(hasher);
+    cell.status.hash(hasher);
+    cell.output.hash(hasher);
+    cell.output_path.hash(hasher);
+    cell.duration_ms.hash(hasher);
+    cell.conflict.hash(hasher);
+    cell.expanded.hash(hasher);
+    if cell.running {
+        spinner.hash(hasher);
+    }
+    cell.bindings.hash(hasher);
+    if let Some(table) = &cell.table {
+        table.columns.hash(hasher);
+        table.rows.hash(hasher);
+        table.total_rows.hash(hasher);
+        table.total_columns.hash(hasher);
+        table.cached_rows.hash(hasher);
+    }
+}
+
 fn item_key(item: &Item, spinner: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     match item {
@@ -253,28 +279,14 @@ fn item_key(item: &Item, spinner: &str) -> u64 {
         }
         Item::Cell(cell) => {
             8u8.hash(&mut hasher);
-            cell.call_id.hash(&mut hasher);
-            cell.tool.hash(&mut hasher);
-            cell.action.hash(&mut hasher);
-            cell.description.hash(&mut hasher);
-            cell.code.hash(&mut hasher);
-            cell.running.hash(&mut hasher);
-            cell.status.hash(&mut hasher);
-            cell.output.hash(&mut hasher);
-            cell.output_path.hash(&mut hasher);
-            cell.duration_ms.hash(&mut hasher);
-            cell.conflict.hash(&mut hasher);
-            cell.expanded.hash(&mut hasher);
-            if cell.running {
-                spinner.hash(&mut hasher);
-            }
-            cell.bindings.hash(&mut hasher);
-            if let Some(table) = &cell.table {
-                table.columns.hash(&mut hasher);
-                table.rows.hash(&mut hasher);
-                table.total_rows.hash(&mut hasher);
-                table.total_columns.hash(&mut hasher);
-                table.cached_rows.hash(&mut hasher);
+            hash_cell(cell, spinner, &mut hasher);
+        }
+        Item::CellGroup { cells, collapsed } => {
+            9u8.hash(&mut hasher);
+            collapsed.hash(&mut hasher);
+            cells.len().hash(&mut hasher);
+            for cell in cells {
+                hash_cell(cell, spinner, &mut hasher);
             }
         }
     }
@@ -326,7 +338,7 @@ fn render_item(
     width: usize,
     spinner: &str,
     lines: &mut Vec<Line<'static>>,
-    cell_headers: &mut Vec<(String, usize)>,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
     let dim = dim_style();
     let normal = Style::default();
@@ -346,6 +358,9 @@ fn render_item(
             render_reasoning(lines, text, *expanded, width);
         }
         Item::Cell(cell) => draw_cell(lines, cell, width, spinner, cell_headers),
+        Item::CellGroup { cells, collapsed } => {
+            render_cell_group(lines, cells, *collapsed, width, spinner, cell_headers);
+        }
         Item::Notice(text) => {
             push_text_lines(lines, text, width, "· ", "  ", dim, dim);
         }
@@ -877,13 +892,13 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                     }
                 }
             }
-            for (call_id, local_index) in &entry.cell_headers {
+            for (action, local_index) in &entry.cell_headers {
                 let global = offset + *local_index;
                 if global >= visible_start && global < visible_end {
                     let y = area.y + (global - visible_start) as u16;
                     app.click_regions.push(ClickRegion {
                         rect: Rect::new(area.x, y, area.width.saturating_sub(1), 1),
-                        action: ClickAction::ToggleCell(call_id.clone()),
+                        action: action.clone(),
                     });
                 }
             }
@@ -1027,12 +1042,106 @@ fn format_size(bytes: usize) -> String {
     }
 }
 
+fn render_cell_group(
+    lines: &mut Vec<Line<'static>>,
+    cells: &[CellView],
+    collapsed: bool,
+    width: usize,
+    spinner: &str,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
+) {
+    let Some(first) = cells.first() else {
+        return;
+    };
+    let running = cells.iter().any(|cell| cell.running);
+    let conflicts = cells.iter().filter(|cell| cell.conflict).count();
+    let failures = cells
+        .iter()
+        .filter(|cell| !cell.running && !cell.conflict && cell.status != 0)
+        .count();
+    let (marker, base_style) = if running {
+        let frame = SPINNER
+            .iter()
+            .position(|glyph| *glyph == spinner)
+            .unwrap_or(0);
+        (
+            BLOCK_SPINNER[frame % BLOCK_SPINNER.len()].to_string(),
+            accent_style(),
+        )
+    } else if conflicts > 0 {
+        ("!".to_string(), warn_style())
+    } else if failures > 0 {
+        ("✗".to_string(), error_style())
+    } else {
+        ("✓".to_string(), success_style())
+    };
+    let header_style = base_style.add_modifier(Modifier::BOLD);
+    let same_tool = cells.iter().all(|cell| cell.tool == first.tool);
+    let tool_label = if same_tool {
+        format!("{} ×{}", first.tool, cells.len())
+    } else {
+        format!("{} calls", cells.len())
+    };
+    let mut header_parts: Vec<(String, Style)> = vec![
+        (format!(" {marker} "), header_style),
+        (tool_label, header_style),
+    ];
+    let summary = cells
+        .iter()
+        .map(|cell| cell.description.trim())
+        .find(|description| !description.is_empty());
+    if let Some(summary) = summary {
+        header_parts.push((format!(" · {summary}"), dim_style()));
+    }
+    if running {
+        let frame = SPINNER
+            .iter()
+            .position(|glyph| *glyph == spinner)
+            .unwrap_or(0);
+        let dots = "·".repeat(1 + frame % 3);
+        header_parts.push((format!(" · working{dots}"), dim_style()));
+    } else {
+        let total_ms: u64 = cells.iter().map(|cell| cell.duration_ms).sum();
+        header_parts.push((format!(" · {total_ms}ms"), dim_style()));
+        if failures > 0 {
+            header_parts.push((
+                format!(" · {failures} failed"),
+                error_style().add_modifier(Modifier::BOLD),
+            ));
+        }
+        if conflicts > 0 {
+            header_parts.push((
+                format!(" · {conflicts} conflict"),
+                warn_style().add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    header_parts.push((
+        format!(" · {}", if collapsed { "▸" } else { "▾" }),
+        dim_style(),
+    ));
+    cell_headers.push((
+        ClickAction::ToggleCellGroup(first.call_id.clone()),
+        lines.len(),
+    ));
+    lines.push(Line::from(fit_spans(header_parts, width)));
+    if !collapsed {
+        for cell in cells {
+            let before = lines.len();
+            draw_cell(lines, cell, width.saturating_sub(2), spinner, cell_headers);
+            for line in &mut lines[before..] {
+                line.spans.insert(0, Span::styled("  ", dim_style()));
+            }
+        }
+    }
+}
+
 fn draw_cell(
     lines: &mut Vec<Line<'static>>,
     cell: &CellView,
     width: usize,
     spinner: &str,
-    cell_headers: &mut Vec<(String, usize)>,
+    cell_headers: &mut Vec<(ClickAction, usize)>,
 ) {
     let subtle_action = matches!(cell.action.as_str(), "inspect" | "stack" | "pop" | "help");
     let (marker, base_style) = if cell.running {
@@ -1098,7 +1207,7 @@ fn draw_cell(
         format!(" · {}", if cell.expanded { "▾" } else { "▸" }),
         dim_style(),
     ));
-    cell_headers.push((cell.call_id.clone(), lines.len()));
+    cell_headers.push((ClickAction::ToggleCell(cell.call_id.clone()), lines.len()));
     lines.push(Line::from(fit_spans(header_parts, width)));
     let output_style = if cell.status == 0 {
         dim_style()
@@ -2191,6 +2300,68 @@ mod tests {
                 .map(line_text)
                 .any(|line| line.contains("one"))
         );
+    }
+
+    #[test]
+    fn collapsed_cell_group_renders_one_summary_line() {
+        let cell = |id: &str, description: &str| CellView {
+            call_id: id.into(),
+            tool: "bash".into(),
+            action: "eval".into(),
+            description: description.into(),
+            code: "echo hi".into(),
+            running: false,
+            status: 0,
+            output: String::new(),
+            output_path: String::new(),
+            duration_ms: 12,
+            bindings: Vec::new(),
+            table: None,
+            conflict: false,
+            expanded: false,
+        };
+        let cells = vec![
+            cell("c1", "run the test suite"),
+            cell("c2", ""),
+            cell("c3", ""),
+        ];
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_item(
+            &Item::CellGroup {
+                cells: cells.clone(),
+                collapsed: true,
+            },
+            80,
+            "⠋",
+            &mut lines,
+            &mut headers,
+        );
+        assert_eq!(lines.len(), 1);
+        let text = line_text(&lines[0]);
+        assert!(text.contains("bash ×3"));
+        assert!(text.contains("run the test suite"));
+        assert_eq!(headers.len(), 1);
+        assert!(matches!(
+            headers[0].0,
+            ClickAction::ToggleCellGroup(ref id) if id == "c1"
+        ));
+
+        let mut expanded = Vec::new();
+        let mut expanded_headers = Vec::new();
+        render_item(
+            &Item::CellGroup {
+                cells,
+                collapsed: false,
+            },
+            80,
+            "⠋",
+            &mut expanded,
+            &mut expanded_headers,
+        );
+        assert_eq!(expanded.len(), 4, "group header + three collapsed cells");
+        assert_eq!(expanded_headers.len(), 4);
+        assert!(line_text(&expanded[1]).contains("bash · eval"));
     }
 
     #[test]

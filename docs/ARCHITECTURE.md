@@ -250,7 +250,11 @@ models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fat
 Visual language follows the terminal theme (default foreground + bold/dim/reverse, restrained
 ANSI semantic colors); the header is compact (badge/title/name left, status+spinner+elapsed
 right) and id/cwd/model details sit in the info strip; transcript items use Unicode-minimal markers and subtle action categories (`eval` work glyphs, dim `◇` inspect probes, `≡`/`↩` stack/pop, `?` help; non-work actions collapse to a single-line preview); reasoning is collapsed to the last two lines with `+N lines` and
-expands on click or `Ctrl+R`; failed/conflict cells auto-expand; empty sessions show a welcome
+expands on click or `Ctrl+R`; consecutive successful tool calls collapse into a `CellGroup` of
+up to `TOOL_GROUP_SIZE` (5) calls showing one summary header (`bash ×N`, first non-empty batch
+description, summed duration, failure/conflict counts); clicking a group header toggles it and
+expanded groups render indented cells whose headers remain individually clickable; failed or
+conflicting calls auto-expand their group; failed/conflict cells auto-expand; empty sessions show a welcome
 panel with workspace/model summary, key hints and recent sessions; overlays share thin dim
 borders and reversed selection; notices are transient footer status (4 s) while errors/events
 stay in the transcript. A shared visual component kit (`state::widgets` + metrics helpers) provides shade-density bars
