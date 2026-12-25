@@ -4,6 +4,7 @@
 //! code, fenced code blocks, links, bullet/ordered lists, block quotes,
 //! horizontal rules and task markers. Tables are intentionally left as plain
 //! text (pulldown-cmark table events stay disabled).
+use crate::widgets;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -21,7 +22,9 @@ enum MdKind {
         prefix: String,
         continuation: String,
     },
-    Code,
+    Code {
+        language: Option<String>,
+    },
     Rule,
     Blank,
 }
@@ -42,6 +45,7 @@ struct Builder {
     quote_depth: usize,
     in_code: bool,
     code_buffer: String,
+    code_language: Option<String>,
 }
 
 impl Builder {
@@ -56,6 +60,7 @@ impl Builder {
             quote_depth: 0,
             in_code: false,
             code_buffer: String::new(),
+            code_language: None,
         }
     }
 
@@ -158,21 +163,25 @@ impl Builder {
         self.active_item = false;
     }
 
-    fn start_code(&mut self) {
+    fn start_code(&mut self, language: Option<String>) {
         self.flush(false);
         self.in_code = true;
         self.code_buffer.clear();
+        self.code_language = language;
     }
 
     fn end_code(&mut self) {
         self.in_code = false;
         let code = std::mem::take(&mut self.code_buffer);
+        let language = self.code_language.take();
         let mut push_code = |text: &str| {
             if text.is_empty() {
                 return;
             }
             self.lines.push(MdLine {
-                kind: MdKind::Code,
+                kind: MdKind::Code {
+                    language: language.clone(),
+                },
                 spans: vec![MdSpan {
                     text: text.to_string(),
                     style: self.style(),
@@ -229,8 +238,15 @@ fn parse(text: &str, base_style: Style) -> Vec<MdLine> {
                     builder.quote_depth += 1;
                 }
                 Tag::CodeBlock(kind) => {
-                    let _ = matches!(kind, CodeBlockKind::Fenced(_));
-                    builder.start_code();
+                    let language = match kind {
+                        CodeBlockKind::Fenced(info) => info
+                            .split_whitespace()
+                            .next()
+                            .map(|word| word.to_ascii_lowercase())
+                            .filter(|word| !word.is_empty()),
+                        CodeBlockKind::Indented => None,
+                    };
+                    builder.start_code(language);
                 }
                 Tag::List(start) => {
                     builder.flush(false);
@@ -441,16 +457,31 @@ pub fn render_markdown(
                     Span::styled("─".repeat(count), dim),
                 ]));
             }
-            MdKind::Code => {
+            MdKind::Code { language } => {
                 let code_style = Style::default().fg(Color::LightCyan);
-                let spans = block
-                    .spans
-                    .into_iter()
-                    .map(|span| MdSpan {
-                        text: span.text,
-                        style: code_style,
-                    })
-                    .collect();
+                let spans: Vec<MdSpan> = if let Some(language) = language.as_deref() {
+                    block
+                        .spans
+                        .into_iter()
+                        .flat_map(|span| {
+                            widgets::highlight_code_line(&span.text, language)
+                                .into_iter()
+                                .map(|token| MdSpan {
+                                    text: token.content.into_owned(),
+                                    style: token.style,
+                                })
+                        })
+                        .collect()
+                } else {
+                    block
+                        .spans
+                        .into_iter()
+                        .map(|span| MdSpan {
+                            text: span.text,
+                            style: code_style,
+                        })
+                        .collect()
+                };
                 let code_width = rest_width.saturating_sub(2).max(4);
                 for wrapped in wrap_spans(spans, code_width) {
                     let prefix = if out.is_empty() {
@@ -554,6 +585,16 @@ mod tests {
         assert!(joined.contains("• two"));
         assert!(joined.contains("│ quoted"));
         assert!(joined.contains("│ fn main() {}"));
+        let rust_line = lines
+            .iter()
+            .find(|line| line.spans.iter().any(|span| span.content.contains("main")))
+            .expect("rust code line");
+        assert!(
+            rust_line.spans.iter().any(|span| span.content == "fn"
+                && span.style.fg == Some(Color::Cyan)
+                && span.style.add_modifier.contains(Modifier::BOLD)),
+            "fenced language drives syntax highlighting: {rust_line:?}"
+        );
         assert!(
             styles("a\n\n---\n\nb", 80)
                 .iter()

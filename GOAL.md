@@ -327,6 +327,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `README.md`-style code spans parse while base narration stays default white. Tests added for
   long-diff expansion and inline code markers.
 
+- 2026-12-25: Markdown code highlighting: fenced code blocks retain their fence language and
+  render through the shared lightweight syntax highlighter (Rust, JS/TS, Python, Bash/sh, SQL,
+  JSON, C/C++, Go; TOML/YAML get comment/string/number highlighting); inline code renders
+  without backticks and process narration uses inline Markdown parsing while keeping white
+  base text. Tests assert Rust fence keyword coloring.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -26,9 +26,25 @@ fn comment_style() -> Style {
     Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC)
 }
 
+fn normalize_language(tool: &str) -> &'static str {
+    match tool.to_ascii_lowercase().as_str() {
+        "js" | "jsx" | "mjs" | "javascript" => "javascript",
+        "ts" | "tsx" | "typescript" => "typescript",
+        "rs" | "rust" => "rust",
+        "py" | "python" => "python",
+        "sh" | "shell" | "zsh" | "bash" => "bash",
+        "json" | "jsonc" => "json",
+        "sql" => "sql",
+        "c" | "h" | "cpp" | "c++" | "cc" | "cxx" | "hpp" => "c",
+        "go" | "golang" => "go",
+        "toml" | "yaml" | "yml" => "hash-comment",
+        _ => "",
+    }
+}
+
 fn keywords(tool: &str) -> &'static [&'static str] {
-    match tool {
-        "javascript" | "json" => &[
+    match normalize_language(tool) {
+        "javascript" => &[
             "const",
             "let",
             "var",
@@ -56,6 +72,131 @@ fn keywords(tool: &str) -> &'static [&'static str] {
             "import",
             "export",
         ],
+        "typescript" => &[
+            "const",
+            "let",
+            "var",
+            "function",
+            "return",
+            "if",
+            "else",
+            "for",
+            "of",
+            "in",
+            "while",
+            "await",
+            "async",
+            "new",
+            "class",
+            "try",
+            "catch",
+            "throw",
+            "true",
+            "false",
+            "null",
+            "undefined",
+            "typeof",
+            "instanceof",
+            "import",
+            "export",
+            "interface",
+            "type",
+            "extends",
+            "implements",
+            "enum",
+            "public",
+            "private",
+            "protected",
+            "readonly",
+            "namespace",
+            "declare",
+            "abstract",
+            "as",
+            "from",
+        ],
+        "rust" => &[
+            "fn", "let", "mut", "pub", "use", "mod", "impl", "trait", "struct", "enum", "match",
+            "if", "else", "for", "while", "loop", "in", "return", "async", "await", "move", "ref",
+            "const", "static", "self", "Self", "super", "as", "where", "type", "dyn", "crate",
+            "unsafe", "extern", "true", "false", "break", "continue",
+        ],
+        "python" => &[
+            "def", "return", "if", "elif", "else", "for", "while", "in", "import", "from", "as",
+            "class", "with", "try", "except", "finally", "raise", "pass", "break", "continue",
+            "lambda", "yield", "async", "await", "True", "False", "None", "and", "or", "not", "is",
+        ],
+        "c" => &[
+            "int",
+            "char",
+            "void",
+            "return",
+            "if",
+            "else",
+            "for",
+            "while",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "struct",
+            "union",
+            "enum",
+            "typedef",
+            "static",
+            "const",
+            "unsigned",
+            "signed",
+            "long",
+            "short",
+            "float",
+            "double",
+            "sizeof",
+            "goto",
+            "extern",
+            "class",
+            "public",
+            "private",
+            "protected",
+            "namespace",
+            "template",
+            "typename",
+            "using",
+            "new",
+            "delete",
+            "nullptr",
+            "true",
+            "false",
+            "auto",
+        ],
+        "go" => &[
+            "package",
+            "import",
+            "func",
+            "var",
+            "const",
+            "type",
+            "struct",
+            "interface",
+            "if",
+            "else",
+            "for",
+            "range",
+            "return",
+            "go",
+            "defer",
+            "chan",
+            "map",
+            "switch",
+            "case",
+            "break",
+            "continue",
+            "select",
+            "nil",
+            "true",
+            "false",
+        ],
+        "json" => &["true", "false", "null"],
+        "hash-comment" => &["true", "false"],
         "sql" => &[
             "SELECT",
             "FROM",
@@ -115,7 +256,7 @@ fn keywords(tool: &str) -> &'static [&'static str] {
 
 fn is_keyword(word: &str, tool: &str) -> bool {
     let words = keywords(tool);
-    if tool == "sql" {
+    if normalize_language(tool) == "sql" {
         words
             .iter()
             .any(|keyword| keyword.eq_ignore_ascii_case(word))
@@ -138,10 +279,15 @@ pub fn highlight_code_line(line: &str, tool: &str) -> Vec<Span<'static>> {
     while i < chars.len() {
         let ch = chars[i];
         let rest: String = chars[i..].iter().collect();
-        let comment = match tool {
-            "bash" => ch == '#' && (i == 0 || chars[i - 1].is_whitespace()),
+        let language = normalize_language(tool);
+        let comment = match language {
+            "bash" | "python" | "hash-comment" => {
+                ch == '#' && (language != "bash" || i == 0 || chars[i - 1].is_whitespace())
+            }
             "sql" => rest.starts_with("--") || rest.starts_with("/*"),
-            "javascript" => rest.starts_with("//") || rest.starts_with("/*"),
+            "javascript" | "typescript" | "rust" | "c" | "go" => {
+                rest.starts_with("//") || rest.starts_with("/*")
+            }
             _ => false,
         };
         if comment {

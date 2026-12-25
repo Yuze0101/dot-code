@@ -234,7 +234,9 @@ On TurnFinished the whole work trace auto-collapses to
 the header to expand; failed/conflicting turns stay expanded; `Ctrl+O` toggles all work,
 activities and cells; `Ctrl+R` reasoning). Text streamed before tool calls becomes work
 narration, while only the final assistant response renders as Markdown (headings, emphasis,
-inline/fenced code, lists, quotes, links, rules, task markers) without a `●` prefix. Declared
+inline code without literal backticks, fenced code blocks with lightweight language-aware
+syntax highlighting for Rust/JS/TS/Python/Bash/SQL/JSON/C/C++/Go, lists, quotes, links, rules,
+task markers) without a `●` prefix. Declared
 `editing` baselines collect per-file status/added/removed/diff even without peering (with a
 unified-diff fallback), persist in the session `edits.json` sidecar and restore on history
 load; `/stats` and `dot-code stats` aggregate edited-file totals. The empty session shows a
