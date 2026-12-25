@@ -356,6 +356,7 @@ const OVERLAY_BG: Color = Color::Indexed(235);
 const DIFF_BASE_BG: Color = Color::Rgb(27, 30, 32);
 const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
+const HOVER_BG: Color = Color::Indexed(238);
 
 fn image_chip(summary: &ImageSummary) -> String {
     let mut label = summary.name.clone();
@@ -553,6 +554,7 @@ fn render_turn_final(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 
 fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
     let wrap_width = width.saturating_sub(2).max(8);
+    let text_style = Style::default().fg(Color::Cyan);
     let mut first = true;
     for paragraph in text.trim().split('\n') {
         let wrapped = wrap_text(paragraph, wrap_width);
@@ -560,8 +562,8 @@ fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usiz
             let prefix = if first { "• " } else { "  " };
             first = false;
             lines.push(Line::from(vec![
-                Span::styled(prefix.to_string(), dim_style()),
-                Span::styled(line, Style::default()),
+                Span::styled(prefix.to_string(), accent_style()),
+                Span::styled(line, text_style),
             ]));
         }
     }
@@ -616,10 +618,12 @@ fn render_diff_block(lines: &mut Vec<Line<'static>>, edit: &FileEdit, width: usi
             format!("✎ {} ", truncate_display(&edit.path, path_budget)),
             heading_style().bg(edit_bg),
         ),
-        (format!("+{}", edit.added), success_style().bg(edit_bg)),
-        (" ".to_string(), Style::default().bg(edit_bg)),
-        (format!("-{}", edit.removed), error_style().bg(edit_bg)),
     ];
+    if edit.added > 0 || edit.removed > 0 {
+        header.push((format!("+{}", edit.added), success_style().bg(edit_bg)));
+        header.push((" ".to_string(), Style::default().bg(edit_bg)));
+        header.push((format!("-{}", edit.removed), error_style().bg(edit_bg)));
+    }
     if edit.status == "added" || edit.status == "deleted" {
         header.push((format!(" {}", edit.status), dim_style().bg(edit_bg)));
     }
@@ -759,7 +763,17 @@ fn render_activity(
     let header_base = if running {
         accent_style().add_modifier(Modifier::BOLD)
     } else {
-        Style::default()
+        dim
+    };
+    let edit_files = if activity.kind == ActivityKind::Edits {
+        merge_activity_edits(&activity.cells)
+    } else {
+        Vec::new()
+    };
+    let effective_kind = if activity.kind == ActivityKind::Edits && edit_files.is_empty() {
+        ActivityKind::Commands
+    } else {
+        activity.kind
     };
     let mut parts: Vec<(String, Style)> = Vec::new();
     if running {
@@ -777,7 +791,7 @@ fn render_activity(
             dim,
         ));
     }
-    match activity.kind {
+    match effective_kind {
         ActivityKind::Explore => {
             let count = activity.cells.len();
             parts.push((
@@ -796,22 +810,27 @@ fn render_activity(
             ));
         }
         ActivityKind::Edits => {
-            let files = merge_activity_edits(&activity.cells);
-            let (added, removed) = edit_totals(&files);
-            let count = files.len();
+            let (added, removed) = edit_totals(&edit_files);
+            let count = edit_files.len();
             parts.push((
-                format!("Edited {count} file{} ", if count == 1 { "" } else { "s" }),
+                format!(
+                    "Edited {count} file{}{}",
+                    if count == 1 { "" } else { "s" },
+                    if added > 0 || removed > 0 { " " } else { "" }
+                ),
                 header_base,
             ));
-            parts.push((
-                format!("+{added}"),
-                success_style().add_modifier(Modifier::DIM),
-            ));
-            parts.push((" ".to_string(), dim));
-            parts.push((
-                format!("-{removed}"),
-                error_style().add_modifier(Modifier::DIM),
-            ));
+            if added > 0 || removed > 0 {
+                parts.push((
+                    format!("+{added}"),
+                    success_style().add_modifier(Modifier::DIM),
+                ));
+                parts.push((" ".to_string(), dim));
+                parts.push((
+                    format!("-{removed}"),
+                    error_style().add_modifier(Modifier::DIM),
+                ));
+            }
         }
         ActivityKind::Notebook => {
             let mut actions: Vec<&str> = Vec::new();
@@ -851,9 +870,8 @@ fn render_activity(
     if !activity.expanded {
         return;
     }
-    if activity.kind == ActivityKind::Edits {
-        let files = merge_activity_edits(&activity.cells);
-        for edit in &files {
+    if effective_kind == ActivityKind::Edits {
+        for edit in &edit_files {
             render_diff_block(lines, edit, width);
         }
         for cell in &activity.cells {
@@ -1262,6 +1280,31 @@ fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn apply_hover_highlight(frame: &mut Frame, app: &App) {
+    let Some((column, row)) = app.hover else {
+        return;
+    };
+    let Some(region) = app.click_regions.iter().rev().find(|region| {
+        let rect = region.rect;
+        column >= rect.x
+            && column < rect.x + rect.width
+            && row >= rect.y
+            && row < rect.y + rect.height
+    }) else {
+        return;
+    };
+    let rect = region.rect;
+    let buffer = frame.buffer_mut();
+    let area = buffer.area;
+    for y in rect.top()..rect.bottom() {
+        for x in rect.left()..rect.right() {
+            if x < area.right() && y < area.bottom() {
+                buffer[(x, y)].set_bg(HOVER_BG);
+            }
+        }
+    }
+}
+
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.click_regions.clear();
@@ -1290,6 +1333,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_slash_palette(frame, chunks[2], area, app, &matches);
         }
     }
+    apply_hover_highlight(frame, app);
     capture_screen(frame, app);
 }
 
@@ -1630,15 +1674,6 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     app.render_cache.entries = entries;
 }
 
-fn dim_span(mut span: Span<'static>) -> Span<'static> {
-    span.style = span.style.add_modifier(Modifier::DIM);
-    span
-}
-
-fn dim_line(line: Line<'static>) -> Line<'static> {
-    Line::from(line.spans.into_iter().map(dim_span).collect::<Vec<_>>())
-}
-
 fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
@@ -1680,22 +1715,17 @@ fn draw_cell(
         warn_style().add_modifier(Modifier::BOLD)
     } else if cell.status != 0 {
         error_style().add_modifier(Modifier::BOLD)
-    } else if subtle {
-        dim
     } else {
-        Style::default()
+        let _ = subtle;
+        dim
     };
     let mut header_parts: Vec<(String, Style)> = vec![
-        (format!(" {marker} "), marker_style),
+        (format!(" {} ", if cell.expanded { "▾" } else { "▸" }), dim),
+        (format!("{marker} "), marker_style),
         (format!("{} · {}", cell.tool, cell.action), header_style),
     ];
     if !cell.description.trim().is_empty() {
-        let desc_style = if cell.status != 0 || cell.conflict || cell.running {
-            header_style
-        } else {
-            Style::default()
-        };
-        header_parts.push((format!(" · {}", cell.description.trim()), desc_style));
+        header_parts.push((format!(" · {}", cell.description.trim()), header_style));
     }
     if cell.running {
         let frame = SPINNER
@@ -1728,7 +1758,6 @@ fn draw_cell(
             header_parts.push((format!(" · {}", format_size(cell.output.len())), dim));
         }
     }
-    header_parts.push((format!(" · {}", if cell.expanded { "▾" } else { "▸" }), dim));
     cell_headers.push((ClickAction::ToggleCell(cell.call_id.clone()), lines.len()));
     lines.push(Line::from(fit_spans(header_parts, width)));
     if !cell.expanded {
@@ -2890,6 +2919,7 @@ mod tests {
     #[test]
     fn turn_header_collapses_and_expanded_activity_shows_background_diff() {
         let mut turn = TurnView::new(1_700_000_000_000, false);
+        turn.work.push(WorkItem::Narration("plan the edit".into()));
         turn.work.push(WorkItem::Activity(ActivityView {
             id: "c1".into(),
             kind: ActivityKind::Edits,
@@ -2936,15 +2966,26 @@ mod tests {
             &mut expanded_headers,
         );
         let text: String = expanded.iter().map(line_text).collect();
+        assert!(text.contains("plan the edit"));
         assert!(text.contains("Edited 1 file"), "{text}");
+        let narration = expanded
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .find(|span| span.content.contains("plan the edit"))
+            .expect("narration span");
+        assert_eq!(
+            narration.style.fg,
+            Some(Color::Cyan),
+            "process narration is colored"
+        );
         let activity_label = expanded
             .iter()
             .flat_map(|line| line.spans.iter())
             .find(|span| span.content.contains("Edited 1 file"))
             .expect("activity label span");
         assert!(
-            !activity_label.style.add_modifier.contains(Modifier::DIM),
-            "expanded activity labels must stay readable, not dim"
+            activity_label.style.add_modifier.contains(Modifier::DIM),
+            "activity headers stay dim, not bright white"
         );
         assert!(text.contains("src/a.rs"));
         assert!(text.contains("+ new"), "{text}");
@@ -3279,6 +3320,18 @@ mod tests {
         assert!(!screen.contains('┄'), "composer dotted rule removed");
         assert!(!screen.contains('⠿'), "header badge removed");
         assert!(!screen.contains('█'), "permanent scrollbar removed");
+
+        let worked_row = screen
+            .lines()
+            .position(|line| line.contains("Worked for"))
+            .expect("worked header on screen") as u16;
+        app.hover = Some((6, worked_row));
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(6, worked_row)].bg,
+            HOVER_BG,
+            "hovered clickable Worked row is highlighted"
+        );
     }
 
     #[test]

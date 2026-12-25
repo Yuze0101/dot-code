@@ -11,3 +11,4 @@ pub mod metrics;
 pub mod pricing;
 pub mod provider;
 pub mod session;
+pub mod thinking;

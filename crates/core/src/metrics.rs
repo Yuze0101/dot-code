@@ -204,6 +204,10 @@ impl TurnRecorder {
         }
     }
 
+    pub fn started_at_ms(&self) -> u64 {
+        self.metrics.started_at_ms
+    }
+
     pub fn record_request(
         &mut self,
         step: usize,

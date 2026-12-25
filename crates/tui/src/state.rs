@@ -9,6 +9,7 @@ use dot_code_core::images::{self, ImageSummary, PreparedImage};
 use dot_code_core::metrics::{aggregate, read_session_metrics};
 use dot_code_core::provider::ModelInfo;
 use dot_code_core::session::TranscriptStore;
+use dot_code_core::thinking::{ThinkingBlock, read_session_thinking};
 use dot_code_host::{Config, Home, Session, SessionMeta};
 use dot_code_peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
 use ratatui::layout::Rect;
@@ -814,6 +815,7 @@ pub struct App {
     pub drag_start: Option<(u16, u16)>,
     pub pending_click: Option<ClickAction>,
     pub selection: Option<Selection>,
+    pub hover: Option<(u16, u16)>,
     pub screen_cells: Vec<Vec<String>>,
     pub render_cache: RenderCache,
     pub unseen_lines: usize,
@@ -885,6 +887,7 @@ impl App {
             drag_start: None,
             pending_click: None,
             selection: None,
+            hover: None,
             screen_cells: Vec::new(),
             render_cache: RenderCache::default(),
             unseen_lines: 0,
@@ -2294,11 +2297,11 @@ last edit: {}",
 
     pub fn apply_event(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TurnStarted => {
+            AgentEvent::TurnStarted { started_at_ms } => {
                 self.status = "thinking".to_string();
                 self.ticket = 0;
                 self.items.push(Item::Turn(TurnView::new(
-                    dot_code_peering::now_ms() as i64,
+                    started_at_ms as i64,
                     self.expand_all_reasoning,
                 )));
             }
@@ -2824,6 +2827,7 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
     };
     let edits_map = read_session_edits(&session.dir);
     let metrics = read_session_metrics(&session.dir);
+    let thinking = read_session_thinking(&session.dir);
     let mut entries: Vec<ParsedEntry> = Vec::new();
     for item in &context.items {
         let kind = item
@@ -2944,12 +2948,13 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
             _ => {}
         }
     }
-    build_history_items(entries, &metrics)
+    build_history_items(entries, &metrics, &thinking)
 }
 
 fn build_history_items(
     entries: Vec<ParsedEntry>,
     metrics: &[dot_code_core::metrics::TurnMetrics],
+    thinking: &[dot_code_core::thinking::TurnThinking],
 ) -> Vec<Item> {
     let mut items = Vec::new();
     let mut metric_index = 0usize;
@@ -2982,16 +2987,46 @@ fn build_history_items(
                 .unwrap_or(0),
             false,
         );
+        let blocks: Vec<ThinkingBlock> = metric
+            .and_then(|record| {
+                thinking
+                    .iter()
+                    .find(|entry| entry.started_at_ms == record.started_at_ms)
+            })
+            .map(|entry| entry.blocks.clone())
+            .unwrap_or_default();
+        let mut block_index = 0usize;
+        let mut cells_seen = 0usize;
+        let push_blocks = |turn: &mut TurnView, cells_seen: usize, block_index: &mut usize| {
+            while *block_index < blocks.len() && blocks[*block_index].after_calls <= cells_seen {
+                turn.work.push(WorkItem::Reasoning {
+                    text: blocks[*block_index].text.clone(),
+                    expanded: false,
+                });
+                *block_index += 1;
+            }
+        };
         for entry in &segment[..work_end] {
+            push_blocks(&mut turn, cells_seen, &mut block_index);
             match entry {
                 ParsedEntry::Assistant(text) => {
                     if !text.trim().is_empty() {
                         turn.work.push(WorkItem::Narration(text.clone()));
                     }
                 }
-                ParsedEntry::Cell(cell) => turn.push_cell(cell.clone()),
+                ParsedEntry::Cell(cell) => {
+                    turn.push_cell(cell.clone());
+                    cells_seen += 1;
+                }
                 ParsedEntry::User { .. } => {}
             }
+        }
+        while block_index < blocks.len() {
+            turn.work.push(WorkItem::Reasoning {
+                text: blocks[block_index].text.clone(),
+                expanded: false,
+            });
+            block_index += 1;
         }
         turn.final_text = final_text;
         turn.running = false;
@@ -3260,7 +3295,7 @@ mod slash_tests {
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        app.apply_event(AgentEvent::TurnStarted);
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
         app.apply_event(AgentEvent::ReasoningDelta { delta: text });
         let expanded = |app: &App| match app.items.last() {
             Some(Item::Turn(turn)) => match &turn.work[0] {
@@ -3401,7 +3436,7 @@ mod slash_tests {
     #[test]
     fn failed_and_conflicting_cells_auto_expand() {
         let mut app = app();
-        app.apply_event(AgentEvent::TurnStarted);
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
         app.apply_event(AgentEvent::ToolStarted {
             call_id: "c1".into(),
             tool: "bash".into(),
@@ -3466,7 +3501,7 @@ mod slash_tests {
     #[test]
     fn activity_groups_commands_inspect_and_edits_and_toggles() {
         let mut app = app();
-        app.apply_event(AgentEvent::TurnStarted);
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
         let finish =
             |app: &mut App, id: &str, action: &str, editing: Vec<String>, edits: Vec<FileEdit>| {
                 app.apply_event(AgentEvent::ToolStarted {
@@ -3570,7 +3605,7 @@ mod slash_tests {
     #[test]
     fn turn_finished_builds_edit_summary_and_turn_summary() {
         let mut app = app();
-        app.apply_event(AgentEvent::TurnStarted);
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
         app.apply_event(AgentEvent::TextDelta {
             delta: "plan".into(),
         });
@@ -3720,6 +3755,62 @@ mod slash_tests {
         assert_eq!(turn.calls, 1);
         assert_eq!(turn.files.len(), 1);
         assert!(turn.collapsed);
+    }
+
+    #[test]
+    fn history_restores_thinking_blocks_and_places_them_in_work_trace() {
+        use dot_code_core::thinking::{ThinkingBlock, record_turn_thinking};
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let transcript = serde_json::json!({
+            "version": 1,
+            "items": [
+                {"type":"message","role":"user","content":"do it"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"plan"}]},
+                {"type":"function_call","call_id":"c1","name":"bash","arguments":"{\"action\":\"eval\",\"code\":\"echo\"}"},
+                {"type":"function_call_output","call_id":"c1","output":"ok"},
+                {"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}
+            ]
+        });
+        std::fs::write(
+            session.dir.join("transcript.json"),
+            serde_json::to_vec_pretty(&transcript).unwrap(),
+        )
+        .unwrap();
+        let record = dot_code_core::metrics::TurnMetrics {
+            turn: 1,
+            started_at_ms: 12345,
+            duration_ms: 1000,
+            status: "completed".into(),
+            ..Default::default()
+        };
+        let mut record = record;
+        dot_code_core::metrics::append_turn_metrics(&session.dir, &mut record).unwrap();
+        record_turn_thinking(
+            &session.dir,
+            12345,
+            &[ThinkingBlock {
+                after_calls: 0,
+                text: "deep thoughts".into(),
+            }],
+        )
+        .unwrap();
+        let items = history_from_session(&session);
+        let turn = items
+            .iter()
+            .find_map(|item| match item {
+                Item::Turn(turn) => Some(turn),
+                _ => None,
+            })
+            .expect("restored turn");
+        assert_eq!(turn.final_text, "done");
+        assert!(
+            matches!(&turn.work[0], WorkItem::Reasoning { text, .. } if text == "deep thoughts")
+        );
+        assert!(matches!(&turn.work[1], WorkItem::Narration(text) if text == "plan"));
+        let cells = cells_of_turn(turn);
+        assert_eq!(cells.len(), 1);
     }
 
     #[test]

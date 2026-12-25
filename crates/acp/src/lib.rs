@@ -757,7 +757,7 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
                 )}
             }),
         ),
-        AgentEvent::TurnStarted
+        AgentEvent::TurnStarted { .. }
         | AgentEvent::UserMessage { .. }
         | AgentEvent::AssistantMessage { .. }
         | AgentEvent::TurnFinished { .. } => {}

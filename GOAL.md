@@ -307,6 +307,17 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   arrows, separators, durations and secondary metadata; reasoning is italic without dim.
   Tests updated for alignment and non-dim activity labels.
 
+- 2026-12-25: Work-trace/hover/thinking polish: process narration colored cyan, activity headers
+  and successful cell headers dim again (only narration colored); cell expand arrow moved to
+  the left; hover (crossterm any-motion tracking) highlights every clickable region with
+  `Indexed(238)` background; edited-file summary drops zero-line/no-diff entries (and edits
+  with empty merged files fall back to `Ran N commands`), `MAX_DIFF_SOURCE_BYTES` raised to
+  2 MiB so larger source files (render.rs/state.rs) produce real diffs; per-turn reasoning
+  blocks persisted to session `thinking.json` by the agent (keyed by turn started_at_ms with
+  after_calls placement) and restored into work trace on history; AgentEvent::TurnStarted
+  carries started_at_ms. Tests for thinking sidecar/history restore, zero-edit filtering,
+  narration/activity styling and hover highlight.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -97,6 +97,8 @@ journal.jsonl      append-only audit events
 outputs/           full cell output files and job logs
 outbox.md          plan source of truth for peers
 metrics/turns.jsonl per-turn harness telemetry (JSONL; see below)
+edits.json         per-call declared-edit summaries/diffs for TUI history
+thinking.json      per-turn reasoning blocks for TUI work-trace restore (never sent to provider)
 peer/seen.json     digest cursor + read message IDs (owner-written)
 peer/profile.json  optional peer name/role set by `peer label`
 tmp/               private session temporary directory (DOT_CODE_SESSION_TMP)

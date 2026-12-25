@@ -262,7 +262,9 @@ merged per-file diff blocks with dark tinted backgrounds, line numbers and `+/-`
 (click a cell for code/output/tables); failed/conflict cells auto-expand. `finish_active_turn`
 recomputes calls/probes/failures/files/lines and collapses on `TurnFinished`; `history_from_session`
 rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json` + metrics
-(duration/clock), so resumed sessions keep collapsible turns. A shared visual kit
+(duration/clock) plus `thinking.json` reasoning blocks keyed by turn started_at_ms, so resumed
+sessions keep collapsible turns and their thinking blocks without sending reasoning back to the
+provider. A shared visual kit
 (`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
 dotted overlays and aligned tables; dot-matrix wordmark is welcome-only. User messages and
 composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages

@@ -369,7 +369,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
                     println!();
                 }
             }
-            AgentEvent::TurnStarted
+            AgentEvent::TurnStarted { .. }
             | AgentEvent::UserMessage { .. }
             | AgentEvent::UsageUpdated { .. } => {}
         }
@@ -401,7 +401,9 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
 
 fn event_json(event: &AgentEvent) -> Value {
     match event {
-        AgentEvent::TurnStarted => json!({"type":"turn_started"}),
+        AgentEvent::TurnStarted { started_at_ms } => {
+            json!({"type":"turn_started","started_at_ms":started_at_ms})
+        }
         AgentEvent::UserMessage { text, images } => json!({
             "type":"user_message","text":text,"images":images
         }),

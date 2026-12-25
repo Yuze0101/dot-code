@@ -14,6 +14,7 @@ use crate::provider::{
     build_provider,
 };
 use crate::session::TranscriptStore;
+use crate::thinking::ThinkingBlock;
 use dot_code_peering::{
     PeerSession, capture_declared_baseline, collect_declared_edits, publish_declared_changes,
 };
@@ -27,7 +28,9 @@ const MAX_MODEL_OUTPUT_CHARS: usize = 40_000;
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
-    TurnStarted,
+    TurnStarted {
+        started_at_ms: u64,
+    },
     UserMessage {
         text: String,
         images: Vec<ImageSummary>,
@@ -119,6 +122,24 @@ pub struct TurnOutcome {
     pub steps: usize,
     pub tool_calls: usize,
     pub cancelled: bool,
+}
+
+struct ThinkingRecorder {
+    session_dir: std::path::PathBuf,
+    started_at_ms: u64,
+    blocks: Vec<ThinkingBlock>,
+}
+
+impl Drop for ThinkingRecorder {
+    fn drop(&mut self) {
+        if !self.blocks.is_empty() {
+            let _ = crate::thinking::record_turn_thinking(
+                &self.session_dir,
+                self.started_at_ms,
+                &self.blocks,
+            );
+        }
+    }
 }
 
 pub struct Agent<'a> {
@@ -278,6 +299,12 @@ impl<'a> Agent<'a> {
             self.config.auto,
             self.applied_effort.as_deref(),
         );
+        let turn_started_ms = recorder.started_at_ms();
+        let mut thinking = ThinkingRecorder {
+            session_dir: self.runtime.session_dir().to_path_buf(),
+            started_at_ms: turn_started_ms,
+            blocks: Vec::new(),
+        };
         let image_urls: Vec<String> = images.iter().map(PreparedImage::data_url).collect();
         let user_item = if image_urls.is_empty() {
             context::user_message(user_text)
@@ -287,7 +314,9 @@ impl<'a> Agent<'a> {
         let mut transcript = self.store.load()?;
         transcript.items.push(user_item.clone());
         self.store.save_external(&transcript)?;
-        emit(AgentEvent::TurnStarted);
+        emit(AgentEvent::TurnStarted {
+            started_at_ms: turn_started_ms,
+        });
         emit(AgentEvent::UserMessage {
             text: user_text.to_string(),
             images: images
@@ -368,12 +397,20 @@ impl<'a> Agent<'a> {
             let request_items = transcript.items.clone();
 
             // Complete with bounded retries for pre-stream transient errors.
+            let calls_before = transcript
+                .items
+                .iter()
+                .filter(|item| {
+                    item.get("type").and_then(|value| value.as_str()) == Some("function_call")
+                })
+                .count();
             let mut attempt = 0u32;
             let output = loop {
                 attempt += 1;
                 let request_started = Instant::now();
                 let mut first_delta: Option<Duration> = None;
                 let mut reasoning_chars = 0usize;
+                let mut request_reasoning = String::new();
                 let mut on_event = |event: StreamEvent| {
                     if first_delta.is_none() {
                         first_delta = Some(request_started.elapsed());
@@ -382,6 +419,7 @@ impl<'a> Agent<'a> {
                         StreamEvent::TextDelta(delta) => emit(AgentEvent::TextDelta { delta }),
                         StreamEvent::ReasoningDelta(delta) => {
                             reasoning_chars += delta.chars().count();
+                            request_reasoning.push_str(&delta);
                             emit(AgentEvent::ReasoningDelta { delta })
                         }
                     }
@@ -397,8 +435,15 @@ impl<'a> Agent<'a> {
                     },
                     &mut on_event,
                 );
+                drop(on_event);
                 match result {
                     Ok(output) => {
+                        if !request_reasoning.trim().is_empty() {
+                            thinking.blocks.push(ThinkingBlock {
+                                after_calls: calls_before,
+                                text: request_reasoning.trim().to_string(),
+                            });
+                        }
                         let call_count = context::function_calls(&output.items).len();
                         recorder.record_request(
                             step,

@@ -202,6 +202,9 @@ pub fn merge_file_edits<'a>(edits: impl IntoIterator<Item = &'a FileEdit>) -> Ve
     let mut merged: Vec<FileEdit> = Vec::new();
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
     for edit in edits {
+        if edit.added == 0 && edit.removed == 0 && edit.diff.trim().is_empty() {
+            continue;
+        }
         if let Some(&existing_index) = index.get(&edit.path) {
             let existing = &mut merged[existing_index];
             existing.added += edit.added;
@@ -341,6 +344,18 @@ diff --git a/gone.txt b/gone.txt\n\
         assert_eq!((merged[0].added, merged[0].removed), (6, 3));
         assert_eq!(merged[0].diff, "three");
         assert_eq!(edit_totals(&merged), (9, 3));
+    }
+
+    #[test]
+    fn zero_line_edits_are_dropped_when_merging() {
+        let empty = FileEdit {
+            path: "big.bin".into(),
+            status: "modified".into(),
+            added: 0,
+            removed: 0,
+            diff: String::new(),
+        };
+        assert!(merge_file_edits([&empty]).is_empty());
     }
 
     #[test]

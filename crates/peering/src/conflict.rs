@@ -14,7 +14,7 @@ use std::path::Path;
 
 const MAX_RECENT_CHANGES: usize = 32;
 const MAX_DIFF_BYTES: usize = 4096;
-const MAX_DIFF_SOURCE_BYTES: usize = 64 * 1024;
+const MAX_DIFF_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 
 impl PeerSession {
     /// Validate declared editing paths against the request watermark and

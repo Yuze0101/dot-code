@@ -344,6 +344,7 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
+    app.hover = Some((mouse.column, mouse.row));
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if let Some(picker) = app.picker.as_mut() {
