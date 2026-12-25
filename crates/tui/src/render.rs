@@ -9,12 +9,17 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Dot-matrix brand spinner (breathing fill, Braille dots).
+const SPINNER: [&str; 16] = [
+    "⡀", "⡄", "⡆", "⡇", "⣇", "⣧", "⣷", "⣿", "⣿", "⣷", "⣧", "⣇", "⡇", "⡆", "⡄", "⡀",
+];
+/// Shade-density spinner for running cells (not brand dot-matrix).
+const BLOCK_SPINNER: [&str; 8] = ["░", "▒", "▓", "█", "▓", "▒", "░", "▒"];
 
 fn dim_style() -> Style {
     Style::default().add_modifier(Modifier::DIM)
@@ -44,6 +49,39 @@ fn warn_style() -> Style {
 
 fn selected_style() -> Style {
     Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+}
+
+/// Slow moving brightness shimmer for active status text (Codex-like).
+fn shimmer_line(text: &str, tick: u64) -> Vec<Span<'static>> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    let span = chars.len() + 6;
+    let center = (tick / 2) as isize % span as isize - 3;
+    let mut spans = Vec::new();
+    for (index, ch) in chars.into_iter().enumerate() {
+        let distance = (index as isize - center).unsigned_abs();
+        let style = if distance <= 2 {
+            heading_style()
+        } else {
+            dim_style()
+        };
+        spans.push(Span::styled(ch.to_string(), style));
+    }
+    spans
+}
+
+fn dotted_title_line(title: &str, width: usize) -> Line<'static> {
+    let label = format!(" {title} ");
+    let label_width = UnicodeWidthStr::width(label.as_str());
+    let remaining = width.saturating_sub(label_width + 2);
+    let parts = vec![
+        ("┄┄".to_string(), dim_style()),
+        (label, accent_style()),
+        ("┄".repeat(remaining), dim_style()),
+    ];
+    Line::from(fit_spans(parts, width))
 }
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -316,19 +354,87 @@ fn render_item(
     }
 }
 
-fn horizontal_rule(width: usize) -> Line<'static> {
-    Line::from(Span::styled("─".repeat(width.max(1)), dim_style()))
+fn dot_glyph(ch: char) -> Option<[&'static str; 7]> {
+    match ch {
+        'D' => Some([
+            "11110", "10001", "10001", "10001", "10001", "10001", "11110",
+        ]),
+        'O' => Some([
+            "01110", "10001", "10001", "10001", "10001", "10001", "01110",
+        ]),
+        'T' => Some([
+            "11111", "00100", "00100", "00100", "00100", "00100", "00100",
+        ]),
+        'C' => Some([
+            "01110", "10001", "10000", "10000", "10000", "10001", "01110",
+        ]),
+        'E' => Some([
+            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
+        ]),
+        _ => None,
+    }
+}
+
+fn dot_wordmark_lines(width: usize) -> Option<Vec<Line<'static>>> {
+    if width < 50 {
+        return None;
+    }
+    let word = "DOT CODE";
+    let mut lines = Vec::new();
+    for row in 0..7 {
+        let mut spans = vec![Span::styled("  ", Style::default())];
+        let mut first = true;
+        for ch in word.chars() {
+            if ch == ' ' {
+                spans.push(Span::styled("··", dim_style()));
+                first = false;
+                continue;
+            }
+            if !first {
+                spans.push(Span::styled("·", dim_style()));
+            }
+            first = false;
+            let glyph = dot_glyph(ch)?;
+            for pixel in glyph[row].chars() {
+                if pixel == '1' {
+                    spans.push(Span::styled("●", accent_style()));
+                } else {
+                    spans.push(Span::styled("·", dim_style()));
+                }
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    Some(lines)
 }
 
 fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
     let dim = dim_style();
     let mut lines = Vec::new();
-    lines.push(horizontal_rule(width));
     lines.push(Line::from(""));
-    lines.push(Line::from(vec![
-        Span::styled("  Dot Code", accent_style()),
-        Span::styled("   Freehand-style coding agent", dim),
-    ]));
+    if let Some(logo) = dot_wordmark_lines(width) {
+        lines.extend(logo);
+    } else {
+        lines.push(Line::from(Span::styled("  Dot Code", accent_style())));
+    }
+    lines.push(Line::from(""));
+    // Brand-only dot wave tagline (animated while the transcript is empty).
+    let phase = (app.tick as usize / 2) % 7;
+    let mut tagline = vec![Span::styled("  ", Style::default())];
+    for index in 0..7 {
+        if index > 0 {
+            tagline.push(Span::styled(" ", Style::default()));
+        }
+        let style = if index == phase {
+            accent_style()
+        } else {
+            dim_style()
+        };
+        tagline.push(Span::styled("●", style));
+    }
+    tagline.push(Span::styled("   Freehand-style coding agent", dim_style()));
+    lines.push(Line::from(tagline));
+    lines.push(Line::from(""));
     lines.push(Line::from(""));
     if let Some(info) = &app.info {
         let name = info
@@ -346,13 +452,13 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
             .map(|role| format!(" · {role}"))
             .unwrap_or_default();
         lines.push(Line::from(vec![
-            Span::styled("  session  ", dim),
+            Span::styled("  session    ", dim),
             Span::styled(format!("{}{}{}", info.title, name, role), heading_style()),
         ]));
         lines.push(Line::from(vec![
-            Span::styled("  workspace ", dim),
+            Span::styled("  workspace  ", dim),
             Span::styled(
-                truncate_display(&info.cwd.display().to_string(), width.saturating_sub(14)),
+                truncate_display(&info.cwd.display().to_string(), width.saturating_sub(16)),
                 Style::default(),
             ),
         ]));
@@ -361,7 +467,7 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
             .unwrap_or_else(|| "no model".to_string());
         let effort = app.current_effort().unwrap_or_else(|| "auto".to_string());
         lines.push(Line::from(vec![
-            Span::styled("  model    ", dim),
+            Span::styled("  model      ", dim),
             Span::styled(truncate_display(&model, 42), Style::default()),
             Span::styled(" · mode ", dim),
             Span::styled(info.tool.clone(), accent_style()),
@@ -370,7 +476,9 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
         ]));
     }
     lines.push(Line::from(""));
+    lines.push(Line::from(""));
     lines.push(Line::from(Span::styled("  Start", heading_style())));
+    lines.push(Line::from(""));
     lines.push(Line::from(
         "  Type a request and press Enter · type / for commands",
     ));
@@ -380,6 +488,7 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
     lines.push(Line::from(
         "  Mouse: click a cell/reasoning header to toggle · wheel scrolls",
     ));
+    lines.push(Line::from(""));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "  Recent sessions",
@@ -412,7 +521,6 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
         }
     }
     lines.push(Line::from(""));
-    lines.push(horizontal_rule(width));
     lines
 }
 
@@ -472,23 +580,46 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let info = app.info.as_ref();
     let title = info.map(|info| info.title.as_str()).unwrap_or("no session");
-    let status = if let Some(running) = &app.running {
-        format!(
-            "{} {} · {}s",
-            SPINNER[(app.tick as usize) % SPINNER.len()],
-            app.status,
-            running.started.elapsed().as_secs()
-        )
+    let (status_text, status_spans) = if let Some(running) = &app.running {
+        let secs = running.started.elapsed().as_secs();
+        let verb = if app.status == "thinking" {
+            let words = ["Thinking…", "Dotting…", "Pondering…", "Weaving…"];
+            words[(secs / 5) as usize % words.len()].to_string()
+        } else if let Some(mode) = app.status.strip_suffix(" eval") {
+            format!("Running {mode}…")
+        } else if let Some(mode) = app.status.strip_suffix(" inspect") {
+            format!("Inspecting {mode}…")
+        } else if app.status == "idle" {
+            "Working…".to_string()
+        } else {
+            format!("{}…", app.status)
+        };
+        let tail = format!(
+            " · {secs}s · ↓ {} tokens ",
+            format_tokens(app.output_tokens)
+        );
+        let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
+        let plain = format!("{spinner} {verb}{tail}");
+        let mut spans = vec![Span::styled(format!("{spinner} "), accent_style())];
+        spans.extend(shimmer_line(&verb, app.tick));
+        spans.push(Span::styled(tail, dim_style()));
+        (plain, spans)
     } else {
-        app.status.clone()
+        let status_style = match app.status.as_str() {
+            "error" => error_style(),
+            "cancelled" => warn_style(),
+            "idle" | "completed" => success_style(),
+            _ => accent_style(),
+        };
+        let plain = format!("{} ", app.status);
+        (
+            plain.clone(),
+            vec![Span::styled(
+                plain,
+                status_style.add_modifier(Modifier::BOLD),
+            )],
+        )
     };
-    let status_style = match app.status.as_str() {
-        "error" => error_style(),
-        "cancelled" => warn_style(),
-        "idle" | "completed" => success_style(),
-        _ => accent_style(),
-    };
-    let status_text = format!("{status} ");
     let right_width = UnicodeWidthStr::width(status_text.as_str()).min(area.width as usize) as u16;
     let cols =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).split(area);
@@ -496,7 +627,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let title_budget = left_width.saturating_sub(28).clamp(8, 56);
     let title = truncate_display(title, title_budget);
     let mut parts = vec![
-        (" dot-code ".to_string(), selected_style()),
+        (" ⠿ dot-code ".to_string(), selected_style()),
         (format!(" {title} "), heading_style()),
     ];
     if let Some(name) = info
@@ -520,11 +651,7 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
         cols[0],
     );
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            status_text,
-            status_style.add_modifier(Modifier::BOLD),
-        )))
-        .alignment(Alignment::Right),
+        Paragraph::new(Line::from(status_spans)).alignment(Alignment::Right),
         cols[1],
     );
 }
@@ -552,6 +679,9 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
                 let mut lines = Vec::new();
                 let mut cell_headers = Vec::new();
                 render_item(item, width, spinner, &mut lines, &mut cell_headers);
+                if index > 0 && matches!(item, Item::User(_)) {
+                    lines.insert(0, Line::from(""));
+                }
                 lines.push(Line::from(""));
                 CachedRender {
                     key,
@@ -690,9 +820,12 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             .rev()
             .find(|line| !line_text(line).trim().is_empty())
         {
-            let caret = if app.tick % 2 == 0 { " ▊" } else { " " };
-            line.spans
-                .push(Span::styled(caret.to_string(), accent_style()));
+            let (glyph, style) = match app.tick % 3 {
+                0 => ("·", dim_style()),
+                1 => ("•", accent_style()),
+                _ => ("●", accent_style()),
+            };
+            line.spans.push(Span::styled(format!(" {glyph}"), style));
         }
     }
 
@@ -808,7 +941,14 @@ fn draw_cell(
 ) {
     let subtle_action = matches!(cell.action.as_str(), "inspect" | "stack" | "pop" | "help");
     let (marker, base_style) = if cell.running {
-        (spinner.to_string(), accent_style())
+        let frame = SPINNER
+            .iter()
+            .position(|glyph| *glyph == spinner)
+            .unwrap_or(0);
+        (
+            BLOCK_SPINNER[frame % BLOCK_SPINNER.len()].to_string(),
+            accent_style(),
+        )
     } else if cell.conflict {
         ("!".to_string(), warn_style())
     } else if cell.status != 0 {
@@ -838,7 +978,7 @@ fn draw_cell(
             .iter()
             .position(|glyph| *glyph == spinner)
             .unwrap_or(0);
-        let dots = ".".repeat(1 + frame % 3);
+        let dots = "·".repeat(1 + frame % 3);
         header_parts.push((format!(" · working{dots}"), dim_style()));
     } else {
         header_parts.push((format!(" · {}ms", cell.duration_ms), dim_style()));
@@ -874,7 +1014,7 @@ fn draw_cell(
         if !cell.code.trim().is_empty() {
             let code_lines = wrap_text(&cell.code, width.saturating_sub(6).max(8));
             for line in code_lines.into_iter().take(80) {
-                let mut spans = vec![Span::styled("   │ ", dim_style())];
+                let mut spans = vec![Span::styled("   ", dim_style())];
                 spans.extend(
                     widgets::highlight_code_line(&line, &cell.tool)
                         .into_iter()
@@ -900,7 +1040,7 @@ fn draw_cell(
                 if shown >= 160 {
                     break;
                 }
-                let mut spans = vec![Span::styled("   │ ", dim_style())];
+                let mut spans = vec![Span::styled("   ", dim_style())];
                 if is_diff {
                     let style = if cell.status == 0 {
                         widgets::diff_line_style(raw).add_modifier(Modifier::DIM)
@@ -947,96 +1087,86 @@ fn draw_cell(
                 dim_style(),
             )));
         }
-    } else {
-        let preview: String = if cell.running {
-            if cell.code.trim().is_empty() {
-                "…".to_string()
-            } else {
-                cell.code.lines().take(1).collect::<Vec<_>>().join(" ")
-            }
-        } else {
-            let preview_lines = if subtle_action { 1 } else { 2 };
-            cell.output
-                .lines()
-                .take(preview_lines)
-                .collect::<Vec<_>>()
-                .join(" ⏎ ")
-        };
-        if !preview.trim().is_empty() {
-            let preview = truncate_display(&preview, width.saturating_sub(6));
-            lines.push(Line::from(vec![
-                Span::styled("   ", Style::default()),
-                Span::styled(preview, dim_style()),
-            ]));
-        }
-        if cell.conflict {
-            lines.push(Line::from(Span::styled(
-                "   ! stale write rejected — the model will reread",
-                warn_style(),
-            )));
-        }
     }
 }
 
 fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     let text = app.composer_text();
-    let wrap_width = area.width.saturating_sub(1) as usize;
-    let wrapped = wrap_text(&text, wrap_width.max(4));
     let inner_height = area.height.saturating_sub(1) as usize;
+    let wrap_width = area.width.saturating_sub(3).max(4) as usize;
+    let wrapped = wrap_text(&text, wrap_width);
     let start = wrapped.len().saturating_sub(inner_height);
-    let base_title = if app.running.is_some() {
-        " next message (queued) "
-    } else {
-        " › message "
-    };
-    let title = if !text.is_empty() && wrapped.len() > inner_height {
-        format!(
-            "{} · lines {}-{}/{} ",
-            base_title.trim_end(),
+    let rule_rect = Rect::new(area.x, area.y, area.width, 1);
+    if !text.is_empty() && wrapped.len() > inner_height {
+        let info = format!(
+            " lines {}-{}/{} ",
             start + 1,
             (start + inner_height).min(wrapped.len()),
             wrapped.len()
-        )
+        );
+        let info_width = UnicodeWidthStr::width(info.as_str());
+        let rule_width = (area.width as usize).saturating_sub(info_width);
+        let parts = vec![("┄".repeat(rule_width), dim_style()), (info, dim_style())];
+        frame.render_widget(
+            Paragraph::new(Line::from(fit_spans(parts, area.width as usize))),
+            rule_rect,
+        );
     } else {
-        base_title.to_string()
-    };
-    let block = Block::default()
-        .borders(Borders::TOP)
-        .border_style(dim_style())
-        .title(Span::styled(title, accent_style()));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.height == 0 || inner.width == 0 {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "┄".repeat(area.width as usize),
+                dim_style(),
+            ))),
+            rule_rect,
+        );
+    }
+    let input = Rect::new(
+        area.x,
+        area.y + 1,
+        area.width,
+        area.height.saturating_sub(1),
+    );
+    if input.height == 0 || input.width == 0 {
         return;
     }
-    let width = inner.width.saturating_sub(1) as usize;
-    let height = inner.height as usize;
-    let mut lines: Vec<Line> = wrapped
-        .iter()
-        .skip(start)
-        .take(height)
-        .map(|line| Line::from(Span::styled(format!(" {line}"), Style::default())))
-        .collect();
+    let height = input.height as usize;
+    let mut lines: Vec<Line> = Vec::new();
     if app.composer.is_empty() {
         let placeholder = if app.running.is_some() {
-            "turn running… type a follow-up or Esc/Ctrl+C to interrupt"
+            "queued follow-up… Esc/Ctrl+C to interrupt"
         } else {
             "Ask the agent, or type / for commands"
         };
-        lines = vec![Line::from(Span::styled(
-            format!(" {placeholder}"),
-            dim_style(),
-        ))];
+        lines.push(Line::from(vec![
+            Span::styled(" ❯ ", accent_style()),
+            Span::styled(placeholder.to_string(), dim_style()),
+        ]));
+    } else {
+        for (offset, line) in wrapped.iter().skip(start).take(height).enumerate() {
+            let is_first = start + offset == 0;
+            let prefix = if is_first { " ❯ " } else { "   " };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    prefix.to_string(),
+                    if is_first {
+                        accent_style()
+                    } else {
+                        dim_style()
+                    },
+                ),
+                Span::styled(line.clone(), Style::default()),
+            ]));
+        }
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+    frame.render_widget(Paragraph::new(Text::from(lines)), input);
     let prefix: String = app.composer.iter().take(app.composer_cursor).collect();
-    let cursor_lines = wrap_text(&prefix, width.max(4));
+    let cursor_lines = wrap_text(&prefix, wrap_width.max(4));
     let cursor_row = start + cursor_lines.len().saturating_sub(1);
     if cursor_row < height {
         let last = cursor_lines.last().cloned().unwrap_or_default();
-        let col = (UnicodeWidthStr::width(last.as_str()) + 1)
-            .min(inner.width.saturating_sub(1) as usize) as u16;
-        frame.set_cursor_position((inner.x + col, inner.y + cursor_row as u16));
+        let col = (3 + UnicodeWidthStr::width(last.as_str()))
+            .min(input.width.saturating_sub(1) as usize) as u16;
+        frame.set_cursor_position((input.x + col, input.y + cursor_row as u16));
     }
 }
 
@@ -1118,16 +1248,21 @@ fn draw_slash_palette(
     let popup = Rect::new(x, y, width, height as u16);
     frame.render_widget(Clear, popup);
     let title = format!(
-        " Commands {}/{} · ↑↓ select · Tab complete · Enter run · Esc clear ",
+        "Commands {}/{} · ↑↓ select · Tab complete · Enter run · Esc clear",
         selected + 1,
         matches.len()
     );
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(dim_style())
-        .title(Span::styled(title, accent_style()));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(dotted_title_line(&title, popup.width as usize)),
+        Rect::new(popup.x, popup.y, popup.width, 1),
+    );
+    let inner = Rect::new(
+        popup.x + 1,
+        popup.y + 1,
+        popup.width.saturating_sub(2),
+        popup.height.saturating_sub(2),
+    );
     if inner.height == 0 || inner.width == 0 {
         return;
     }
@@ -1170,13 +1305,17 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
     let y = area.y + area.height.saturating_sub(height) / 2;
     let popup = Rect::new(x, y, width, height as u16);
     frame.render_widget(Clear, popup);
-    let title = format!(" {} · Enter apply · Esc cancel ", picker.kind.title());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(dim_style())
-        .title(Span::styled(title, accent_style()));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    let title = format!("{} · Enter apply · Esc cancel", picker.kind.title());
+    frame.render_widget(
+        Paragraph::new(dotted_title_line(&title, popup.width as usize)),
+        Rect::new(popup.x, popup.y, popup.width, 1),
+    );
+    let inner = Rect::new(
+        popup.x + 1,
+        popup.y + 1,
+        popup.width.saturating_sub(2),
+        popup.height.saturating_sub(2),
+    );
     if inner.height < 3 || inner.width == 0 {
         return;
     }
@@ -1267,15 +1406,20 @@ fn draw_list_overlay_inner(
     let popup = Rect::new(x, y, width, height);
     frame.render_widget(Clear, popup);
     let title = match overlay.kind {
-        OverlayKind::Peers => " Peers · events · messages · alerts ",
-        OverlayKind::Stats => " Harness stats ",
+        OverlayKind::Peers => "Peers · events · messages · alerts",
+        OverlayKind::Stats => "Harness stats",
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(dim_style())
-        .title(Span::styled(title, accent_style()));
-    let inner = block.inner(popup);
-    frame.render_widget(block, popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(dotted_title_line(title, popup.width as usize)),
+        Rect::new(popup.x, popup.y, popup.width, 1),
+    );
+    let inner = Rect::new(
+        popup.x + 1,
+        popup.y + 1,
+        popup.width.saturating_sub(2),
+        popup.height.saturating_sub(2),
+    );
     if inner.height < 4 || inner.width == 0 {
         return;
     }
@@ -1392,13 +1536,13 @@ fn draw_overlay_separator(frame: &mut Frame, separator: Option<Rect>) {
     };
     if separator.width > 1 {
         let line = Line::from(Span::styled(
-            "─".repeat(separator.width as usize),
+            "┄".repeat(separator.width as usize),
             dim_style(),
         ));
         frame.render_widget(Paragraph::new(line), separator);
     } else if separator.width == 1 && separator.height > 0 {
         let lines: Vec<Line> = (0..separator.height)
-            .map(|_| Line::from(Span::styled("│", dim_style())))
+            .map(|_| Line::from(Span::styled("┊", dim_style())))
             .collect();
         frame.render_widget(Paragraph::new(Text::from(lines)), separator);
     }
@@ -1452,25 +1596,21 @@ fn draw_kpi_cards(frame: &mut Frame, area: Rect, summary: &dot_code_core::metric
             break;
         }
         let rect = Rect::new(x, area.y, card_w, area.height.min(4));
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_style(dim_style())
-            .title(Span::styled(format!(" {label} "), dim_style()));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
-        if inner.height >= 2 {
-            let text = vec![
-                Line::from(Span::styled(
-                    truncate_display(value, inner.width as usize),
-                    accent_style(),
-                )),
-                Line::from(Span::styled(
-                    truncate_display(sub, inner.width as usize),
-                    dim_style(),
-                )),
-            ];
-            frame.render_widget(Paragraph::new(Text::from(text)), inner);
-        }
+        let text = vec![
+            Line::from(Span::styled(
+                truncate_display(&format!(" {label}"), card_w as usize),
+                dim_style(),
+            )),
+            Line::from(Span::styled(
+                truncate_display(&format!(" {value}"), card_w as usize),
+                accent_style(),
+            )),
+            Line::from(Span::styled(
+                truncate_display(&format!(" {sub}"), card_w as usize),
+                dim_style(),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(Text::from(text)), rect);
     }
 }
 
@@ -1498,7 +1638,7 @@ fn draw_stats_charts(
     ])
     .split(area);
     let sep: Vec<Line> = (0..area.height)
-        .map(|_| Line::from(Span::styled("│", dim_style())))
+        .map(|_| Line::from(Span::styled("┊", dim_style())))
         .collect();
     frame.render_widget(Paragraph::new(Text::from(sep)), cols[1]);
 
@@ -1846,7 +1986,7 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
             " ! conflict ".to_string(),
             warn_style().add_modifier(Modifier::REVERSED | Modifier::BOLD),
         ));
-        parts.push(("│".to_string(), dim));
+        parts.push(("·".to_string(), dim));
     }
     parts.push((" model ".to_string(), dim));
     parts.push((truncate_display(&model, 26), heading_style()));
@@ -1866,7 +2006,7 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
             success_style()
         };
         let bar_width = 10usize.min((width / 12).max(5));
-        parts.push((" │ ctx ".to_string(), dim));
+        parts.push((" · ctx ".to_string(), dim));
         parts.push((progress_bar(ratio, bar_width), bar_style));
         parts.push((format!(" {percent}%"), Style::default()));
         if width >= 90 {
@@ -1876,10 +2016,10 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
             ));
         }
     } else {
-        parts.push((" │ ctx ".to_string(), dim));
+        parts.push((" · ctx ".to_string(), dim));
         parts.push(("-".to_string(), dim));
     }
-    parts.push((" │ peers ".to_string(), dim));
+    parts.push((" · peers ".to_string(), dim));
     parts.push((
         peer_text,
         if online_count > 0 {
@@ -1979,6 +2119,39 @@ mod tests {
         finished.output = "hi".into();
         let key4 = item_key(&Item::Cell(finished), "⠋");
         assert_ne!(key1, key4);
+    }
+
+    #[test]
+    fn shimmer_and_dot_wordmark_are_deterministic() {
+        let a: String = shimmer_line("Thinking…", 0)
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        let b: String = shimmer_line("Thinking…", 8)
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(a, "Thinking…");
+        assert_eq!(b, "Thinking…");
+        let tick0: Vec<String> = shimmer_line("Thinking…", 0)
+            .iter()
+            .map(|span| format!("{:?}", span.style))
+            .collect();
+        let tick8: Vec<String> = shimmer_line("Thinking…", 8)
+            .iter()
+            .map(|span| format!("{:?}", span.style))
+            .collect();
+        assert_ne!(tick0, tick8);
+        let logo = dot_wordmark_lines(80).unwrap();
+        assert_eq!(logo.len(), 7);
+        let word: String = logo[0]
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(word.contains('●'));
+        assert!(word.contains('·'));
+        assert!(dot_wordmark_lines(20).is_none());
     }
 
     #[test]

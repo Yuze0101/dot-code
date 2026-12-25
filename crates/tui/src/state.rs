@@ -566,6 +566,7 @@ pub struct App {
     pub available_tools: Vec<String>,
     pub context_tokens: u64,
     pub context_window: Option<u64>,
+    pub output_tokens: u64,
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
@@ -629,6 +630,7 @@ impl App {
             available_tools: Vec::new(),
             context_tokens: 0,
             context_window: None,
+            output_tokens: 0,
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
@@ -2014,7 +2016,7 @@ last edit: {}",
                 context_window,
                 cost_usd,
             } => {
-                let _ = usage;
+                self.output_tokens = usage.output_tokens;
                 self.context_tokens = context_tokens;
                 self.context_window = context_window;
                 self.cost_usd = cost_usd;

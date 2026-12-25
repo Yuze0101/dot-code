@@ -197,6 +197,14 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   default (`--json` remains data); shared metrics visual helpers + TUI `widgets` module; tests +
   PTY smoke.
 
+- 2026-12-25: Dot-code brand & layout refinement: Braille dot-matrix kept brand-only (welcome
+  `DOT CODE` dot wordmark, `⠿ dot-code` header badge, breathing dot spinner); shade-density bars
+  (`░▒▓█` with shaded edge) and block sparklines shared by TUI + CLI stats; borderless overlays
+  with dotted `┄/┊` rules; borderless composer with `❯` prompt and dotted rule; more whitespace
+  (extra blank before user turns); collapsed cells reduced to one dim line; active status verb
+  + shimmer wave (Codex-like) and Claude-style status with elapsed/token count; writing caret
+  dot pulse; welcome dot wave animation only while empty; body bright vs collapsible dim.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

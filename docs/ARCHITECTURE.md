@@ -251,15 +251,21 @@ right) and id/cwd/model details sit in the info strip; transcript items use Unic
 expands on click or `Ctrl+R`; failed/conflict cells auto-expand; empty sessions show a welcome
 panel with workspace/model summary, key hints and recent sessions; overlays share thin dim
 borders and reversed selection; notices are transient footer status (4 s) while errors/events
-stay in the transcript. A shared visual component kit (`state::widgets` + metrics helpers) provides Unicode block bars,
-Braille sparklines, thin bordered KPIs/cards, semantic badges and aligned tables. The header
-carries badge/title/name/cwd/id + right status; the single-line info strip shows only core
+stay in the transcript. A shared visual component kit (`state::widgets` + metrics helpers) provides shade-density bars
+(`░▒▓█`), block sparklines (`▁▂▃▄▅▆▇█`), borderless dotted-rule panels, semantic badges and
+aligned tables. Dot-matrix Braille marks are brand-only (dot wordmark, header badge, breathing
+status spinner); all other visualizations use ordinary blocks/line glyphs. The header
+carries the dot badge/title/name/cwd/id + right status (running status uses a Claude-style
+active verb + elapsed/token count and a slow character shimmer wave); the single-line info strip shows only core
 metrics (model/mode, context bar+percent, peers count/conflict). Tool cells render diff colors,
 JSON pretty/token highlighting, box-drawn tables, lightweight JS/SQL/Bash/JSON syntax coloring
 and `+N/-M`/output-size header badges. `/stats` is a KPI-card + action/tool bar-chart + sparkline
 dashboard with a filterable recent-turn list/detail; `/peers` uses compact cards with status/
 unread/conflict badges, relative-time timeline prefixes and detail pane. CLI `stats` shares the
-same visual helpers (`format_visual_summary`) unless `--json` is requested. The TUI enables mouse capture: cell/reasoning headers are clickable to toggle expansion, wheel scrolls
+same visual helpers (`format_visual_summary`) unless `--json` is requested. Panels are borderless (dotted `┄` title/separators and `┊` vertical separators, no outer box);
+composer uses a dotted top rule and `❯` prompt with a line-range hint when wrapped; collapsed
+cells are one dim line, body text stays bright, collapsible content is dim. The welcome screen
+animates only while empty (dot wave). The TUI enables mouse capture: cell/reasoning headers are clickable to toggle expansion, wheel scrolls
 the transcript or moves overlay selection, picker rows select and apply on second click, and
 overlay rows select. Transcript items are rendered through a width-keyed cache in `App`
 (`RenderCache`: per-item fingerprint incl. spinner/expanded state, rendered lines and cell

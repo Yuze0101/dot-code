@@ -557,30 +557,42 @@ pub fn format_duration(ms: u64) -> String {
     }
 }
 
-/// Unicode block progress bar (full/light blocks) for terminal dashboards.
+/// Density-block progress bar using `░▒▓█` shaded edge cells.
 pub fn progress_bar(ratio: f64, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
     let ratio = ratio.clamp(0.0, 1.0);
-    let filled = (ratio * width as f64).round() as usize;
-    let filled = filled.min(width);
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+    let fill = ratio * width as f64;
+    let mut out = String::new();
+    for index in 0..width {
+        let coverage = (fill - index as f64).clamp(0.0, 1.0);
+        let glyph = if coverage >= 0.99 {
+            '█'
+        } else if coverage >= 0.66 {
+            '▓'
+        } else if coverage >= 0.33 {
+            '▒'
+        } else {
+            '░'
+        };
+        out.push(glyph);
+    }
+    out
 }
 
-/// Braille sparkline for a short numeric series (e.g. recent turn durations).
+/// Density-block sparkline for a short numeric series (e.g. recent turn durations).
 pub fn sparkline(values: &[u64], max_width: usize) -> String {
     if values.is_empty() || max_width == 0 {
         return String::new();
     }
-    let columns = max_width * 2;
-    let data: Vec<u64> = if values.len() <= columns {
+    let data: Vec<u64> = if values.len() <= max_width {
         values.to_vec()
     } else {
-        (0..columns)
+        (0..max_width)
             .map(|index| {
-                let start = index * values.len() / columns;
-                let end = ((index + 1) * values.len() / columns).max(start + 1);
+                let start = index * values.len() / max_width;
+                let end = ((index + 1) * values.len() / max_width).max(start + 1);
                 values[start..end.min(values.len())]
                     .iter()
                     .copied()
@@ -589,22 +601,12 @@ pub fn sparkline(values: &[u64], max_width: usize) -> String {
             })
             .collect()
     };
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let max = data.iter().copied().max().unwrap_or(0).max(1) as f64;
     let mut out = String::new();
-    for pair in data.chunks(2) {
-        let mut bits = 0u32;
-        for (column, value) in pair.iter().enumerate() {
-            let height = ((*value as f64 / max) * 4.0).ceil() as usize;
-            for row in 0..height.min(4) {
-                let mask = if column == 0 {
-                    [0x40u32, 0x04, 0x02, 0x01][row]
-                } else {
-                    [0x80u32, 0x20, 0x10, 0x08][row]
-                };
-                bits |= mask;
-            }
-        }
-        out.push(char::from_u32(0x2800 + bits).unwrap_or(' '));
+    for value in data {
+        let level = ((value as f64 / max) * 7.0).round() as usize;
+        out.push(BLOCKS[level.min(7)]);
     }
     out
 }
@@ -1005,11 +1007,7 @@ mod tests {
         assert_eq!(progress_bar(2.0, 3), "███");
         let spark = sparkline(&[0, 1, 2, 10, 5], 10);
         assert!(!spark.is_empty());
-        assert!(
-            spark
-                .chars()
-                .all(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch))
-        );
+        assert!(spark.chars().all(|ch| ('▁'..='█').contains(&ch)));
         let summary = StatsSummary {
             turns: 1,
             completed: 1,
