@@ -164,6 +164,39 @@ fn invoke<'s>(
                 return Ok(v8::Array::new_with_elements(scope, &rows).into());
             }
         }
+        "web_search" | "web_fetch" => {
+            let io = scope.get_slot::<Io>().context("Outside a cell")?;
+            let exe = std::env::var("DOT_CODE_EXE").context("Missing Dot Code path")?;
+            let mut command = vec!["web".to_string()];
+            if op == "web_search" {
+                let query = text(scope, args.get(1))?;
+                let limit = integer(args.get(2))?;
+                command.extend(["search".to_string(), "--json".to_string()]);
+                if limit > 0 {
+                    command.extend(["--limit".to_string(), limit.to_string()]);
+                }
+                command.push(query);
+            } else {
+                let url = text(scope, args.get(1))?;
+                let refresh = integer(args.get(2))? != 0;
+                command.extend(["fetch".to_string(), "--json".to_string()]);
+                if refresh {
+                    command.push("--refresh".to_string());
+                }
+                command.push(url);
+            }
+            let (code, stdout, stderr) = worker::run(&exe, command, &io.env)?;
+            if code != 0 {
+                let message = stderr.trim();
+                let message = message.strip_prefix("dot-code: ").unwrap_or(message);
+                if !message.is_empty() {
+                    bail!("{message}");
+                }
+                bail!("web helper failed with exit status {code}");
+            }
+            ensure!(!stdout.trim().is_empty(), "web helper returned no output");
+            return string(scope, stdout.trim_end());
+        }
         "run" | "spawn" => {
             let program = text(scope, args.get(1))?;
             let values = strings(scope, args.get(2), &mut program.len())?;

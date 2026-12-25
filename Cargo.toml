@@ -39,6 +39,8 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
+dom_smoothie = "0.20"
+html2text = "0.17"
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled-icu", "json", "parquet"] }
 dot-code-acp = { path = "crates/acp" }
 dot-code-core = { path = "crates/core" }

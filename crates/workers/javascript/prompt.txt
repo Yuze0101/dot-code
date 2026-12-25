@@ -19,3 +19,5 @@ Use strict JavaScript in V8, not Node or a browser. Use `JSON.parse` and `JSON.s
 Only successful cells save top-level declarations. Redeclare a name to shadow it. `stack` lists cells. `pop` restores previous bindings without replay. Neither failure nor pop reverses object mutations, globals, files or processes. A restart or interrupted live cell can reset the notebook.
 
 Submit independent read-only `inspect` calls together in one response. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. `eval`, `stack` and `pop` run in order between batches.
+
+Web helpers: `web_search(query, limit = 5)` returns `[{title, url, snippet}]` from the configured SearXNG backend. `web_fetch(url, refresh = false)` fetches a page, saves extracted text to `page.path`, and returns `{url, final_url, title, path, chars, preview, truncated}`; read more with `read_lines(page.path, ...)`.

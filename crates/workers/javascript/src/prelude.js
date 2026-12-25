@@ -20,6 +20,7 @@
   // small even for cycles and deeply nested containers.
   // Capture intrinsics before the first cell can replace globals or methods.
   const quote = JSON.stringify
+  const parseJSON = JSON.parse
   const { getOwnPropertyDescriptor: descriptor, getPrototypeOf, keys, is } = Object
   const { isArray } = Array
   const { isNaN } = Number
@@ -111,6 +112,8 @@
     poll: id => native('poll', id),
     wait: id => native('wait', id),
     cancel: id => native('cancel', id),
+    web_search: (query, limit = 0) => parseJSON(native('web_search', query, limit)),
+    web_fetch: (url, refresh = false) => parseJSON(native('web_fetch', url, refresh ? 1 : 0)),
   })
   Object.assign(globalThis, prelude, { prelude })
   return print

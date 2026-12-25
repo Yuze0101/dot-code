@@ -196,6 +196,20 @@ fn respond(body: &Value) -> String {
         }
         return text_reply("Swarm done.");
     }
+    if prompt.contains("web task") {
+        if outputs.is_empty() {
+            return call_reply(
+                "call_web",
+                "javascript",
+                json!({
+                    "action":"eval",
+                    "description":"search and fetch with web helpers",
+                    "code":"const hits = web_search(\"rust\", 2);\nconst page = web_fetch(hits[0].url);\nconst first = read_lines(page.path, 1, 1);\nwrite(\"web-result.json\", JSON.stringify({ hits, title: page.title, path: page.path, chars: page.chars, preview: page.preview, truncated: page.truncated, first }));\nprint(\"web helper ok\");"
+                }),
+            );
+        }
+        return text_reply("Web done.");
+    }
     if prompt.contains("bash") {
         if outputs.is_empty() {
             return call_reply(

@@ -734,3 +734,102 @@ fn deleting_a_session_removes_its_peer_member_record() {
             .any(|member| member["session_id"] == id.as_str())
     );
 }
+
+fn start_fake_web() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let thread_base = base.clone();
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let base = thread_base.clone();
+            thread::spawn(move || {
+                use std::io::{Read as _, Write as _};
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                let path = request
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (content_type, body) = if path.starts_with("/search") {
+                    (
+                        "application/json",
+                        serde_json::json!({
+                            "results": [{
+                                "title": "Fake Hit",
+                                "url": format!("{base}/page"),
+                                "content": "snippet"
+                            }]
+                        })
+                        .to_string(),
+                    )
+                } else if path == "/page" {
+                    (
+                        "text/html; charset=utf-8",
+                        "<!doctype html><html><head><title>Fake Web Article</title></head><body><main><article><h1>Fake Web Article</h1><p>Hello from fake web page. This page has enough text for the readability extractor to keep the article body and strip navigation. More filler words follow here.</p><p>Second paragraph with extra detail about web fetch caching and previews.</p></article></main></body></html>".to_string(),
+                    )
+                } else {
+                    ("text/plain", "missing".to_string())
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    base
+}
+
+#[test]
+fn web_helpers_search_and_fetch_through_javascript_worker() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let web = start_fake_web();
+    fs::write(
+        env.home.join("config.json"),
+        serde_json::json!({"web": {"searxng_url": web}}).to_string(),
+    )
+    .unwrap();
+    let run = env.run(&[
+        "exec",
+        "--model",
+        "fake-model",
+        "--tool",
+        "javascript",
+        "web task",
+    ]);
+    assert!(
+        run.status.success(),
+        "web exec failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "Web done.");
+    let result: Value = serde_json::from_str(
+        &fs::read_to_string(env.work.join("web-result.json")).expect("web result file"),
+    )
+    .unwrap();
+    assert_eq!(result["hits"][0]["title"], "Fake Hit");
+    assert!(
+        result["hits"][0]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/page")
+    );
+    assert_eq!(result["title"], "Fake Web Article");
+    assert!(result["chars"].as_u64().unwrap() > 50);
+    assert!(
+        result["preview"]
+            .as_str()
+            .unwrap()
+            .contains("Hello from fake web page")
+    );
+    assert_eq!(result["truncated"], false);
+    let path = result["path"].as_str().unwrap();
+    assert!(std::path::Path::new(path).is_file(), "{path}");
+    assert!(path.contains("web"), "{path}");
+}

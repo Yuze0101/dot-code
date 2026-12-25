@@ -1,5 +1,6 @@
 mod peer;
 mod rg;
+mod web;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
@@ -43,6 +44,8 @@ enum Command {
     /// Inspect discovered code modes.
     #[command(name = "code-mode")]
     CodeMode(CodeModeArgs),
+    /// Search the web and fetch readable page text through configured helpers.
+    Web(web::WebArgs),
     /// Internal ripgrep fallback used by the workers.
     Rg {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -251,6 +254,7 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Command::CodeMode(args) => run_code_mode(args),
+        Command::Web(args) => web::run(config.web, args),
         Command::Rg { args } => Ok(rg::run(&args)),
     }
 }

@@ -19,6 +19,9 @@ pub struct Config {
     /// Optional magpie gateway URL override.
     #[serde(default)]
     pub gateway: Option<String>,
+    /// Open-web helper configuration (SearXNG search and page fetch).
+    #[serde(default)]
+    pub web: dot_code_core::web::WebConfig,
 }
 
 impl Config {
