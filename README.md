@@ -162,7 +162,8 @@ $SESSION/peer/profile.json              optional name/role
 - **Member snapshots**: each session atomically rewrites its own member record (name, role, pid,
   status, outbox plan, generation, last edit summary, recent change ring). A background heartbeat
   refreshes `updated_at` every 5 s; same-machine presence also checks PID liveness, so a slow
-  model thinking for minutes is not reported offline. Offline records are cleaned after 24 h.
+  model thinking for minutes is not reported offline. Offline records are cleaned after 24 h and
+  deleting a saved session (`sessions rm`, TUI delete) removes its member record immediately.
 - **Identity**: `SessionMeta` has optional `name`/`role` (`exec`/`tui`/`acp` accept
   `--name`/`--role`; `peer label` updates the owner profile). `peer list/show/say` resolve a full
   session ID, unique ID prefix, or exact name; duplicate names return candidate IDs instead of

@@ -30,8 +30,8 @@ pub use events::{
     write_event, write_event_with_ts,
 };
 pub use member::{
-    list_members, member_label, read_members_in, read_profile, read_seen, resolve_member,
-    set_label, update_plan,
+    list_members, member_label, read_members_in, read_profile, read_seen, remove_member,
+    resolve_member, set_label, update_plan,
 };
 pub use messages::{mark_messages_read, read_inbox, send_message};
 pub use model::{

@@ -579,3 +579,67 @@ fn harness_metrics_record_code_mode_usage_and_stats_cli_aggregates() {
     assert_eq!(one["tool_calls"], 1);
     assert_eq!(one["by_tool"].as_object().unwrap().len(), 1);
 }
+
+#[test]
+fn deleting_a_session_removes_its_peer_member_record() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let run = env.run(&[
+        "exec",
+        "--peer",
+        "--name",
+        "ephemeral",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash task",
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let sessions = env.sessions();
+    assert_eq!(sessions.len(), 1);
+    let id = sessions[0]
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let peers_root = env.home.join("peers");
+    let member_path = std::fs::read_dir(&peers_root)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path().join("members").join(format!("{id}.json")))
+        .find(|path| path.is_file())
+        .expect("peer member record should exist before deletion");
+    let rm = env.run(&["sessions", "rm", &id, "--yes"]);
+    assert!(
+        rm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rm.stderr)
+    );
+    assert!(
+        !member_path.exists(),
+        "deleted session member must be removed"
+    );
+    let list = env.run(&[
+        "peer",
+        "list",
+        "--all",
+        "--json",
+        "--cwd",
+        env.work.to_str().unwrap(),
+    ]);
+    assert!(list.status.success());
+    let members: Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert!(
+        !members
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| member["session_id"] == id.as_str())
+    );
+}

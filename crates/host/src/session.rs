@@ -266,6 +266,8 @@ impl Session {
         }
         std::fs::remove_dir_all(&dir)
             .with_context(|| format!("Cannot remove {}", dir.display()))?;
+        // A deleted session must not remain as a peer/member in any workspace.
+        let _ = dot_code_peering::remove_member(home.root(), id);
         Ok(())
     }
 

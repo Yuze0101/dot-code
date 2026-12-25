@@ -78,6 +78,26 @@ pub fn member_label(member: &MemberInfo) -> String {
     }
 }
 
+/// When the peer root lives under `<dot-code-home>/peers/<hash>`, verify that
+/// the member still has a session directory (deleted sessions must not remain
+/// visible as peers). Test/custom layouts that do not match are not filtered.
+fn member_session_exists(root: &Path, session_id: &str) -> bool {
+    let Some(peers) = root.parent() else {
+        return true;
+    };
+    if peers.file_name().and_then(|name| name.to_str()) != Some("peers") {
+        return true;
+    }
+    let Some(home) = peers.parent() else {
+        return true;
+    };
+    let sessions = home.join("sessions");
+    if !sessions.is_dir() {
+        return true;
+    }
+    sessions.join(session_id).is_dir()
+}
+
 /// Read all member records in this workspace peer directory.
 pub fn read_members_in(root: &Path) -> Vec<MemberInfo> {
     let mut members = Vec::new();
@@ -89,7 +109,9 @@ pub fn read_members_in(root: &Path) -> Vec<MemberInfo> {
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        if let Some(member) = read_member_file(&path) {
+        if let Some(member) = read_member_file(&path)
+            && member_session_exists(root, &member.session_id)
+        {
             members.push(member);
         }
     }
@@ -103,6 +125,25 @@ pub fn read_members_in(root: &Path) -> Vec<MemberInfo> {
 
 pub fn list_members(home: &Path, workspace: &Path) -> Vec<MemberInfo> {
     read_members_in(&peers_root(home, workspace))
+}
+
+/// Remove a deleted session's member projection from every workspace scope.
+/// This only cleans peering state; historical events remain until TTL cleanup.
+pub fn remove_member(home: &Path, session_id: &str) -> Result<()> {
+    let peers = home.join("peers");
+    let Ok(entries) = fs::read_dir(&peers) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry
+            .path()
+            .join("members")
+            .join(format!("{session_id}.json"));
+        if path.is_file() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    Ok(())
 }
 
 /// Resolve a peer by full session ID, exact name, or unique ID prefix.
@@ -331,6 +372,10 @@ impl PeerSession {
                 }
                 continue;
             };
+            if !member_session_exists(&self.root, &member.session_id) {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
             if !Self::online(&member, now)
                 && now.saturating_sub(member.updated_at_ms) > MEMBER_TTL_MS
             {

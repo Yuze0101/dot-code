@@ -176,6 +176,10 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   unified thin dim-border panels with reversed selection + detail separators; mainstream terminal
   notice behavior (4 s transient footer status, events/errors persist in transcript). Tests 19 TUI.
 
+- 2026-12-25: Deleting a session (`Session::remove`, used by `sessions rm` and TUI delete) now
+  removes its peering member record from every workspace scope via `peering::remove_member`, so
+  deleted sessions are no longer counted/shown as peers; e2e test added.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
