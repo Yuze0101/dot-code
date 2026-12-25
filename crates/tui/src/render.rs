@@ -657,6 +657,13 @@ fn render_diff_block(
     }
     lines.push(full_bg_line(header, width, edit_bg));
 
+    let language = edit
+        .path
+        .rsplit('.')
+        .next()
+        .filter(|_| edit.path.contains('.'))
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mut old_next = 0u64;
     let mut new_next = 0u64;
     let mut numbered = false;
@@ -733,16 +740,33 @@ fn render_diff_block(
         let number = line_no
             .map(|n| format!("{n:>4} "))
             .unwrap_or_else(|| "     ".to_string());
-        lines.push(full_bg_line(
-            vec![
-                ("  ".to_string(), Style::default().bg(line_bg)),
-                (number, dim_style().bg(line_bg)),
-                (format!("{marker} "), content_style),
-                (content, content_style),
-            ],
-            width,
-            line_bg,
-        ));
+        let plain_style = match marker {
+            "+" => success_style(),
+            "-" => error_style(),
+            _ => dim_style(),
+        }
+        .bg(line_bg);
+        let mut parts: Vec<(String, Style)> = vec![
+            ("  ".to_string(), Style::default().bg(line_bg)),
+            (number, dim_style().bg(line_bg)),
+            (format!("{marker} "), content_style),
+        ];
+        if language.is_empty() {
+            parts.push((content, plain_style));
+        } else {
+            for token in widgets::highlight_code_line(&content, &language) {
+                let is_plain = token.style.fg.is_none()
+                    && token.style.bg.is_none()
+                    && token.style.add_modifier.is_empty();
+                let style = if is_plain {
+                    plain_style
+                } else {
+                    token.style.bg(line_bg)
+                };
+                parts.push((token.content.into_owned(), style));
+            }
+        }
+        lines.push(full_bg_line(parts, width, line_bg));
         shown += 1;
     }
     if diff_lines.len() > shown {
@@ -3103,6 +3127,47 @@ mod tests {
             action,
             ClickAction::ToggleDiff { path, .. } if path == "src/long.rs"
         )));
+    }
+
+    #[test]
+    fn diff_lines_use_language_syntax_highlighting() {
+        let edit = FileEdit {
+            path: "src/main.rs".into(),
+            status: "modified".into(),
+            added: 1,
+            removed: 1,
+            diff: "@@ -1 +1 @@\n-fn old() {}\n+fn main() {}\n".into(),
+        };
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_diff_block(&mut lines, &edit, 80, true, "c1", &mut headers);
+        let added = lines
+            .iter()
+            .find(|line| line_text(line).contains("main()"))
+            .expect("added rust line");
+        let keyword = added
+            .spans
+            .iter()
+            .find(|span| span.content == "fn")
+            .expect("rust fn keyword token");
+        assert_eq!(keyword.style.fg, Some(Color::Cyan));
+        assert_eq!(keyword.style.bg, Some(DIFF_ADD_BG));
+        assert!(
+            added
+                .spans
+                .iter()
+                .any(|span| span.content == "main" && span.style.fg == Some(Color::Green)),
+            "plain added code stays green while tokens are highlighted"
+        );
+        let removed = lines
+            .iter()
+            .find(|line| line_text(line).contains("old()"))
+            .expect("removed rust line");
+        assert!(removed.spans.iter().any(|span| {
+            span.content == "fn"
+                && span.style.fg == Some(Color::Cyan)
+                && span.style.bg == Some(DIFF_DEL_BG)
+        }));
     }
 
     #[test]

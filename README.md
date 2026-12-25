@@ -228,7 +228,9 @@ lines plus a clickable `+N lines ▸` row; `Ctrl+R` toggles all), and semantic a
 `Explored files · ran N commands` for inspect probes, `Ran N commands` for eval work,
 `Edited N files (+A -R)` for edits and compact notebook rows for stack/pop/help. Expanding an
 activity reveals dim nested one-line cells (click a cell for syntax-colored code/output/tables)
-or file diff blocks with a dark tinted background, dim line numbers and bright `+`/`-` lines.
+or file diff blocks with a dark tinted background, dim line numbers, bright `+`/`-` lines and
+lightweight syntax highlighting by file extension; click a diff file header or the
+`… N more diff lines ▸` row to expand all lines and `− collapse diff ▴` to fold back.
 On TurnFinished the whole work trace auto-collapses to
 `▸ Worked for 12m 34s · 4 calls · 2 files (+49 -0) · 17:49` with the final answer below (click
 the header to expand; failed/conflicting turns stay expanded; `Ctrl+O` toggles all work,

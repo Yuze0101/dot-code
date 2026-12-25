@@ -333,6 +333,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   without backticks and process narration uses inline Markdown parsing while keeping white
   base text. Tests assert Rust fence keyword coloring.
 
+- 2026-12-25: Diff syntax highlighting: edit diff + / - / context lines now run through the
+  shared language highlighter selected by file extension (Rust/JS/TS/Python/Bash/SQL/JSON/
+  C/C++/Go/TOML/YAML), keeping the green/red diff background and using green/red for plain
+  added/removed tokens while keywords/strings/numbers/comments keep syntax colors. Unknown
+  extensions fall back to plain +/- coloring. Tests assert Rust diff keyword tokens + bg.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
