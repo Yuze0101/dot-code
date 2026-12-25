@@ -198,13 +198,20 @@ fn respond(body: &Value) -> String {
     }
     if prompt.contains("web task") {
         if outputs.is_empty() {
+            let url = prompt
+                .split_whitespace()
+                .find(|word| word.starts_with("http://") || word.starts_with("https://"))
+                .unwrap_or("https://example.invalid/");
+            let code = format!(
+                "const page = web_fetch({url:?});\nconst first = read_lines(page.path, 1, 1);\nwrite(\"web-result.json\", JSON.stringify({{ title: page.title, path: page.path, chars: page.chars, preview: page.preview, truncated: page.truncated, first }}));\nprint(\"web helper ok\");"
+            );
             return call_reply(
                 "call_web",
                 "javascript",
                 json!({
                     "action":"eval",
-                    "description":"search and fetch with web helpers",
-                    "code":"const hits = web_search(\"rust\", 2);\nconst page = web_fetch(hits[0].url);\nconst first = read_lines(page.path, 1, 1);\nwrite(\"web-result.json\", JSON.stringify({ hits, title: page.title, path: page.path, chars: page.chars, preview: page.preview, truncated: page.truncated, first }));\nprint(\"web helper ok\");"
+                    "description":"fetch a page with web helper",
+                    "code": code
                 }),
             );
         }

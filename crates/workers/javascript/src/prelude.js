@@ -112,7 +112,6 @@
     poll: id => native('poll', id),
     wait: id => native('wait', id),
     cancel: id => native('cancel', id),
-    web_search: (query, limit = 0) => parseJSON(native('web_search', query, limit)),
     web_fetch: (url, refresh = false) => parseJSON(native('web_fetch', url, refresh ? 1 : 0)),
   })
   Object.assign(globalThis, prelude, { prelude })

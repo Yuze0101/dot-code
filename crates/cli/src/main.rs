@@ -44,7 +44,7 @@ enum Command {
     /// Inspect discovered code modes.
     #[command(name = "code-mode")]
     CodeMode(CodeModeArgs),
-    /// Search the web and fetch readable page text through configured helpers.
+    /// Fetch readable page text from HTTP(S) URLs into the session cache.
     Web(web::WebArgs),
     /// Internal ripgrep fallback used by the workers.
     Rg {

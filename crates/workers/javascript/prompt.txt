@@ -20,4 +20,4 @@ Only successful cells save top-level declarations. Redeclare a name to shadow it
 
 Submit independent read-only `inspect` calls together in one response. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. `eval`, `stack` and `pop` run in order between batches.
 
-Web helpers: `web_search(query, limit = 5)` returns `[{title, url, snippet}]` (SearXNG when configured, otherwise free TinyFish keyless). `web_fetch(url, refresh = false)` fetches a page, saves extracted text to `page.path`, and returns `{url, final_url, title, path, chars, preview, truncated}`; read more with `read_lines(page.path, ...)`.
+Web helper: `web_fetch(url, refresh = false)` fetches a page, saves extracted text to `page.path`, and returns `{url, final_url, title, path, chars, preview, truncated}`; read more with `read_lines(page.path, ...)`.

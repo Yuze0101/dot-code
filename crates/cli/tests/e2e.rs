@@ -754,19 +754,8 @@ fn start_fake_web() -> String {
                     .next()
                     .and_then(|line| line.split_whitespace().nth(1))
                     .unwrap_or("/");
-                let (content_type, body) = if path.starts_with("/search") {
-                    (
-                        "application/json",
-                        serde_json::json!({
-                            "results": [{
-                                "title": "Fake Hit",
-                                "url": format!("{base}/page"),
-                                "content": "snippet"
-                            }]
-                        })
-                        .to_string(),
-                    )
-                } else if path == "/page" {
+                let _ = base;
+                let (content_type, body) = if path == "/page" {
                     (
                         "text/html; charset=utf-8",
                         "<!doctype html><html><head><title>Fake Web Article</title></head><body><main><article><h1>Fake Web Article</h1><p>Hello from fake web page. This page has enough text for the readability extractor to keep the article body and strip navigation. More filler words follow here.</p><p>Second paragraph with extra detail about web fetch caching and previews.</p></article></main></body></html>".to_string(),
@@ -786,22 +775,18 @@ fn start_fake_web() -> String {
 }
 
 #[test]
-fn web_helpers_search_and_fetch_through_javascript_worker() {
+fn web_fetch_saves_extracted_text_through_javascript_worker() {
     let provider = start_fake_provider();
     let env = TestEnv::new(&provider);
     let web = start_fake_web();
-    fs::write(
-        env.home.join("config.json"),
-        serde_json::json!({"web": {"searxng_url": web}}).to_string(),
-    )
-    .unwrap();
+    let task = format!("web task {web}/page");
     let run = env.run(&[
         "exec",
         "--model",
         "fake-model",
         "--tool",
         "javascript",
-        "web task",
+        &task,
     ]);
     assert!(
         run.status.success(),
@@ -813,13 +798,6 @@ fn web_helpers_search_and_fetch_through_javascript_worker() {
         &fs::read_to_string(env.work.join("web-result.json")).expect("web result file"),
     )
     .unwrap();
-    assert_eq!(result["hits"][0]["title"], "Fake Hit");
-    assert!(
-        result["hits"][0]["url"]
-            .as_str()
-            .unwrap()
-            .ends_with("/page")
-    );
     assert_eq!(result["title"], "Fake Web Article");
     assert!(result["chars"].as_u64().unwrap() > 50);
     assert!(
