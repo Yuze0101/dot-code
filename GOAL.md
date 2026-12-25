@@ -344,6 +344,15 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `{"action":"eval","command":"..."}` or `{"command":"..."}` execute instead of failing with
   `unknown field command`; tests cover both shapes.
 
+- 2026-12-25: Markdown renderer migration: replaced the custom pulldown-cmark event-to-lines
+  renderer with `tui-markdown` 0.3.15 (Ratatui-native, CommonMark/GFM block layout, nested
+  lists/code blocks in list items, tables, footnotes, blockquotes) with a dot-code StyleSheet
+  (heading styles/markers, code style, dim list/quote/table borders, empty code fences and
+  `•` bullet postprocess), Base16OceanDark syntect code highlighting, and our own width wrapping
+  that preserves list/quote prefixes and external transcript prefixes. Fixes duplicate item
+  numbering and unindented code/continuation paragraphs in multi-block list items; added
+  regression test for the exact screenshot shape plus table/list/code/link/footnote coverage.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

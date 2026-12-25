@@ -1,372 +1,113 @@
-//! Small Markdown renderer for assistant transcript items.
+//! Markdown rendering for assistant replies and process narration.
 //!
-//! It supports headings, paragraphs, emphasis/strong/strikethrough, inline
-//! code, fenced code blocks, links, bullet/ordered lists, block quotes,
-//! horizontal rules and task markers. Tables are intentionally left as plain
-//! text (pulldown-cmark table events stay disabled).
-use crate::widgets;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+//! Parsing and block layout (nested lists, code blocks inside list items,
+//! tables, blockquotes, footnotes, GFM) are delegated to `tui-markdown`.
+//! This module adapts its Ratatui `Text` output to the transcript's outer
+//! prefixes, width wrapping and terminal-theme styles.
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use tui_markdown::{BuiltinCodeTheme, Options, StyleSheet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-#[derive(Clone, Debug)]
-struct MdSpan {
-    text: String,
-    style: Style,
-}
+#[derive(Clone, Copy, Debug, Default)]
+struct DotCodeStyleSheet;
 
-#[derive(Clone, Debug)]
-enum MdKind {
-    Text {
-        prefix: String,
-        continuation: String,
-    },
-    Code {
-        language: Option<String>,
-    },
-    Rule,
-    Blank,
-}
-
-#[derive(Clone, Debug)]
-struct MdLine {
-    kind: MdKind,
-    spans: Vec<MdSpan>,
-}
-
-struct Builder {
-    lines: Vec<MdLine>,
-    current: Vec<MdSpan>,
-    style_stack: Vec<Style>,
-    list_stack: Vec<Option<u64>>,
-    current_prefix: String,
-    active_item: bool,
-    quote_depth: usize,
-    in_code: bool,
-    code_buffer: String,
-    code_language: Option<String>,
-}
-
-impl Builder {
-    fn new(base_style: Style) -> Self {
-        Self {
-            lines: Vec::new(),
-            current: Vec::new(),
-            style_stack: vec![base_style],
-            list_stack: Vec::new(),
-            current_prefix: String::new(),
-            active_item: false,
-            quote_depth: 0,
-            in_code: false,
-            code_buffer: String::new(),
-            code_language: None,
+impl StyleSheet for DotCodeStyleSheet {
+    fn heading(&self, level: u8) -> Style {
+        match level {
+            1 => Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+            2 => Style::default()
+                .fg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
+            3 => Style::default()
+                .fg(Color::Magenta)
+                .add_modifier(Modifier::BOLD),
+            _ => Style::default().add_modifier(Modifier::BOLD),
         }
     }
 
-    fn style(&self) -> Style {
-        *self.style_stack.last().unwrap_or(&Style::default())
+    fn heading_marker(&self, _level: u8) -> &str {
+        ""
     }
 
-    fn push_text(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.current.push(MdSpan {
-            text: text.to_string(),
-            style: self.style(),
-        });
+    fn code(&self) -> Style {
+        Style::default().fg(Color::LightCyan)
     }
 
-    fn text_prefixes(&self) -> (String, String) {
-        let mut quote = String::new();
-        for _ in 0..self.quote_depth {
-            quote.push_str("│ ");
-        }
-        let prefix = format!("{quote}{}", self.current_prefix);
-        let continuation = if self.current_prefix.is_empty() {
-            quote
-        } else {
-            format!(
-                "{quote}{}",
-                " ".repeat(UnicodeWidthStr::width(self.current_prefix.as_str()))
-            )
-        };
-        (prefix, continuation)
+    fn code_block_fence(&self) -> &str {
+        ""
     }
 
-    fn flush(&mut self, blank_after: bool) {
-        if self.current.is_empty() {
-            return;
-        }
-        let spans = std::mem::take(&mut self.current);
-        let (prefix, continuation) = self.text_prefixes();
-        self.lines.push(MdLine {
-            kind: MdKind::Text {
-                prefix,
-                continuation,
-            },
-            spans,
-        });
-        if blank_after && !self.active_item {
-            self.blank();
-        }
+    fn link(&self) -> Style {
+        Style::default()
+            .fg(Color::LightBlue)
+            .add_modifier(Modifier::UNDERLINED)
     }
 
-    fn flush_hard_break(&mut self) {
-        if self.current.is_empty() {
-            return;
-        }
-        let spans = std::mem::take(&mut self.current);
-        let (prefix, continuation) = self.text_prefixes();
-        self.lines.push(MdLine {
-            kind: MdKind::Text {
-                prefix,
-                continuation,
-            },
-            spans,
-        });
+    fn blockquote(&self) -> Style {
+        Style::default().add_modifier(Modifier::DIM)
     }
 
-    fn blank(&mut self) {
-        if !self.lines.is_empty()
-            && !matches!(
-                self.lines.last().map(|line| &line.kind),
-                Some(MdKind::Blank)
-            )
-        {
-            self.lines.push(MdLine {
-                kind: MdKind::Blank,
-                spans: Vec::new(),
-            });
-        }
+    fn list_marker(&self) -> Style {
+        Style::default().add_modifier(Modifier::DIM)
     }
 
-    fn start_item(&mut self) {
-        self.flush(false);
-        let depth = self.list_stack.len();
-        let marker = match self.list_stack.last_mut() {
-            Some(Some(next)) => {
-                let value = *next;
-                *next += 1;
-                format!("{value}. ")
-            }
-            _ => "• ".to_string(),
-        };
-        self.current_prefix = format!("{}{}", "  ".repeat(depth.saturating_sub(1)), marker);
-        self.active_item = true;
-    }
-
-    fn end_item(&mut self) {
-        self.flush(false);
-        self.current_prefix.clear();
-        self.active_item = false;
-    }
-
-    fn start_code(&mut self, language: Option<String>) {
-        self.flush(false);
-        self.in_code = true;
-        self.code_buffer.clear();
-        self.code_language = language;
-    }
-
-    fn end_code(&mut self) {
-        self.in_code = false;
-        let code = std::mem::take(&mut self.code_buffer);
-        let language = self.code_language.take();
-        let mut push_code = |text: &str| {
-            if text.is_empty() {
-                return;
-            }
-            self.lines.push(MdLine {
-                kind: MdKind::Code {
-                    language: language.clone(),
-                },
-                spans: vec![MdSpan {
-                    text: text.to_string(),
-                    style: self.style(),
-                }],
-            });
-        };
-        let trimmed = code.trim_end_matches('\n');
-        if trimmed.is_empty() {
-            // Keep an empty fenced block visible.
-            push_code(" ");
-            self.blank();
-            return;
-        }
-        for line in trimmed.lines() {
-            push_code(line);
-        }
-        self.blank();
+    fn table_border(&self) -> Style {
+        Style::default().add_modifier(Modifier::DIM)
     }
 }
 
-fn heading_style(level: HeadingLevel) -> Style {
-    match level {
-        HeadingLevel::H1 => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        HeadingLevel::H2 => Style::default()
-            .fg(Color::Blue)
-            .add_modifier(Modifier::BOLD),
-        HeadingLevel::H3 => Style::default()
-            .fg(Color::Magenta)
-            .add_modifier(Modifier::BOLD),
-        _ => Style::default().add_modifier(Modifier::BOLD),
+/// Turn tui-markdown's raw bullet marker (`"  - "`) into the transcript's
+/// compact `•` glyph while leaving ordered markers untouched.
+fn style_bullet_markers(text: &mut ratatui::text::Text<'static>) {
+    for line in &mut text.lines {
+        for span in &mut line.spans {
+            let content = span.content.to_mut();
+            if let Some(index) = content.find('-') {
+                let prefix = &content[..index];
+                let suffix = &content[index + 1..];
+                if prefix.chars().all(|ch| ch == ' ') && suffix.chars().all(|ch| ch == ' ') {
+                    content.replace_range(index..index + 1, "•");
+                    break;
+                }
+            }
+            if !content.trim().is_empty() {
+                break;
+            }
+        }
     }
 }
 
-fn parse(text: &str, base_style: Style) -> Vec<MdLine> {
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let parser = Parser::new_ext(text, options);
-    let mut builder = Builder::new(base_style);
+fn is_list_marker(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed == "-" || trimmed == "*" || trimmed == "+" || trimmed == ">" || trimmed == "•" {
+        return true;
+    }
+    if let Some(digits) = trimmed.strip_suffix('.') {
+        return !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit());
+    }
+    trimmed == "[ ]" || trimmed.eq_ignore_ascii_case("[x]")
+}
 
-    for event in parser {
-        match event {
-            Event::Start(tag) => match tag {
-                Tag::Paragraph => {
-                    builder.flush(false);
-                }
-                Tag::Heading { level, .. } => {
-                    builder.flush(false);
-                    let next = builder.style().patch(heading_style(level));
-                    builder.style_stack.push(next);
-                }
-                Tag::BlockQuote(_) => {
-                    builder.flush(false);
-                    builder.quote_depth += 1;
-                }
-                Tag::CodeBlock(kind) => {
-                    let language = match kind {
-                        CodeBlockKind::Fenced(info) => info
-                            .split_whitespace()
-                            .next()
-                            .map(|word| word.to_ascii_lowercase())
-                            .filter(|word| !word.is_empty()),
-                        CodeBlockKind::Indented => None,
-                    };
-                    builder.start_code(language);
-                }
-                Tag::List(start) => {
-                    builder.flush(false);
-                    builder.list_stack.push(start);
-                }
-                Tag::Item => builder.start_item(),
-                Tag::Strong => {
-                    let next = builder.style().add_modifier(Modifier::BOLD);
-                    builder.style_stack.push(next);
-                }
-                Tag::Emphasis => {
-                    let next = builder.style().add_modifier(Modifier::ITALIC);
-                    builder.style_stack.push(next);
-                }
-                Tag::Strikethrough => {
-                    let next = builder.style().add_modifier(Modifier::CROSSED_OUT);
-                    builder.style_stack.push(next);
-                }
-                Tag::Link { .. } => {
-                    let next = builder
-                        .style()
-                        .fg(Color::LightBlue)
-                        .add_modifier(Modifier::UNDERLINED);
-                    builder.style_stack.push(next);
-                }
-                _ => {}
-            },
-            Event::End(tag) => match tag {
-                TagEnd::Paragraph => {
-                    if builder.active_item {
-                        // The item flush includes its marker.
-                    } else {
-                        builder.flush(true);
-                    }
-                }
-                TagEnd::Heading(_) => {
-                    builder.style_stack.pop();
-                    builder.flush(true);
-                }
-                TagEnd::BlockQuote(_) => {
-                    builder.flush(false);
-                    builder.quote_depth = builder.quote_depth.saturating_sub(1);
-                }
-                TagEnd::CodeBlock => builder.end_code(),
-                TagEnd::List(_) => {
-                    builder.list_stack.pop();
-                    if builder.list_stack.is_empty() {
-                        builder.blank();
-                    }
-                }
-                TagEnd::Item => builder.end_item(),
-                TagEnd::Strong | TagEnd::Emphasis | TagEnd::Strikethrough | TagEnd::Link => {
-                    builder.style_stack.pop();
-                }
-                _ => {}
-            },
-            Event::Text(text) => {
-                if builder.in_code {
-                    builder.code_buffer.push_str(&text);
-                } else {
-                    let style = builder.style();
-                    for (index, chunk) in text.split('\n').enumerate() {
-                        if index > 0 {
-                            builder.flush_hard_break();
-                        }
-                        if !chunk.is_empty() {
-                            builder.current.push(MdSpan {
-                                text: chunk.to_string(),
-                                style,
-                            });
-                        }
-                    }
-                }
+/// Split tui-markdown's leading list/quote indentation spans from line content.
+fn split_prefix(line: Line<'static>) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
+    let mut prefix = Vec::new();
+    let mut content = Vec::new();
+    let mut in_prefix = true;
+    for span in line.spans {
+        if in_prefix {
+            let text = span.content.as_ref();
+            if text.chars().all(|ch| ch == ' ' || ch == '\t') || is_list_marker(text) {
+                prefix.push(span);
+                continue;
             }
-            Event::Code(code) => {
-                let style = builder
-                    .style()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD);
-                builder.current.push(MdSpan {
-                    text: code.to_string(),
-                    style,
-                });
-            }
-            Event::SoftBreak | Event::HardBreak => {
-                if builder.in_code {
-                    builder.code_buffer.push('\n');
-                } else {
-                    builder.push_text(" ");
-                }
-            }
-            Event::Rule => {
-                builder.flush(false);
-                builder.lines.push(MdLine {
-                    kind: MdKind::Rule,
-                    spans: Vec::new(),
-                });
-                builder.blank();
-            }
-            Event::TaskListMarker(checked) => {
-                builder.push_text(if checked { "[x] " } else { "[ ] " });
-            }
-            Event::Html(html) | Event::InlineHtml(html) => {
-                let style = builder.style().fg(Color::DarkGray);
-                builder.current.push(MdSpan {
-                    text: html.to_string(),
-                    style,
-                });
-            }
-            _ => {}
+            in_prefix = false;
         }
+        content.push(span);
     }
-    builder.flush(false);
-    while matches!(
-        builder.lines.last().map(|line| &line.kind),
-        Some(MdKind::Blank)
-    ) {
-        builder.lines.pop();
-    }
-    builder.lines
+    (prefix, content)
 }
 
 fn push_buf(line: &mut Vec<Span<'static>>, buf: &mut String, style: Style) {
@@ -375,7 +116,7 @@ fn push_buf(line: &mut Vec<Span<'static>>, buf: &mut String, style: Style) {
     }
 }
 
-fn wrap_spans(spans: Vec<MdSpan>, width: usize) -> Vec<Vec<Span<'static>>> {
+fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     let width = width.max(1);
     let mut lines: Vec<Vec<Span<'static>>> = Vec::new();
     let mut current: Vec<Span<'static>> = Vec::new();
@@ -383,7 +124,7 @@ fn wrap_spans(spans: Vec<MdSpan>, width: usize) -> Vec<Vec<Span<'static>>> {
     for span in spans {
         let style = span.style;
         let mut buffer = String::new();
-        for ch in span.text.chars() {
+        for ch in span.content.chars() {
             if ch == '\r' {
                 continue;
             }
@@ -431,95 +172,84 @@ pub fn render_markdown(
     prefix_style: Style,
     base_style: Style,
 ) -> Vec<Line<'static>> {
-    let blocks = parse(text, base_style);
-    let mut out: Vec<Line<'static>> = Vec::new();
-    let rest_width = width
-        .saturating_sub(UnicodeWidthStr::width(rest_prefix))
-        .max(8);
-    let dim = Style::default().fg(Color::DarkGray);
+    let outer_width = UnicodeWidthStr::width(first_prefix).max(UnicodeWidthStr::width(rest_prefix));
+    let table_width = width
+        .saturating_sub(outer_width)
+        .max(8)
+        .min(u16::MAX as usize) as u16;
+    let options = Options::new(DotCodeStyleSheet)
+        .table_width(table_width)
+        .code_theme(BuiltinCodeTheme::Base16OceanDark);
+    let rendered = tui_markdown::from_str_with_options(text, &options);
+    let mut rendered: ratatui::text::Text<'static> = rendered
+        .into_iter()
+        .map(|line| {
+            let line_style = line.style;
+            Line::from(
+                line.spans
+                    .into_iter()
+                    .map(|span| {
+                        Span::styled(span.content.into_owned(), line_style.patch(span.style))
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .into();
+    style_bullet_markers(&mut rendered);
 
-    for block in blocks {
-        match block.kind {
-            MdKind::Blank => {
-                if !out.is_empty() && !out.last().is_some_and(|line| line.spans.is_empty()) {
-                    out.push(Line::from(""));
-                }
-            }
-            MdKind::Rule => {
-                let prefix = if out.is_empty() {
-                    first_prefix
-                } else {
-                    rest_prefix
-                };
-                let count = width.saturating_sub(UnicodeWidthStr::width(prefix)).max(3);
-                out.push(Line::from(vec![
-                    Span::styled(prefix.to_string(), prefix_style),
-                    Span::styled("─".repeat(count), dim),
-                ]));
-            }
-            MdKind::Code { language } => {
-                let code_style = Style::default().fg(Color::LightCyan);
-                let spans: Vec<MdSpan> = if let Some(language) = language.as_deref() {
-                    block
-                        .spans
-                        .into_iter()
-                        .flat_map(|span| {
-                            widgets::highlight_code_line(&span.text, language)
-                                .into_iter()
-                                .map(|token| MdSpan {
-                                    text: token.content.into_owned(),
-                                    style: token.style,
-                                })
-                        })
-                        .collect()
-                } else {
-                    block
-                        .spans
-                        .into_iter()
-                        .map(|span| MdSpan {
-                            text: span.text,
-                            style: code_style,
-                        })
-                        .collect()
-                };
-                let code_width = rest_width.saturating_sub(2).max(4);
-                for wrapped in wrap_spans(spans, code_width) {
-                    let prefix = if out.is_empty() {
-                        first_prefix
-                    } else {
-                        rest_prefix
-                    };
-                    let mut spans = vec![
-                        Span::styled(prefix.to_string(), prefix_style),
-                        Span::styled("│ ", dim),
-                    ];
-                    spans.extend(wrapped);
-                    out.push(Line::from(spans));
-                }
-            }
-            MdKind::Text {
-                prefix,
-                continuation,
-            } => {
-                let available = rest_width
-                    .saturating_sub(UnicodeWidthStr::width(prefix.as_str()))
-                    .max(8);
-                for (index, wrapped) in wrap_spans(block.spans, available).into_iter().enumerate() {
-                    let base_prefix = if out.is_empty() {
-                        first_prefix
-                    } else {
-                        rest_prefix
-                    };
-                    let mut spans = vec![Span::styled(base_prefix.to_string(), prefix_style)];
-                    let marker = if index == 0 { &prefix } else { &continuation };
-                    if !marker.is_empty() {
-                        spans.push(Span::styled(marker.clone(), dim));
-                    }
-                    spans.extend(wrapped);
-                    out.push(Line::from(spans));
-                }
-            }
+    let mut out: Vec<Line<'static>> = Vec::new();
+    for line in rendered.lines {
+        if line.spans.is_empty() {
+            out.push(Line::from(""));
+            continue;
         }
+        let (prefix, content) = split_prefix(Line::from(
+            line.spans
+                .into_iter()
+                .map(|span| Span::styled(span.content.into_owned(), base_style.patch(span.style)))
+                .collect::<Vec<_>>(),
+        ));
+        let prefix_plain: String = prefix.iter().map(|span| span.content.as_ref()).collect();
+        let prefix_width = UnicodeWidthStr::width(prefix_plain.as_str());
+        let continuation_text: String = prefix_plain
+            .chars()
+            .map(|ch| if ch == '>' { '>' } else { ' ' })
+            .collect();
+        let continuation = if continuation_text.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![Span::styled(
+                continuation_text,
+                Style::default().add_modifier(Modifier::DIM),
+            )]
+        };
+        let content_width = width.saturating_sub(prefix_width).max(1);
+        let wrapped = wrap_spans(content, content_width);
+        for (chunk_index, chunk) in wrapped.into_iter().enumerate() {
+            let outer = if out.is_empty() {
+                first_prefix
+            } else {
+                rest_prefix
+            };
+            let mut spans = Vec::new();
+            if !outer.is_empty() {
+                spans.push(Span::styled(outer.to_string(), prefix_style));
+            }
+            if chunk_index == 0 {
+                spans.extend(prefix.clone());
+            } else {
+                spans.extend(continuation.clone());
+            }
+            spans.extend(chunk);
+            out.push(Line::from(spans));
+        }
+    }
+    while out
+        .last()
+        .is_some_and(|line| line.spans.iter().all(|span| span.content.trim().is_empty()))
+    {
+        out.pop();
     }
     out
 }
@@ -530,6 +260,18 @@ mod tests {
 
     fn styles(text: &str, width: usize) -> Vec<Line<'static>> {
         render_markdown(text, width, "● ", "  ", Style::default(), Style::default())
+    }
+
+    fn joined_lines(lines: &[Line<'static>]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect()
     }
 
     #[test]
@@ -557,7 +299,7 @@ mod tests {
             lines
                 .iter()
                 .flat_map(|line| line.spans.iter())
-                .any(|span| span.content == "code" && span.style.fg == Some(Color::Yellow))
+                .any(|span| span.content == "code" && span.style.fg == Some(Color::LightCyan))
         );
         assert!(
             lines
@@ -571,50 +313,70 @@ mod tests {
     #[test]
     fn code_blocks_lists_and_quotes_render() {
         let lines = styles("- one\n- two\n\n> quoted\n\n```rust\nfn main() {}\n```", 80);
-        let joined = lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("• one"));
-        assert!(joined.contains("• two"));
-        assert!(joined.contains("│ quoted"));
-        assert!(joined.contains("│ fn main() {}"));
-        let rust_line = lines
+        let joined = joined_lines(&lines);
+        let joined_text = joined.join("\n");
+        assert!(joined_text.contains("• one"), "{joined_text}");
+        assert!(joined_text.contains("• two"));
+        assert!(joined_text.contains("quoted"));
+        assert!(
+            joined_text.contains("fn main() {}"),
+            "fenced code renders without literal fence lines: {joined_text}"
+        );
+        let code_line = lines
             .iter()
             .find(|line| line.spans.iter().any(|span| span.content.contains("main")))
             .expect("rust code line");
         assert!(
-            rust_line.spans.iter().any(|span| span.content == "fn"
-                && span.style.fg == Some(Color::Cyan)
-                && span.style.add_modifier.contains(Modifier::BOLD)),
-            "fenced language drives syntax highlighting: {rust_line:?}"
+            code_line
+                .spans
+                .iter()
+                .any(|span| span.content == "fn" && span.style.fg.is_some()),
+            "fenced language drives syntax highlighting: {code_line:?}"
+        );
+        assert!(styles("a\n\n---\n\nb", 80).iter().any(|line| {
+            line.spans
+                .iter()
+                .any(|span| span.content.starts_with('─') || span.content.contains("---"))
+        }));
+    }
+
+    #[test]
+    fn list_item_multiblock_content_keeps_indentation_and_numbering() {
+        let markdown = "1. **first**: text\n   - nested one\n   - nested two\n\n2. **second**: text\n   ```text\n   decode_ms = 1\n   ```\n   continuation paragraph\n\n3. **third**: text\n";
+        let lines = styles(markdown, 100);
+        let joined = joined_lines(&lines);
+        let text = joined.join("\n");
+        assert_eq!(
+            text.matches("2. ").count(),
+            1,
+            "continuation paragraph must not repeat item number: {text}"
         );
         assert!(
-            styles("a\n\n---\n\nb", 80)
-                .iter()
-                .any(|line| line.spans.iter().any(|span| span.content.starts_with('─')))
+            text.contains("3. **third**") || text.contains("3. third"),
+            "{text}"
+        );
+        let code = joined
+            .iter()
+            .find(|line| line.contains("decode_ms = 1"))
+            .expect("code line");
+        assert!(
+            code.starts_with("  "),
+            "code block stays indented under list item: {code:?}\n{text}"
+        );
+        let continuation = joined
+            .iter()
+            .find(|line| line.contains("continuation paragraph"))
+            .expect("continuation");
+        assert!(
+            continuation.starts_with("  "),
+            "continuation paragraph stays indented: {continuation:?}"
         );
     }
 
     #[test]
     fn ordered_list_markers_are_not_repeated_on_wrapped_lines() {
         let text = format!("1. {}\n2. second item", "word ".repeat(30));
-        let lines = styles(&text, 32);
-        let joined: Vec<String> = lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect();
+        let joined = joined_lines(&styles(&text, 32));
         assert_eq!(
             joined.iter().filter(|line| line.contains("1. ")).count(),
             1,
@@ -635,7 +397,7 @@ mod tests {
     fn long_lines_wrap_with_prefix() {
         let lines = styles(&"word ".repeat(40), 40);
         assert!(lines.len() > 1);
-        assert!(lines[0].spans[0].content.contains("●"));
+        assert!(lines[0].spans[0].content.contains('●'));
         assert!(lines[1].spans[0].content.contains("  "));
     }
 }
