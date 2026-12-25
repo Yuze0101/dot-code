@@ -1537,7 +1537,7 @@ last edit: {}",
                 record
                     .cost_usd
                     .map(|cost| format!("${cost:.4}"))
-                    .unwrap_or_else(|| "-".to_string())
+                    .unwrap_or_else(|| "n/a".to_string())
             ));
 
             detail.push_str("conflicts\n");

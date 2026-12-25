@@ -506,6 +506,9 @@ fn harness_metrics_record_code_mode_usage_and_stats_cli_aggregates() {
     assert_eq!(sessions.len(), 3);
     let mut seen_tools = Vec::new();
     for dir in &sessions {
+        let meta: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["calls"], 1, "meta calls must count real tool calls");
         let metrics_file = dir.join("metrics").join("turns.jsonl");
         let text = fs::read_to_string(&metrics_file).unwrap();
         let lines: Vec<&str> = text.lines().filter(|line| !line.is_empty()).collect();

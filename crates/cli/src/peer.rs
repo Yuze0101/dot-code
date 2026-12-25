@@ -280,7 +280,7 @@ pub fn run(home: Home, args: PeerArgs) -> Result<i32> {
             json,
             all,
         } => {
-            let (_, workspace, _) = optional_peer_context(&home, session.as_deref(), cwd)?;
+            let (self_id, workspace, _) = optional_peer_context(&home, session.as_deref(), cwd)?;
             let members = list_members(home.root(), &workspace);
             let now = dot_code_peering::now_ms();
             let mut views = Vec::new();
@@ -297,6 +297,7 @@ pub fn run(home: Home, args: PeerArgs) -> Result<i32> {
                     .map(|(member, online)| {
                         json!({
                             "session_id": member.session_id,
+                            "self": self_id.as_deref() == Some(member.session_id.as_str()),
                             "name": member.name,
                             "role": member.role,
                             "online": online,
@@ -323,14 +324,15 @@ pub fn run(home: Home, args: PeerArgs) -> Result<i32> {
                     } else {
                         "offline"
                     };
-                    let username = member_label(&member);
-                    print!(
-                        "{} · {} · {} · {}",
-                        username,
-                        member.session_id.chars().take(8).collect::<String>(),
-                        status,
-                        member.cwd
-                    );
+                    let short: String = member.session_id.chars().take(8).collect();
+                    let is_self = self_id.as_deref() == Some(member.session_id.as_str());
+                    let me = if is_self { " (you)" } else { "" };
+                    if member.name.trim().is_empty() {
+                        print!("{short}{me}");
+                    } else {
+                        print!("{} ({short}){me}", dot_code_peering::member_label(&member));
+                    }
+                    print!(" · {status} · {}", member.cwd);
                     if !member.role.trim().is_empty() {
                         print!(" · role: {}", member.role);
                     }

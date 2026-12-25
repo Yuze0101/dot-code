@@ -216,6 +216,12 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   and copies automatically (wl-copy/xclip/xsel, pbcopy, clip.exe, OSC 52 fallback), click only
   fires on release without drag; Esc clears selection; pure selection extraction tests; docs.
 
+- 2026-12-25: Fixes from model self-review: meta.json `calls` now tracks real executed tool
+  calls via `TurnOutcome.tool_calls`; markdown ordered-list markers no longer repeat on wrapped
+  continuation lines; CLI/TUI cost displays `n/a` when no model pricing was matched instead of
+  `$0.0000`; `peer list` no longer duplicates unnamed short IDs and marks `(you)` / JSON `self`.
+  Tests updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

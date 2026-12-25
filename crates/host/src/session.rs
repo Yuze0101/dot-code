@@ -316,6 +316,9 @@ impl Session {
             agent.run_turn(user_text, cancel, peer.as_deref_mut(), emit)
         };
         self.meta.turns = self.meta.turns.saturating_add(1);
+        if let Ok(outcome) = &result {
+            self.meta.calls = self.meta.calls.saturating_add(outcome.tool_calls as u64);
+        }
         let _ = self.save_meta();
         match &result {
             Ok(outcome) => self.journal(serde_json::json!({

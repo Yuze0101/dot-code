@@ -110,6 +110,7 @@ pub struct TurnOutcome {
     pub final_text: String,
     pub usage: Usage,
     pub steps: usize,
+    pub tool_calls: usize,
     pub cancelled: bool,
 }
 
@@ -575,6 +576,7 @@ impl<'a> Agent<'a> {
                     });
                     return Ok(outcome);
                 }
+                outcome.tool_calls += 1;
                 let Some(manifest) = self.runtime.manifest(&call.name).cloned() else {
                     let message = format!(
                         "Unknown tool {}. Available: {}",

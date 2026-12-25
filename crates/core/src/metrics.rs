@@ -405,6 +405,8 @@ pub struct StatsSummary {
     pub output_tokens: u64,
     pub cached_tokens: u64,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub priced_turns: usize,
     pub by_model: BTreeMap<String, ModelStats>,
     pub by_tool: BTreeMap<String, ToolStats>,
     pub by_tool_action: BTreeMap<String, ActionStats>,
@@ -447,6 +449,9 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
         summary.output_tokens += record.usage.output_tokens;
         summary.cached_tokens += record.usage.cached_tokens;
         summary.cost_usd += record.cost_usd.unwrap_or(0.0);
+        if record.cost_usd.is_some() {
+            summary.priced_turns += 1;
+        }
 
         let selection = if record.auto_tools {
             format!("auto:{}", record.tools_enabled.join(","))
@@ -645,8 +650,15 @@ pub fn format_visual_summary(summary: &StatsSummary, turn_durations: &[u64]) -> 
         summary.provider_errors
     ));
     out.push_str(&format!(
-        "tokens in {} · out {} · cached {} · cost ${:.4}\n",
-        summary.input_tokens, summary.output_tokens, summary.cached_tokens, summary.cost_usd
+        "tokens in {} · out {} · cached {} · cost {}\n",
+        summary.input_tokens,
+        summary.output_tokens,
+        summary.cached_tokens,
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        }
     ));
     out.push_str(&format!(
         "conflicts stale {} · posthoc {} · context reloads {} · rollbacks {} · effort changes {}\n",
@@ -742,8 +754,15 @@ pub fn format_summary(summary: &StatsSummary) -> String {
         summary.provider_retries, summary.provider_errors
     ));
     out.push_str(&format!(
-        "tokens: in {} · out {} · cached {} · cost ${:.4}\n",
-        summary.input_tokens, summary.output_tokens, summary.cached_tokens, summary.cost_usd
+        "tokens: in {} · out {} · cached {} · cost {}\n",
+        summary.input_tokens,
+        summary.output_tokens,
+        summary.cached_tokens,
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        }
     ));
     out.push_str(&format!(
         "conflicts: stale {} · posthoc {} · context reloads {} · rollbacks {} · effort changes {}\n",

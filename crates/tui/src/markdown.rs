@@ -17,7 +17,10 @@ struct MdSpan {
 
 #[derive(Clone, Debug)]
 enum MdKind {
-    Text { prefix: String },
+    Text {
+        prefix: String,
+        continuation: String,
+    },
     Code,
     Rule,
     Blank,
@@ -70,18 +73,34 @@ impl Builder {
         });
     }
 
+    fn text_prefixes(&self) -> (String, String) {
+        let mut quote = String::new();
+        for _ in 0..self.quote_depth {
+            quote.push_str("│ ");
+        }
+        let prefix = format!("{quote}{}", self.current_prefix);
+        let continuation = if self.current_prefix.is_empty() {
+            quote
+        } else {
+            format!(
+                "{quote}{}",
+                " ".repeat(UnicodeWidthStr::width(self.current_prefix.as_str()))
+            )
+        };
+        (prefix, continuation)
+    }
+
     fn flush(&mut self, blank_after: bool) {
         if self.current.is_empty() {
             return;
         }
         let spans = std::mem::take(&mut self.current);
-        let mut prefix = String::new();
-        for _ in 0..self.quote_depth {
-            prefix.push_str("│ ");
-        }
-        prefix.push_str(&self.current_prefix);
+        let (prefix, continuation) = self.text_prefixes();
         self.lines.push(MdLine {
-            kind: MdKind::Text { prefix },
+            kind: MdKind::Text {
+                prefix,
+                continuation,
+            },
             spans,
         });
         if blank_after && !self.active_item {
@@ -94,13 +113,12 @@ impl Builder {
             return;
         }
         let spans = std::mem::take(&mut self.current);
-        let mut prefix = String::new();
-        for _ in 0..self.quote_depth {
-            prefix.push_str("│ ");
-        }
-        prefix.push_str(&self.current_prefix);
+        let (prefix, continuation) = self.text_prefixes();
         self.lines.push(MdLine {
-            kind: MdKind::Text { prefix },
+            kind: MdKind::Text {
+                prefix,
+                continuation,
+            },
             spans,
         });
     }
@@ -448,19 +466,23 @@ pub fn render_markdown(
                     out.push(Line::from(spans));
                 }
             }
-            MdKind::Text { prefix } => {
+            MdKind::Text {
+                prefix,
+                continuation,
+            } => {
                 let available = rest_width
                     .saturating_sub(UnicodeWidthStr::width(prefix.as_str()))
                     .max(8);
-                for wrapped in wrap_spans(block.spans, available) {
+                for (index, wrapped) in wrap_spans(block.spans, available).into_iter().enumerate() {
                     let base_prefix = if out.is_empty() {
                         first_prefix
                     } else {
                         rest_prefix
                     };
                     let mut spans = vec![Span::styled(base_prefix.to_string(), prefix_style)];
-                    if !prefix.is_empty() {
-                        spans.push(Span::styled(prefix.clone(), dim));
+                    let marker = if index == 0 { &prefix } else { &continuation };
+                    if !marker.is_empty() {
+                        spans.push(Span::styled(marker.clone(), dim));
                     }
                     spans.extend(wrapped);
                     out.push(Line::from(spans));
@@ -533,6 +555,35 @@ mod tests {
             styles("a\n\n---\n\nb", 80)
                 .iter()
                 .any(|line| line.spans.iter().any(|span| span.content.starts_with('─')))
+        );
+    }
+
+    #[test]
+    fn ordered_list_markers_are_not_repeated_on_wrapped_lines() {
+        let text = format!("1. {}\n2. second item", "word ".repeat(30));
+        let lines = styles(&text, 32);
+        let joined: Vec<String> = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(
+            joined.iter().filter(|line| line.contains("1. ")).count(),
+            1,
+            "{joined:#?}"
+        );
+        assert!(joined.iter().any(|line| line.contains("2. second")));
+        let continuation = joined
+            .iter()
+            .find(|line| line.contains("word") && !line.contains("1. "))
+            .expect("wrapped continuation line");
+        assert!(
+            !continuation.trim_start().starts_with("1."),
+            "{continuation:?}"
         );
     }
 
