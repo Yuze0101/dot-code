@@ -592,6 +592,49 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_slash_palette(frame, chunks[4], area, app, &matches);
         }
     }
+    capture_screen(frame, app);
+}
+
+fn capture_screen(frame: &mut Frame, app: &mut App) {
+    let buffer = frame.buffer_mut();
+    let area = buffer.area;
+    let mut rows = Vec::with_capacity(area.height as usize);
+    for y in area.top()..area.bottom() {
+        let mut row = Vec::with_capacity(area.width as usize);
+        for x in area.left()..area.right() {
+            row.push(buffer[(x, y)].symbol().to_string());
+        }
+        rows.push(row);
+    }
+    app.screen_cells = rows;
+    let Some(selection) = app.selection else {
+        return;
+    };
+    let (ar, ac) = (selection.anchor.1, selection.anchor.0);
+    let (cr, cc) = (selection.cursor.1, selection.cursor.0);
+    let ((sr, sc), (er, ec)) = if (ar, ac) <= (cr, cc) {
+        ((ar, ac), (cr, cc))
+    } else {
+        ((cr, cc), (ar, ac))
+    };
+    let max_row = area.height.saturating_sub(1) as usize;
+    let sr = (sr as usize).min(max_row);
+    let er = (er as usize).min(max_row);
+    for row in sr..=er {
+        let y = area.top() + row as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        let max_col = area.width.saturating_sub(1);
+        let start = if row == sr { sc } else { 0 }.min(max_col) as usize;
+        let end = if row == er { ec } else { max_col }.min(max_col) as usize;
+        for col in start..=end {
+            let x = area.left() + col as u16;
+            if x < area.right() {
+                buffer[(x, y)].set_style(Style::default().add_modifier(Modifier::REVERSED));
+            }
+        }
+    }
 }
 
 fn running_verb(app: &App, secs: u64) -> String {

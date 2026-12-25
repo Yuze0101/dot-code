@@ -1,10 +1,11 @@
+pub mod clipboard;
 pub mod markdown;
 pub mod render;
 pub mod state;
 pub mod widgets;
 
 use crate::state::{
-    App, CellView, ClickAction, Handle, Item, PickerKind, RunningState, TuiMessage,
+    App, CellView, ClickAction, Handle, Item, PickerKind, RunningState, Selection, TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -282,6 +283,50 @@ fn start_turn(app: &mut App, text: String) {
     });
 }
 
+fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
+    app.click_regions
+        .iter()
+        .rev()
+        .find(|region| {
+            let rect = region.rect;
+            column >= rect.x
+                && column < rect.x + rect.width
+                && row >= rect.y
+                && row < rect.y + rect.height
+        })
+        .map(|region| region.action.clone())
+}
+
+fn execute_click_action(app: &mut App, action: ClickAction) {
+    match action {
+        ClickAction::ToggleCell(call_id) => app.toggle_cell(&call_id),
+        ClickAction::FollowBottom => app.follow_bottom(),
+        ClickAction::ToggleReasoning(index) => app.toggle_reasoning_item(index),
+        ClickAction::PickerRow(rank) => {
+            let confirm = app
+                .picker
+                .as_ref()
+                .is_some_and(|picker| picker.selected == rank);
+            if confirm {
+                confirm_picker(app);
+            } else if let Some(picker) = app.picker.as_mut() {
+                picker.selected = rank.min(picker.filtered.len().saturating_sub(1));
+            }
+        }
+        ClickAction::OverlayRow(item_index) => {
+            if let Some(overlay) = app.active_overlay_mut()
+                && let Some(position) = overlay
+                    .filtered
+                    .iter()
+                    .position(|&index| index == item_index)
+            {
+                overlay.selected = position;
+                overlay.detail_scroll = 0;
+            }
+        }
+    }
+}
+
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
     match mouse.kind {
         MouseEventKind::ScrollUp => {
@@ -303,46 +348,54 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
-            let position = (mouse.column, mouse.row);
-            let action = app
-                .click_regions
-                .iter()
-                .rev()
-                .find(|region| {
-                    let rect = region.rect;
-                    position.0 >= rect.x
-                        && position.0 < rect.x + rect.width
-                        && position.1 >= rect.y
-                        && position.1 < rect.y + rect.height
-                })
-                .map(|region| region.action.clone());
-            match action {
-                Some(ClickAction::ToggleCell(call_id)) => app.toggle_cell(&call_id),
-                Some(ClickAction::FollowBottom) => app.follow_bottom(),
-                Some(ClickAction::ToggleReasoning(index)) => app.toggle_reasoning_item(index),
-                Some(ClickAction::PickerRow(rank)) => {
-                    let confirm = app
-                        .picker
-                        .as_ref()
-                        .is_some_and(|picker| picker.selected == rank);
-                    if confirm {
-                        confirm_picker(app);
-                    } else if let Some(picker) = app.picker.as_mut() {
-                        picker.selected = rank.min(picker.filtered.len().saturating_sub(1));
+            let action = click_action_at(app, mouse.column, mouse.row);
+            app.pending_click = action;
+            app.drag_start = Some((mouse.column, mouse.row));
+            app.selection = None;
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if let Some(anchor) = app.drag_start {
+                app.selection = Some(Selection {
+                    anchor,
+                    cursor: (mouse.column, mouse.row),
+                });
+            }
+        }
+        MouseEventKind::Up(MouseButton::Left) => {
+            let Some(anchor) = app.drag_start.take() else {
+                return;
+            };
+            let pending = app.pending_click.take();
+            let dragged = app
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.anchor != selection.cursor);
+            if dragged {
+                let selection = app.selection.unwrap_or(Selection {
+                    anchor,
+                    cursor: anchor,
+                });
+                let text = clipboard::selection_text(
+                    &app.screen_cells,
+                    selection.anchor,
+                    selection.cursor,
+                );
+                if text.trim().is_empty() {
+                    app.selection = None;
+                } else {
+                    match clipboard::copy_to_clipboard(&text) {
+                        Ok(()) => app.notice(format!(
+                            "copied {} chars to clipboard",
+                            text.chars().count()
+                        )),
+                        Err(error) => app.notice(format!("copy failed: {error}")),
                     }
                 }
-                Some(ClickAction::OverlayRow(item_index)) => {
-                    if let Some(overlay) = app.active_overlay_mut()
-                        && let Some(position) = overlay
-                            .filtered
-                            .iter()
-                            .position(|&index| index == item_index)
-                    {
-                        overlay.selected = position;
-                        overlay.detail_scroll = 0;
-                    }
+            } else {
+                app.selection = None;
+                if let Some(action) = pending {
+                    execute_click_action(app, action);
                 }
-                None => {}
             }
         }
         _ => {}
@@ -448,7 +501,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::End => app.composer_cursor = app.composer.len(),
         KeyCode::Char(c) if !ctrl => app.insert_char(c),
         KeyCode::Esc => {
-            if let Some(running) = &app.running {
+            if app.selection.is_some() {
+                app.selection = None;
+            } else if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
             } else if !app.composer.is_empty() {

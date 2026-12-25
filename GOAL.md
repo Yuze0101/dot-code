@@ -211,6 +211,11 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   open each new request with a short plain-language plan message before tool calls/extended
   reasoning.
 
+- 2026-12-25: TUI drag-selection auto-copy: mouse down records pending click, drag builds a
+  screen-cell selection (reversed highlight rendered on the final buffer), release extracts text
+  and copies automatically (wl-copy/xclip/xsel, pbcopy, clip.exe, OSC 52 fallback), click only
+  fires on release without drag; Esc clears selection; pure selection extraction tests; docs.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

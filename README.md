@@ -257,10 +257,13 @@ for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes 
 `Enter` runs it (argument-taking commands are completed with a trailing space), and `Esc` clears
 the input. The palette stays open while the command name has no whitespace.
 
-Mouse support is enabled (`Shift+drag` still selects terminal text): click a cell header to
-expand/collapse that cell, wheel scrolls the transcript (or moves selection inside pickers and
-overlays), click picker rows to select and click again to apply, and click rows in `/peers` or
-`/stats` to select them. Failed/conflicting cells auto-expand; successful cells stay collapsed
+Mouse support is enabled: **drag to select text and it is copied automatically on release**
+(highlighted while selected; `Esc` clears selection). Copy uses the native clipboard helper
+(`wl-copy`, `xclip`/`xsel`, `pbcopy`, `clip.exe`) with an OSC 52 terminal fallback for SSH or
+multiplexers. A plain click still works: click a cell header to expand/collapse that cell,
+wheel scrolls the transcript (or moves selection inside pickers and overlays), click picker
+rows to select and click again to apply, and click rows in `/peers` or `/stats` to select them.
+`Shift+drag` remains available for terminal-native selection. Failed/conflicting cells auto-expand; successful cells stay collapsed
 (click header or `Ctrl+O` toggles all). A right-side scrollbar, `scrolled x/y` footer hint and a
 clickable `↓ N new lines` marker make off-bottom reading clear.
 

@@ -46,6 +46,12 @@ pub struct CellView {
     pub expanded: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (u16, u16),
+    pub cursor: (u16, u16),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClickAction {
     ToggleCell(String),
@@ -581,6 +587,10 @@ pub struct App {
     pub expand_all_cells: bool,
     pub expand_all_reasoning: bool,
     pub click_regions: Vec<ClickRegion>,
+    pub drag_start: Option<(u16, u16)>,
+    pub pending_click: Option<ClickAction>,
+    pub selection: Option<Selection>,
+    pub screen_cells: Vec<Vec<String>>,
     pub render_cache: RenderCache,
     pub unseen_lines: usize,
     pub last_total_lines: usize,
@@ -645,6 +655,10 @@ impl App {
             expand_all_cells: false,
             expand_all_reasoning: false,
             click_regions: Vec::new(),
+            drag_start: None,
+            pending_click: None,
+            selection: None,
+            screen_cells: Vec::new(),
             render_cache: RenderCache::default(),
             unseen_lines: 0,
             last_total_lines: 0,
@@ -876,6 +890,7 @@ impl App {
             self.peers_overlay = None;
             self.stats_overlay = None;
             self.search = None;
+            self.selection = None;
         }
         self.available_tools = handle
             .runtime
@@ -2161,6 +2176,7 @@ last edit: {}",
         self.peers_overlay = None;
         self.stats_overlay = None;
         self.search = None;
+        self.selection = None;
         self.refresh_context();
         Ok(())
     }
