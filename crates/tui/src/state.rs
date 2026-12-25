@@ -106,6 +106,7 @@ pub struct ListOverlay {
     pub header: String,
     pub stats: Option<dot_code_core::metrics::StatsSummary>,
     pub sparkline: Vec<u64>,
+    pub detail_scroll: usize,
 }
 
 impl ListOverlay {
@@ -119,6 +120,7 @@ impl ListOverlay {
             header,
             stats: None,
             sparkline: Vec::new(),
+            detail_scroll: 0,
         };
         overlay.refilter();
         overlay
@@ -147,6 +149,7 @@ impl ListOverlay {
         } else {
             0
         };
+        self.detail_scroll = 0;
     }
 
     pub fn push_char(&mut self, ch: char) {
@@ -169,14 +172,17 @@ impl ListOverlay {
         }
         let max = self.filtered.len() as isize - 1;
         self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
+        self.detail_scroll = 0;
     }
 
     pub fn select_first(&mut self) {
         self.selected = 0;
+        self.detail_scroll = 0;
     }
 
     pub fn select_last(&mut self) {
         self.selected = self.filtered.len().saturating_sub(1);
+        self.detail_scroll = 0;
     }
 
     pub fn selected_item(&self) -> Option<&OverlayItem> {
@@ -1477,73 +1483,120 @@ last edit: {}",
         let mut items = Vec::new();
         for record in records.iter().rev() {
             let label = format!(
-                "turn #{} · {} · {} steps · {:.2}s · {} tool calls · stale {} · posthoc {}",
-                record.turn,
+                "{} · {} steps · {:.2}s · {} calls",
                 record.status,
                 record.steps,
                 record.duration_ms as f64 / 1000.0,
-                record.tool_calls.len(),
-                record.stale_conflicts,
-                record.posthoc_conflicts
+                record.tool_calls.len()
             );
-            let mut detail = format!(
-                "session: {}\nmodel: {}\ntools: {} ({})\neffort: {}\ntime: {}ms · steps {}\nusage: in {} · out {} · cached {} · cost {}\nconflicts: stale {} · posthoc {} · retries {} · provider errors {} · context reloads {} · rollbacks {} · effort changes {}\nrequests ({}):",
-                record.session_id,
-                record.model,
+            let mut detail = String::new();
+            detail.push_str("session\n");
+            detail.push_str(&format!("  id      {}\n", record.session_id));
+            detail.push_str(&format!("  model   {}\n", record.model));
+            detail.push_str(&format!(
+                "  modes   {} ({})\n",
                 record.tools_enabled.join(", "),
-                if record.auto_tools { "auto" } else { "fixed" },
-                record.effort.as_deref().unwrap_or("auto"),
-                record.duration_ms,
-                record.steps,
-                record.usage.input_tokens,
-                record.usage.output_tokens,
-                record.usage.cached_tokens,
+                if record.auto_tools { "auto" } else { "fixed" }
+            ));
+            detail.push_str(&format!(
+                "  effort  {}\n",
+                record.effort.as_deref().unwrap_or("auto")
+            ));
+            detail.push_str(&format!(
+                "  time    {:.2}s · {} steps\n\n",
+                record.duration_ms as f64 / 1000.0,
+                record.steps
+            ));
+
+            detail.push_str("usage\n");
+            detail.push_str(&format!(
+                "  tokens  in {} · out {} · cached {}\n",
+                compact_count(record.usage.input_tokens),
+                compact_count(record.usage.output_tokens),
+                compact_count(record.usage.cached_tokens)
+            ));
+            detail.push_str(&format!(
+                "  cost    {}\n\n",
                 record
                     .cost_usd
                     .map(|cost| format!("${cost:.4}"))
-                    .unwrap_or_else(|| "-".to_string()),
-                record.stale_conflicts,
-                record.posthoc_conflicts,
-                record.provider_retries,
-                record.provider_errors,
-                record.context_reloads,
-                record.context_rollbacks,
-                record.effort_changes,
-                record.requests.len()
-            );
+                    .unwrap_or_else(|| "-".to_string())
+            ));
+
+            detail.push_str("conflicts\n");
+            detail.push_str(&format!(
+                "  stale {} · posthoc {}\n",
+                record.stale_conflicts, record.posthoc_conflicts
+            ));
+            detail.push_str(&format!(
+                "  retries {} · provider errors {}\n",
+                record.provider_retries, record.provider_errors
+            ));
+            detail.push_str(&format!(
+                "  context reloads {} · rollbacks {} · effort changes {}\n\n",
+                record.context_reloads, record.context_rollbacks, record.effort_changes
+            ));
+
+            detail.push_str(&format!("requests ({})\n", record.requests.len()));
             for request in &record.requests {
+                let first = request
+                    .first_delta_ms
+                    .map(|ms| format!("{:.2}s", ms as f64 / 1000.0))
+                    .unwrap_or_else(|| "-".to_string());
                 detail.push_str(&format!(
-                    "\n  step {} attempt {} · {}ms · first delta {} · calls {} · in {} out {} cached {} · text {}c · reasoning {}c",
+                    "  step {} · {:.2}s · first {}\n",
                     request.step,
-                    request.attempt,
-                    request.duration_ms,
-                    request.first_delta_ms.map(|ms| format!("{ms}ms")).unwrap_or_else(|| "-".to_string()),
+                    request.duration_ms as f64 / 1000.0,
+                    first
+                ));
+                detail.push_str(&format!(
+                    "    calls {} · in {} · out {} · cached {}\n",
                     request.tool_calls,
-                    request.input_tokens,
-                    request.output_tokens,
-                    request.cached_tokens,
-                    request.text_chars,
-                    request.reasoning_chars
+                    compact_count(request.input_tokens),
+                    compact_count(request.output_tokens),
+                    compact_count(request.cached_tokens)
+                ));
+                detail.push_str(&format!(
+                    "    text {}c · reasoning {}c\n",
+                    request.text_chars, request.reasoning_chars
                 ));
             }
+            detail.push('\n');
+            detail.push_str(&format!("tools ({})\n", record.tool_calls.len()));
             for call in &record.tool_calls {
+                let ok = call.status == 0 && !call.conflict;
+                detail.push_str(&format!("  {}:{}\n", call.tool, call.action));
                 detail.push_str(&format!(
-                    "\n  {}:{} · {} · {}ms · desc: {} · code {}c/{}l · out {}c · edit {} · timeout {} · conflict {} · posthoc {} · bindings {} · table {}",
-                    call.tool,
-                    call.action,
-                    if call.status == 0 && !call.conflict { "ok" } else { "failed" },
-                    call.duration_ms,
-                    if call.description.is_empty() { "-" } else { &call.description },
-                    call.code_chars,
-                    call.code_lines,
-                    call.output_chars,
-                    call.editing_count,
-                    call.timeout_s.map(|value| value.to_string()).unwrap_or_else(|| "-".to_string()),
-                    call.conflict,
-                    call.posthoc_conflict,
-                    call.bindings_count,
-                    call.has_table
+                    "    {} · {:.0}ms\n",
+                    if ok { "ok" } else { "failed" },
+                    call.duration_ms
                 ));
+                if !call.description.is_empty() {
+                    detail.push_str(&format!("    desc {}\n", call.description));
+                }
+                detail.push_str(&format!(
+                    "    code {}c/{}l · out {}c · edit {}\n",
+                    call.code_chars, call.code_lines, call.output_chars, call.editing_count
+                ));
+                let mut flags = Vec::new();
+                if let Some(timeout) = call.timeout_s {
+                    flags.push(format!("timeout {timeout}s"));
+                }
+                if call.conflict {
+                    flags.push("stale-rejected".to_string());
+                }
+                if call.posthoc_conflict {
+                    flags.push("posthoc".to_string());
+                }
+                if call.bindings_count > 0 {
+                    flags.push(format!("bindings {}", call.bindings_count));
+                }
+                if call.has_table {
+                    flags.push("table".to_string());
+                }
+                if !flags.is_empty() {
+                    detail.push_str(&format!("    {}\n", flags.join(" · ")));
+                }
             }
             items.push(OverlayItem {
                 section: "Turns",
@@ -2218,6 +2271,27 @@ fn session_picker_item(meta: &SessionMeta, home: &Home) -> PickerItem {
     }
 }
 
+fn compact_count(value: u64) -> String {
+    if value < 1000 {
+        return value.to_string();
+    }
+    if value < 1_000_000 {
+        let scaled = value as f64 / 1000.0;
+        if (scaled.fract() * 10.0).round() == 0.0 {
+            format!("{scaled:.0}k")
+        } else {
+            format!("{scaled:.1}k")
+        }
+    } else {
+        let scaled = value as f64 / 1_000_000.0;
+        if (scaled.fract() * 10.0).round() == 0.0 {
+            format!("{scaled:.0}M")
+        } else {
+            format!("{scaled:.1}M")
+        }
+    }
+}
+
 fn truncate_inline(text: &str, max_chars: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= max_chars {
@@ -2531,7 +2605,7 @@ mod slash_tests {
         assert!(overlay.header.contains("bash 1"));
         assert!(overlay.header.contains("actions: work 1"));
         let detail = &overlay.selected_item().unwrap().detail;
-        assert!(detail.contains("model: fake-model"));
+        assert!(detail.contains("model   fake-model"));
         assert!(detail.contains("bash:eval"));
         assert!(detail.contains("test run"));
         let overlay = app.stats_overlay.as_mut().unwrap();

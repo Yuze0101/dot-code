@@ -1266,10 +1266,10 @@ fn draw_list_overlay_inner(
     let hint_rect = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
     let hint = match overlay.kind {
         OverlayKind::Peers => {
-            " type to filter · ↑↓ select · click to select · /say and /plan from composer · Esc close"
+            " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
         OverlayKind::Stats => {
-            " type to filter · ↑↓ select · click to select · /stats text prints · Esc close"
+            " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
     };
     frame.render_widget(
@@ -1296,7 +1296,7 @@ fn draw_list_overlay_inner(
                 let remaining = hint_rect.y.saturating_sub(list_top);
                 if remaining >= 4 {
                     let list_body = Rect::new(body.x, list_top, body.width, remaining);
-                    let (list_area, separator, detail_area) = split_list_detail(list_body);
+                    let (list_area, separator, detail_area) = split_list_detail(list_body, 42);
                     draw_overlay_separator(frame, separator);
                     draw_overlay_list(frame, list_area, overlay, click_regions, false);
                     draw_overlay_detail(frame, detail_area, overlay);
@@ -1329,27 +1329,28 @@ fn draw_list_overlay_inner(
         }
     }
 
-    let (list_area, separator, detail_area) = split_list_detail(body);
+    let (list_area, separator, detail_area) = split_list_detail(body, 50);
     draw_overlay_separator(frame, separator);
     let show_sections = overlay.kind == OverlayKind::Peers;
     draw_overlay_list(frame, list_area, overlay, click_regions, show_sections);
     draw_overlay_detail(frame, detail_area, overlay);
 }
 
-fn split_list_detail(body: Rect) -> (Rect, Option<Rect>, Rect) {
+fn split_list_detail(body: Rect, left_percent: u16) -> (Rect, Option<Rect>, Rect) {
+    let right_percent = 100u16.saturating_sub(left_percent);
     if body.width >= 76 && body.height >= 4 {
         let split = Layout::horizontal([
-            Constraint::Percentage(50),
+            Constraint::Percentage(left_percent),
             Constraint::Length(1),
-            Constraint::Percentage(50),
+            Constraint::Percentage(right_percent),
         ])
         .split(body);
         (split[0], Some(split[1]), split[2])
     } else if body.height >= 9 {
         let split = Layout::vertical([
-            Constraint::Percentage(55),
+            Constraint::Percentage(left_percent),
             Constraint::Length(1),
-            Constraint::Percentage(45),
+            Constraint::Percentage(right_percent),
         ])
         .split(body);
         (split[0], Some(split[1]), split[2])
@@ -1400,21 +1401,21 @@ fn draw_kpi_cards(frame: &mut Frame, area: Rect, summary: &dot_code_core::metric
             ),
         ),
         (
-            "tokens",
-            format_tokens(summary.input_tokens + summary.output_tokens),
+            "tokens in / out",
             format!(
-                "in {} · out {} · cached {}",
+                "{} / {}",
                 format_tokens(summary.input_tokens),
-                format_tokens(summary.output_tokens),
-                format_tokens(summary.cached_tokens)
+                format_tokens(summary.output_tokens)
             ),
+            format!("cached {}", format_tokens(summary.cached_tokens)),
         ),
         (
             "requests",
             summary.model_requests.to_string(),
             format!(
-                "calls {} · stale {} · posthoc {}",
-                summary.tool_calls, summary.stale_conflicts, summary.posthoc_conflicts
+                "calls {} · conflicts {}",
+                summary.tool_calls,
+                summary.stale_conflicts + summary.posthoc_conflicts
             ),
         ),
     ];
@@ -1490,17 +1491,19 @@ fn draw_stats_charts(
             .get(category)
             .map(|stats| stats.calls)
             .unwrap_or(0);
-        let bar_width = (cols[0].width as usize).saturating_sub(13).max(4);
+        let panel_width = cols[0].width as usize;
+        let bar_width = panel_width.saturating_sub(16).max(4);
         let ratio = if max_action == 0 {
             0.0
         } else {
             calls as f64 / max_action as f64
         };
-        left_lines.push(Line::from(vec![
-            Span::styled(format!(" {category:<8} "), category_style(category)),
-            Span::styled(progress_bar(ratio, bar_width), category_style(category)),
-            Span::styled(format!(" {calls}"), Style::default()),
-        ]));
+        let parts = vec![
+            (format!(" {category:<8} "), category_style(category)),
+            (progress_bar(ratio, bar_width), category_style(category)),
+            (format!(" {calls:>4}"), Style::default()),
+        ];
+        left_lines.push(Line::from(fit_spans(parts, panel_width)));
         if left_lines.len() >= area.height as usize {
             break;
         }
@@ -1517,22 +1520,24 @@ fn draw_stats_charts(
         .map(|stats| stats.calls)
         .max()
         .unwrap_or(0);
-    let bar_width = (cols[2].width as usize).saturating_sub(12).max(4);
+    let right_panel_width = cols[2].width as usize;
+    let bar_width = right_panel_width.saturating_sub(18).max(4);
     for (tool, stats) in summary
         .by_tool
         .iter()
-        .take(area.height.saturating_sub(2) as usize)
+        .take(area.height.saturating_sub(3) as usize)
     {
         let ratio = if max_tool == 0 {
             0.0
         } else {
             stats.calls as f64 / max_tool as f64
         };
-        right_lines.push(Line::from(vec![
-            Span::styled(format!(" {tool:<10} "), heading_style()),
-            Span::styled(progress_bar(ratio, bar_width), accent_style()),
-            Span::styled(format!(" {}", stats.calls), Style::default()),
-        ]));
+        let parts = vec![
+            (format!(" {tool:<10} "), heading_style()),
+            (progress_bar(ratio, bar_width), accent_style()),
+            (format!(" {:>4}", stats.calls), Style::default()),
+        ];
+        right_lines.push(Line::from(fit_spans(parts, right_panel_width)));
     }
     if !overlay.sparkline.is_empty() && right_lines.len() < area.height as usize {
         let width = cols[2].width.saturating_sub(17) as usize;
@@ -1702,15 +1707,78 @@ fn draw_overlay_list(
     frame.render_widget(Paragraph::new(Text::from(lines)), list_area);
 }
 
+fn wrap_words_preserve(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut out = Vec::new();
+    for raw in text.split('\n') {
+        if raw.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let indent_len = raw.len() - raw.trim_start().len();
+        let indent = &raw[..indent_len];
+        let content = raw[indent_len..].trim_end();
+        if content.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let indent_width = UnicodeWidthStr::width(indent);
+        let mut current = String::from(indent);
+        let mut used = indent_width;
+        for word in content.split_whitespace() {
+            let word_width = UnicodeWidthStr::width(word);
+            if used > indent_width && used + 1 + word_width > width {
+                out.push(std::mem::take(&mut current));
+                current.push_str(indent);
+                used = indent_width;
+            }
+            if used == indent_width {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let ch_width = ch.width().unwrap_or(0);
+                    if used + ch_width > width && !chunk.is_empty() {
+                        current.push_str(&chunk);
+                        out.push(std::mem::take(&mut current));
+                        current.push_str(indent);
+                        used = indent_width;
+                        chunk.clear();
+                    }
+                    chunk.push(ch);
+                    used += ch_width;
+                }
+                current.push_str(&chunk);
+            } else {
+                current.push(' ');
+                current.push_str(word);
+                used += 1 + word_width;
+            }
+        }
+        out.push(current);
+    }
+    out
+}
+
 fn draw_overlay_detail(frame: &mut Frame, detail_area: Rect, overlay: &ListOverlay) {
     if detail_area.width <= 2 || detail_area.height <= 1 {
         return;
     }
     let detail_lines: Vec<Line<'static>> = if let Some(item) = overlay.selected_item() {
-        wrap_text(&item.detail, detail_area.width.saturating_sub(2) as usize)
+        wrap_words_preserve(&item.detail, detail_area.width.saturating_sub(2) as usize)
             .into_iter()
+            .skip(overlay.detail_scroll)
             .take(detail_area.height as usize)
-            .map(|line| Line::from(Span::styled(line, Style::default())))
+            .map(|line| {
+                let trimmed = line.trim_start();
+                let indent = line.len() - trimmed.len();
+                let style = if indent == 0 && !trimmed.is_empty() {
+                    accent_style()
+                } else if indent >= 4 {
+                    dim_style()
+                } else {
+                    Style::default()
+                };
+                Line::from(Span::styled(line, style))
+            })
             .collect()
     } else {
         Vec::new()

@@ -338,6 +338,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                             .position(|&index| index == item_index)
                     {
                         overlay.selected = position;
+                        overlay.detail_scroll = 0;
                     }
                 }
                 None => {}
@@ -495,6 +496,12 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
         return;
     };
     match key.code {
+        KeyCode::Up if ctrl || alt => {
+            overlay.detail_scroll = overlay.detail_scroll.saturating_sub(1);
+        }
+        KeyCode::Down if ctrl || alt => {
+            overlay.detail_scroll = overlay.detail_scroll.saturating_add(1);
+        }
         KeyCode::Up => overlay.move_selection(-1),
         KeyCode::Down => overlay.move_selection(1),
         KeyCode::PageUp => overlay.move_selection(-10),
