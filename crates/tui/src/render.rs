@@ -666,6 +666,7 @@ fn render_diff_block(
         .filter(|_| edit.path.contains('.'))
         .unwrap_or("")
         .to_ascii_lowercase();
+    let mut highlighter = widgets::CodeHighlighter::new(&language);
     let mut old_next = 0u64;
     let mut new_next = 0u64;
     let mut numbered = false;
@@ -756,7 +757,7 @@ fn render_diff_block(
         if language.is_empty() {
             parts.push((content, plain_style));
         } else {
-            for token in widgets::highlight_code_line(&content, &language) {
+            for token in highlighter.highlight_line(&content) {
                 let is_plain = token.style.fg.is_none()
                     && token.style.bg.is_none()
                     && token.style.add_modifier.is_empty();
@@ -1946,9 +1947,10 @@ fn draw_cell_body(
     } else {
         total_code.min(PREVIEW_LINES)
     };
+    let mut code_highlighter = widgets::CodeHighlighter::new(&cell.tool);
     for line in code_lines.iter().take(code_limit) {
         let mut spans = vec![Span::styled("     ", dim)];
-        spans.extend(widgets::highlight_code_line(line, &cell.tool));
+        spans.extend(code_highlighter.highlight_line(line));
         lines.push(Line::from(spans));
     }
     if total_code > code_limit {
@@ -1975,13 +1977,14 @@ fn draw_cell_body(
         error_style()
     };
     let mut output_lines: Vec<Line<'static>> = Vec::new();
+    let mut json_highlighter = widgets::CodeHighlighter::new("json");
     for raw in rendered.lines() {
         for piece in wrap_text(raw, wrap_width) {
             let mut spans = vec![Span::styled("     ", dim)];
             if is_diff {
                 spans.push(Span::styled(piece, widgets::diff_line_style(raw)));
             } else if is_json {
-                spans.extend(widgets::highlight_code_line(&piece, "json"));
+                spans.extend(json_highlighter.highlight_line(&piece));
             } else {
                 spans.push(Span::styled(piece, output_style));
             }
@@ -2258,6 +2261,13 @@ fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
 }
 
+fn fill_slab(frame: &mut Frame, rect: Rect) {
+    frame.render_widget(Clear, rect);
+    frame
+        .buffer_mut()
+        .set_style(rect, Style::default().bg(SLAB_BG));
+}
+
 fn draw_slash_palette(
     frame: &mut Frame,
     composer_area: Rect,
@@ -2271,25 +2281,23 @@ fn draw_slash_palette(
         return;
     }
     let selected = app.slash_selected.min(matches.len() - 1);
-    let width = area.width.saturating_sub(4).clamp(44, 104).min(area.width);
-    let x = area.x + 2.min(area.width.saturating_sub(width));
     let y = composer_area.y.saturating_sub(height as u16);
-    let popup = Rect::new(x, y, width, height as u16);
-    frame.render_widget(Clear, popup);
+    let popup = Rect::new(area.x, y, area.width, height as u16);
+    fill_slab(frame, popup);
     let title = format!(
         "Commands {}/{} · ↑↓ select · Tab complete · Enter run · Esc clear",
         selected + 1,
         matches.len()
     );
-    frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(dotted_title_line(&title, popup.width as usize)),
+        Paragraph::new(dotted_title_line(&title, popup.width as usize))
+            .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
     let inner = Rect::new(
-        popup.x + 1,
+        popup.x + 2,
         popup.y + 1,
-        popup.width.saturating_sub(2),
+        popup.width.saturating_sub(4),
         popup.height.saturating_sub(2),
     );
     if inner.height == 0 || inner.width == 0 {
@@ -2320,7 +2328,10 @@ fn draw_slash_palette(
             Span::styled(format!("  {description}"), desc_style),
         ]));
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
+        inner,
+    );
 }
 
 fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -2328,21 +2339,20 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let click_regions = &mut app.click_regions;
-    let width = area.width.saturating_sub(8).clamp(44, 104).min(area.width);
     let height = area.height.saturating_sub(4).clamp(10, 28).min(area.height);
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    let popup = Rect::new(x, y, width, height as u16);
-    frame.render_widget(Clear, popup);
+    let y = area.y + area.height.saturating_sub(height);
+    let popup = Rect::new(area.x, y, area.width, height as u16);
+    fill_slab(frame, popup);
     let title = format!("{} · Enter apply · Esc cancel", picker.kind.title());
     frame.render_widget(
-        Paragraph::new(dotted_title_line(&title, popup.width as usize)),
+        Paragraph::new(dotted_title_line(&title, popup.width as usize))
+            .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
     let inner = Rect::new(
-        popup.x + 1,
+        popup.x + 2,
         popup.y + 1,
-        popup.width.saturating_sub(2),
+        popup.width.saturating_sub(4),
         popup.height.saturating_sub(2),
     );
     if inner.height < 3 || inner.width == 0 {
@@ -2360,7 +2370,10 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
         Span::styled(picker.query.clone(), heading_style()),
         Span::styled("▏", accent_style()),
     ]);
-    frame.render_widget(Paragraph::new(filter), rows[0]);
+    frame.render_widget(
+        Paragraph::new(filter).style(Style::default().bg(SLAB_BG)),
+        rows[0],
+    );
 
     let list_height = rows[1].height as usize;
     let width_inner = inner.width.saturating_sub(1) as usize;
@@ -2403,13 +2416,17 @@ fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
             });
         }
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), rows[1]);
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
+        rows[1],
+    );
     let hint = picker.kind.hint();
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             truncate_display(hint, width_inner),
             dim,
-        ))),
+        )))
+        .style(Style::default().bg(SLAB_BG)),
         rows[2],
     );
 }
@@ -2428,25 +2445,23 @@ fn draw_list_overlay_inner(
     overlay: &ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let width = area.width.saturating_sub(6).clamp(60, 124).min(area.width);
     let height = area.height.saturating_sub(4).clamp(12, 42).min(area.height);
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    let popup = Rect::new(x, y, width, height);
-    frame.render_widget(Clear, popup);
+    let y = area.y + area.height.saturating_sub(height);
+    let popup = Rect::new(area.x, y, area.width, height);
+    fill_slab(frame, popup);
     let title = match overlay.kind {
         OverlayKind::Peers => "Peers · events · messages · alerts",
         OverlayKind::Stats => "Harness stats",
     };
-    frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(dotted_title_line(title, popup.width as usize)),
+        Paragraph::new(dotted_title_line(title, popup.width as usize))
+            .style(Style::default().bg(SLAB_BG)),
         Rect::new(popup.x, popup.y, popup.width, 1),
     );
     let inner = Rect::new(
-        popup.x + 1,
+        popup.x + 2,
         popup.y + 1,
-        popup.width.saturating_sub(2),
+        popup.width.saturating_sub(4),
         popup.height.saturating_sub(2),
     );
     if inner.height < 4 || inner.width == 0 {
@@ -2460,7 +2475,10 @@ fn draw_list_overlay_inner(
         Span::styled(overlay.query.clone(), heading_style()),
         Span::styled("▏", accent_style()),
     ]);
-    frame.render_widget(Paragraph::new(filter), filter_rect);
+    frame.render_widget(
+        Paragraph::new(filter).style(Style::default().bg(SLAB_BG)),
+        filter_rect,
+    );
     cursor_y += 1;
 
     let hint_rect = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
@@ -2476,7 +2494,8 @@ fn draw_list_overlay_inner(
         Paragraph::new(Line::from(Span::styled(
             truncate_display(hint, inner.width as usize),
             dim,
-        ))),
+        )))
+        .style(Style::default().bg(SLAB_BG)),
         hint_rect,
     );
     let body_height = hint_rect.y.saturating_sub(cursor_y);
@@ -3377,23 +3396,37 @@ mod tests {
             .iter()
             .find(|span| span.content == "fn")
             .expect("rust fn keyword token");
-        assert_eq!(keyword.style.fg, Some(Color::Cyan));
+        assert!(keyword.style.fg.is_some());
+        assert_ne!(
+            keyword.style.fg,
+            Some(Color::Green),
+            "syntect keyword color differs from plain added green"
+        );
         assert_eq!(keyword.style.bg, Some(DIFF_ADD_BG));
+        let function = added
+            .spans
+            .iter()
+            .find(|span| span.content == "main")
+            .expect("function name token");
+        assert!(function.style.fg.is_some());
+        assert_ne!(
+            function.style.fg,
+            Some(Color::Green),
+            "syntect colors function names too"
+        );
         assert!(
             added
                 .spans
                 .iter()
-                .any(|span| span.content == "main" && span.style.fg == Some(Color::Green)),
-            "plain added code stays green while tokens are highlighted"
+                .any(|span| span.content == "(" && span.style.fg == Some(Color::Green)),
+            "plain added punctuation stays green while tokens are highlighted"
         );
         let removed = lines
             .iter()
             .find(|line| line_text(line).contains("old()"))
             .expect("removed rust line");
         assert!(removed.spans.iter().any(|span| {
-            span.content == "fn"
-                && span.style.fg == Some(Color::Cyan)
-                && span.style.bg == Some(DIFF_DEL_BG)
+            span.content == "fn" && span.style.fg.is_some() && span.style.bg == Some(DIFF_DEL_BG)
         }));
     }
 
@@ -3640,6 +3673,93 @@ mod tests {
         assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH).is_some());
         assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH - 1).is_none());
         assert!(dot_wordmark_lines(20).is_none());
+    }
+
+    fn test_app() -> App {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        App::new(
+            dot_code_host::Home::at("/tmp/unused-dot-code-home"),
+            dot_code_host::Config::default(),
+            Vec::new(),
+            tx,
+            std::path::PathBuf::from("/tmp"),
+        )
+    }
+
+    fn render_rows(app: &mut App, width: u16, height: u16) -> Vec<(String, Vec<Color>)> {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                let row: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                let bgs: Vec<Color> = (0..buffer.area.width).map(|x| buffer[(x, y)].bg).collect();
+                (row, bgs)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn bottom_sheets_are_full_width_and_use_composer_background() {
+        // Slash command palette above the composer.
+        let mut app = test_app();
+        app.set_composer_text("/");
+        let rows = render_rows(&mut app, 100, 30);
+        let (y, (row, bgs)) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, (row, _))| row.contains("Commands 1/"))
+            .expect("slash palette visible");
+        assert!(row.contains('┄'));
+        assert_eq!(bgs[0], SLAB_BG, "palette starts with slab background");
+        assert_eq!(bgs[99], SLAB_BG, "palette spans the full width: {row:?}");
+        assert!(y < 20, "palette sits near the bottom");
+
+        // Filterable picker is a full-width bottom sheet too.
+        let mut app = test_app();
+        app.picker = Some(crate::state::Picker::new(
+            crate::state::PickerKind::Model,
+            vec![crate::state::PickerItem {
+                value: "m".into(),
+                label: "model".into(),
+                detail: "detail".into(),
+            }],
+            None,
+        ));
+        let rows = render_rows(&mut app, 100, 24);
+        let (y, (row, bgs)) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, (row, _))| row.contains("Select model"))
+            .expect("picker visible");
+        assert_eq!(bgs[0], SLAB_BG, "picker uses composer background");
+        assert_eq!(bgs[99], SLAB_BG, "picker spans the full width: {row:?}");
+        assert_eq!(y, 4, "picker height 20 anchored to the bottom of 24 rows");
+        assert_eq!(rows[23].1[0], SLAB_BG, "picker reaches the bottom row");
+
+        // Peers overlay shares the same bottom-sheet geometry/background.
+        let mut app = test_app();
+        app.peers_overlay = Some(crate::state::ListOverlay::new(
+            OverlayKind::Peers,
+            Vec::new(),
+            "header".into(),
+        ));
+        let rows = render_rows(&mut app, 100, 24);
+        let (y, (row, bgs)) = rows
+            .iter()
+            .enumerate()
+            .find(|(_, (row, _))| row.contains("Peers · events"))
+            .expect("peers overlay visible");
+        assert_eq!(bgs[0], SLAB_BG);
+        assert_eq!(bgs[99], SLAB_BG, "overlay spans the full width: {row:?}");
+        assert_eq!(y, 4, "overlay height 20 anchored to the bottom");
+        assert_eq!(rows[23].1[0], SLAB_BG);
     }
 
     #[test]

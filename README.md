@@ -233,7 +233,7 @@ glyph, right-aligned meta, no dotted separators); clicking a cell previews at mo
 and 5 output lines, with clickable `… N more code/output lines` to expand and `− collapse output`
 to fold back. Edit cells stay under their `Edited N files +A -R` group as normal cell rows
 followed by per-file diff blocks with dark tinted backgrounds, dim line numbers, bright `+`/`-`
-lines and extension-based syntax highlighting; clicking a diff file header or `… N more lines`
+lines and extension-based syntect syntax highlighting (Base16 Ocean Dark); clicking a diff file header or `… N more lines`
 shows all lines and `− collapse` folds back. Notebook stack/pop/help render as short rows without
 an activity header.
 On TurnFinished the whole work trace auto-collapses to
@@ -261,11 +261,12 @@ contextual hint line (or transient notice). There is no info strip, permanent sc
 header badge; while running a compact overlay sits at the transcript's bottom-left
 (`• Thinking… · 12s · 1.2k tokens · 84.3 tok/s`, shimmering verb, plain pulse bullet) and when
 scrolled up a `↓ Back to bottom` pill sits bottom-right. Overlays are borderless with dotted
-`┄/┊` title/detail rules; full metrics live in `/stats`, peers in `/peers`. Success notices are
+`┄/┊` title/detail rules and live in full-width bottom sheets sharing the composer's slab
+background; full metrics live in `/stats`, peers in `/peers`. Success notices are
 transient footer text; errors/conflicts stay in the transcript.
 
-Typing `/` in the composer opens the live **slash command palette** with usage and descriptions
-for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
+Typing `/` in the composer opens the live **slash command palette** as a full-width bottom sheet
+with usage and descriptions for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
 `Enter` runs it (argument-taking commands are completed with a trailing space), and `Esc` clears
 the input. The palette stays open while the command name has no whitespace.
 
@@ -281,7 +282,7 @@ turns/cells auto-expand; successful cells stay collapsed. The clickable
 
 Interactive overlays (also reachable from the slash palette):
 
-- `/model`, `/effort`, `/tool` (F2/F3/F4): centered filterable pickers with `↑/↓`, `PgUp/PgDn`,
+- `/model`, `/effort`, `/tool` (F2/F3/F4): full-width bottom-sheet filterable pickers with `↑/↓`, `PgUp/PgDn`,
   type-to-filter, `Enter` apply, `Esc` cancel. Current item is marked `*`.
 - `/resume` (picker) or `/resume <id|prefix>`: resume a non-archived saved session.
 - `/sessions`: session manager picker showing all sessions with `[archived]`/`(current)` markers.

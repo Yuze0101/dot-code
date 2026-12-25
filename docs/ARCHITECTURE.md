@@ -276,7 +276,8 @@ tool · cwd · session` plus context warning at >=70%, conflict and queued marke
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
 with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
 `/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
-palette, and live `Ctrl+F`/`/find` search. Mouse drag selection copies text (wide-glyph-aware,
+palette, and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
+sheets using the composer slab background. Mouse drag selection copies text (wide-glyph-aware,
 native clipboard or OSC 52); clicks toggle turn/activity/reasoning/cell folds and overlay rows.
 Transcript rendering is cached per item/width (`RenderCache` keyed by full `TurnView` state);
 streaming re-renders only the changing item. PTY smoke checks exercised rendering, pickers,

@@ -2,6 +2,10 @@
 use dot_code_protocol::TablePreview;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use std::sync::LazyLock;
+use syntect::easy::HighlightLines;
+use syntect::highlighting::{FontStyle, Theme, ThemeSet};
+use syntect::parsing::{SyntaxReference, SyntaxSet};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn dim() -> Style {
@@ -14,348 +18,98 @@ fn keyword_style() -> Style {
         .add_modifier(Modifier::BOLD)
 }
 
-fn string_style() -> Style {
-    Style::default().fg(Color::Yellow)
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME_SET: LazyLock<ThemeSet> = LazyLock::new(ThemeSet::load_defaults);
+
+fn code_theme() -> &'static Theme {
+    THEME_SET
+        .themes
+        .get("base16-ocean.dark")
+        .expect("bundled syntect theme")
 }
 
-fn number_style() -> Style {
-    Style::default().fg(Color::Magenta)
-}
-
-fn comment_style() -> Style {
-    Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC)
-}
-
-fn normalize_language(tool: &str) -> &'static str {
-    match tool.to_ascii_lowercase().as_str() {
-        "js" | "jsx" | "mjs" | "javascript" => "javascript",
-        "ts" | "tsx" | "typescript" => "typescript",
-        "rs" | "rust" => "rust",
-        "py" | "python" => "python",
-        "sh" | "shell" | "zsh" | "bash" => "bash",
-        "json" | "jsonc" => "json",
-        "sql" => "sql",
-        "c" | "h" | "cpp" | "c++" | "cc" | "cxx" | "hpp" => "c",
-        "go" | "golang" => "go",
-        "toml" | "yaml" | "yml" => "hash-comment",
-        _ => "",
+fn find_syntax(tool: &str) -> Option<&'static SyntaxReference> {
+    let token = tool.trim();
+    if token.is_empty() {
+        return None;
     }
+    SYNTAX_SET.find_syntax_by_token(token)
 }
 
-fn keywords(tool: &str) -> &'static [&'static str] {
-    match normalize_language(tool) {
-        "javascript" => &[
-            "const",
-            "let",
-            "var",
-            "function",
-            "return",
-            "if",
-            "else",
-            "for",
-            "of",
-            "in",
-            "while",
-            "await",
-            "async",
-            "new",
-            "class",
-            "try",
-            "catch",
-            "throw",
-            "true",
-            "false",
-            "null",
-            "undefined",
-            "typeof",
-            "instanceof",
-            "import",
-            "export",
-        ],
-        "typescript" => &[
-            "const",
-            "let",
-            "var",
-            "function",
-            "return",
-            "if",
-            "else",
-            "for",
-            "of",
-            "in",
-            "while",
-            "await",
-            "async",
-            "new",
-            "class",
-            "try",
-            "catch",
-            "throw",
-            "true",
-            "false",
-            "null",
-            "undefined",
-            "typeof",
-            "instanceof",
-            "import",
-            "export",
-            "interface",
-            "type",
-            "extends",
-            "implements",
-            "enum",
-            "public",
-            "private",
-            "protected",
-            "readonly",
-            "namespace",
-            "declare",
-            "abstract",
-            "as",
-            "from",
-        ],
-        "rust" => &[
-            "fn", "let", "mut", "pub", "use", "mod", "impl", "trait", "struct", "enum", "match",
-            "if", "else", "for", "while", "loop", "in", "return", "async", "await", "move", "ref",
-            "const", "static", "self", "Self", "super", "as", "where", "type", "dyn", "crate",
-            "unsafe", "extern", "true", "false", "break", "continue",
-        ],
-        "python" => &[
-            "def", "return", "if", "elif", "else", "for", "while", "in", "import", "from", "as",
-            "class", "with", "try", "except", "finally", "raise", "pass", "break", "continue",
-            "lambda", "yield", "async", "await", "True", "False", "None", "and", "or", "not", "is",
-        ],
-        "c" => &[
-            "int",
-            "char",
-            "void",
-            "return",
-            "if",
-            "else",
-            "for",
-            "while",
-            "switch",
-            "case",
-            "break",
-            "continue",
-            "struct",
-            "union",
-            "enum",
-            "typedef",
-            "static",
-            "const",
-            "unsigned",
-            "signed",
-            "long",
-            "short",
-            "float",
-            "double",
-            "sizeof",
-            "goto",
-            "extern",
-            "class",
-            "public",
-            "private",
-            "protected",
-            "namespace",
-            "template",
-            "typename",
-            "using",
-            "new",
-            "delete",
-            "nullptr",
-            "true",
-            "false",
-            "auto",
-        ],
-        "go" => &[
-            "package",
-            "import",
-            "func",
-            "var",
-            "const",
-            "type",
-            "struct",
-            "interface",
-            "if",
-            "else",
-            "for",
-            "range",
-            "return",
-            "go",
-            "defer",
-            "chan",
-            "map",
-            "switch",
-            "case",
-            "break",
-            "continue",
-            "select",
-            "nil",
-            "true",
-            "false",
-        ],
-        "json" => &["true", "false", "null"],
-        "hash-comment" => &["true", "false"],
-        "sql" => &[
-            "SELECT",
-            "FROM",
-            "WHERE",
-            "GROUP",
-            "BY",
-            "ORDER",
-            "LIMIT",
-            "WITH",
-            "CREATE",
-            "TEMP",
-            "TEMPORARY",
-            "TABLE",
-            "VIEW",
-            "AS",
-            "JOIN",
-            "ON",
-            "COUNT",
-            "SUM",
-            "AVG",
-            "MIN",
-            "MAX",
-            "INSERT",
-            "UPDATE",
-            "DELETE",
-            "DESCRIBE",
-            "SHOW",
-            "TABLES",
-            "COPY",
-            "TO",
-            "AND",
-            "OR",
-            "NOT",
-            "NULL",
-            "DISTINCT",
-            "HAVING",
-            "LEFT",
-            "RIGHT",
-            "INNER",
-            "OUTER",
-            "UNION",
-            "ASC",
-            "DESC",
-            "CASE",
-            "WHEN",
-            "THEN",
-            "END",
-            "CAST",
-        ],
-        "bash" => &[
-            "if", "then", "else", "elif", "fi", "for", "do", "done", "while", "case", "esac",
-            "function", "export", "local", "return", "set", "printf", "echo", "read",
-        ],
-        _ => &[],
+fn syntax_style(style: syntect::highlighting::Style) -> Style {
+    let theme = code_theme();
+    let mut out = Style::default();
+    if theme.settings.foreground != Some(style.foreground) {
+        out = out.fg(Color::Rgb(
+            style.foreground.r,
+            style.foreground.g,
+            style.foreground.b,
+        ));
     }
-}
-
-fn is_keyword(word: &str, tool: &str) -> bool {
-    let words = keywords(tool);
-    if normalize_language(tool) == "sql" {
-        words
-            .iter()
-            .any(|keyword| keyword.eq_ignore_ascii_case(word))
-    } else {
-        words.contains(&word)
+    let font = style.font_style;
+    let mut modifiers = Modifier::empty();
+    if font.contains(FontStyle::BOLD) {
+        modifiers |= Modifier::BOLD;
     }
+    if font.contains(FontStyle::ITALIC) {
+        modifiers |= Modifier::ITALIC;
+    }
+    if font.contains(FontStyle::UNDERLINE) {
+        modifiers |= Modifier::UNDERLINED;
+    }
+    if !modifiers.is_empty() {
+        out = out.add_modifier(modifiers);
+    }
+    out
 }
 
-/// Lightweight single-line syntax highlighter for JS/SQL/Bash/JSON.
-pub fn highlight_code_line(line: &str, tool: &str) -> Vec<Span<'static>> {
-    let chars: Vec<char> = line.chars().collect();
-    let mut spans = Vec::new();
-    let mut i = 0usize;
-    let mut plain = String::new();
-    let flush_plain = |spans: &mut Vec<Span<'static>>, plain: &mut String| {
-        if !plain.is_empty() {
-            spans.push(Span::styled(std::mem::take(plain), Style::default()));
+/// Syntax highlighter backed by syntect's Sublime Text grammars and the
+/// Base16 Ocean Dark theme shared with Markdown fenced code blocks.
+pub struct CodeHighlighter {
+    inner: Option<HighlightLines<'static>>,
+}
+
+impl CodeHighlighter {
+    pub fn new(tool: &str) -> Self {
+        Self {
+            inner: find_syntax(tool).map(|syntax| HighlightLines::new(syntax, code_theme())),
         }
-    };
-    while i < chars.len() {
-        let ch = chars[i];
-        let rest: String = chars[i..].iter().collect();
-        let language = normalize_language(tool);
-        let comment = match language {
-            "bash" | "python" | "hash-comment" => {
-                ch == '#' && (language != "bash" || i == 0 || chars[i - 1].is_whitespace())
-            }
-            "sql" => rest.starts_with("--") || rest.starts_with("/*"),
-            "javascript" | "typescript" | "rust" | "c" | "go" => {
-                rest.starts_with("//") || rest.starts_with("/*")
-            }
-            _ => false,
+    }
+
+    pub fn highlight_line(&mut self, line: &str) -> Vec<Span<'static>> {
+        let Some(inner) = self.inner.as_mut() else {
+            return vec![Span::raw(line.to_string())];
         };
-        if comment {
-            flush_plain(&mut spans, &mut plain);
-            spans.push(Span::styled(rest, comment_style()));
-            break;
+        let owned;
+        let input = if line.ends_with('\n') {
+            line
+        } else {
+            owned = format!("{line}\n");
+            &owned
+        };
+        match inner.highlight_line(input, &SYNTAX_SET) {
+            Ok(ranges) => ranges
+                .into_iter()
+                .filter_map(|(style, text)| {
+                    let text = text.strip_suffix('\n').unwrap_or(text);
+                    let text = text.strip_suffix('\r').unwrap_or(text);
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(Span::styled(text.to_string(), syntax_style(style)))
+                    }
+                })
+                .collect(),
+            Err(_) => vec![Span::raw(line.trim_end_matches('\n').to_string())],
         }
-        if matches!(ch, '"' | '\'' | '`') {
-            flush_plain(&mut spans, &mut plain);
-            let quote = ch;
-            let mut token = String::new();
-            token.push(ch);
-            i += 1;
-            while i < chars.len() {
-                let current = chars[i];
-                token.push(current);
-                i += 1;
-                if current == '\\' && i < chars.len() {
-                    token.push(chars[i]);
-                    i += 1;
-                    continue;
-                }
-                if current == quote {
-                    break;
-                }
-            }
-            spans.push(Span::styled(token, string_style()));
-            continue;
-        }
-        if ch.is_ascii_digit() {
-            flush_plain(&mut spans, &mut plain);
-            let mut token = String::new();
-            while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric()
-                    || chars[i] == '.'
-                    || chars[i] == '_'
-                    || chars[i] == 'x')
-            {
-                token.push(chars[i]);
-                i += 1;
-            }
-            spans.push(Span::styled(token, number_style()));
-            continue;
-        }
-        if ch.is_alphabetic() || ch == '_' || ch == '$' {
-            flush_plain(&mut spans, &mut plain);
-            let mut token = String::new();
-            while i < chars.len()
-                && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$')
-            {
-                token.push(chars[i]);
-                i += 1;
-            }
-            if is_keyword(&token, tool) {
-                spans.push(Span::styled(token, keyword_style()));
-            } else {
-                spans.push(Span::styled(token, Style::default()));
-            }
-            continue;
-        }
-        plain.push(ch);
-        i += 1;
     }
-    flush_plain(&mut spans, &mut plain);
-    spans
 }
 
-/// Pretty-print JSON output when the whole output is valid JSON.
+/// Convenience wrapper for highlighting a single line with a fresh parser state.
+pub fn highlight_code_line(line: &str, tool: &str) -> Vec<Span<'static>> {
+    CodeHighlighter::new(tool).highlight_line(line)
+}
+
 pub fn pretty_json_output(output: &str) -> Option<String> {
     let trimmed = output.trim();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
@@ -519,9 +273,8 @@ mod tests {
         assert_eq!(text(&spans), line);
         assert!(spans.len() > 1);
         assert!(
-            spans
-                .iter()
-                .any(|span| span.style.add_modifier == Modifier::BOLD)
+            spans.iter().filter(|span| span.style.fg.is_some()).count() >= 2,
+            "syntect colors keyword/string/comment tokens: {spans:?}"
         );
         let sql = highlight_code_line("SELECT * FROM t WHERE x = 1 -- c", "sql");
         assert_eq!(text(&sql), "SELECT * FROM t WHERE x = 1 -- c");

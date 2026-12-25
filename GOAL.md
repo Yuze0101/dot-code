@@ -392,6 +392,19 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   shade-density `░▒▓█` block spinner; the shared spinner sequence is now the rotating dot
   matrix itself.
 
+- 2026-12-25: Removed the hand-written lightweight code highlighter; tool cell code previews,
+  diff lines and pretty JSON output now use `syntect` directly via `widgets::CodeHighlighter`
+  (stateful `HighlightLines` across consecutive lines) with the bundled Base16 Ocean Dark
+  theme shared with Markdown fenced code blocks. Keyword lists and per-language scanners are
+  gone; syntect token colors map to ratatui RGB spans, with theme-default tokens left unstyled
+  so diff `+`/`-` plain green/red foreground and tinted backgrounds still apply.
+
+- 2026-12-25: Codex-style popups became bottom sheets: slash command palette, model/effort/tool/
+  session pickers and `/peers`/`/stats` list overlays now span the full terminal width, anchor
+  to the bottom, use 2-column inner padding and fill with the composer `SLAB_BG` background
+  (plus `.style(bg)` on title/filter/hint/list paragraphs). TestBackend test asserts full-width
+  slab backgrounds and bottom anchoring for all three overlay families.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

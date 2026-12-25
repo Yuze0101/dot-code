@@ -67,6 +67,7 @@ sha2 = "0.10"
 similar = "2"
 tempfile = "3"
 toml = "1"
+syntect = "5"
 tui-markdown = "0.3.15"
 unicode-width = "0.2"
 ureq = { version = "2.12", features = ["tls", "native-certs"] }
