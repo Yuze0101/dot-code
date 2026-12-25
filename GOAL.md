@@ -405,6 +405,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   (plus `.style(bg)` on title/filter/hint/list paragraphs). TestBackend test asserts full-width
   slab backgrounds and bottom anchoring for all three overlay families.
 
+- 2026-12-25: Fix false diff stats on inspect/cell output: `is_diff_output` now requires a
+  `@@` hunk or `diff --git ` header (not just `--- `/`+++ ` lines), and cell header only shows
+  `+A -R` when output is actually diff; Markdown bullet lines in README output no longer appear
+  as removed lines or color as diff. Regression test for inspect bullets.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

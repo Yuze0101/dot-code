@@ -125,12 +125,9 @@ pub fn pretty_json_output(output: &str) -> Option<String> {
 }
 
 pub fn is_diff_output(output: &str) -> bool {
-    output.lines().any(|line| {
-        line.starts_with("@@")
-            || line.starts_with("diff --git")
-            || line.starts_with("+++ ")
-            || line.starts_with("--- ")
-    })
+    output
+        .lines()
+        .any(|line| line.starts_with("@@") || line.starts_with("diff --git "))
 }
 
 pub fn diff_stats(output: &str) -> (usize, usize) {
@@ -293,6 +290,8 @@ mod tests {
         let diff = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n";
         assert!(is_diff_output(diff));
         assert_eq!(diff_stats(diff), (1, 1));
+        assert!(!is_diff_output("- markdown bullet\n- another bullet\n"));
+        assert!(!is_diff_output("---\ntitle\n---\n"));
 
         let table = TablePreview {
             columns: vec!["id".into(), "name".into()],

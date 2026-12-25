@@ -1855,7 +1855,7 @@ fn render_cell_header(
                     error_style().add_modifier(Modifier::DIM),
                 ));
             }
-        } else if !subtle {
+        } else if !subtle && widgets::is_diff_output(&cell.output) {
             let (added, removed) = widgets::diff_stats(&cell.output);
             if added > 0 || removed > 0 {
                 push_sep(&mut meta_parts);
@@ -3221,6 +3221,26 @@ mod tests {
         assert!(all.contains("output line 12"), "{all}");
         assert!(all.contains("− collapse output"), "{all}");
         assert!(!all.contains("more output lines"));
+    }
+
+    #[test]
+    fn inspect_markdown_bullets_do_not_look_like_removed_diff_lines() {
+        let mut cell = sample_cell("c1", "inspect", Vec::new());
+        cell.description = "查看 README 中弹层与 palette 描述".into();
+        cell.output = (1..=60)
+            .map(|n| format!("- palette item {n} with enough text to exceed one kilobyte\n"))
+            .collect::<String>();
+        let mut lines = Vec::new();
+        let mut headers = Vec::new();
+        render_cell_header(&mut lines, &cell, 80, "⠋", &mut headers);
+        let header = line_text(&lines[0]);
+        assert!(!header.contains("+0"), "{header}");
+        assert!(!header.contains("-3"), "{header}");
+        assert!(header.contains("12ms"), "{header}");
+        assert!(
+            header.contains("4") || header.contains("B") || header.contains("KB"),
+            "{header}"
+        );
     }
 
     #[test]
