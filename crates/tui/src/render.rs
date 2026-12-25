@@ -553,7 +553,6 @@ fn render_turn_final(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
 
 fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usize) {
     let wrap_width = width.saturating_sub(2).max(8);
-    let text_style = Style::default().fg(Color::Cyan);
     let mut first = true;
     for paragraph in text.trim().split('\n') {
         let wrapped = wrap_text(paragraph, wrap_width);
@@ -561,8 +560,8 @@ fn render_work_narration(lines: &mut Vec<Line<'static>>, text: &str, width: usiz
             let prefix = if first { "• " } else { "  " };
             first = false;
             lines.push(Line::from(vec![
-                Span::styled(prefix.to_string(), accent_style()),
-                Span::styled(line, text_style),
+                Span::styled(prefix.to_string(), dim_style()),
+                Span::styled(line, Style::default()),
             ]));
         }
     }
@@ -2978,9 +2977,8 @@ mod tests {
             .find(|span| span.content.contains("plan the edit"))
             .expect("narration span");
         assert_eq!(
-            narration.style.fg,
-            Some(Color::Cyan),
-            "process narration is colored"
+            narration.style.fg, None,
+            "process narration keeps the default foreground color"
         );
         let activity_label = expanded
             .iter()

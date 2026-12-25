@@ -307,10 +307,10 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   arrows, separators, durations and secondary metadata; reasoning is italic without dim.
   Tests updated for alignment and non-dim activity labels.
 
-- 2026-12-25: Work-trace/hover/thinking polish: process narration colored cyan, activity headers
+- 2026-12-25: Work-trace/hover/thinking polish: process narration stays default foreground white (bullet dim), activity headers
   and successful cell headers dim again (only narration colored); cell expand arrow moved to
   the left; hover (crossterm any-motion tracking) changes every clickable region's text to the
-  theme accent Cyan foreground (no fixed background), leaving narration cyan unchanged;
+  theme accent Cyan foreground (no fixed background), leaving narration default white unchanged;
   edited-file summary drops zero-line/no-diff entries (and edits
   with empty merged files fall back to `Ran N commands`), `MAX_DIFF_SOURCE_BYTES` raised to
   2 MiB so larger source files (render.rs/state.rs) produce real diffs; per-turn reasoning
