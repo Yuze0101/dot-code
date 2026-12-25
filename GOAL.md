@@ -371,6 +371,13 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   Notebook stack/pop/help render as short cell rows without an activity header; tests updated
   for preview expansion, stable widths, grouped edits, and arrow cleanup.
 
+- 2026-12-25: Welcome LED wordmark de-stretched: replaced the 5x7 single-column `●` bitmap
+  with a 3x5 LED font where every pixel is a dot + spacer (2 columns wide), so the horizontal
+  dot pitch matches the taller terminal row height and `DOT CODE` no longer reads vertically
+  stretched; unlit LEDs stay as dim `·` to look like an LED panel while lit LEDs are cyan
+  `●`. Wordmark is now 5 rows tall (57 columns wide); tests assert square pixel stride and
+  both lit/unlit dots.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

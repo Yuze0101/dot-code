@@ -1136,55 +1136,70 @@ fn render_item_at(
     }
 }
 
-fn dot_glyph(ch: char) -> Option<[&'static str; 7]> {
+const DOT_GLYPH_HEIGHT: usize = 5;
+/// One LED pixel spans two terminal columns (dot + spacer) so the horizontal
+/// pitch matches the taller terminal row height: the matrix stays square
+/// instead of being stretched vertically.
+const DOT_PIXEL_STRIDE: usize = 2;
+
+fn dot_glyph(ch: char) -> Option<[&'static str; DOT_GLYPH_HEIGHT]> {
     match ch {
-        'D' => Some([
-            "11110", "10001", "10001", "10001", "10001", "10001", "11110",
-        ]),
-        'O' => Some([
-            "01110", "10001", "10001", "10001", "10001", "10001", "01110",
-        ]),
-        'T' => Some([
-            "11111", "00100", "00100", "00100", "00100", "00100", "00100",
-        ]),
-        'C' => Some([
-            "01110", "10001", "10000", "10000", "10000", "10001", "01110",
-        ]),
-        'E' => Some([
-            "11111", "10000", "10000", "11110", "10000", "10000", "11111",
-        ]),
+        'D' => Some(["110", "101", "101", "101", "110"]),
+        'O' => Some(["010", "101", "101", "101", "010"]),
+        'T' => Some(["111", "010", "010", "010", "010"]),
+        'C' => Some(["011", "100", "100", "100", "011"]),
+        'E' => Some(["111", "100", "110", "100", "111"]),
         _ => None,
     }
 }
 
-const DOT_WORDMARK_WIDTH: usize = 50;
+const DOT_WORDMARK_WIDTH: usize = 57;
+
+/// Build the LED matrix rows as logical pixels: one leading blank pixel column,
+/// 3-column glyphs, 1-column letter gaps and 2-column word gaps.
+fn dot_wordmark_matrix(word: &str) -> Option<Vec<Vec<bool>>> {
+    let mut matrix = Vec::with_capacity(DOT_GLYPH_HEIGHT);
+    for row in 0..DOT_GLYPH_HEIGHT {
+        let mut pixels = vec![false];
+        let mut in_word = false;
+        for ch in word.chars() {
+            if ch == ' ' {
+                pixels.extend([false, false]);
+                in_word = false;
+                continue;
+            }
+            if in_word {
+                pixels.push(false);
+            }
+            in_word = true;
+            let glyph = dot_glyph(ch)?;
+            for pixel in glyph[row].chars() {
+                pixels.push(pixel == '1');
+            }
+        }
+        matrix.push(pixels);
+    }
+    Some(matrix)
+}
 
 fn dot_wordmark_lines(width: usize) -> Option<Vec<Line<'static>>> {
     if width < DOT_WORDMARK_WIDTH {
         return None;
     }
-    let word = "DOT CODE";
-    let mut lines = Vec::with_capacity(7);
-    for row in 0..7 {
-        let mut spans = vec![Span::styled("  ", Style::default())];
-        let mut first = true;
-        for ch in word.chars() {
-            if ch == ' ' {
-                spans.push(Span::styled("   ", Style::default()));
-                first = true;
-                continue;
+    let matrix = dot_wordmark_matrix("DOT CODE")?;
+    let lit = accent_style();
+    let unlit = dim_style();
+    let mut lines = Vec::with_capacity(DOT_GLYPH_HEIGHT);
+    for row in matrix {
+        let mut spans = Vec::with_capacity(row.len() * DOT_PIXEL_STRIDE);
+        for (index, on) in row.into_iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::styled(" ", Style::default()));
             }
-            if !first {
-                spans.push(Span::styled("  ", Style::default()));
-            }
-            first = false;
-            let glyph = dot_glyph(ch)?;
-            for pixel in glyph[row].chars() {
-                if pixel == '1' {
-                    spans.push(Span::styled("●", accent_style()));
-                } else {
-                    spans.push(Span::styled(" ", Style::default()));
-                }
+            if on {
+                spans.push(Span::styled("●", lit));
+            } else {
+                spans.push(Span::styled("·", unlit));
             }
         }
         lines.push(Line::from(spans));
@@ -3574,21 +3589,43 @@ mod tests {
             .collect();
         assert_ne!(tick0, tick8);
         let logo = dot_wordmark_lines(80).unwrap();
-        assert_eq!(logo.len(), 7);
+        assert_eq!(logo.len(), DOT_GLYPH_HEIGHT);
         let rows: Vec<String> = logo.iter().map(line_text).collect();
         let first = &rows[0];
         assert!(first.contains('●'));
         assert!(
-            !first.contains('·'),
-            "unlit pixels stay blank so the letters read cleanly"
+            first.contains('·'),
+            "LED panel keeps dim unlit dots in the matrix"
         );
-        assert!(first.contains("    "), "letters and words have blank gaps");
+        assert!(
+            first.contains("· ·"),
+            "letter and word gaps stay unlit inside the LED matrix"
+        );
         let width = rows
             .iter()
             .map(|row| UnicodeWidthStr::width(row.as_str()))
             .max()
             .unwrap();
         assert_eq!(width, DOT_WORDMARK_WIDTH);
+        // Each pixel is dot + spacer, so physical dot pitch is square:
+        // 2 columns horizontally vs one row (2 cells tall) vertically.
+        for row in &rows {
+            assert!(
+                row.chars()
+                    .skip(1)
+                    .step_by(DOT_PIXEL_STRIDE)
+                    .all(|c| c == ' '),
+                "LED pixels must be spaced by one column: {row:?}"
+            );
+        }
+        let matrix = dot_wordmark_matrix("DOT CODE").unwrap();
+        assert_eq!(matrix.len(), DOT_GLYPH_HEIGHT);
+        assert!(
+            matrix
+                .iter()
+                .all(|row| row.len() * DOT_PIXEL_STRIDE - 1 == DOT_WORDMARK_WIDTH),
+            "square-pitch LED grid fills the wordmark width"
+        );
         assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH).is_some());
         assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH - 1).is_none());
         assert!(dot_wordmark_lines(20).is_none());
