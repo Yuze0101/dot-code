@@ -309,8 +309,9 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
 
 - 2026-12-25: Work-trace/hover/thinking polish: process narration colored cyan, activity headers
   and successful cell headers dim again (only narration colored); cell expand arrow moved to
-  the left; hover (crossterm any-motion tracking) highlights every clickable region with
-  `Indexed(238)` background; edited-file summary drops zero-line/no-diff entries (and edits
+  the left; hover (crossterm any-motion tracking) changes every clickable region's text to the
+  theme accent Cyan foreground (no fixed background), leaving narration cyan unchanged;
+  edited-file summary drops zero-line/no-diff entries (and edits
   with empty merged files fall back to `Ran N commands`), `MAX_DIFF_SOURCE_BYTES` raised to
   2 MiB so larger source files (render.rs/state.rs) produce real diffs; per-turn reasoning
   blocks persisted to session `thinking.json` by the agent (keyed by turn started_at_ms with

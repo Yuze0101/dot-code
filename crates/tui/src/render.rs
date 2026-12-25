@@ -356,7 +356,6 @@ const OVERLAY_BG: Color = Color::Indexed(235);
 const DIFF_BASE_BG: Color = Color::Rgb(27, 30, 32);
 const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
-const HOVER_BG: Color = Color::Indexed(238);
 
 fn image_chip(summary: &ImageSummary) -> String {
     let mut label = summary.name.clone();
@@ -1299,7 +1298,12 @@ fn apply_hover_highlight(frame: &mut Frame, app: &App) {
     for y in rect.top()..rect.bottom() {
         for x in rect.left()..rect.right() {
             if x < area.right() && y < area.bottom() {
-                buffer[(x, y)].set_bg(HOVER_BG);
+                let cell = &mut buffer[(x, y)];
+                if cell.symbol().trim().is_empty() {
+                    continue;
+                }
+                cell.fg = Color::Cyan;
+                cell.modifier.remove(Modifier::DIM);
             }
         }
     }
@@ -3321,16 +3325,21 @@ mod tests {
         assert!(!screen.contains('⠿'), "header badge removed");
         assert!(!screen.contains('█'), "permanent scrollbar removed");
 
-        let worked_row = screen
+        let (worked_row, worked_x) = screen
             .lines()
-            .position(|line| line.contains("Worked for"))
-            .expect("worked header on screen") as u16;
-        app.hover = Some((6, worked_row));
+            .enumerate()
+            .find_map(|(row, line)| {
+                line.find("Worked")
+                    .map(|column| (row as u16, column as u16))
+            })
+            .expect("worked header on screen");
+        app.hover = Some((worked_x, worked_row));
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let hovered = &terminal.backend().buffer()[(worked_x, worked_row)];
         assert_eq!(
-            terminal.backend().buffer()[(6, worked_row)].bg,
-            HOVER_BG,
-            "hovered clickable Worked row is highlighted"
+            hovered.fg,
+            Color::Cyan,
+            "hovered clickable Worked text changes to accent color"
         );
     }
 
