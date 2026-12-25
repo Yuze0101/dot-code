@@ -475,10 +475,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   upgrade a halfblock-only probe (herdr/Ghostty answers only the cell-size query) to Kitty
   graphics; composer attachments are decoded lazily and cached as `StatefulProtocol`
   (`App.attachment_previews` keyed by attachment preview hash) and drawn as a full-width bottom
-  preview sheet above the composer with left-aligned aspect-correct thumbnails, numbered 1..n
-  captions instead of filename/size labels, and a `Backspace removes` hint. `ratatui-image` 12
+  preview sheet above the composer with left-aligned aspect-correct thumbnails, compact
+  `[1]`-`[n]` captions (no filename/size labels) and a `Backspace removes` hint; preview image
+  rows are capped at a quarter of terminal height (max 12) with no extra pad row. `ratatui-image` 12
   is built with only `crossterm` (no chafa/system lib requirement). Tests cover attached-PNG
-  preview sheet, left-aligned numbered captions and protocol creation.
+  preview sheet, left-aligned numbered captions, compact height and protocol creation.
 
 ## Next
 

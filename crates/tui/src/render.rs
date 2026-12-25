@@ -377,7 +377,7 @@ const DIFF_ADD_BG: Color = Color::Rgb(20, 40, 29);
 const DIFF_DEL_BG: Color = Color::Rgb(45, 23, 26);
 
 fn image_badge(index: usize) -> String {
-    format!("◆ {}", index + 1)
+    format!("[{}]", index + 1)
 }
 
 fn push_slab_line(
@@ -1431,7 +1431,7 @@ fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let combined = (0..app.attachments.len())
         .map(image_badge)
         .collect::<Vec<_>>()
-        .join("  ");
+        .join(" ");
     wrap_text(&combined, inner.max(8))
         .into_iter()
         .map(|line| {
@@ -1495,22 +1495,22 @@ fn apply_hover_highlight(frame: &mut Frame, app: &App) {
 
 const IMAGE_PREVIEW_GAP: u16 = 2;
 const IMAGE_PREVIEW_MIN_ROWS: u16 = 4;
-const IMAGE_PREVIEW_MAX_ROWS: u16 = 24;
+const IMAGE_PREVIEW_MAX_ROWS: u16 = 12;
 
-/// Image rows available for the preview sheet above the composer. The sheet keeps one row for
-/// numbered captions and one pad row, and never takes more than 40% of the terminal height.
+/// Image rows available for the preview sheet above the composer. The sheet keeps one compact
+/// caption row ([1] [2]) and never takes more than a quarter of the terminal height.
 fn image_preview_image_rows(app: &App, width: u16, height: u16, composer_height: u16) -> u16 {
     if app.attachments.is_empty() || width < 28 || height < 16 {
         return 0;
     }
     let fixed = 9 + composer_height;
-    let Some(budget) = height.checked_sub(fixed + 2) else {
+    let Some(budget) = height.checked_sub(fixed + 1) else {
         return 0;
     };
     if budget < IMAGE_PREVIEW_MIN_ROWS {
         return 0;
     }
-    let cap = (height * 2 / 5).max(IMAGE_PREVIEW_MIN_ROWS);
+    let cap = (height / 4).max(IMAGE_PREVIEW_MIN_ROWS);
     budget.min(cap).min(IMAGE_PREVIEW_MAX_ROWS)
 }
 
@@ -1568,7 +1568,7 @@ fn draw_image_preview(frame: &mut Frame, area: Rect, app: &mut App) {
     app.sync_attachment_previews();
     let content_x = area.x + 2;
     let content_width = area.width.saturating_sub(4);
-    let image_rows = area.height.saturating_sub(2);
+    let image_rows = area.height.saturating_sub(1);
     if content_width == 0 || image_rows == 0 {
         return;
     }
@@ -1582,7 +1582,7 @@ fn draw_image_preview(frame: &mut Frame, area: Rect, app: &mut App) {
     let mut x = content_x;
     let mut last_caption_end = content_x;
     for (index, width) in widths.iter().enumerate() {
-        let label = format!("{}", index + 1);
+        let label = image_badge(index);
         frame.buffer_mut().set_string(x, caption_y, &label, accent);
         last_caption_end = x + UnicodeWidthStr::width(label.as_str()) as u16;
         x += width + IMAGE_PREVIEW_GAP;
@@ -1629,7 +1629,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let attachment_lines = composer_attachment_lines(app, area.width as usize);
     let composer_height = 3 + attachment_lines.len() as u16;
     let image_rows = image_preview_image_rows(app, area.width, area.height, composer_height);
-    let preview_height = if image_rows > 0 { image_rows + 2 } else { 0 };
+    let preview_height = if image_rows > 0 { image_rows + 1 } else { 0 };
     let mut constraints = vec![
         Constraint::Length(3),
         Constraint::Min(3),
@@ -3871,7 +3871,7 @@ mod tests {
         assert_eq!(lines.len(), 4, "top pad, text, image chip, bottom pad");
         assert!(line_text(&lines[1]).contains("❯ look"));
         let chip = line_text(&lines[2]);
-        assert!(chip.contains("◆ 1"));
+        assert!(chip.contains("[1]"));
         assert!(!chip.contains("shot.png"), "filenames are not shown");
         for line in &lines {
             let total: usize = line
@@ -3889,8 +3889,8 @@ mod tests {
             4,
             "top pad, two numbered chips, bottom pad"
         );
-        assert!(line_text(&image_only[1]).contains("❯ ◆ 1"));
-        assert!(line_text(&image_only[2]).contains("  ◆ 2"));
+        assert!(line_text(&image_only[1]).contains("❯ [1]"));
+        assert!(line_text(&image_only[2]).contains("  [2]"));
     }
 
     #[test]
@@ -4216,11 +4216,24 @@ mod tests {
             .find(|(row, _)| row.contains("Backspace removes"))
             .expect("preview hint row");
         assert!(
-            caption.0.starts_with("  1"),
+            caption.0.starts_with("  [1]"),
             "caption must be left aligned with the thumbnail: {:?}",
             caption.0
         );
         assert!(caption.0.trim_end().ends_with("Backspace removes"));
+        let caption_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Backspace removes"))
+            .unwrap();
+        let composer_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("[1]") && !row.contains("Backspace removes"))
+            .expect("composer badge row");
+        assert!(
+            composer_y - caption_y <= 9,
+            "preview stays compact on a 30-row terminal (was {} rows tall)",
+            composer_y - caption_y
+        );
         assert_eq!(app.attachment_previews.len(), 1);
         assert!(
             app.attachment_previews[0].1.is_some(),
@@ -4251,21 +4264,23 @@ mod tests {
             .find(|(row, _)| row.contains("Backspace removes"))
             .expect("preview hint row");
         assert!(
-            caption.0.starts_with("  1"),
+            caption.0.starts_with("  [1]"),
             "first number on the left: {:?}",
             caption.0
         );
-        let second = caption.0[3..].find('2').map(|index| index + 3);
+        let second = caption.0[5..].find("[2]").map(|index| index + 5);
         assert!(
-            second.is_some_and(|index| index > 4),
+            second.is_some_and(|index| index > 6),
             "second number follows the first thumbnail: {:?}",
             caption.0
         );
         let composer = rows
             .iter()
-            .find(|(row, _)| row.contains("◆ 1"))
+            .find(|(row, _)| {
+                row.contains("[1]") && row.contains("[2]") && !row.contains("Backspace removes")
+            })
             .expect("composer badges");
-        assert!(composer.0.contains("◆ 2"), "second badge: {:?}", composer.0);
+        assert!(composer.0.contains("[1] [2]"), "badges: {:?}", composer.0);
     }
 
     #[test]
