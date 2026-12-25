@@ -12,6 +12,7 @@ use std::fs;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use unicode_width::UnicodeWidthStr;
 
 const IMAGE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
@@ -285,7 +286,21 @@ pub fn selection_text(cells: &[Vec<String>], anchor: (u16, u16), cursor: (u16, u
         let start = if row == sr { sc.min(max_col) } else { 0 } as usize;
         let end = if row == er { ec.min(max_col) } else { max_col } as usize;
         if start <= end {
-            let text: String = line[start..=end].concat();
+            // Cells are terminal columns, not characters: a wide glyph (CJK,
+            // emoji) occupies its leading cell and leaves empty continuation
+            // cells after it. Include a glyph whenever the selected columns
+            // overlap any of its cells, so boundaries never split or pad it.
+            let mut text = String::new();
+            for (column, symbol) in line.iter().enumerate() {
+                if symbol.is_empty() {
+                    continue;
+                }
+                let width = UnicodeWidthStr::width(symbol.as_str()).max(1);
+                let span_end = column + width - 1;
+                if column <= end && span_end >= start {
+                    text.push_str(symbol);
+                }
+            }
             out.push_str(text.trim_end());
         }
         if row < er {
@@ -400,6 +415,30 @@ mod tests {
         let cells = grid();
         let text = selection_text(&cells, (0, 99), (99, 99));
         assert_eq!(text, "third");
+    }
+
+    #[test]
+    fn selection_text_skips_wide_glyph_continuation_cells() {
+        // "精确 a": 精 at cols 0-1, 确 at cols 2-3, space at 4, a at 5.
+        let row = vec![
+            "精".to_string(),
+            String::new(),
+            "确".to_string(),
+            String::new(),
+            " ".to_string(),
+            "a".to_string(),
+            " ".to_string(),
+            " ".to_string(),
+        ];
+        let cells = vec![row];
+        assert_eq!(selection_text(&cells, (0, 0), (5, 0)), "精确 a");
+        // Starting on the second half of a wide glyph still includes it.
+        assert_eq!(selection_text(&cells, (1, 0), (3, 0)), "精确");
+        // Ending on the first half includes the whole glyph.
+        assert_eq!(selection_text(&cells, (0, 0), (2, 0)), "精确");
+        assert_eq!(selection_text(&cells, (5, 0), (5, 0)), "a");
+        // Trailing padding is trimmed.
+        assert_eq!(selection_text(&cells, (0, 0), (7, 0)), "精确 a");
     }
 
     #[test]

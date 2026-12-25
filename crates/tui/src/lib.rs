@@ -376,20 +376,21 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 return;
             };
             let pending = app.pending_click.take();
-            let dragged = app
-                .selection
-                .as_ref()
-                .is_some_and(|selection| selection.anchor != selection.cursor);
-            if dragged {
-                let selection = app.selection.unwrap_or(Selection {
-                    anchor,
-                    cursor: anchor,
-                });
-                let text = clipboard::selection_text(
-                    &app.screen_cells,
-                    selection.anchor,
-                    selection.cursor,
-                );
+            // The terminal may coalesce a fast drag so no Drag event arrives;
+            // always compare the release position too, and prefer it when it
+            // moved past the last drag sample.
+            let previous = app.selection.take();
+            let release = (mouse.column, mouse.row);
+            let cursor = if release != anchor {
+                release
+            } else if let Some(selection) = previous.filter(|s| s.anchor != s.cursor) {
+                selection.cursor
+            } else {
+                anchor
+            };
+            if cursor != anchor {
+                app.selection = Some(Selection { anchor, cursor });
+                let text = clipboard::selection_text(&app.screen_cells, anchor, cursor);
                 if text.trim().is_empty() {
                     app.selection = None;
                 } else {

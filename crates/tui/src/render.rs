@@ -8,6 +8,7 @@ use dot_code_core::edits::{FileEdit, edit_totals, merge_file_edits};
 use dot_code_core::images::ImageSummary;
 use dot_code_core::metrics::{format_duration, progress_bar, sparkline};
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -990,16 +991,30 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     capture_screen(frame, app);
 }
 
+fn screen_row(buffer: &Buffer, area: Rect, y: u16) -> Vec<String> {
+    let mut row = Vec::with_capacity(area.width as usize);
+    let mut x = area.left();
+    while x < area.right() {
+        let symbol = buffer[(x, y)].symbol().to_string();
+        let width = UnicodeWidthStr::width(symbol.as_str()).max(1) as u16;
+        row.push(symbol);
+        let mut skipped = 1u16;
+        while skipped < width && x + skipped < area.right() {
+            // Hidden continuation cell of a wide glyph.
+            row.push(String::new());
+            skipped += 1;
+        }
+        x += skipped;
+    }
+    row
+}
+
 fn capture_screen(frame: &mut Frame, app: &mut App) {
     let buffer = frame.buffer_mut();
     let area = buffer.area;
     let mut rows = Vec::with_capacity(area.height as usize);
     for y in area.top()..area.bottom() {
-        let mut row = Vec::with_capacity(area.width as usize);
-        for x in area.left()..area.right() {
-            row.push(buffer[(x, y)].symbol().to_string());
-        }
-        rows.push(row);
+        rows.push(screen_row(buffer, area, y));
     }
     app.screen_cells = rows;
     let Some(selection) = app.selection else {
@@ -2977,6 +2992,24 @@ mod tests {
         render_user_message(&mut image_only, "", &[image], 60);
         assert_eq!(image_only.len(), 3);
         assert!(line_text(&image_only[1]).contains("❯ ◆ shot.png"));
+    }
+
+    #[test]
+    fn screen_row_marks_wide_glyph_continuations_and_copies_cleanly() {
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buffer = Buffer::empty(area);
+        buffer.set_string(0, 0, "精确 a", Style::default());
+        let row = screen_row(&buffer, area, 0);
+        assert_eq!(row[0], "精");
+        assert_eq!(row[1], "");
+        assert_eq!(row[2], "确");
+        assert_eq!(row[3], "");
+        assert_eq!(row[4], " ");
+        assert_eq!(row[5], "a");
+        let copied = crate::clipboard::selection_text(&[row.clone()], (0, 0), (9, 0));
+        assert_eq!(copied, "精确 a");
+        let mid = crate::clipboard::selection_text(&[row], (1, 0), (2, 0));
+        assert_eq!(mid, "精确");
     }
 
     #[test]

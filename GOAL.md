@@ -276,6 +276,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   Tests for reasoning wrapping/click rows, edit parsing/merging/sidecar, header display,
   turn summaries, history restore and stats.
 
+- 2026-12-25: Selection-copy fixes: screen capture now marks wide-glyph continuation cells
+  empty, and selection extraction includes a wide glyph whenever the selected terminal columns
+  overlap any of its cells (no inserted spaces between CJK/emoji, no split at boundaries);
+  mouse release uses the release coordinate even when no Drag event arrived (fast drags no
+  longer silently become clicks). Tests for CJK screen rows and boundary selection.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
