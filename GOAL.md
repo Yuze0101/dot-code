@@ -460,6 +460,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   positive input tokens for the cache rate, estimates context tokens from the loaded transcript
   when metrics are absent, and uses model metadata for the context window when not recorded.
 
+- 2026-12-25: Welcome page art pass: LED `DOT CODE` wordmark gets a diagonal white/cyan
+  brightness shimmer driven by tick, two braille sine-wave ribbons (cyan glowing primary +
+  dim counter-wave) flow under it, and welcome animation redraws at 10fps (every tick) while
+  the transcript is empty.
+
+- 2026-12-26: Smoother Codex-style thinking shimmer: event loop ticks at 50ms (20fps) with 16ms
+  poll while animating (spinner/running glyph and welcome keep prior 10fps cadence by halving
+  tick), and `shimmer_line` now uses a fractional moving center with 3 soft brightness tiers
+  (dim -> default -> bold) instead of a 2-tick hard-jump 5-char band.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

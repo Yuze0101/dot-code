@@ -248,9 +248,9 @@ links, rules, task markers) wrapped to pane width without a `●` prefix. Declar
 `editing` baselines collect per-file status/added/removed/diff even without peering (with a
 unified-diff fallback), persist in the session `edits.json` sidecar and restore on history
 load; `/stats` and `dot-code stats` aggregate edited-file totals. The empty session shows a
-square-pitch LED dot-matrix `DOT CODE` wordmark (cyan lit `●`, dim unlit `·`; 3x5
-font, the only dot-matrix brand mark), session/workspace/model
-summary, shortcuts and recent sessions.
+square-pitch LED animated dot-matrix `DOT CODE` wordmark (cyan/white shimmering lit `●`, dim unlit `·`; 3x5
+font, the only dot-matrix brand mark) with flowing cyan/dim Braille sine-wave ribbons,
+session/workspace/model summary, shortcuts and recent sessions.
 
 User messages and the composer share one full-width dark slab (`Indexed 236`): 2-column
 horizontal padding, 1-line top/bottom padding for user messages, `❯` prompt and no side margins

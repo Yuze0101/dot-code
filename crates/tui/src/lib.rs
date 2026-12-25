@@ -169,7 +169,7 @@ fn event_loop(
             terminal.draw(|frame| render::draw(frame, app))?;
             dirty = false;
         }
-        if last_tick.elapsed() >= Duration::from_millis(100) {
+        if last_tick.elapsed() >= Duration::from_millis(50) {
             app.tick = app.tick.wrapping_add(1);
             last_tick = Instant::now();
             let notice_expired = app
@@ -183,7 +183,9 @@ fn event_loop(
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
-        if event::poll(Duration::from_millis(50))? {
+        let animating = app.running.is_some() || app.items.is_empty();
+        let poll_ms = if animating { 16 } else { 50 };
+        if event::poll(Duration::from_millis(poll_ms))? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
                     handle_key(app, key)?;

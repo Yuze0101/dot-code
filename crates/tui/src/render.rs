@@ -69,19 +69,22 @@ fn selected_style() -> Style {
     Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
 }
 
-/// Slow moving brightness shimmer for active status text (Codex-like).
+/// Smooth moving brightness shimmer for active status text (Codex-like).
 fn shimmer_line(text: &str, tick: u64) -> Vec<Span<'static>> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return Vec::new();
     }
-    let span = chars.len() + 6;
-    let center = (tick / 2) as isize % span as isize - 3;
-    let mut spans = Vec::new();
+    let travel = chars.len() as f64 + 8.0;
+    let center = (tick as f64 * 0.38) % travel - 4.0;
+    let mut spans = Vec::with_capacity(chars.len());
     for (index, ch) in chars.into_iter().enumerate() {
-        let distance = (index as isize - center).unsigned_abs();
-        let style = if distance <= 2 {
+        let distance = (index as f64 - center).abs();
+        let intensity = 1.0 - distance / 3.2;
+        let style = if intensity >= 0.80 {
             heading_style()
+        } else if intensity >= 0.45 {
+            Style::default()
         } else {
             dim_style()
         };
@@ -1184,22 +1187,33 @@ fn dot_wordmark_matrix(word: &str) -> Option<Vec<Vec<bool>>> {
     Some(matrix)
 }
 
-fn dot_wordmark_lines(width: usize) -> Option<Vec<Line<'static>>> {
+fn dot_wordmark_lines(width: usize, tick: u64) -> Option<Vec<Line<'static>>> {
     if width < DOT_WORDMARK_WIDTH {
         return None;
     }
     let matrix = dot_wordmark_matrix("DOT CODE")?;
-    let lit = accent_style();
     let unlit = dim_style();
+    let sweep = tick as f64 * 0.26;
     let mut lines = Vec::with_capacity(DOT_GLYPH_HEIGHT);
-    for row in matrix {
+    for (row_index, row) in matrix.into_iter().enumerate() {
         let mut spans = Vec::with_capacity(row.len() * DOT_PIXEL_STRIDE);
         for (index, on) in row.into_iter().enumerate() {
             if index > 0 {
                 spans.push(Span::styled(" ", Style::default()));
             }
             if on {
-                spans.push(Span::styled("●", lit));
+                let wave =
+                    ((index as f64 * 0.42 + row_index as f64 * 0.62) - sweep).sin() * 0.5 + 0.5;
+                let style = if wave > 0.80 {
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD)
+                } else if wave > 0.52 {
+                    accent_style()
+                } else {
+                    Style::default().fg(Color::Cyan)
+                };
+                spans.push(Span::styled("●", style));
             } else {
                 spans.push(Span::styled("·", unlit));
             }
@@ -1209,18 +1223,86 @@ fn dot_wordmark_lines(width: usize) -> Option<Vec<Line<'static>>> {
     Some(lines)
 }
 
+#[cfg(test)]
+fn dot_wordmark_static_lines(width: usize) -> Option<Vec<Line<'static>>> {
+    dot_wordmark_lines(width, 0)
+}
+
+fn braille_wave_line(
+    chars: usize,
+    tick: u64,
+    phase: f64,
+    freq: f64,
+    amplitude: f64,
+    primary: bool,
+) -> Line<'static> {
+    let t = tick as f64 * 0.16;
+    let mut spans = Vec::with_capacity(chars + 1);
+    spans.push(Span::styled("  ", Style::default()));
+    for column in 0..chars {
+        let mut bits = 0u32;
+        for sub in 0..2 {
+            let x = (column * 2 + sub) as f64;
+            let y = 1.5 + amplitude * (x * freq - t + phase).sin();
+            let row = y.round().clamp(0.0, 3.0) as usize;
+            let bit = match (sub, row) {
+                (0, 0) => 0x01,
+                (0, 1) => 0x02,
+                (0, 2) => 0x04,
+                (0, 3) => 0x40,
+                (1, 0) => 0x08,
+                (1, 1) => 0x10,
+                (1, 2) => 0x20,
+                (1, 3) => 0x80,
+                _ => 0,
+            };
+            bits |= bit;
+        }
+        let glyph = char::from_u32(0x2800 + bits).unwrap_or(' ');
+        let style = if primary {
+            let glow = ((column as f64 * 0.32 - t * 0.72 + phase).sin() + 1.0) * 0.5;
+            if glow > 0.72 {
+                accent_style()
+            } else {
+                Style::default().fg(Color::Cyan)
+            }
+        } else {
+            dim_style()
+        };
+        spans.push(Span::styled(glyph.to_string(), style));
+    }
+    Line::from(spans)
+}
+
+fn dot_wave_lines(width: usize, tick: u64) -> Vec<Line<'static>> {
+    if width < 26 {
+        return Vec::new();
+    }
+    let chars = width.saturating_sub(4).clamp(18, 62);
+    vec![
+        braille_wave_line(chars, tick, 0.0, 0.18, 1.45, true),
+        braille_wave_line(chars, tick, std::f64::consts::PI, 0.15, 1.45, false),
+    ]
+}
+
 fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
     let dim = dim_style();
+    let anim_tick = app.tick / 2;
     let mut lines = Vec::new();
     lines.push(Line::from(""));
-    if let Some(logo) = dot_wordmark_lines(width) {
+    if let Some(logo) = dot_wordmark_lines(width, anim_tick) {
         lines.extend(logo);
     } else {
         lines.push(Line::from(Span::styled("  Dot Code", accent_style())));
     }
     lines.push(Line::from(""));
+    let waves = dot_wave_lines(width, anim_tick);
+    if !waves.is_empty() {
+        lines.extend(waves);
+        lines.push(Line::from(""));
+    }
     // Brand-only dot wave tagline (animated while the transcript is empty).
-    let phase = (app.tick as usize / 2) % 7;
+    let phase = (anim_tick as usize / 2) % 7;
     let mut tagline = vec![Span::styled("  ", Style::default())];
     for index in 0..7 {
         if index > 0 {
@@ -1234,7 +1316,6 @@ fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
     }
     tagline.push(Span::styled("   Freehand-style coding agent", dim_style()));
     lines.push(Line::from(tagline));
-    lines.push(Line::from(""));
     lines.push(Line::from(""));
     if let Some(info) = &app.info {
         let name = info
@@ -1602,7 +1683,7 @@ fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut App) {
     let elapsed = running.started.elapsed().as_secs_f64().max(0.001);
     let token_rate = app.output_tokens as f64 / elapsed;
     let verb = running_verb(app, secs);
-    let symbol = running_symbol(app.tick);
+    let symbol = running_symbol(app.tick / 2);
     let budget = area.width.saturating_sub(right_used) as usize;
     if budget < 8 {
         return;
@@ -1655,7 +1736,7 @@ fn item_has_running_work(item: &Item) -> bool {
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
-    let spinner = SPINNER[(app.tick as usize) % SPINNER.len()];
+    let spinner = SPINNER[(app.tick as usize / 2) % SPINNER.len()];
     let items_version = app.items.version();
     let running = app.items.iter().any(item_has_running_work);
     let reuse_all = app.render_cache.width == width
@@ -3748,7 +3829,7 @@ mod tests {
             .map(|span| format!("{:?}", span.style))
             .collect();
         assert_ne!(tick0, tick8);
-        let logo = dot_wordmark_lines(80).unwrap();
+        let logo = dot_wordmark_static_lines(80).unwrap();
         assert_eq!(logo.len(), DOT_GLYPH_HEIGHT);
         let rows: Vec<String> = logo.iter().map(line_text).collect();
         let first = &rows[0];
@@ -3786,9 +3867,9 @@ mod tests {
                 .all(|row| row.len() * DOT_PIXEL_STRIDE - 1 == DOT_WORDMARK_WIDTH),
             "square-pitch LED grid fills the wordmark width"
         );
-        assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH).is_some());
-        assert!(dot_wordmark_lines(DOT_WORDMARK_WIDTH - 1).is_none());
-        assert!(dot_wordmark_lines(20).is_none());
+        assert!(dot_wordmark_static_lines(DOT_WORDMARK_WIDTH).is_some());
+        assert!(dot_wordmark_static_lines(DOT_WORDMARK_WIDTH - 1).is_none());
+        assert!(dot_wordmark_static_lines(20).is_none());
     }
 
     fn test_app() -> App {
