@@ -295,10 +295,10 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   welcome-only. Tests for turn folding, semantic activities, diff backgrounds, history and a
   TestBackend layout smoke.
 
-- 2026-12-25: Composer centering: placeholder, typed input lines and attachment chips are
-  horizontally centered in the full-width slab; single-line input is vertically centered in the
-  3-row slab; wrapped lines center per line and the cursor is placed from the centered line
-  offsets; TestBackend test asserts both axes.
+- 2026-12-25: Composer alignment: placeholder, typed input lines and attachment chips are
+  left-aligned with 2-column padding (reverted horizontal centering after visual check);
+  single-line input stays vertically centered in the 3-row slab; TestBackend test asserts
+  left alignment + vertical centering.
 
 ## Next
 

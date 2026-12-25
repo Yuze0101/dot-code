@@ -1239,11 +1239,6 @@ fn push_text_lines(
     }
 }
 
-fn centered_pad(width: usize, hpad: usize, content_width: usize) -> usize {
-    let inner = width.saturating_sub(hpad * 2);
-    hpad + inner.saturating_sub(content_width) / 2
-}
-
 fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     if app.attachments.is_empty() {
         return Vec::new();
@@ -1261,9 +1256,8 @@ fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     wrap_text(&combined, inner.max(8))
         .into_iter()
         .map(|line| {
-            let pad = centered_pad(width, hpad, UnicodeWidthStr::width(line.as_str()));
             Line::from(vec![
-                Span::styled(" ".repeat(pad), Style::default()),
+                Span::styled(" ".repeat(hpad), Style::default()),
                 Span::styled(line, dim),
             ])
         })
@@ -1848,7 +1842,7 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
         "Ask dot-code to do anything"
     };
     let mut lines: Vec<Line> = Vec::new();
-    let placeholder_pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(placeholder));
+    let placeholder_pad = hpad;
     let placeholder_row = height.saturating_sub(1) / 2;
     if app.composer.is_empty() {
         for _ in 0..placeholder_row {
@@ -1869,7 +1863,7 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
             let index = start + offset;
             let is_first = index == 0;
             let prefix = if is_first { "❯ " } else { "  " };
-            let pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(line.as_str()));
+            let pad = hpad;
             lines.push(Line::from(vec![
                 Span::styled(" ".repeat(pad), Style::default()),
                 Span::styled(
@@ -1899,11 +1893,9 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
         let top_pad = height.saturating_sub(visible) / 2;
         let cursor_row = top_pad + cursor_line.saturating_sub(start);
         if cursor_line >= start && cursor_row < height {
-            let full = wrapped.get(cursor_line).cloned().unwrap_or_default();
-            let pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(full.as_str()));
             let last = cursor_lines.last().cloned().unwrap_or_default();
-            let col = (pad + 2 + UnicodeWidthStr::width(last.as_str())).min(width.saturating_sub(1))
-                as u16;
+            let col = (hpad + 2 + UnicodeWidthStr::width(last.as_str()))
+                .min(width.saturating_sub(1)) as u16;
             frame.set_cursor_position((input.x + col, input.y + cursor_row as u16));
         }
     }
@@ -3278,7 +3270,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_text_is_centered_both_ways() {
+    fn composer_text_is_left_aligned_and_vertically_centered() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -3315,11 +3307,11 @@ mod tests {
         let (y, row) = placeholder_row.expect("placeholder row");
         assert_eq!(y, 1, "single-line input is vertically centered");
         let left = row.find('❯').unwrap();
+        assert_eq!(left, 2, "placeholder starts at the 2-column left padding");
         let trimmed = row.trim_end();
-        let right = 60 - trimmed.chars().count();
         assert!(
-            left.abs_diff(right) <= 1,
-            "placeholder should be horizontally centered: left {left} right {right} row {row:?}"
+            trimmed.chars().count() < 58,
+            "placeholder is left-aligned, not centered: {row:?}"
         );
 
         app.insert_str("hi");
@@ -3338,13 +3330,7 @@ mod tests {
         }
         let (y, row) = typed_row.expect("typed row");
         assert_eq!(y, 1, "single-line typed text is vertically centered");
-        let left = row.find('❯').unwrap();
-        let trimmed = row.trim_end();
-        let right = 60 - trimmed.chars().count();
-        assert!(
-            left.abs_diff(right) <= 1,
-            "typed text should be horizontally centered: left {left} right {right} row {row:?}"
-        );
+        assert_eq!(row.find('❯').unwrap(), 2, "typed text is left-aligned");
     }
 
     #[test]
