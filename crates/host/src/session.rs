@@ -304,22 +304,32 @@ impl Session {
         emit: &mut dyn FnMut(AgentEvent),
     ) -> std::result::Result<TurnOutcome, String> {
         let _ = home;
-        let connection = provider::resolve_connection(config, &self.meta, model_override)?;
-        let (tools, auto) = select_modes_from_runtime(
-            runtime,
-            Some(&self.meta.tool),
-            config.auto_providers.as_deref(),
-        )?;
-        let agent_config = AgentConfig::new(connection, tools, auto);
-        let result = {
-            let mut agent = Agent::new(&mut self.store, runtime, agent_config)?;
-            agent.run_turn(user_text, cancel, peer.as_deref_mut(), emit)
+        let setup = (|| -> std::result::Result<AgentConfig, String> {
+            let connection = provider::resolve_connection(config, &self.meta, model_override)?;
+            let (tools, auto) = select_modes_from_runtime(
+                runtime,
+                Some(&self.meta.tool),
+                config.auto_providers.as_deref(),
+            )?;
+            Ok(AgentConfig::new(connection, tools, auto))
+        })();
+        let result = match setup {
+            Ok(agent_config) => match Agent::new(&mut self.store, runtime, agent_config) {
+                Ok(mut agent) => agent.run_turn(user_text, cancel, peer.as_deref_mut(), emit),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
         };
         self.meta.turns = self.meta.turns.saturating_add(1);
         if let Ok(outcome) = &result {
             self.meta.calls = self.meta.calls.saturating_add(outcome.tool_calls as u64);
         }
-        let _ = self.save_meta();
+        if let Err(error) = self.save_meta() {
+            self.journal(serde_json::json!({
+                "event": "meta_save_failed",
+                "error": error.to_string(),
+            }));
+        }
         match &result {
             Ok(outcome) => self.journal(serde_json::json!({
                 "event": "turn_finished",

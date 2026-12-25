@@ -92,7 +92,7 @@ Each session lives in `$DOT_CODE_HOME/sessions/<uuid>/`:
 meta.json          session metadata (cwd, title, tool, model, effort)
 transcript.json    editable model working transcript — the source of truth
 last_good.json     last provider-accepted/valid transcript for rollback
-pending.json       checkpoint written before running tool calls
+pending.json       crash checkpoint; discarded and journaled on next load if left over
 journal.jsonl      append-only audit events
 outputs/           full cell output files and job logs
 outbox.md          plan source of truth for peers

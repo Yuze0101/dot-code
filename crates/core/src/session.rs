@@ -99,6 +99,16 @@ impl TranscriptStore for FileTranscriptStore {
     }
 
     fn load(&mut self) -> Result<ContextFile, String> {
+        // A leftover pending.json means a previous process died mid-tool. It
+        // cannot be replayed safely; discard it and leave an audit trail.
+        let pending = self.pending_path();
+        if pending.is_file() {
+            let _ = fs::remove_file(&pending);
+            self.append_journal(&serde_json::json!({
+                "event": "pending_discarded",
+                "reason": "unfinished turn checkpoint from a previous process",
+            }));
+        }
         let Some(transcript) = Self::read_context(&self.transcript_path())? else {
             let context = ContextFile::empty();
             self.save(&context)?;
@@ -154,5 +164,35 @@ impl TranscriptStore for FileTranscriptStore {
 
     fn last_good(&self) -> Option<ContextFile> {
         self.last_good.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::user_message;
+
+    #[test]
+    fn stale_pending_checkpoint_is_discarded_on_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("session");
+        fs::create_dir_all(&dir).unwrap();
+        let mut store = FileTranscriptStore::new(&dir);
+        let mut saved = ContextFile::empty();
+        saved.items.push(user_message("kept transcript"));
+        store.save(&saved).unwrap();
+        let mut pending = saved.clone();
+        pending
+            .items
+            .push(user_message("unfinished tool checkpoint"));
+        store.write_pending(&pending).unwrap();
+        assert!(store.pending_path().is_file());
+
+        let mut reopened = FileTranscriptStore::new(&dir);
+        let loaded = reopened.load().unwrap();
+        assert_eq!(loaded, saved);
+        assert!(!reopened.pending_path().exists());
+        let journal = fs::read_to_string(reopened.journal_path()).unwrap();
+        assert!(journal.contains("pending_discarded"));
     }
 }

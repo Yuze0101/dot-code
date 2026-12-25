@@ -180,8 +180,8 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   removes its peering member record from every workspace scope via `peering::remove_member`, so
   deleted sessions are no longer counted/shown as peers; e2e test added.
 
-- 2026-12-25: TUI `/clear` command: clears current transcript.json (via save_external so
-  `/restore` can still recover last_good), clears pending checkpoint, journals `context_cleared`,
+- 2026-12-25: TUI `/clear` command: clears current transcript.json and resets last_good baseline
+  (`save(empty)` so provider rollback cannot resurrect cleared context), clears pending checkpoint, journals `context_cleared`,
   empties visible items/scroll/search/overlays; slash palette + help + README updated; state test.
 
 - 2026-12-25: TUI action classification (simple visual semantics): `eval` normal success/failure
@@ -226,6 +226,12 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   into `ProviderRequest::wire_context` appended at the request tail (Responses developer message,
   Chat user message, Anthropic user block); static system/instructions/tools/history prefix stays
   stable across steps/peer changes. E2E verifies digest is in input not instructions.
+
+- 2026-12-25: Review follow-ups: `/clear` now resets last_good baseline (`save(empty)`) so a
+  later provider 400/422 rollback cannot resurrect cleared context, with test simulating
+  restore_last_good; `pending.json` leftovers are discarded + journaled `pending_discarded`
+  on load (unit test); `Session::run_turn` wraps setup errors into turn_error journal and
+  records `meta_save_failed` instead of silencing save errors.
 
 ## Next
 

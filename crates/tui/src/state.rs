@@ -2161,7 +2161,9 @@ last edit: {}",
         let Some(handle) = self.active.as_mut() else {
             return Err("Wait for the current turn to finish before clearing context".to_string());
         };
-        handle.session.store.save_external(&ContextFile::empty())?;
+        // Reset both transcript and last_good baseline so a later provider
+        // rejection/rollback cannot resurrect the cleared context.
+        handle.session.store.save(&ContextFile::empty())?;
         handle.session.store.clear_pending()?;
         handle
             .session
@@ -2671,6 +2673,12 @@ mod slash_tests {
         let mut handle = app.active.take().unwrap();
         let transcript = handle.session.store.load().unwrap();
         assert!(transcript.items.is_empty());
+        // A provider rollback after /clear must also land on the empty baseline.
+        let restored = handle.session.store.restore_last_good().unwrap();
+        assert!(
+            restored.items.is_empty(),
+            "rollback must not resurrect cleared context"
+        );
         let journal = std::fs::read_to_string(handle.session.dir.join("journal.jsonl")).unwrap();
         assert!(journal.contains("context_cleared"));
     }

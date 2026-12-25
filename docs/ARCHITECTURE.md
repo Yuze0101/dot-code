@@ -67,7 +67,9 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
    Throughout the turn a `metrics::TurnRecorder` collects request timings, token usage, tool
    call/action stats, conflicts and context events; it appends one JSONL record to
    `$SESSION/metrics/turns.jsonl` on every exit path (Drop writes `incomplete` if needed).
-5. Otherwise write `pending.json` and execute tool calls in order. For each call:
+5. Otherwise write `pending.json` and execute tool calls in order (a leftover checkpoint from a
+   crashed process is discarded and journaled as `pending_discarded` on the next load, never
+   replayed). For each call:
    - parse/validate `CellArgs` against the mode manifest;
    - `help` is host-side (prompt probe cache);
    - for editing calls, run the optimistic peering check; conflicts become tool output without
