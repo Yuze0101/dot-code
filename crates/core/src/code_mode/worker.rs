@@ -185,6 +185,15 @@ enum FrameMsg {
     Failed(String),
 }
 
+/// Per-session environment injected into workers (inherited by Bash/JS jobs).
+#[derive(Clone, Debug, Default)]
+pub struct WorkerEnv {
+    pub session_id: Option<String>,
+    pub session_dir: Option<PathBuf>,
+    pub workspace: Option<PathBuf>,
+    pub session_tmp: Option<PathBuf>,
+}
+
 pub struct WorkerProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -197,6 +206,13 @@ pub struct WorkerProcess {
 
 impl WorkerProcess {
     pub fn spawn(manifest: &Manifest) -> Result<Self, WorkerError> {
+        Self::spawn_with_env(manifest, None)
+    }
+
+    pub fn spawn_with_env(
+        manifest: &Manifest,
+        env: Option<&WorkerEnv>,
+    ) -> Result<Self, WorkerError> {
         if !manifest.command.is_file() {
             return Err(WorkerError::Io(format!(
                 "Missing code mode executable {}",
@@ -211,6 +227,22 @@ impl WorkerProcess {
             .stderr(Stdio::piped());
         if let Ok(exe) = std::env::current_exe() {
             command.env("DOT_CODE_EXE", exe);
+        }
+        if let Some(env) = env {
+            if let Some(session_id) = &env.session_id {
+                command.env("DOT_CODE_SESSION_ID", session_id);
+            }
+            if let Some(session_dir) = &env.session_dir {
+                command.env("DOT_CODE_SESSION_DIR", session_dir);
+            }
+            if let Some(workspace) = &env.workspace {
+                command.env("DOT_CODE_WORKSPACE", workspace);
+                command.current_dir(workspace);
+            }
+            if let Some(session_tmp) = &env.session_tmp {
+                let _ = std::fs::create_dir_all(session_tmp);
+                command.env("DOT_CODE_SESSION_TMP", session_tmp);
+            }
         }
         #[cfg(unix)]
         {

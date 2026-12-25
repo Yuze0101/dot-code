@@ -42,8 +42,16 @@ target/debug/dot-code exec --tool javascript "Parse data.json and print the larg
 target/debug/dot-code sessions list
 target/debug/dot-code sessions show <id>
 target/debug/dot-code sessions export <id>
-target/debug/dot-code peer list
-target/debug/dot-code peer say --to <session-id> "please keep off src/parser.rs"
+target/debug/dot-code peer list [--all] [--json]
+target/debug/dot-code peer show <name|id>
+target/debug/dot-code peer log [--since <event-id>] [--limit N]
+target/debug/dot-code peer inbox [--all]
+target/debug/dot-code peer say --to <name|id|all> "please keep off src/parser.rs"
+target/debug/dot-code peer label --session <id> --name parser --role "refactor parser"
+target/debug/dot-code peer help
+
+# give sessions readable identities visible to peers
+target/debug/dot-code exec --peer --name parser --role "refactor parser" "fix the parser"
 ```
 
 `DOT_CODE_HOME` overrides the data directory (default `~/.dot-code`). `MAGPIE_GATEWAY`,
@@ -86,7 +94,10 @@ last_good.json     last provider-accepted/valid transcript for rollback
 pending.json       checkpoint written before running tool calls
 journal.jsonl      append-only audit events
 outputs/           full cell output files and job logs
-outbox.md          optional shared plan for peers
+outbox.md          plan source of truth for peers
+peer/seen.json     digest cursor + read message IDs (owner-written)
+peer/profile.json  optional peer name/role set by `peer label`
+tmp/               private session temporary directory (DOT_CODE_SESSION_TMP)
 effort             optional model-managed reasoning effort knob (auto/low/medium/high/...)
 .lock              per-session exclusive lock (not a peering lock)
 ```
@@ -106,36 +117,73 @@ instructions, the working directory environment, the token meter and the peer di
 only on the wire — never written into `transcript.json` except the short `[harness] step …` meter
 line the prompt describes.
 
-## Lock-free peering
+## Lock-free peering (swarm environment)
 
-Several sessions in the same checkout coordinate through plain files under
-`$DOT_CODE_HOME/peers/<workspace-hash>/`, with no daemon, no reservations, no waits and no
-shared memory:
+Several sessions in the same checkout share one **workspace event field** under
+`$DOT_CODE_HOME/peers/<workspace-hash>/`, with no daemon, no reservations, no waits, no shared
+memory and no new model tools. The same design is meant to span 1 to about 50–100 concurrent
+local sessions:
 
-- **Presence and plans**: each session atomically rewrites its own member record (status,
-  `outbox.md` plan, recent change summaries, generation) and periodically refreshes it. Peer
-  digests are injected as untrusted wire-only context.
-- **Verified changes**: after an editing cell the host compares workspace metadata snapshots
-  (or declared paths for large workspaces), hashes changed files, builds a bounded unified diff
-  for declared paths, bumps the session generation, and publishes a change record.
+```text
+events/<YYYYMMDD-HH>/<ns>-<uuid>.json   immutable events: join/leave/plan/edit/message/note
+members/<session-id>.json               owner-written status projection (heartbeat + PID check)
+$SESSION/outbox.md                      plan source of truth (<=1 KiB)
+$SESSION/peer/seen.json                 digest cursor, read messages, published plan
+$SESSION/peer/profile.json              optional name/role
+```
+
+- **Immutable event field**: one file per event, written with temp file + atomic rename; no
+  cross-process append lock. IDs sort by nanosecond timestamp. Hourly buckets avoid huge
+  directories; buckets older than 7 days are removed opportunistically on open/capture.
+- **Member snapshots**: each session atomically rewrites its own member record (name, role, pid,
+  status, outbox plan, generation, last edit summary, recent change ring). A background heartbeat
+  refreshes `updated_at` every 5 s; same-machine presence also checks PID liveness, so a slow
+  model thinking for minutes is not reported offline. Offline records are cleaned after 24 h.
+- **Identity**: `SessionMeta` has optional `name`/`role` (`exec`/`tui`/`acp` accept
+  `--name`/`--role`; `peer label` updates the owner profile). `peer list/show/say` resolve a full
+  session ID, unique ID prefix, or exact name; duplicate names return candidate IDs instead of
+  guessing.
+- **Plans and history**: `$SESSION/outbox.md` remains the single source of truth; changes publish
+  a `plan` event. Editing cells publish an `edit` event with declared paths, hashes, summary, and
+  a bounded unified diff (<=4 KiB). Messages and broadcasts are `message` events with
+  `to: <session-id> | "*"`, stored persistently until TTL cleanup rather than deleted on ack;
+  `$SESSION/peer/seen.json` tracks read message IDs and the digest cursor.
+- **Fixed-budget digest**: before each model request the host builds a wire-only `<peers>`
+  snapshot capped at 4000 characters: own identity, online peer count, up to 8 recently active
+  peers (name/role/status/truncated plan), up to 5 unread messages, up to 8 new non-message
+  events since the digest cursor, explicit omission counts, and query hints. There is no fuzzy
+  relevance ranking; conflicts are authoritative in tool results, not in the digest.
 - **Optimistic stale-write rejection**: before an editing call with `editing: [...]` the host
-  checks (1) current file fingerprints against the snapshot captured before the model request
-  and (2) peer generations/changes newer than that watermark. Stale calls do not run; the model
-  receives `[conflict]` with a diff and can re-read/replan.
+  checks (1) declared path fingerprints against the bounded small-repo metadata snapshot captured
+  before the model request and (2) `edit` events from other sessions published after the request
+  event cursor whose paths overlap. Stale calls do not run; the model receives `[conflict]` with
+  the peer diff and can re-read/replan.
 - **After-the-fact overlap notice**: because there is no lock, two sessions can pass the check
-  at the same instant. Publishing then detects overlapping peer changes and returns/append a
-  `[peer conflict]` warning to both sides so the agent re-reads.
-- **Peer messages**: `dot-code peer say` (or `/say` in the TUI) writes a bounded message file to
-  the recipient's inbox; delivery is tracked and shown once in the peer digest.
-- **Agent negotiation without new tools**: when peering is active the prompt gives the model its
-  session ID, the `$SESSION/outbox.md` path and the exact `$DOT_CODE_EXE peer say --session ...`
-  command. Agents use their normal Bash/JS file/command helpers to publish plans, message peers
-  and reply, then declare `editing` paths; peering supplies the conflict rejection / overlap
-  warnings. Negotiation is cooperative and asynchronous (messages arrive on the peer's next model
-  request); there are no locks, waits, reservations or automatic merge resolution.
-
-No private snapshots or cross-peer undo are kept; use Git for history. Invalid paths (absolute,
-`..`, etc.) are rejected. Separate `DOT_CODE_HOME` directories do not discover each other.
+  at the same instant. Publishing then detects overlapping peer edit events and returns/appends a
+  `[peer conflict]` warning so both agents re-read.
+- **Scale**: the per-cell hot path has no full-workspace scan; publishing compares only declared
+  `editing` paths against their baseline. The request snapshot is bounded to 2000 files; larger
+  or external/undeclared changes degrade to best-effort detection. Event queries scan only the
+  relevant hour buckets and limits; member reads are O(N) small JSON files.
+- **Agent perception without new tools**: workers inherit `DOT_CODE_EXE`,
+  `DOT_CODE_SESSION_ID`, `DOT_CODE_SESSION_DIR`, `DOT_CODE_WORKSPACE` and a private
+  `DOT_CODE_SESSION_TMP` directory. The wire-only prompt explains the capabilities and points to
+  `$DOT_CODE_EXE peer help`:
+  `peer whoami`, `peer list [--all] [--json]`, `peer show <name|id>`,
+  `peer log [--since ID] [--limit N] [--kind K] [--from ID]`,
+  `peer inbox [--all] [--unread]`, `peer say --to <name|id|all> "..."`,
+  `peer label --name ... --role ...`, and `peer plan "..."`. Agents call these with their
+  existing Bash/JS tools; no `peer_*` model tool is added. There is no required coordination
+  workflow: planning, messaging, waiting or just editing is the model's choice.
+- **Shared non-file resources**: build caches, ports, databases and git index are shared outside
+  file peering. The environment provides per-session paths/`DOT_CODE_SESSION_TMP` and says so in
+  the prompt; coordinating them is left to agents.
+- **Honest guarantees**: declared overlapping writes that become stale are rejected before
+  execution with a diff; same-instant races may still write last-wins but produce an
+  after-the-fact notice; external, undeclared, or large-workspace changes are best-effort only.
+  No private snapshots or cross-peer undo are kept; use Git for history. Invalid paths
+  (absolute, `..`, etc.) are rejected. Separate `DOT_CODE_HOME` directories do not discover each
+  other.
 
 ## TUI
 
@@ -165,7 +213,8 @@ Interactive overlays (also reachable from the slash palette):
   deletes selected (active session cannot be deleted).
 - `/context`: browse `transcript.json` items; `Ctrl+D` or `Delete` removes the selected item
   (undo with `/restore` from `last_good.json`).
-- `/peers`: browse peers, recent edits/plans, inbox messages and conflict alerts.
+- `/peers`: browse online peers by name/role with plan and last edit, recent workspace events,
+  persistent inbox messages and conflict alerts.
 
 Archive/delete can also be done directly: `/archive [id|prefix]` (no id archives current session),
 `/unarchive <id|prefix>`, `/rm [id|prefix]` (no id opens the sessions manager), and headless CLI
@@ -210,7 +259,7 @@ crates/protocol            code-mode v1 wire types, framing, manifest metadata
 crates/workers/{bash,javascript,sql}   worker executables
 crates/core                agent loop, SELF transcript, provider clients, code-mode host
 crates/host                sessions, config, magpie discovery, mode selection
-crates/peering             lock-free file peering, snapshots/diffs, messages
+crates/peering             workspace event field, member snapshots, digest, optimistic conflict checks
 crates/acp                 ACP v1 stdio server
 crates/tui                 Claude-style Ratatui TUI
 crates/cli                 `dot-code` binary (exec / tui / sessions / peer / acp / code-mode / rg)
@@ -231,8 +280,9 @@ cargo clippy --workspace --all-targets   # optional
 The end-to-end tests in `crates/cli/tests` start an in-process fake magpie server and drive the
 real `dot-code` binary and real worker executables (no network or real credentials). Build the
 workspace first so worker binaries exist. They cover Bash/JavaScript/SQL turns, SELF external
-edits and provider-rejection rollback, two-process peering stale rejection + replan, and the ACP
-lifecycle. Windows uses Git Bash or bundled niubash for the Bash worker.
+edits and provider-rejection rollback, two-process peering stale rejection + replan, the peer
+environment CLI/worker env path, and the ACP lifecycle. Peering tests include 50-thread stress
+and fixed-digest-budget checks. Windows uses Git Bash or bundled niubash for the Bash worker.
 
 Release packaging:
 

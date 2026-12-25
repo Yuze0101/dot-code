@@ -171,6 +171,21 @@ fn respond(body: &Value) -> String {
         }
         return text_reply("Edit done.");
     }
+    if prompt.contains("swarm task") {
+        if outputs.is_empty() {
+            return call_reply(
+                "call_swarm",
+                "bash",
+                json!({
+                    "action":"eval",
+                    "code":"\"$DOT_CODE_EXE\" peer label --name scout --role tester && \"$DOT_CODE_EXE\" peer whoami --json > whoami.json && printf '%s|%s|%s|%s' \"$DOT_CODE_SESSION_ID\" \"$DOT_CODE_SESSION_DIR\" \"$DOT_CODE_WORKSPACE\" \"$DOT_CODE_SESSION_TMP\" > env.txt && \"$DOT_CODE_EXE\" peer plan \"check swarm\" && \"$DOT_CODE_EXE\" peer say --to all \"hello swarm\"",
+                    "description":"exercise peer environment from a bash cell",
+                    "editing":["whoami.json","env.txt"]
+                }),
+            );
+        }
+        return text_reply("Swarm done.");
+    }
     if prompt.contains("bash") {
         if outputs.is_empty() {
             return call_reply(

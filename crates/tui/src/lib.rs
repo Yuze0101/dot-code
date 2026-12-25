@@ -28,6 +28,8 @@ pub struct TuiOptions {
     pub tool: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub name: Option<String>,
+    pub role: Option<String>,
     pub extra_dirs: Vec<PathBuf>,
 }
 
@@ -67,6 +69,9 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         if let Some(model) = &options.model {
             session.set_model(Some(model))?;
         }
+    }
+    if options.name.is_some() || options.role.is_some() {
+        session.set_identity(options.name.as_deref(), options.role.as_deref())?;
     }
     if let Some(effort) = &options.effort {
         session.set_reasoning_effort(Some(effort))?;

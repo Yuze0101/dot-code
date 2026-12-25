@@ -13,7 +13,7 @@ crates/workers/javascript  persistent V8 + oxc notebook (bindings, stack/pop, jo
 crates/workers/sql         persistent DuckDB notebook (Arrow preview, table cache)
 crates/core                agent loop, transcript type, provider clients, code-mode runtime
 crates/host                home/config, session metadata + lock, magpie discovery, mode choice
-crates/peering             file-based lock-free peer state, snapshots, diffs, messages
+crates/peering             immutable workspace event field, member projections, digest, optimistic conflict checks
 crates/acp                 ACP v1 JSON-RPC server over stdio
 crates/tui                 Ratatui/Crossterm Claude-style TUI
 crates/cli                 `dot-code` main binary and `rg` fallback
@@ -69,8 +69,9 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
    - `help` is host-side (prompt probe cache);
    - for editing calls, run the optimistic peering check; conflicts become tool output without
      execution;
-   - snapshot workspace metadata and declared-file contents (when peering), execute the cell,
-     publish changed paths + diff/hash + summary, and append any after-the-fact overlap warning;
+   - baseline only the declared `editing` files (no full-workspace scan per cell), execute the
+     cell, publish changed declared paths + diff/hash + summary as an edit event, and append any
+     after-the-fact overlap warning;
    - append `function_call_output` with bounded head/tail output (full file path noted), and
      emit tool started/finished events.
 6. Append the meter, save the transcript, and loop.
@@ -100,9 +101,10 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 ### Worker runtime (`code_mode::worker` + `CodeModeRuntime`)
 
 - `WorkerProcess` spawns the worker with piped stdin/stdout/stderr (stderr drained to a bounded
-  tail), sets `DOT_CODE_EXE`, puts the worker in its own Unix process group, and reads frames on
-  a reader thread so timeouts can kill the whole group. Drop/`kill` always kills the process
-  group.
+  tail), sets `DOT_CODE_EXE` and per-session `DOT_CODE_SESSION_ID`, `DOT_CODE_SESSION_DIR`,
+  `DOT_CODE_WORKSPACE`, `DOT_CODE_SESSION_TMP` (`$SESSION/tmp`), puts the worker in its own Unix
+  process group, and reads frames on a reader thread so timeouts can kill the whole group.
+  Drop/`kill` always kills the process group.
 - Handshake: `Initialize {protocol: 1, check_only}` → `Ready`; name/protocol/capabilities must
   match the manifest. Fatal `Error` frames become cell failures (no replay).
 - `execute` sends `Execute {action, code, description, output, table_path?, env: []}` and drains
@@ -137,7 +139,8 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 - `Home`: `$DOT_CODE_HOME` or `~/.dot-code`; `sessions/` and `config.json`.
 - `Config`: `default_model`, `tool` ("auto" or mode), `auto_providers`, `reasoning_effort`,
   `gateway`.
-- `SessionMeta`: id, title, cwd, timestamps, tool, model, effort, turns, calls.
+- `SessionMeta`: id, title, cwd, optional peer `name`/`role`, timestamps, tool, model, effort,
+  turns, calls, archived.
 - `Session::create/open` takes an exclusive `fs2` lock on `sessions/<id>/.lock` (only to protect
   one session's transcript, not for peer coordination), writes/reads `meta.json`, and owns a
   `FileTranscriptStore`.
@@ -146,34 +149,63 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 
 ## Lock-free peering (`crates/peering`)
 
-Stateless file protocol; no daemon/broker/shared memory/locks.
+Stateless file protocol built around one shared workspace event field; no
+daemon/broker/shared memory/reservations/locks.
 
 ```text
 $DOT_CODE_HOME/peers/<sha256(canonical workspace)[..16]/
-  members/<session-id>.json     MemberInfo: pid, status, plan, generation, updated_at, changes[<=32]
-  messages/<to>/<ts>-<uuid>.json Message {id, from, to, text, timestamp_ms}
-$SESSION/outbox.md              published plan (<=1 KiB)
-$SESSION/peer/delivered.json    delivered message IDs
+  events/<YYYYMMDD-HH>/<ns>-<uuid>.json   immutable Event {id, ts_ms, from, from_name, kind, to?, data}
+  members/<session-id>.json                MemberInfo {name, role, pid, status, plan, generation,
+                                           updated_at, last_edit_summary, changes[<=32]}
+$SESSION/outbox.md                         plan source of truth (<=1 KiB)
+$SESSION/peer/seen.json                    SeenState {digest_cursor, message_read, published_plan}
+$SESSION/peer/profile.json                 Profile {name?, role?}
 ```
 
-- Only the owner writes its `members/<id>.json` (atomic rename). Readers ignore malformed files.
-- Presence TTL is 30 s; offline/stale members stay readable for change checks and display;
-  records older than 24 h are cleaned up on open.
-- `PeerSession::capture()` refreshes own state, reads other members + inbox, builds a bounded
-  untrusted `<peers>` digest (plans, recent changes, unread messages, overlap warnings), takes a
-  `Watermark { workspace metadata snapshot, peer generations, timestamp }`, and returns message
-  IDs to acknowledge.
-- `check_edit(watermark, editing_paths)` normalizes/validates paths (reject absolute and `..`),
-  compares current metadata to the watermark snapshot (external/local stale detection), and scans
-  peer members whose generation advanced since the captured generation for overlapping changed
-  paths (or expired history). On conflict it returns the peer diff (≤4 KiB) when available.
-- `publish_change(watermark, record)` bumps generation, prepends a record, updates the watermark
-  snapshot for changed paths, and checks peers whose generation advanced since the watermark for
-  path overlap → returns an after-the-fact warning.
-- Workspace snapshots walk files ignoring `.git`, `target`, `node_modules`, etc. with a 50k-file
-  cap; beyond the cap, change publication falls back to declared `editing` paths only.
-- Known accepted tradeoff: without a lock, two sessions can pass `check_edit` in the same
-  instant; the after-the-fact overlap warning covers both sides and the agent re-reads.
+- **Event field** (`events.rs`): events are created once via temp file + atomic rename inside
+  hourly buckets. IDs are `{nanosecond_ts:020}-{uuid}`, so lexicographic order is chronological
+  even within one millisecond. Kinds: `join`, `leave`, `plan` (`{text}`), `edit`
+  (`EditData {paths, summary, diff<=4 KiB, tool, description}`), `message` (`to: id | "*"`,
+  `{text}`), `note`. `query_events` reads only the relevant buckets (from the cursor's bucket when
+  `--since` is given, newest-first for recent queries), filters by kind/from, skips corrupt files,
+  and treats `limit: 0` as unlimited. `cleanup_events` deletes buckets older than 7 days.
+- **Member projection**: only the owner atomically writes its member file through `PeerSession`
+  (`write_state` reads the outbox plan, refreshes profile name/role, updates timestamp). A
+  background heartbeat thread refreshes `updated_at` (and plan) every 5 s. `online` is true when
+  status != offline and either the timestamp is within 90 s or the PID is alive (Unix); offline
+  records older than 24 h are removed on open. Readers ignore malformed JSON.
+- **Identity / plans**: `open_with_identity` seeds name/role from session metadata, overridden by
+  `peer/profile.json`. `peer label` / `set_label` writes the owner profile and updates the member
+  snapshot; `peer plan` / `update_plan` / `PeerSession::write_plan` write `outbox.md`, publish a
+  `plan` event when the text changes (an empty first plan does not emit noise), and update seen
+  state. `$SESSION/outbox.md` remains the single source of truth.
+- **Messages**: `send_message` / `PeerSession::send_message` resolve `<name|id|all>` (unique
+  name, exact ID, unique ID prefix; ambiguity errors list candidates) and append a `message`
+  event. `read_inbox` filters events addressed to the session or `"*"` and never deletes them;
+  `seen.message_read` records read IDs; CLI `peer inbox` marks displayed unread messages read.
+- **Digest v2**: `capture()` publishes pending plan changes, records the request event cursor,
+  reads members/inbox/events after `digest_cursor`, and builds a `<peers>` block with a hard
+  4000-char cap. Priority order: unread messages (max 5), online peers sorted by recent activity
+  (max 8: name, role, status, truncated plan), non-message events after the cursor (max 8),
+  explicit omission counts and `peer list/log/inbox` hints. It does not do fuzzy relevance
+  ranking. `ack_capture` advances `digest_cursor` only past events that fit in the digest and
+  marks only digest-shown messages read, so omitted items remain discoverable.
+- **Watermark / check_edit**: `Watermark { snapshot, request_cursor, captured_at_ms }`. The
+  snapshot is a bounded metadata walk (2000 files; `None` for larger repos → external detection
+  is best effort). `check_edit` validates/normalizes paths (reject absolute/`..`), compares
+  declared path stamps to the snapshot, and scans `edit` events published after
+  `request_cursor` by other sessions for overlapping paths; returns `[conflict]` with the first
+  peer diff (<=4 KiB). Stale calls do not run.
+- **publish_change**: bumps generation/last-edit summary under the member lock, writes the member,
+  appends an immutable `edit` event, updates the watermark snapshot for changed paths, and scans
+  other sessions' `edit` events after `request_cursor` for overlaps → `[peer conflict]` warning
+  (deduplicated). There is no full-workspace snapshot in the per-cell path.
+- **Stress**: 50 concurrent sessions × 3 rounds of capture/edit/broadcast plus 24-peer digest
+  budget tests run in `crates/peering/tests/swarm.rs`; query limits, TTL cleanup and fixed digest
+  budget keep resource growth bounded. Same design applies from 1 to ~50–100 local sessions.
+- **Honest tradeoffs**: no lock means same-instant passes can overwrite last-wins; the after-the-
+  fact warning notifies both sides. External/undeclared writes are only detected within the small
+  repo snapshot. Non-file resources (build cache, ports, DB, git index) are not coordinated.
 
 ## Frontends
 
@@ -192,8 +224,8 @@ cost on line 1; live bindings summary, cell count, peer presence/plan and confli
 line 2), composer and footer. Secondary content moved into centered filterable overlays:
 `/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
 sessions; Enter resume, Ctrl+A archive/unarchive, Ctrl+D/Delete twice delete), `/context`
-(view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (members,
-plans, edits, messages, alerts). SESSION metadata has `archived: bool`; archived sessions are
+(view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (online peers by name/role +
+plan/last edit, recent workspace events, persistent messages, alerts). SESSION metadata has `archived: bool`; archived sessions are
 hidden from `/resume` and can be managed/unarchived from `/sessions` or the CLI.
 Slash commands handle session CRUD, archive/delete, model/effort/tool changes, `/run` user cells,
 peer `/plan` and `/say`. Typing `/` opens a live slash-command palette above the composer
@@ -213,10 +245,12 @@ expose magpie models and effort levels; no MCP bridge/images/replay.
 
 ### CLI (`crates/cli`)
 
-Clap subcommands: `tui` (default), `exec` (text or `--json` event lines, `--peer`, session
-resume/create, `ctrlc` cancellation), `sessions` (list/show/rename/rm/export), `peer`
-(list/say), `acp`, `code-mode` (list/check), and internal `rg` fallback (uses `ignore` +
-`regex` + globs for common `rg` flags).
+Clap subcommands: `tui` (default, `--name/--role`), `exec` (text or `--json` event lines,
+`--peer`, `--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
+(list/show/rename/rm/export/archive/unarchive), `peer` (`help`, `whoami`, `list`, `show`, `log`,
+`inbox`, `say`, `label`, `plan`; `--session` defaults from `DOT_CODE_SESSION_ID`, `--cwd` from
+`DOT_CODE_WORKSPACE`), `acp`, `code-mode` (list/check), and internal `rg` fallback (uses `ignore`
++ `regex` + globs for common `rg` flags).
 
 ## Packaging (`crates/xtask`)
 
@@ -228,8 +262,10 @@ from any directory.
 
 ## Known limitations (v1)
 
-- Peering is cooperative: it cannot stop undeclared writes or external tools, and there is a
-  small same-instant optimistic race accepted by design.
+- Peering is cooperative: it cannot stop undeclared writes or external tools. Declared stale
+  overlapping writes are rejected with a diff; same-instant races are last-wins with an
+  after-the-fact notice; external/undeclared changes in large repos are best-effort only.
+  Non-file shared resources (build caches, ports, DBs, git index) are left to agents.
 - No private snapshots / cross-peer undo; use Git.
 - Provider support is magpie-only (no in-app OAuth/key management); Responses is the default
   API shape, Chat and Anthropic clients are ported and available through the same `Connection`.

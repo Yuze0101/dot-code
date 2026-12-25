@@ -20,6 +20,8 @@ pub struct AcpDefaults {
     pub tool: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub name: Option<String>,
+    pub role: Option<String>,
     pub extra_dirs: Vec<PathBuf>,
 }
 
@@ -382,6 +384,11 @@ fn handle_new(
         .unwrap_or("auto");
     let mut session = Session::create(home, cwd, None, Some(tool), defaults.model.as_deref())
         .map_err(|error| (-32603, error.to_string()))?;
+    if defaults.name.is_some() || defaults.role.is_some() {
+        session
+            .set_identity(defaults.name.as_deref(), defaults.role.as_deref())
+            .map_err(|error| (-32603, error.to_string()))?;
+    }
     let effort = defaults
         .effort
         .as_deref()

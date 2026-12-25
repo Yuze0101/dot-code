@@ -4,8 +4,8 @@ pub mod worker;
 
 pub use manifest::{Manifest, discover, discover_map, is_valid_mode_id, validate_mode_id};
 pub use worker::{
-    CellAction, CellArgs, CompletedData, JobManager, PromptInfo, WorkerError, WorkerProcess,
-    check_draft, probe_prompt, read_bounded,
+    CellAction, CellArgs, CompletedData, JobManager, PromptInfo, WorkerEnv, WorkerError,
+    WorkerProcess, check_draft, probe_prompt, read_bounded,
 };
 
 use crate::provider::ToolSpec;
@@ -160,6 +160,7 @@ impl CodeModeRuntime {
         let jobs_dir = outputs_dir.join("jobs");
         std::fs::create_dir_all(&outputs_dir)?;
         std::fs::create_dir_all(&jobs_dir)?;
+        std::fs::create_dir_all(session_dir.join("tmp"))?;
         Ok(Self {
             workspace,
             session_dir,
@@ -217,6 +218,19 @@ impl CodeModeRuntime {
         check_draft(manifest, code).map_err(|error| format!("{error:#}"))
     }
 
+    fn worker_env(&self) -> WorkerEnv {
+        WorkerEnv {
+            session_id: self
+                .session_dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(ToString::to_string),
+            session_dir: Some(self.session_dir.clone()),
+            workspace: Some(self.workspace.clone()),
+            session_tmp: Some(self.session_dir.join("tmp")),
+        }
+    }
+
     pub fn execute(&mut self, tool: &str, args: &CellArgs) -> CellOutcome {
         let start = Instant::now();
         let mut outcome = CellOutcome {
@@ -263,8 +277,9 @@ impl CodeModeRuntime {
         let timeout = Duration::from_secs(args.timeout_s.unwrap_or(120));
         let disposable = !manifest.capabilities.persistent || args.action == CellAction::Inspect;
 
+        let worker_env = self.worker_env();
         let result = if disposable {
-            let mut worker = match WorkerProcess::spawn(&manifest) {
+            let mut worker = match WorkerProcess::spawn_with_env(&manifest, Some(&worker_env)) {
                 Ok(worker) => worker,
                 Err(error) => {
                     outcome.status = 1;
@@ -290,15 +305,17 @@ impl CodeModeRuntime {
             let worker = match self.live.entry(tool.to_string()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    let mut worker = match WorkerProcess::spawn(&manifest_for_spawn) {
-                        Ok(worker) => worker,
-                        Err(error) => {
-                            outcome.status = 1;
-                            outcome.output = error.message().to_string();
-                            outcome.duration_ms = start.elapsed().as_millis() as u64;
-                            return outcome;
-                        }
-                    };
+                    let mut worker =
+                        match WorkerProcess::spawn_with_env(&manifest_for_spawn, Some(&worker_env))
+                        {
+                            Ok(worker) => worker,
+                            Err(error) => {
+                                outcome.status = 1;
+                                outcome.output = error.message().to_string();
+                                outcome.duration_ms = start.elapsed().as_millis() as u64;
+                                return outcome;
+                            }
+                        };
                     if let Err(error) = worker.initialize(&manifest_for_spawn, false) {
                         outcome.status = 1;
                         outcome.output = error.message().to_string();

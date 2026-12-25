@@ -11,10 +11,7 @@ use crate::provider::{
     build_provider,
 };
 use crate::session::TranscriptStore;
-use dot_code_peering::{
-    ChangeRecord, PathChange, PeerSession, Watermark, diff_snapshots, hash_file, now_ms,
-    snapshot_workspace,
-};
+use dot_code_peering::{ChangeRecord, PathChange, PeerSession, Watermark, hash_file, now_ms};
 use similar::TextDiff;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -215,7 +212,7 @@ impl<'a> Agent<'a> {
                 .unwrap_or("");
             let outbox_path = self.runtime.session_dir().join("outbox.md");
             instructions.push_str(&format!(
-                "\n\nPeering is active in this workspace. Your session ID is {session_id}. `$DOT_CODE_EXE` is available to Bash cells. To coordinate edits with peers using your existing code tool: message a peer with `\"$DOT_CODE_EXE\" peer say --session {session_id} --to <peer-id-prefix> \"short message\"` (the peer sees it on its next model request; reply when you receive messages, and agree who edits overlapping paths first); publish or update your plan by writing at most 1 KiB to {} (peers see it on their next request; delete/clear it to withdraw); declare every deliberately edited relative path in `editing` on eval calls. A stale overlapping write is rejected with `[conflict]` and a diff; simultaneous overlaps produce a `[peer conflict]` warning. After either, re-read the affected files and replan.",
+                "\n\nPeering is active in this workspace. Your session ID is {session_id}. `$DOT_CODE_EXE` is available to your code tool, and workers inherit DOT_CODE_SESSION_ID, DOT_CODE_SESSION_DIR, DOT_CODE_WORKSPACE and a private DOT_CODE_SESSION_TMP directory. Environment capabilities (all through your existing code tool; `\"$DOT_CODE_EXE\" peer help` prints details): `\"$DOT_CODE_EXE\" peer list` (who is online, status, plan), `peer show <name|id>`, `peer log [--since <cursor>]`, `peer inbox [--all]`, `peer say --session {session_id} --to <peer-name-or-id|all> \"short message\"`, and `peer label --session {session_id} --name <name> --role <role>`. Your plan's single source of truth is {} (at most 1 KiB; peers see changes; clear it to withdraw). Declare every deliberately edited relative path in `editing` on eval calls. A stale overlapping write is rejected with `[conflict]` and a diff; simultaneous overlaps produce a `[peer conflict]` warning. After either, re-read the affected files. How you coordinate (whether to plan, message, wait, or just edit) is up to you; there is no required workflow. Build caches, ports, databases and git index are shared resources outside file peering.",
                 outbox_path.display()
             ));
         }
@@ -662,17 +659,12 @@ impl<'a> Agent<'a> {
                 }
 
                 let editable = args.action != CellAction::Inspect;
-                // Only declared `editing` paths are pre-snapshotted/published.
-                // This avoids attributing a peer's concurrent edit during a long
-                // read/notify cell to this session.
+                // Only declared `editing` paths are baselined/published. No
+                // full-workspace snapshot is taken per cell: this is cheap and
+                // scales to many agents in one checkout.
                 let track_edits = peers.is_some() && editable && !args.editing.is_empty();
-                let before_snapshot = if track_edits {
-                    snapshot_workspace(self.runtime.workspace())
-                } else {
-                    None
-                };
-                let before_contents = if track_edits {
-                    read_declared_contents(self.runtime.workspace(), &args.editing)
+                let baseline = if track_edits {
+                    read_declared_baseline(self.runtime.workspace(), &args.editing)
                 } else {
                     BTreeMap::new()
                 };
@@ -683,14 +675,9 @@ impl<'a> Agent<'a> {
                 if let (Some(session), Some(wm), true) =
                     (peers.as_deref_mut(), watermark.as_mut(), track_edits)
                 {
-                    if let Some(warning) = publish_changes(
-                        session,
-                        wm,
-                        &args,
-                        &call.name,
-                        &before_snapshot,
-                        &before_contents,
-                    ) {
+                    if let Some(warning) =
+                        publish_changes(session, wm, &args, &call.name, &baseline)
+                    {
                         extra_notice = warning;
                     }
                 }
@@ -829,8 +816,47 @@ fn preview_text(text: &str, max_chars: usize) -> String {
     }
 }
 
-fn read_declared_contents(workspace: &Path, paths: &[String]) -> BTreeMap<String, String> {
-    let mut contents = BTreeMap::new();
+#[derive(Clone, Debug)]
+struct DeclaredBaseline {
+    existed: bool,
+    contents: Option<String>,
+    mtime_ns: u128,
+    len: u64,
+}
+
+fn file_baseline(full: &Path) -> DeclaredBaseline {
+    let Ok(metadata) = std::fs::metadata(full) else {
+        return DeclaredBaseline {
+            existed: false,
+            contents: None,
+            mtime_ns: 0,
+            len: 0,
+        };
+    };
+    let mtime_ns = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let contents = if metadata.is_file() && metadata.len() <= MAX_DIFF_SOURCE_BYTES as u64 {
+        std::fs::read_to_string(full).ok()
+    } else {
+        None
+    };
+    DeclaredBaseline {
+        existed: true,
+        contents,
+        mtime_ns,
+        len: metadata.len(),
+    }
+}
+
+fn read_declared_baseline(
+    workspace: &Path,
+    paths: &[String],
+) -> BTreeMap<String, DeclaredBaseline> {
+    let mut baselines = BTreeMap::new();
     for raw in paths {
         let Some(path) = normalize_edit_path(raw) else {
             continue;
@@ -839,17 +865,9 @@ fn read_declared_contents(workspace: &Path, paths: &[String]) -> BTreeMap<String
             continue;
         }
         let full = workspace.join(&path);
-        let Ok(metadata) = std::fs::metadata(&full) else {
-            continue;
-        };
-        if !metadata.is_file() || metadata.len() > MAX_DIFF_SOURCE_BYTES as u64 {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&full) {
-            contents.insert(path, text);
-        }
+        baselines.insert(path, file_baseline(&full));
     }
-    contents
+    baselines
 }
 
 fn normalize_edit_path(raw: &str) -> Option<String> {
@@ -876,12 +894,6 @@ fn normalize_edit_path(raw: &str) -> Option<String> {
     }
 }
 
-fn declared_path_matches(declared: &[String], changed: &str) -> bool {
-    declared
-        .iter()
-        .any(|path| path == "." || changed == path || changed.starts_with(&format!("{path}/")))
-}
-
 fn unified_diff(path: &str, old: &str, new: &str) -> String {
     if old == new {
         return String::new();
@@ -893,90 +905,94 @@ fn unified_diff(path: &str, old: &str, new: &str) -> String {
         .to_string()
 }
 
-/// Publish changed paths after a tool call. Returns `Some(warning)` when an
-/// after-the-fact peer overlap was detected.
+/// Publish changed declared paths after a tool call. Returns `Some(warning)`
+/// when an after-the-fact peer overlap was detected.
 fn publish_changes(
     session: &mut PeerSession,
     watermark: &mut Watermark,
     args: &CellArgs,
     tool: &str,
-    before_snapshot: &Option<BTreeMap<String, dot_code_peering::FileStamp>>,
-    before_contents: &BTreeMap<String, String>,
+    baseline: &BTreeMap<String, DeclaredBaseline>,
 ) -> Option<String> {
     let workspace = session.workspace().to_path_buf();
-    let mut changed: Vec<dot_code_peering::PathChange> = Vec::new();
-    let declared: Vec<String> = args
-        .editing
-        .iter()
-        .filter_map(|raw| normalize_edit_path(raw))
-        .collect();
-    if let Some(before) = before_snapshot {
-        if let Some(after) = snapshot_workspace(&workspace) {
-            changed = diff_snapshots(before, &after)
-                .into_iter()
-                .filter(|change| declared_path_matches(&declared, &change.path))
-                .collect();
+    let mut changed: Vec<PathChange> = Vec::new();
+    let mut diffs: BTreeMap<String, String> = BTreeMap::new();
+    let mut declared: Vec<String> = Vec::new();
+    for raw in &args.editing {
+        let Some(path) = normalize_edit_path(raw) else {
+            continue;
+        };
+        if path == "." {
+            continue;
+        }
+        if !declared.contains(&path) {
+            declared.push(path);
         }
     }
-    if changed.is_empty() && before_snapshot.is_none() {
-        // Large workspace fallback: use declared editing paths only.
-        for raw in &args.editing {
-            if let Some(path) = normalize_edit_path(raw) {
-                if path == "." {
-                    continue;
-                }
-                let full = workspace.join(&path);
-                let existed_before = before_contents.contains_key(&path);
-                let exists_now = full.is_file();
-                if existed_before && !exists_now {
-                    changed.push(PathChange {
-                        path,
-                        status: "deleted".to_string(),
-                        hash: None,
-                    });
-                } else if exists_now {
-                    let current = std::fs::read_to_string(&full).unwrap_or_default();
-                    if existed_before && before_contents.get(&path) == Some(&current) {
-                        continue;
+    for path in &declared {
+        let full = workspace.join(path);
+        let before = baseline.get(path).cloned().unwrap_or(DeclaredBaseline {
+            existed: false,
+            contents: None,
+            mtime_ns: 0,
+            len: 0,
+        });
+        let now = file_baseline(&full);
+        let status = match (before.existed, now.existed) {
+            (true, false) => Some("deleted"),
+            (false, true) => Some("added"),
+            (true, true) => {
+                if before.contents.is_some() && now.contents.is_some() {
+                    if before.contents == now.contents {
+                        None
+                    } else {
+                        Some("modified")
                     }
-                    changed.push(PathChange {
-                        path,
-                        status: if existed_before { "modified" } else { "added" }.to_string(),
-                        hash: None,
-                    });
+                } else if before.mtime_ns != now.mtime_ns || before.len != now.len {
+                    Some("modified")
+                } else {
+                    None
                 }
             }
+            _ => None,
+        };
+        let Some(status) = status else {
+            continue;
+        };
+        changed.push(PathChange {
+            path: path.clone(),
+            status: status.to_string(),
+            hash: hash_file(&full),
+        });
+        if status == "modified"
+            && let (Some(old), Some(new)) = (&before.contents, &now.contents)
+        {
+            diffs.insert(path.clone(), unified_diff(path, old, new));
+        } else if status == "added"
+            && let Some(new) = &now.contents
+        {
+            diffs.insert(path.clone(), unified_diff(path, "", new));
+        } else if status == "deleted"
+            && let Some(old) = &before.contents
+        {
+            diffs.insert(path.clone(), unified_diff(path, old, ""));
         }
     }
     if changed.is_empty() {
         return None;
     }
     let mut diff = String::new();
-    for change in &mut changed {
-        let full = workspace.join(&change.path);
-        change.hash = hash_file(&full);
-        if !before_snapshot
-            .as_ref()
-            .is_some_and(|_| before_contents.contains_key(&change.path) && full.is_file())
-        {
+    for change in &changed {
+        let Some(piece) = diffs.get(&change.path) else {
             continue;
-        }
-        let old = before_contents
-            .get(&change.path)
-            .map(String::as_str)
-            .unwrap_or("");
-        let new = match std::fs::read_to_string(&full) {
-            Ok(new) if new.len() <= MAX_DIFF_SOURCE_BYTES => new,
-            _ => continue,
         };
-        let piece = unified_diff(&change.path, old, &new);
         if diff.len() + piece.len() > 4000 {
             if diff.is_empty() {
                 diff = piece.chars().take(4000).collect();
             }
             break;
         }
-        diff.push_str(&piece);
+        diff.push_str(piece);
     }
     let path_list = changed
         .iter()
@@ -1000,13 +1016,8 @@ fn publish_changes(
     let warning = session.publish_change(watermark, record);
     // Refresh the watermark for every declared path so later calls in the same
     // model response do not conflict with our own first edit.
-    let paths: Vec<String> = args
-        .editing
-        .iter()
-        .filter_map(|raw| normalize_edit_path(raw))
-        .collect();
-    if !paths.is_empty() {
-        session.refresh_watermark_paths(watermark, &paths);
+    if !declared.is_empty() {
+        session.refresh_watermark_paths(watermark, &declared);
     }
     warning
 }

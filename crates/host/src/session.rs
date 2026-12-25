@@ -17,6 +17,12 @@ pub struct SessionMeta {
     pub id: String,
     pub title: String,
     pub cwd: String,
+    /// Optional human/agent-readable peer name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Optional peer role description.
+    #[serde(default)]
+    pub role: Option<String>,
     #[serde(default)]
     pub created_at_ms: u64,
     #[serde(default)]
@@ -101,6 +107,8 @@ impl Session {
             id: id.clone(),
             title,
             cwd: cwd.to_string_lossy().into_owned(),
+            name: None,
+            role: None,
             created_at_ms: now,
             updated_at_ms: now,
             tool: tool.unwrap_or("auto").to_string(),
@@ -167,6 +175,26 @@ impl Session {
             bail!("Title cannot be empty");
         }
         self.meta.title = title.to_string();
+        self.save_meta()
+    }
+
+    pub fn set_identity(&mut self, name: Option<&str>, role: Option<&str>) -> Result<()> {
+        if let Some(name) = name {
+            let name = name.trim();
+            self.meta.name = if name.is_empty() {
+                None
+            } else {
+                Some(name.to_string())
+            };
+        }
+        if let Some(role) = role {
+            let role = role.trim();
+            self.meta.role = if role.is_empty() {
+                None
+            } else {
+                Some(role.to_string())
+            };
+        }
         self.save_meta()
     }
 
@@ -252,11 +280,13 @@ impl Session {
     }
 
     pub fn open_peer(&self, home: &Home) -> Result<PeerSession> {
-        PeerSession::open(
+        PeerSession::open_with_identity(
             home.root(),
             Path::new(&self.meta.cwd),
             &self.dir,
             &self.meta.id,
+            self.meta.name.as_deref(),
+            self.meta.role.as_deref(),
         )
     }
 

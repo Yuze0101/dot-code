@@ -734,9 +734,7 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
     let online: Vec<&dot_code_peering::MemberInfo> = others
         .iter()
         .copied()
-        .filter(|member| {
-            member.status != "offline" && now.saturating_sub(member.updated_at_ms) < 30_000
-        })
+        .filter(|member| dot_code_peering::PeerSession::online(member, now))
         .collect();
     let peer_text = if others.is_empty() {
         "none".to_string()
@@ -744,9 +742,10 @@ fn draw_near_input_info(frame: &mut Frame, area: Rect, app: &App) {
         format!("0/{} online", others.len())
     } else {
         let first = online[0];
+        let label = dot_code_peering::member_label(first);
         let short: String = first.session_id.chars().take(8).collect();
         let mut text = format!(
-            "{}/{} online · {short} {}",
+            "{}/{} online · {label} ({short}) {}",
             online.len(),
             others.len(),
             first.status

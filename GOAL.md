@@ -126,6 +126,23 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
   session ID, outbox path, and the existing `peer say --session` command, so two agents can
   negotiate plans/edits asynchronously with their ordinary code tool; no new tool/lock/wait.
 
+- 2026-12-25: Swarm environment v2 (single scalable design, 1–50+ local sessions):
+  workspace event field (`events/<hour>/<ns>-<uuid>.json`, atomic immutable files, TTL cleanup),
+  member snapshots with name/role/pid heartbeat/PID-liveness presence, persistent DM/broadcast
+  message events + seen cursor/read state, outbox as plan source of truth with plan events,
+  fixed-4000-char digest v2 (bounded peers/messages/events + omission hints), optimistic conflict
+  checks against edit-event request cursor + bounded small-repo snapshot, declared-path-only
+  per-cell publication (no full workspace scan), worker env (`DOT_CODE_SESSION_ID/DIR/WORKSPACE/
+  TMP`), CLI `peer help/whoami/list/show/log/inbox/say/label/plan`, `--name/--role` on exec/tui/acp,
+  TUI `/peers` event/name view; tests for event field/TTL/bad files/persistent messages/names/
+  digest budget/50-session stress + CLI worker-env e2e; docs updated. Fixed worker working
+  directory to follow the session workspace (`--cwd`), with regression e2e.
+  Real 8-agent swarm experiment (`minimax-cn/DeepSeek-Flash`, same checkout, `exec --peer`,
+  neutral task append line to `shared.md`): 8/8 concurrent agents succeeded with all 8 lines +
+  original preserved; 15 stale-write rejections with diffs were retried successfully; 0
+  post-hoc conflicts; 0 messages/plans (models chose not to coordinate explicitly); 8 edit
+  events published. Log at `/tmp/opencode/swarm-experiment2`.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

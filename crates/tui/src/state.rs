@@ -728,27 +728,24 @@ impl App {
                     if Some(&member.session_id) == self_id.as_ref() {
                         continue;
                     }
-                    let online = member.status != "offline"
-                        && now.saturating_sub(member.updated_at_ms) < 30_000;
+                    let online = PeerSession::online(member, now);
+                    let label = dot_code_peering::member_label(member);
                     let short = member.session_id.chars().take(8).collect::<String>();
                     let mut detail = String::new();
+                    if !member.role.trim().is_empty() {
+                        detail.push_str(&format!("role: {} · ", member.role));
+                    }
                     if !member.plan.trim().is_empty() {
                         detail.push_str(&format!("plan: {} · ", member.plan.replace('\n', " ")));
                     }
-                    if let Some(change) = member.changes.first() {
-                        let paths = change
-                            .paths
-                            .iter()
-                            .map(|path| path.path.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        detail.push_str(&format!("edited {paths} · "));
+                    if !member.last_edit_summary.trim().is_empty() {
+                        detail.push_str(&format!("last edit: {} · ", member.last_edit_summary));
                     }
                     detail.push_str(&format!("gen {}", member.generation));
                     items.push(PickerItem {
                         value: member.session_id.clone(),
                         label: format!(
-                            "{short} · {}",
+                            "{label} ({short}) · {}",
                             if online {
                                 member.status.as_str()
                             } else {
@@ -758,8 +755,40 @@ impl App {
                         detail,
                     });
                 }
+                if let Some(info) = &self.info {
+                    let root = peers_root(self.home.root(), &info.cwd);
+                    let events = dot_code_peering::query_events(
+                        &root,
+                        &dot_code_peering::EventQuery {
+                            since: None,
+                            limit: 8,
+                            kind: None,
+                            from: None,
+                        },
+                    );
+                    for event in events.into_iter().rev() {
+                        let from = if event.from_name.trim().is_empty() {
+                            event.from.chars().take(8).collect::<String>()
+                        } else {
+                            event.from_name.clone()
+                        };
+                        items.push(PickerItem {
+                            value: format!("event-{}", event.id),
+                            label: format!("{} · {from}", event.kind),
+                            detail: dot_code_peering::summarize_event(&event),
+                        });
+                    }
+                }
                 for message in self.messages.iter().rev().take(8) {
-                    let short = message.from.chars().take(8).collect::<String>();
+                    let short = if message.from_name.trim().is_empty() {
+                        message.from.chars().take(8).collect::<String>()
+                    } else {
+                        format!(
+                            "{} ({})",
+                            message.from_name,
+                            message.from.chars().take(8).collect::<String>()
+                        )
+                    };
                     items.push(PickerItem {
                         value: format!("msg-{}", message.id),
                         label: format!("message from {short}"),

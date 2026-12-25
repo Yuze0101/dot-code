@@ -335,3 +335,150 @@ fn model_can_manage_effort_knob_file_without_new_tools() {
             .contains("model-managed reasoning effort")
     }));
 }
+
+#[test]
+fn peer_environment_cli_and_worker_env_work_from_a_cell() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let run = env.run(&[
+        "exec",
+        "--peer",
+        "--name",
+        "initial",
+        "--role",
+        "worker",
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "swarm task",
+    ]);
+    assert!(
+        run.status.success(),
+        "swarm exec failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "Swarm done.");
+
+    let whoami: Value =
+        serde_json::from_str(&fs::read_to_string(env.work.join("whoami.json")).unwrap()).unwrap();
+    let session_id = whoami["session_id"].as_str().unwrap();
+    assert!(!session_id.is_empty());
+    assert_eq!(whoami["name"], "scout");
+    assert_eq!(whoami["role"], "tester");
+    assert!(whoami["outbox"].as_str().unwrap().ends_with("outbox.md"));
+    assert!(whoami["tmp"].as_str().unwrap().ends_with("tmp"));
+
+    let env_line = fs::read_to_string(env.work.join("env.txt")).unwrap();
+    let parts: Vec<&str> = env_line.split('|').collect();
+    assert_eq!(parts.len(), 4, "{env_line}");
+    assert_eq!(parts[0], session_id);
+    assert!(parts[1].ends_with(session_id));
+    assert!(parts[3].ends_with("tmp"));
+    assert!(std::path::Path::new(parts[3]).is_dir());
+
+    let session_dir = env.sessions().pop().unwrap();
+    assert_eq!(
+        fs::read_to_string(session_dir.join("outbox.md")).unwrap(),
+        "check swarm"
+    );
+
+    let log = env.run(&["peer", "log", "--json", "--cwd", env.work.to_str().unwrap()]);
+    assert!(
+        log.status.success(),
+        "{}",
+        String::from_utf8_lossy(&log.stderr)
+    );
+    let events: Vec<Value> = serde_json::from_slice(&log.stdout).unwrap();
+    assert!(events.iter().any(|event| event["kind"] == "join"));
+    assert!(
+        events
+            .iter()
+            .any(|event| event["kind"] == "plan" && event["data"]["text"] == "check swarm")
+    );
+    assert!(events.iter().any(|event| {
+        event["kind"] == "message"
+            && event["to"] == "*"
+            && event["data"]["text"] == "hello swarm"
+            && event["from_name"] == "scout"
+    }));
+
+    let list = env.run(&[
+        "peer",
+        "list",
+        "--all",
+        "--json",
+        "--cwd",
+        env.work.to_str().unwrap(),
+    ]);
+    assert!(list.status.success());
+    let members: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let member = members
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["session_id"] == session_id)
+        .unwrap();
+    assert_eq!(member["name"], "scout");
+    assert_eq!(member["role"], "tester");
+
+    let show = env.run(&[
+        "peer",
+        "show",
+        "scout",
+        "--json",
+        "--cwd",
+        env.work.to_str().unwrap(),
+    ]);
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
+    let shown: Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(shown["member"]["session_id"], session_id);
+
+    let help = env.run(&["peer", "help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("peer inbox"));
+
+    let log = provider.log.lock().unwrap();
+    assert!(log.iter().any(|request| {
+        request["instructions"].as_str().is_some_and(|text| {
+            text.contains("peer say --session")
+                && text.contains("peer inbox")
+                && text.contains("DOT_CODE_SESSION_TMP")
+                && text.contains("no required workflow")
+        })
+    }));
+    let transcript = env.latest_transcript();
+    assert!(!transcript.contains("Peering is active"));
+}
+
+#[test]
+fn exec_cwd_sets_the_worker_working_directory() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let sub = env.work.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    let run = env.run(&[
+        "exec",
+        "--cwd",
+        sub.to_str().unwrap(),
+        "--model",
+        "fake-model",
+        "--tool",
+        "bash",
+        "bash task",
+    ]);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(sub.join("out.txt")).unwrap(),
+        "hello-from-bash\n"
+    );
+    assert!(!env.work.join("out.txt").exists());
+}
