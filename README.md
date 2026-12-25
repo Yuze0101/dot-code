@@ -241,7 +241,8 @@ summary, shortcuts and recent sessions.
 
 User messages and the composer share one full-width dark slab (`Indexed 236`): 2-column
 horizontal padding, 1-line top/bottom padding for user messages, `❯` prompt and no side margins
-or dotted border. Attachments appear as `◆ name W×H size` chips inside the slab. Below the
+or dotted border. Composer text, placeholder and attachment chips are centered horizontally and
+vertically within the slab (cursor follows the centered text). Below the
 composer are two lines: an info line (`model · effort · tool · cwd · session title/name/role`,
 plus `ctx N%` only when context is >=70%, `! conflict` and queued count when relevant) and a
 contextual hint line (or transient notice). There is no info strip, permanent scrollbar or

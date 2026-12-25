@@ -1239,11 +1239,18 @@ fn push_text_lines(
     }
 }
 
+fn centered_pad(width: usize, hpad: usize, content_width: usize) -> usize {
+    let inner = width.saturating_sub(hpad * 2);
+    hpad + inner.saturating_sub(content_width) / 2
+}
+
 fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     if app.attachments.is_empty() {
         return Vec::new();
     }
     let dim = dim_style();
+    let hpad = 2usize.min(width.saturating_sub(3));
+    let inner = width.saturating_sub(hpad * 2).max(1);
     let mut combined = String::new();
     for (index, image) in app.attachments.iter().enumerate() {
         if index > 0 {
@@ -1251,11 +1258,12 @@ fn composer_attachment_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         }
         combined.push_str(&image_chip(&image.summary()));
     }
-    wrap_text(&combined, width.saturating_sub(4).max(8))
+    wrap_text(&combined, inner.max(8))
         .into_iter()
         .map(|line| {
+            let pad = centered_pad(width, hpad, UnicodeWidthStr::width(line.as_str()));
             Line::from(vec![
-                Span::styled("  ", Style::default()),
+                Span::styled(" ".repeat(pad), Style::default()),
                 Span::styled(line, dim),
             ])
         })
@@ -1827,30 +1835,43 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
     if input.height == 0 || input.width == 0 {
         return;
     }
+    let width = input.width as usize;
     let hpad = 2usize.min(input.width.saturating_sub(3) as usize);
-    let wrap_width = input.width.saturating_sub((hpad + 2) as u16).max(4) as usize;
+    let wrap_width = width.saturating_sub(hpad * 2 + 2).max(4);
     let height = input.height as usize;
     let text = app.composer_text();
     let wrapped = wrap_text(&text, wrap_width);
     let start = wrapped.len().saturating_sub(height);
+    let placeholder = if app.running.is_some() {
+        "queued follow-up… Esc/Ctrl+C to interrupt"
+    } else {
+        "Ask dot-code to do anything"
+    };
     let mut lines: Vec<Line> = Vec::new();
+    let placeholder_pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(placeholder));
+    let placeholder_row = height.saturating_sub(1) / 2;
     if app.composer.is_empty() {
-        let placeholder = if app.running.is_some() {
-            "queued follow-up… Esc/Ctrl+C to interrupt"
-        } else {
-            "Ask dot-code to do anything"
-        };
+        for _ in 0..placeholder_row {
+            lines.push(Line::from(""));
+        }
         lines.push(Line::from(vec![
-            Span::styled(" ".repeat(hpad), Style::default()),
+            Span::styled(" ".repeat(placeholder_pad), Style::default()),
             Span::styled("❯ ", accent_style()),
             Span::styled(placeholder.to_string(), dim_style()),
         ]));
     } else {
+        let visible = wrapped.len().min(height);
+        let top_pad = height.saturating_sub(visible) / 2;
+        for _ in 0..top_pad {
+            lines.push(Line::from(""));
+        }
         for (offset, line) in wrapped.iter().skip(start).take(height).enumerate() {
-            let is_first = start + offset == 0;
+            let index = start + offset;
+            let is_first = index == 0;
             let prefix = if is_first { "❯ " } else { "  " };
+            let pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(line.as_str()));
             lines.push(Line::from(vec![
-                Span::styled(" ".repeat(hpad), Style::default()),
+                Span::styled(" ".repeat(pad), Style::default()),
                 Span::styled(
                     prefix.to_string(),
                     if is_first {
@@ -1867,14 +1888,24 @@ fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App, attachments: &[Li
         Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
         input,
     );
-    let prefix: String = app.composer.iter().take(app.composer_cursor).collect();
-    let cursor_lines = wrap_text(&prefix, wrap_width.max(4));
-    let cursor_row = start + cursor_lines.len().saturating_sub(1);
-    if cursor_row < height {
-        let last = cursor_lines.last().cloned().unwrap_or_default();
-        let col = (hpad + 2 + UnicodeWidthStr::width(last.as_str()))
-            .min(input.width.saturating_sub(1) as usize) as u16;
-        frame.set_cursor_position((input.x + col, input.y + cursor_row as u16));
+    if app.composer.is_empty() {
+        let col = (placeholder_pad + 2).min(width.saturating_sub(1)) as u16;
+        frame.set_cursor_position((input.x + col, input.y + placeholder_row as u16));
+    } else {
+        let prefix: String = app.composer.iter().take(app.composer_cursor).collect();
+        let cursor_lines = wrap_text(&prefix, wrap_width.max(4));
+        let cursor_line = cursor_lines.len().saturating_sub(1);
+        let visible = wrapped.len().min(height);
+        let top_pad = height.saturating_sub(visible) / 2;
+        let cursor_row = top_pad + cursor_line.saturating_sub(start);
+        if cursor_line >= start && cursor_row < height {
+            let full = wrapped.get(cursor_line).cloned().unwrap_or_default();
+            let pad = centered_pad(width, hpad, 2 + UnicodeWidthStr::width(full.as_str()));
+            let last = cursor_lines.last().cloned().unwrap_or_default();
+            let col = (pad + 2 + UnicodeWidthStr::width(last.as_str())).min(width.saturating_sub(1))
+                as u16;
+            frame.set_cursor_position((input.x + col, input.y + cursor_row as u16));
+        }
     }
 }
 
@@ -3244,6 +3275,76 @@ mod tests {
         assert!(!screen.contains('┄'), "composer dotted rule removed");
         assert!(!screen.contains('⠿'), "header badge removed");
         assert!(!screen.contains('█'), "permanent scrollbar removed");
+    }
+
+    #[test]
+    fn composer_text_is_centered_both_ways() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut app = App::new(
+            dot_code_host::Home::at("/tmp/unused-dot-code-home"),
+            dot_code_host::Config::default(),
+            Vec::new(),
+            tx,
+            std::path::PathBuf::from("/home/dev/dot-code"),
+        );
+        let backend = TestBackend::new(60, 3);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let row_text = |terminal: &Terminal<TestBackend>, y: u16| -> String {
+            let buffer = terminal.backend().buffer();
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        };
+
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_composer(frame, area, &mut app, &[]);
+            })
+            .unwrap();
+        let mut placeholder_row = None;
+        for y in 0..3 {
+            let row = row_text(&terminal, y);
+            if row.contains("Ask dot-code to do anything") {
+                placeholder_row = Some((y, row));
+            }
+        }
+        let (y, row) = placeholder_row.expect("placeholder row");
+        assert_eq!(y, 1, "single-line input is vertically centered");
+        let left = row.find('❯').unwrap();
+        let trimmed = row.trim_end();
+        let right = 60 - trimmed.chars().count();
+        assert!(
+            left.abs_diff(right) <= 1,
+            "placeholder should be horizontally centered: left {left} right {right} row {row:?}"
+        );
+
+        app.insert_str("hi");
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_composer(frame, area, &mut app, &[]);
+            })
+            .unwrap();
+        let mut typed_row = None;
+        for y in 0..3 {
+            let row = row_text(&terminal, y);
+            if row.contains("❯ hi") {
+                typed_row = Some((y, row));
+            }
+        }
+        let (y, row) = typed_row.expect("typed row");
+        assert_eq!(y, 1, "single-line typed text is vertically centered");
+        let left = row.find('❯').unwrap();
+        let trimmed = row.trim_end();
+        let right = 60 - trimmed.chars().count();
+        assert!(
+            left.abs_diff(right) <= 1,
+            "typed text should be horizontally centered: left {left} right {right} row {row:?}"
+        );
     }
 
     #[test]
