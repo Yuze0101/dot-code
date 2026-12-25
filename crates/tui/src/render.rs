@@ -480,10 +480,10 @@ fn render_reasoning(
     width: usize,
 ) -> Option<usize> {
     let style = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
-    let mut wrapped = wrap_text(text.trim_end_matches('\n'), width.saturating_sub(2).max(8));
-    while wrapped.len() > 1 && wrapped.last().is_some_and(|line| line.trim().is_empty()) {
-        wrapped.pop();
-    }
+    let wrapped: Vec<String> = wrap_text(text.trim(), width.saturating_sub(2).max(8))
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
     let total = wrapped.len();
     if expanded {
         for (index, line) in wrapped.iter().enumerate() {
@@ -3038,6 +3038,23 @@ mod tests {
                 .iter()
                 .map(line_text)
                 .any(|line| line.contains("one"))
+        );
+    }
+
+    #[test]
+    fn collapsed_reasoning_symbol_stays_on_same_line_as_preview_text() {
+        let text = "first thought\n\nsecond paragraph\n\nthird paragraph";
+        let mut lines = Vec::new();
+        render_reasoning(&mut lines, text, false, 60);
+        assert_eq!(lines.len(), 3, "two preview lines + more row");
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert!(texts[0].starts_with("∴ "), "{texts:?}");
+        assert!(texts[0].contains("second paragraph"), "{texts:?}");
+        assert!(texts[1].starts_with("  "), "{texts:?}");
+        assert!(texts[1].contains("third paragraph"), "{texts:?}");
+        assert!(
+            lines.iter().all(|line| line_text(line).trim() != "∴"),
+            "symbol row never stands alone: {texts:?}"
         );
     }
 

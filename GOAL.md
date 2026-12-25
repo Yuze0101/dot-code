@@ -378,6 +378,10 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `●`. Wordmark is now 5 rows tall (57 columns wide); tests assert square pixel stride and
   both lit/unlit dots.
 
+- 2026-12-25: Fix collapsed thinking block `∴` separation: reasoning text is trimmed and blank
+  wrapped lines are dropped before preview/expansion, so `∴` always shares a line with preview
+  text even when reasoning has blank-line paragraphs; test covers blank-line reasoning.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
