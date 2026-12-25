@@ -216,54 +216,40 @@ $SESSION/peer/profile.json              optional name/role
 
 ## TUI
 
-`dot-code` opens a full-screen Ratatui TUI with a restrained, border-light visual language
-that follows the terminal theme: dot-matrix marks are reserved for brand identity (dot-matrix
-crisp lit-dot `DOT CODE` wordmark on the welcome screen, `⠿ dot-code` header badge and breathing
-dot spinner);
-data uses shade-density bars (`░▒▓█`) and block sparklines (`▁▂▃▄▅▆▇█`); overlays are borderless
-with dotted `┄/┊` rules instead of boxes. The first line of the chrome is: colors are mostly
-the terminal default foreground with restrained ANSI semantic colors (green success, red error,
-yellow warning/conflict, cyan accent) and bold/dim/reverse for hierarchy. A compact header has
-the brand badge plus title/name/cwd/id only when they add distinct information (a default title
-matching the workspace basename or the `dot-code` brand is omitted); while a turn runs, a status line appears at the bottom
-above the info strip (dot spinner + Claude-style active verb + elapsed/token count, with a slow
-Codex-style brightness shimmer on the active verb);
-workspace basename and short id appear in the header; a compact single-line info strip above the
-composer shows only core metrics: model + code mode, context progress bar/percentage (token
-details only when wide), and online/total peers plus a conflict marker. Full metrics live in
-`/stats` and the stats CLI. Transcript cell output is visualised: diff lines are colored (+ green/- red, @@ accent), JSON
-outputs are pretty-printed and token-colored, SQL/table previews use box-drawn aligned columns,
-and cell headers show file edit stats (`✎ path (+A -R)` / `✎ N files (+A -R)`, with
-`+N/-M` fallback) and output size; expanded code uses lightweight
-syntax coloring for JavaScript/SQL/Bash/JSON. Transcript cells distinguish actions subtly: `eval` uses normal success/error glyphs, `inspect` uses a dim `◇` probe marker, `stack`/`pop` use dim `≡`/`↩` one-liners, and `help` uses dim `?`; probe/notebook/help cells show only a one-line preview when collapsed and expand on click/`Ctrl+O`. `/stats` and `dot-code stats` also group action categories (`work`, `probe`, `notebook`, `help`, `error`). The transcript uses Unicode-minimal icons; collapsed thinking shows at most two wrapped display
-lines followed by a dim clickable `+N lines ▸` row (expanded thinking ends with a clickable
-`− collapse ▴` row; `Ctrl+R` toggles all reasoning), and failed/conflict cells auto-expand. Consecutive successful tool calls auto-collapse into a group of up to 5
-(`✓ bash ×5 · <batch description> · total ms · ▸`); clicking the group header expands
-its calls, and per-call descriptions are optional while the first call of each batch carries
-the batch description. Declared `editing` paths (with a unified-diff fallback from cell output)
-are collected per call as per-file status/added/removed/diff; expanded cells show each file and
-its diff preview, group headers aggregate unique files, and turn end adds a collapsible
-`✎ Edited N files (+A -R)` card (expand for per-file stats and diff preview) plus a dim turn
-summary (`· Took ... · edited N files +A -R · M calls · P probes · F failed`). Edits persist in
-the session `edits.json` sidecar so resumed sessions restore them; `/stats` and `dot-code stats`
-include edited-file totals. The empty session shows a designed welcome panel (session/workspace/model summary,
-shortcuts, recent sessions). Overlays share thin dim borders, heading titles, reversed selection
-bars and detail separators. Success notices are transient footer status (4 s, overwritten by the
-next notice); errors and important events stay in the transcript. Collapsed tool cells render
-as a single dim line (header only); expand with click or `Ctrl+O`; groups of consecutive calls
-collapse into one summary line and expand to indented cells. User messages render as a softly shaded card (`Indexed 236`) with 1-column side margins, 2-column horizontal padding, 1-line top/bottom padding and a cyan `❯`; successful expandable
-content (code/output/table) is dim; normal user/assistant body text stays at default brightness;
-errors keep semantic red/yellow. The system guidance asks the model to send a brief one/two
-sentence message explaining what it is about to do before its first tool call or extended
-reasoning, so long runs stay oriented. The welcome screen shows an animated dot wave under the dot-matrix
-wordmark while empty and stops redrawing once a conversation starts. Assistant replies are rendered
-as Markdown: headings, bold/italic/strikethrough, inline code, fenced code blocks with a gutter,
-bullet/ordered lists with task markers, block quotes, links and horizontal rules (tables stay as
-readable pipe text). There is no side tab panel; the info strip keeps the essentials visible:
+`dot-code` opens a full-screen Ratatui TUI with a restrained, Codex-inspired visual language
+that follows the terminal theme. Colors are mostly default foreground with restrained ANSI
+semantic colors (green success, red error, yellow warning/conflict, cyan accent) and
+bold/dim/reverse for hierarchy. The header is three plain text lines (`>_ dot-code (v...)`,
+cwd, `permissions: unrestricted`). Each agent turn is a collapsible unit: while running, the
+work trace is expanded with dim `•` progress narration, reasoning (collapsed to two wrapped
+lines plus a clickable `+N lines ▸` row; `Ctrl+R` toggles all), and semantic activity blocks —
+`Explored files · ran N commands` for inspect probes, `Ran N commands` for eval work,
+`Edited N files (+A -R)` for edits and compact notebook rows for stack/pop/help. Expanding an
+activity reveals dim nested one-line cells (click a cell for syntax-colored code/output/tables)
+or file diff blocks with a dark tinted background, dim line numbers and bright `+`/`-` lines.
+On TurnFinished the whole work trace auto-collapses to
+`▸ Worked for 12m 34s · 4 calls · 2 files (+49 -0) · 17:49` with the final answer below (click
+the header to expand; failed/conflicting turns stay expanded; `Ctrl+O` toggles all work,
+activities and cells; `Ctrl+R` reasoning). Text streamed before tool calls becomes work
+narration, while only the final assistant response renders as Markdown (headings, emphasis,
+inline/fenced code, lists, quotes, links, rules, task markers) without a `●` prefix. Declared
+`editing` baselines collect per-file status/added/removed/diff even without peering (with a
+unified-diff fallback), persist in the session `edits.json` sidecar and restore on history
+load; `/stats` and `dot-code stats` aggregate edited-file totals. The empty session shows a
+dot-matrix `DOT CODE` wordmark (the only dot-matrix brand mark), session/workspace/model
+summary, shortcuts and recent sessions.
 
-- line 1: model, effort, code mode, compact context tokens/window, short session id and cost
-- line 2: conflict marker when needed, cwd, live bindings summary per notebook, cell count and
-  peer presence/plan summary
+User messages and the composer share one full-width dark slab (`Indexed 236`): 2-column
+horizontal padding, 1-line top/bottom padding for user messages, `❯` prompt and no side margins
+or dotted border. Attachments appear as `◆ name W×H size` chips inside the slab. Below the
+composer are two lines: an info line (`model · effort · tool · cwd · session title/name/role`,
+plus `ctx N%` only when context is >=70%, `! conflict` and queued count when relevant) and a
+contextual hint line (or transient notice). There is no info strip, permanent scrollbar or
+header badge; while running a compact overlay sits at the transcript's bottom-left
+(`• Thinking… · 12s · 1.2k tokens · 84.3 tok/s`, shimmering verb, plain pulse bullet) and when
+scrolled up a `↓ Back to bottom` pill sits bottom-right. Overlays are borderless with dotted
+`┄/┊` title/detail rules; full metrics live in `/stats`, peers in `/peers`. Success notices are
+transient footer text; errors/conflicts stay in the transcript.
 
 Typing `/` in the composer opens the live **slash command palette** with usage and descriptions
 for every command; type to filter, `↑/↓` select (wrapping), `Tab` completes the command name,
@@ -273,12 +259,12 @@ the input. The palette stays open while the command name has no whitespace.
 Mouse support is enabled: **drag to select text and it is copied automatically on release**
 (highlighted while selected; `Esc` clears selection). Copy uses the native clipboard helper
 (`wl-copy`, `xclip`/`xsel`, `pbcopy`, `clip.exe`) with an OSC 52 terminal fallback for SSH or
-multiplexers. A plain click still works: click a cell header (or a collapsed cell-group header) to expand/collapse it,
-wheel scrolls the transcript (or moves selection inside pickers and overlays), click picker
-rows to select and click again to apply, and click rows in `/peers` or `/stats` to select them.
-`Shift+drag` remains available for terminal-native selection. Failed/conflicting cells auto-expand; successful cells stay collapsed
-(click header or `Ctrl+O` toggles all). A right-side scrollbar, `scrolled x/y` footer hint and a
-clickable `↓ N new lines` marker make off-bottom reading clear.
+multiplexers. A plain click toggles the `Worked` header, an activity header, a reasoning block
+or a cell header; wheel scrolls the transcript (or moves selection inside pickers/overlays),
+click picker rows to select and click again to apply, and click rows in `/peers` or `/stats` to
+select them. `Shift+drag` remains available for terminal-native selection. Failed/conflicting
+turns/cells auto-expand; successful cells stay collapsed. The clickable
+`↓ Back to bottom` overlay appears while scrolled up.
 
 Interactive overlays (also reachable from the slash palette):
 
@@ -318,16 +304,13 @@ Keys: `Enter` send, `Ctrl+J` or `Alt+Enter` newline, `Esc` cancel turn / clear i
 `Ctrl+C` cancel or quit, `Ctrl+Q` quit, `Up/Down/PageUp/PageDown` scroll (streaming no longer
 snaps you back while scrolled up), `Ctrl+End` follow the bottom again, `Home/End` move the
 composer cursor, `Ctrl+V` paste image/text, `Ctrl+U` clear the line, `Ctrl+W` delete the previous word, `Ctrl+O`
-expand/collapse cells, `Ctrl+R` expand/collapse reasoning (or click a reasoning block), `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
+expand/collapse all work, activities and cells, `Ctrl+R` expand/collapse reasoning, `Alt/Ctrl+↑/↓` composer input history, `Ctrl+F` transcript search, `F2`
 model picker, `F3` effort picker, `F4` code mode picker, `F5` refresh. Inside a picker: type to
 filter, `↑/↓` or `PgUp/PgDn` select, `Enter` apply, `Esc` cancel, `Backspace` edit the filter.
-The composer title shows `lines a-b/n` for wrapped/multiline input. The header shows session
-name when set, plus a right-aligned running status/spinner/timer; header, info strip and footer
-are width-clipped. Footer notices are temporary priority text (6 s). The info strip shows
-compact context counts (e.g. `~3.8k/1M`) and keeps the conflict marker visible. Transcript
-rendering is cached per item/width, so streaming only re-renders the changing item and long
-sessions scroll without re-wrapping every Markdown/cell block. Session/resume pickers display
-peer name and role when present.
+Header, info/hint lines and overlays are width-clipped; notices are temporary priority text.
+Transcript rendering is cached per item/width, so streaming only re-renders the changing item
+and long sessions scroll without re-wrapping every Markdown/work block. Session/resume pickers
+display peer name and role when present.
 
 Commands: `/help`, `/new [title]`, `/sessions`, `/resume [id|prefix]`, `/rename <title>`,
 `/rm [id|prefix]`, `/archive [id|prefix]`, `/unarchive <id|prefix>`, `/model` (or `/model refresh`,

@@ -204,6 +204,12 @@ fn handle_message(app: &mut App, message: TuiMessage) {
     match message {
         TuiMessage::Agent(event) => app.apply_event(event),
         TuiMessage::Done { handle, result } => {
+            let status = match &result {
+                Ok(outcome) if outcome.cancelled => "cancelled",
+                Ok(_) => "completed",
+                Err(_) => "error",
+            };
+            app.finish_active_turn(status);
             app.running = None;
             let handle = *handle;
             if let Err(error) = app.install_session(handle, false) {
@@ -308,10 +314,10 @@ fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
 fn execute_click_action(app: &mut App, action: ClickAction) {
     match action {
         ClickAction::ToggleCell(call_id) => app.toggle_cell(&call_id),
-        ClickAction::ToggleCellGroup(call_id) => app.toggle_group(&call_id),
+        ClickAction::ToggleActivity(call_id) => app.toggle_activity(&call_id),
+        ClickAction::ToggleTurn(index) => app.toggle_turn(index),
         ClickAction::FollowBottom => app.follow_bottom(),
-        ClickAction::ToggleReasoning(index) => app.toggle_reasoning_item(index),
-        ClickAction::ToggleEditSummary(index) => app.toggle_edit_summary(index),
+        ClickAction::ToggleReasoning { turn, work } => app.toggle_reasoning_item(turn, work),
         ClickAction::PickerRow(rank) => {
             let confirm = app
                 .picker
@@ -1047,13 +1053,13 @@ fn help_text() -> String {
         "/quit · leave the TUI",
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand cells",
+        "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
         "      Ctrl+V paste image/text · Backspace on empty input removes last image · Ctrl+U clear line · Ctrl+W delete word",
         "      Alt/Ctrl+↑↓ input history · Ctrl+F find · Ctrl+R reasoning",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
-        "Mouse: click a cell header to expand/collapse · wheel scrolls transcript · click picker/overlay rows.",
-        "Info above the composer shows model, effort, mode, context, cost, bindings, cells and peers.",
+        "Mouse: click Worked/activity/cell headers to toggle · wheel scrolls transcript · click picker/overlay rows.",
+        "Footer shows model, effort, mode, cwd and session; context %, cache and peers live in /stats and /peers.",
     ]
     .join("\n")
 }

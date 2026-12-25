@@ -282,6 +282,19 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   mouse release uses the release coordinate even when no Drag event arrived (fast drags no
   longer silently become clicks). Tests for CJK screen rows and boundary selection.
 
+- 2026-12-25: Codex-inspired TUI redesign (agreed with user): turns are collapsible work units
+  (`Item::Turn` with narration/reasoning/semantic activities + final answer); completed turns
+  auto-collapse to `▸ Worked for … · calls · files (+A -R) · HH:MM`, failed/conflict stay open;
+  narration streamed before tools joins work trace dim, final answer renders Markdown without
+  `●`; activities group `Explored files · ran N commands` / `Ran N commands` / `Edited N files
+  (+A -R)` / notebook, expanded edit blocks use dark tinted diff backgrounds with line numbers;
+  history restores turns via transcript+edits.json+metrics. Visual polish: 3-line plain header,
+  full-width dark user/composer slabs (no dotted rule/side margins), 2-line footer (info +
+  contextual hints; ctx% only >=70%, cache/peers in /stats /peers), floating running status and
+  `↓ Back to bottom` overlay, no permanent scrollbar/info strip/header badge; dot wordmark
+  welcome-only. Tests for turn folding, semantic activities, diff backgrounds, history and a
+  TestBackend layout smoke.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

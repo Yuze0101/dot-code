@@ -18,8 +18,6 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-pub const TOOL_GROUP_SIZE: usize = 5;
-
 pub struct Handle {
     pub session: Session,
     pub runtime: CodeModeRuntime,
@@ -63,12 +61,12 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClickAction {
     ToggleCell(String),
-    ToggleCellGroup(String),
+    ToggleActivity(String),
+    ToggleTurn(usize),
+    ToggleReasoning { turn: usize, work: usize },
     PickerRow(usize),
     OverlayRow(usize),
     FollowBottom,
-    ToggleReasoning(usize),
-    ToggleEditSummary(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -259,35 +257,171 @@ impl QueuedMessage {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityKind {
+    Explore,
+    Commands,
+    Edits,
+    Notebook,
+}
+
+#[derive(Clone, Debug)]
+pub struct ActivityView {
+    pub id: String,
+    pub kind: ActivityKind,
+    pub cells: Vec<CellView>,
+    pub expanded: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum WorkItem {
+    Narration(String),
+    Reasoning { text: String, expanded: bool },
+    Activity(ActivityView),
+}
+
+#[derive(Clone, Debug)]
+pub struct TurnView {
+    pub started_at_ms: i64,
+    pub duration_ms: u64,
+    pub calls: usize,
+    pub probes: usize,
+    pub failures: usize,
+    pub files: Vec<FileEdit>,
+    pub lines_added: usize,
+    pub lines_removed: usize,
+    pub work: Vec<WorkItem>,
+    pub pending_text: String,
+    pub final_text: String,
+    pub collapsed: bool,
+    pub running: bool,
+}
+
+pub fn activity_kind(cell: &CellView) -> ActivityKind {
+    if !cell.edits.is_empty() || !cell.editing.is_empty() {
+        ActivityKind::Edits
+    } else if matches!(cell.action.as_str(), "stack" | "pop" | "help") {
+        ActivityKind::Notebook
+    } else if cell.action == "inspect" {
+        ActivityKind::Explore
+    } else {
+        ActivityKind::Commands
+    }
+}
+
+pub fn push_cell_to_work(work: &mut Vec<WorkItem>, cell: CellView) {
+    let kind = activity_kind(&cell);
+    if let Some(WorkItem::Activity(activity)) = work.last_mut()
+        && activity.kind == kind
+    {
+        activity.cells.push(cell);
+        return;
+    }
+    let id = cell.call_id.clone();
+    work.push(WorkItem::Activity(ActivityView {
+        id,
+        kind,
+        cells: vec![cell],
+        expanded: true,
+    }));
+}
+
+impl TurnView {
+    pub fn new(started_at_ms: i64, expand_reasoning: bool) -> Self {
+        let _ = expand_reasoning;
+        Self {
+            started_at_ms,
+            duration_ms: 0,
+            calls: 0,
+            probes: 0,
+            failures: 0,
+            files: Vec::new(),
+            lines_added: 0,
+            lines_removed: 0,
+            work: Vec::new(),
+            pending_text: String::new(),
+            final_text: String::new(),
+            collapsed: false,
+            running: true,
+        }
+    }
+
+    pub fn flush_narration(&mut self) {
+        let text = std::mem::take(&mut self.pending_text);
+        if !text.trim().is_empty() {
+            self.work.push(WorkItem::Narration(text));
+        }
+    }
+
+    pub fn push_cell(&mut self, cell: CellView) {
+        push_cell_to_work(&mut self.work, cell);
+    }
+
+    pub fn cell_mut(&mut self, call_id: &str) -> Option<&mut CellView> {
+        for item in self.work.iter_mut().rev() {
+            if let WorkItem::Activity(activity) = item {
+                if let Some(cell) = activity
+                    .cells
+                    .iter_mut()
+                    .rev()
+                    .find(|cell| cell.call_id == call_id)
+                {
+                    return Some(cell);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn recompute_stats(&mut self) {
+        let mut calls = 0usize;
+        let mut probes = 0usize;
+        let mut failures = 0usize;
+        let mut edits: Vec<FileEdit> = Vec::new();
+        for item in &self.work {
+            if let WorkItem::Activity(activity) = item {
+                for cell in &activity.cells {
+                    calls += 1;
+                    if cell.action == "inspect" {
+                        probes += 1;
+                    }
+                    if !cell.running && (cell.status != 0 || cell.conflict) {
+                        failures += 1;
+                    }
+                    edits.extend(cell.edits.iter().cloned());
+                }
+            }
+        }
+        self.files = merge_file_edits(edits.iter());
+        let (added, removed) = edit_totals(&self.files);
+        self.lines_added = added;
+        self.lines_removed = removed;
+        self.calls = calls;
+        self.probes = probes;
+        self.failures = failures;
+    }
+
+    pub fn finish(&mut self, status: &str, duration_ms: u64) {
+        if self.final_text.is_empty() && !self.pending_text.trim().is_empty() {
+            self.final_text = std::mem::take(&mut self.pending_text);
+        }
+        self.pending_text.clear();
+        self.recompute_stats();
+        self.duration_ms = duration_ms;
+        self.running = false;
+        let failed = self.failures > 0 || status == "error";
+        self.collapsed = !failed && status == "completed";
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Item {
     User {
         text: String,
         images: Vec<ImageSummary>,
     },
-    Assistant(String),
-    Reasoning {
-        text: String,
-        expanded: bool,
-    },
-    EditSummary {
-        files: Vec<FileEdit>,
-        expanded: bool,
-    },
-    TurnSummary {
-        duration_ms: u64,
-        calls: usize,
-        probes: usize,
-        failures: usize,
-        files_edited: usize,
-        lines_added: usize,
-        lines_removed: usize,
-    },
+    Turn(TurnView),
     Cell(CellView),
-    CellGroup {
-        cells: Vec<CellView>,
-        collapsed: bool,
-    },
     Notice(String),
     Error(String),
     PeerConflict(String),
@@ -676,7 +810,6 @@ pub struct App {
     pub history_draft: String,
     pub expand_all_cells: bool,
     pub expand_all_reasoning: bool,
-    pub turn_start: usize,
     pub click_regions: Vec<ClickRegion>,
     pub drag_start: Option<(u16, u16)>,
     pub pending_click: Option<ClickAction>,
@@ -748,7 +881,6 @@ impl App {
             history_draft: String::new(),
             expand_all_cells: false,
             expand_all_reasoning: false,
-            turn_start: 0,
             click_regions: Vec::new(),
             drag_start: None,
             pending_click: None,
@@ -1787,8 +1919,8 @@ last edit: {}",
                     cell.expanded = !cell.expanded;
                     return;
                 }
-                Item::CellGroup { cells, .. } => {
-                    if let Some(cell) = cells.iter_mut().find(|cell| cell.call_id == call_id) {
+                Item::Turn(turn) => {
+                    if let Some(cell) = turn.cell_mut(call_id) {
                         cell.expanded = !cell.expanded;
                         return;
                     }
@@ -1798,102 +1930,71 @@ last edit: {}",
         }
     }
 
-    pub fn toggle_group(&mut self, call_id: &str) {
+    pub fn toggle_activity(&mut self, call_id: &str) {
         for item in &mut self.items {
-            if let Item::CellGroup { cells, collapsed } = item
-                && cells.iter().any(|cell| cell.call_id == call_id)
-            {
-                *collapsed = !*collapsed;
-                return;
+            if let Item::Turn(turn) = item {
+                for work in &mut turn.work {
+                    if let WorkItem::Activity(activity) = work
+                        && (activity.id == call_id
+                            || activity.cells.iter().any(|cell| cell.call_id == call_id))
+                    {
+                        activity.expanded = !activity.expanded;
+                        return;
+                    }
+                }
             }
         }
     }
 
-    pub fn toggle_reasoning_item(&mut self, index: usize) {
-        if let Some(Item::Reasoning { expanded, .. }) = self.items.get_mut(index) {
+    pub fn toggle_turn(&mut self, index: usize) {
+        if let Some(Item::Turn(turn)) = self.items.get_mut(index) {
+            turn.collapsed = !turn.collapsed;
+        }
+    }
+
+    pub fn toggle_reasoning_item(&mut self, turn_index: usize, work_index: usize) {
+        if let Some(Item::Turn(turn)) = self.items.get_mut(turn_index)
+            && let Some(WorkItem::Reasoning { expanded, .. }) = turn.work.get_mut(work_index)
+        {
             *expanded = !*expanded;
         }
     }
 
     pub fn toggle_reasoning(&mut self) {
-        let any_expanded = self
-            .items
-            .iter()
-            .any(|item| matches!(item, Item::Reasoning { expanded: true, .. }));
+        let any_expanded = self.items.iter().any(|item| {
+            matches!(
+                item,
+                Item::Turn(turn)
+                    if turn.work.iter().any(|work| matches!(work, WorkItem::Reasoning { expanded: true, .. }))
+            )
+        });
         let target = !any_expanded;
         self.expand_all_reasoning = target;
         for item in &mut self.items {
-            if let Item::Reasoning { expanded, .. } = item {
-                *expanded = target;
+            if let Item::Turn(turn) = item {
+                for work in &mut turn.work {
+                    if let WorkItem::Reasoning { expanded, .. } = work {
+                        *expanded = target;
+                    }
+                }
             }
         }
     }
 
-    pub fn toggle_edit_summary(&mut self, index: usize) {
-        if let Some(Item::EditSummary { expanded, .. }) = self.items.get_mut(index) {
-            *expanded = !*expanded;
-        }
-    }
-
-    fn finish_turn_summary(&mut self) {
-        let start = self.turn_start.min(self.items.len());
-        let mut calls = 0usize;
-        let mut probes = 0usize;
-        let mut failures = 0usize;
-        let mut edits: Vec<FileEdit> = Vec::new();
-        for item in &self.items[start..] {
-            match item {
-                Item::Cell(cell) => {
-                    calls += 1;
-                    if cell.action == "inspect" {
-                        probes += 1;
-                    }
-                    if !cell.running && (cell.status != 0 || cell.conflict) {
-                        failures += 1;
-                    }
-                    edits.extend(cell.edits.iter().cloned());
-                }
-                Item::CellGroup { cells, .. } => {
-                    for cell in cells {
-                        calls += 1;
-                        if cell.action == "inspect" {
-                            probes += 1;
-                        }
-                        if !cell.running && (cell.status != 0 || cell.conflict) {
-                            failures += 1;
-                        }
-                        edits.extend(cell.edits.iter().cloned());
-                    }
-                }
-                _ => {}
-            }
-        }
-        let files = merge_file_edits(edits.iter());
-        let (lines_added, lines_removed) = edit_totals(&files);
-        let files_edited = files.len();
+    pub fn finish_active_turn(&mut self, status: &str) {
         let duration_ms = self
             .running
             .as_ref()
             .map(|running| running.started.elapsed().as_millis() as u64)
             .unwrap_or(0);
-        if !files.is_empty() {
-            self.items.push(Item::EditSummary {
-                files,
-                expanded: false,
-            });
+        if let Some(Item::Turn(turn)) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|item| matches!(item, Item::Turn(turn) if turn.running))
+        {
+            turn.finish(status, duration_ms);
         }
-        if calls > 0 {
-            self.items.push(Item::TurnSummary {
-                duration_ms,
-                calls,
-                probes,
-                failures,
-                files_edited,
-                lines_added,
-                lines_removed,
-            });
-        }
-        self.turn_start = self.items.len();
     }
 
     /// Rebuild the open `/sessions` overlay in place after archive/delete.
@@ -2169,38 +2270,66 @@ last edit: {}",
         self.models.iter().find(|info| info.id == model)
     }
 
+    fn active_turn_mut(&mut self) -> Option<&mut TurnView> {
+        self.items.iter_mut().rev().find_map(|item| match item {
+            Item::Turn(turn) if turn.running => Some(turn),
+            _ => None,
+        })
+    }
+
+    fn ensure_turn_mut(&mut self) -> &mut TurnView {
+        if !self
+            .items
+            .iter()
+            .rev()
+            .any(|item| matches!(item, Item::Turn(turn) if turn.running))
+        {
+            self.items.push(Item::Turn(TurnView::new(
+                dot_code_peering::now_ms() as i64,
+                self.expand_all_reasoning,
+            )));
+        }
+        self.active_turn_mut().expect("active turn exists")
+    }
+
     pub fn apply_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TurnStarted => {
                 self.status = "thinking".to_string();
                 self.ticket = 0;
-                self.turn_start = self.items.len();
+                self.items.push(Item::Turn(TurnView::new(
+                    dot_code_peering::now_ms() as i64,
+                    self.expand_all_reasoning,
+                )));
             }
             AgentEvent::UserMessage { .. } => {}
             AgentEvent::TextDelta { delta } => {
-                if let Some(Item::Assistant(text)) = self.items.last_mut() {
-                    text.push_str(&delta);
-                } else {
-                    self.items.push(Item::Assistant(delta));
+                if let Some(turn) = self.active_turn_mut() {
+                    turn.pending_text.push_str(&delta);
                 }
             }
             AgentEvent::ReasoningDelta { delta } => {
-                if let Some(Item::Reasoning { text, .. }) = self.items.last_mut() {
-                    text.push_str(&delta);
-                } else {
-                    self.items.push(Item::Reasoning {
-                        text: delta,
-                        expanded: self.expand_all_reasoning,
-                    });
+                let expanded = self.expand_all_reasoning;
+                if let Some(turn) = self.active_turn_mut() {
+                    if let Some(WorkItem::Reasoning { text, .. }) = turn.work.last_mut() {
+                        text.push_str(&delta);
+                    } else {
+                        turn.work.push(WorkItem::Reasoning {
+                            text: delta,
+                            expanded,
+                        });
+                    }
                 }
             }
             AgentEvent::AssistantMessage { text } => {
-                if let Some(Item::Assistant(existing)) = self.items.last_mut() {
-                    if existing.is_empty() {
-                        *existing = text;
+                if let Some(turn) = self.active_turn_mut() {
+                    if turn.pending_text.trim().is_empty() {
+                        turn.pending_text = text;
+                    } else if text.starts_with(turn.pending_text.as_str())
+                        && text.len() > turn.pending_text.len()
+                    {
+                        turn.pending_text = text;
                     }
-                } else if !text.is_empty() {
-                    self.items.push(Item::Assistant(text));
                 }
             }
             AgentEvent::ToolStarted {
@@ -2232,34 +2361,9 @@ last edit: {}",
                     conflict: false,
                     expanded,
                 };
-                let can_group = !self.expand_all_cells && !cell.expanded;
-                let append_to_group = can_group
-                    && matches!(
-                        self.items.last(),
-                        Some(Item::CellGroup { cells, collapsed: true })
-                            if cells.len() < TOOL_GROUP_SIZE
-                    );
-                let pair_with_prev = can_group
-                    && matches!(
-                        self.items.last(),
-                        Some(Item::Cell(prev)) if !prev.running && !prev.expanded
-                    );
-                if append_to_group {
-                    if let Some(Item::CellGroup { cells, .. }) = self.items.last_mut() {
-                        cells.push(cell);
-                    }
-                } else if pair_with_prev {
-                    if let Some(Item::Cell(prev)) = self.items.pop() {
-                        self.items.push(Item::CellGroup {
-                            cells: vec![prev, cell],
-                            collapsed: true,
-                        });
-                    } else {
-                        self.items.push(Item::Cell(cell));
-                    }
-                } else {
-                    self.items.push(Item::Cell(cell));
-                }
+                let turn = self.ensure_turn_mut();
+                turn.flush_narration();
+                turn.push_cell(cell);
             }
             AgentEvent::ToolFinished {
                 call_id,
@@ -2275,9 +2379,15 @@ last edit: {}",
                 edits,
             } => {
                 let failed = status != 0 || conflict;
-                for item in self.items.iter_mut().rev() {
-                    match item {
-                        Item::Cell(cell) if cell.call_id == call_id => {
+                if let Some(turn) = self.active_turn_mut() {
+                    for work in turn.work.iter_mut().rev() {
+                        if let WorkItem::Activity(activity) = work
+                            && let Some(cell) = activity
+                                .cells
+                                .iter_mut()
+                                .rev()
+                                .find(|cell| cell.call_id == call_id)
+                        {
                             cell.running = false;
                             cell.status = status;
                             cell.duration_ms = duration_ms;
@@ -2288,36 +2398,15 @@ last edit: {}",
                             cell.conflict = conflict;
                             cell.action = action;
                             cell.tool = tool;
-                            cell.edits = edits.clone();
+                            cell.edits = edits;
                             if failed {
                                 cell.expanded = true;
+                                activity.expanded = true;
                             }
                             break;
                         }
-                        Item::CellGroup { cells, collapsed } => {
-                            if let Some(cell) =
-                                cells.iter_mut().rev().find(|cell| cell.call_id == call_id)
-                            {
-                                cell.running = false;
-                                cell.status = status;
-                                cell.duration_ms = duration_ms;
-                                cell.output_path = output_path.clone();
-                                cell.output = output_preview.clone();
-                                cell.bindings = bindings.clone();
-                                cell.table = table.clone();
-                                cell.conflict = conflict;
-                                cell.action = action.clone();
-                                cell.tool = tool.clone();
-                                cell.edits = edits.clone();
-                                if failed {
-                                    cell.expanded = true;
-                                    *collapsed = false;
-                                }
-                                break;
-                            }
-                        }
-                        _ => {}
                     }
+                    turn.recompute_stats();
                 }
                 self.refresh_context();
                 self.status = "thinking".to_string();
@@ -2384,24 +2473,50 @@ last edit: {}",
                 self.notice(format!("error: {message}"));
             }
             AgentEvent::TurnFinished { status } => {
-                self.finish_turn_summary();
+                self.finish_active_turn(&status);
                 self.status = status;
             }
         }
     }
 
     pub fn toggle_cells(&mut self) {
-        let any_expanded = self.items.iter().any(|item| match item {
+        let any_open = self.items.iter().any(|item| match item {
             Item::Cell(cell) => cell.expanded,
-            Item::CellGroup { collapsed, .. } => !*collapsed,
+            Item::Turn(turn) => {
+                (!turn.running && !turn.collapsed)
+                    || turn.work.iter().any(|work| match work {
+                        WorkItem::Reasoning { expanded, .. } => *expanded,
+                        WorkItem::Activity(activity) => {
+                            activity.expanded || activity.cells.iter().any(|cell| cell.expanded)
+                        }
+                        WorkItem::Narration(_) => false,
+                    })
+            }
             _ => false,
         });
-        let target = !any_expanded;
+        let target = !any_open;
         self.expand_all_cells = target;
+        self.expand_all_reasoning = target;
         for item in &mut self.items {
             match item {
                 Item::Cell(cell) => cell.expanded = target,
-                Item::CellGroup { collapsed, .. } => *collapsed = !target,
+                Item::Turn(turn) => {
+                    if !turn.running {
+                        turn.collapsed = !target;
+                    }
+                    for work in &mut turn.work {
+                        match work {
+                            WorkItem::Reasoning { expanded, .. } => *expanded = target,
+                            WorkItem::Activity(activity) => {
+                                activity.expanded = target;
+                                for cell in &mut activity.cells {
+                                    cell.expanded = target;
+                                }
+                            }
+                            WorkItem::Narration(_) => {}
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -2416,10 +2531,14 @@ last edit: {}",
                         bindings.insert(cell.tool.clone(), cell.bindings.clone());
                     }
                 }
-                Item::CellGroup { cells, .. } => {
-                    for cell in cells {
-                        if !cell.bindings.is_empty() {
-                            bindings.insert(cell.tool.clone(), cell.bindings.clone());
+                Item::Turn(turn) => {
+                    for work in &turn.work {
+                        if let WorkItem::Activity(activity) = work {
+                            for cell in &activity.cells {
+                                if !cell.bindings.is_empty() {
+                                    bindings.insert(cell.tool.clone(), cell.bindings.clone());
+                                }
+                            }
                         }
                     }
                 }
@@ -2686,6 +2805,15 @@ fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
     images
 }
 
+enum ParsedEntry {
+    User {
+        text: String,
+        images: Vec<ImageSummary>,
+    },
+    Assistant(String),
+    Cell(CellView),
+}
+
 pub fn history_from_session(session: &Session) -> Vec<Item> {
     let text = match std::fs::read_to_string(session.dir.join("transcript.json")) {
         Ok(text) => text,
@@ -2695,8 +2823,8 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
         return Vec::new();
     };
     let edits_map = read_session_edits(&session.dir);
-    let mut items: Vec<Item> = Vec::new();
-    let mut calls: Vec<(String, String, String)> = Vec::new();
+    let metrics = read_session_metrics(&session.dir);
+    let mut entries: Vec<ParsedEntry> = Vec::new();
     for item in &context.items {
         let kind = item
             .get("type")
@@ -2711,12 +2839,12 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                 let text = context::item_text(item);
                 let images = user_message_images(item);
                 if role == "user" && (!text.trim().is_empty() || !images.is_empty()) {
-                    items.push(Item::User { text, images });
+                    entries.push(ParsedEntry::User { text, images });
                 } else if role == "assistant" && !text.trim().is_empty() {
-                    if let Some(Item::Assistant(existing)) = items.last_mut() {
+                    if let Some(ParsedEntry::Assistant(existing)) = entries.last_mut() {
                         existing.push_str(&text);
                     } else {
-                        items.push(Item::Assistant(text));
+                        entries.push(ParsedEntry::Assistant(text));
                     }
                 }
             }
@@ -2765,8 +2893,7 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                calls.push((call_id.clone(), tool.clone(), action.clone()));
-                items.push(Item::Cell(CellView {
+                entries.push(ParsedEntry::Cell(CellView {
                     call_id,
                     tool,
                     action,
@@ -2799,11 +2926,9 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     || output.starts_with("[conflict]")
                     || output.starts_with("[worker error]")
                     || output.starts_with("[invalid editing paths]");
-                if let Some(Item::Cell(cell)) = items
-                    .iter_mut()
-                    .rev()
-                    .find(|item| matches!(item, Item::Cell(cell) if cell.call_id == call_id))
-                {
+                if let Some(ParsedEntry::Cell(cell)) = entries.iter_mut().rev().find(
+                    |entry| matches!(entry, ParsedEntry::Cell(cell) if cell.call_id == call_id),
+                ) {
                     cell.status = if failed { 1 } else { 0 };
                     cell.output = output;
                     cell.conflict = cell.output.starts_with("[conflict]");
@@ -2819,41 +2944,66 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
             _ => {}
         }
     }
-    group_history_items(items)
+    build_history_items(entries, &metrics)
 }
 
-fn group_history_items(items: Vec<Item>) -> Vec<Item> {
-    let mut out = Vec::new();
-    let mut pending: Vec<CellView> = Vec::new();
-    let flush = |pending: &mut Vec<CellView>, out: &mut Vec<Item>| {
-        if pending.is_empty() {
-            return;
-        }
-        if pending.len() == 1 {
-            out.push(Item::Cell(pending.pop().unwrap()));
-        } else {
-            out.push(Item::CellGroup {
-                cells: std::mem::take(pending),
-                collapsed: true,
+fn build_history_items(
+    entries: Vec<ParsedEntry>,
+    metrics: &[dot_code_core::metrics::TurnMetrics],
+) -> Vec<Item> {
+    let mut items = Vec::new();
+    let mut metric_index = 0usize;
+    let mut index = 0usize;
+    while index < entries.len() {
+        if let ParsedEntry::User { text, images } = &entries[index] {
+            items.push(Item::User {
+                text: text.clone(),
+                images: images.clone(),
             });
+            index += 1;
+            continue;
         }
-    };
-    for item in items {
-        match item {
-            Item::Cell(cell) if !cell.expanded && !cell.running => {
-                pending.push(cell);
-                if pending.len() >= TOOL_GROUP_SIZE {
-                    flush(&mut pending, &mut out);
+        let start = index;
+        while index < entries.len() && !matches!(entries[index], ParsedEntry::User { .. }) {
+            index += 1;
+        }
+        let segment = &entries[start..index];
+        let mut work_end = segment.len();
+        let mut final_text = String::new();
+        if let Some(ParsedEntry::Assistant(text)) = segment.last() {
+            final_text = text.clone();
+            work_end = work_end.saturating_sub(1);
+        }
+        let metric = metrics.get(metric_index);
+        metric_index += 1;
+        let mut turn = TurnView::new(
+            metric
+                .map(|record| record.started_at_ms as i64)
+                .unwrap_or(0),
+            false,
+        );
+        for entry in &segment[..work_end] {
+            match entry {
+                ParsedEntry::Assistant(text) => {
+                    if !text.trim().is_empty() {
+                        turn.work.push(WorkItem::Narration(text.clone()));
+                    }
                 }
-            }
-            other => {
-                flush(&mut pending, &mut out);
-                out.push(other);
+                ParsedEntry::Cell(cell) => turn.push_cell(cell.clone()),
+                ParsedEntry::User { .. } => {}
             }
         }
+        turn.final_text = final_text;
+        turn.running = false;
+        turn.duration_ms = metric.map(|record| record.duration_ms).unwrap_or(0);
+        turn.recompute_stats();
+        let status = metric
+            .map(|record| record.status.as_str())
+            .unwrap_or("completed");
+        turn.collapsed = turn.failures == 0 && status == "completed";
+        items.push(Item::Turn(turn));
     }
-    flush(&mut pending, &mut out);
-    out
+    items
 }
 
 #[cfg(test)]
@@ -3110,30 +3260,22 @@ mod slash_tests {
             .map(|i| format!("line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
+        app.apply_event(AgentEvent::TurnStarted);
         app.apply_event(AgentEvent::ReasoningDelta { delta: text });
-        let expanded = match app.items.last() {
-            Some(Item::Reasoning { expanded, .. }) => *expanded,
-            _ => panic!("expected reasoning item"),
+        let expanded = |app: &App| match app.items.last() {
+            Some(Item::Turn(turn)) => match &turn.work[0] {
+                WorkItem::Reasoning { expanded, .. } => *expanded,
+                _ => panic!("expected reasoning work item"),
+            },
+            _ => panic!("expected turn item"),
         };
-        assert!(!expanded);
+        assert!(!expanded(&app));
         app.toggle_reasoning();
-        assert!(matches!(
-            app.items.last(),
-            Some(Item::Reasoning { expanded: true, .. })
-        ));
-        app.toggle_reasoning_item(0);
-        assert!(matches!(
-            app.items.last(),
-            Some(Item::Reasoning {
-                expanded: false,
-                ..
-            })
-        ));
+        assert!(expanded(&app));
+        app.toggle_reasoning_item(0, 0);
+        assert!(!expanded(&app));
         app.toggle_reasoning();
-        assert!(matches!(
-            app.items.last(),
-            Some(Item::Reasoning { expanded: true, .. })
-        ));
+        assert!(expanded(&app));
     }
 
     #[test]
@@ -3245,9 +3387,21 @@ mod slash_tests {
         assert_eq!(app.search.as_ref().unwrap().selected, 0);
     }
 
+    fn cells_of_turn(turn: &TurnView) -> Vec<&CellView> {
+        turn.work
+            .iter()
+            .filter_map(|work| match work {
+                WorkItem::Activity(activity) => Some(activity.cells.iter()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
     #[test]
     fn failed_and_conflicting_cells_auto_expand() {
         let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted);
         app.apply_event(AgentEvent::ToolStarted {
             call_id: "c1".into(),
             tool: "bash".into(),
@@ -3290,101 +3444,136 @@ mod slash_tests {
             conflict: false,
             edits: Vec::new(),
         });
-        let cells: Vec<&CellView> = app
-            .items
-            .iter()
-            .flat_map(|item| match item {
-                Item::Cell(cell) => vec![cell],
-                Item::CellGroup { cells, .. } => cells.iter().collect(),
-                _ => Vec::new(),
-            })
-            .collect();
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            other => panic!("expected turn, got {other:?}"),
+        };
+        let cells = cells_of_turn(turn);
         assert_eq!(cells.len(), 2);
         assert!(!cells[0].expanded);
         assert!(cells[1].expanded);
-        let group = app
-            .items
-            .iter()
-            .find_map(|item| match item {
-                Item::CellGroup { cells, collapsed } => Some((cells, collapsed)),
-                _ => None,
-            })
-            .unwrap();
-        assert!(!group.1, "failed call must expand its group for visibility");
+        assert!(!turn.collapsed, "failed turn must stay expanded");
+        let activity = match &turn.work[0] {
+            WorkItem::Activity(activity) => activity,
+            _ => panic!("expected activity"),
+        };
+        assert!(activity.expanded);
     }
 
     #[test]
-    fn consecutive_tool_calls_group_in_chunks_and_toggle() {
+    fn activity_groups_commands_inspect_and_edits_and_toggles() {
         let mut app = app();
-        for index in 0..7 {
-            let id = format!("c{index}");
-            app.apply_event(AgentEvent::ToolStarted {
-                call_id: id.clone(),
-                tool: "bash".into(),
-                action: "eval".into(),
-                description: if index == 0 {
-                    "prepare build".into()
-                } else {
-                    String::new()
-                },
-                code: format!("echo {index}"),
-                editing: Vec::new(),
-            });
-            app.apply_event(AgentEvent::ToolFinished {
-                call_id: id,
-                tool: "bash".into(),
-                action: "eval".into(),
-                status: 0,
-                duration_ms: 10,
-                output_path: String::new(),
-                output_preview: "ok".into(),
-                bindings: Vec::new(),
-                table: None,
-                conflict: false,
-                edits: Vec::new(),
-            });
-        }
-        let groups: Vec<&Item> = app
-            .items
+        app.apply_event(AgentEvent::TurnStarted);
+        let finish =
+            |app: &mut App, id: &str, action: &str, editing: Vec<String>, edits: Vec<FileEdit>| {
+                app.apply_event(AgentEvent::ToolStarted {
+                    call_id: id.into(),
+                    tool: "bash".into(),
+                    action: action.into(),
+                    description: String::new(),
+                    code: format!("echo {id}"),
+                    editing,
+                });
+                app.apply_event(AgentEvent::ToolFinished {
+                    call_id: id.into(),
+                    tool: "bash".into(),
+                    action: action.into(),
+                    status: 0,
+                    duration_ms: 10,
+                    output_path: String::new(),
+                    output_preview: "ok".into(),
+                    bindings: Vec::new(),
+                    table: None,
+                    conflict: false,
+                    edits,
+                });
+            };
+        finish(&mut app, "c0", "eval", Vec::new(), Vec::new());
+        finish(&mut app, "c1", "eval", Vec::new(), Vec::new());
+        finish(&mut app, "c2", "inspect", Vec::new(), Vec::new());
+        finish(&mut app, "c3", "inspect", Vec::new(), Vec::new());
+        finish(
+            &mut app,
+            "c4",
+            "eval",
+            vec!["src/a.rs".into()],
+            vec![FileEdit {
+                path: "src/a.rs".into(),
+                status: "modified".into(),
+                added: 2,
+                removed: 1,
+                diff: "@@ -1 +1 @@\n-old\n+new".into(),
+            }],
+        );
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            _ => panic!("expected turn"),
+        };
+        let kinds: Vec<ActivityKind> = turn
+            .work
             .iter()
-            .filter(|item| matches!(item, Item::CellGroup { .. }))
+            .filter_map(|work| match work {
+                WorkItem::Activity(activity) => Some(activity.kind),
+                _ => None,
+            })
             .collect();
-        assert_eq!(groups.len(), 2);
-        match groups[0] {
-            Item::CellGroup { cells, collapsed } => {
-                assert_eq!(cells.len(), TOOL_GROUP_SIZE);
-                assert!(collapsed);
-            }
-            _ => unreachable!(),
+        assert_eq!(
+            kinds,
+            vec![
+                ActivityKind::Commands,
+                ActivityKind::Explore,
+                ActivityKind::Edits
+            ]
+        );
+        assert_eq!(turn.calls, 5);
+        assert_eq!(turn.files.len(), 1);
+        app.toggle_activity("c0");
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            _ => panic!(),
+        };
+        match &turn.work[0] {
+            WorkItem::Activity(activity) => assert!(!activity.expanded),
+            _ => panic!(),
         }
-        match groups[1] {
-            Item::CellGroup { cells, collapsed } => {
-                assert_eq!(cells.len(), 7 - TOOL_GROUP_SIZE);
-                assert!(collapsed);
-            }
-            _ => unreachable!(),
-        }
-        app.toggle_group("c0");
-        assert!(matches!(
-            app.items[0],
-            Item::CellGroup {
-                collapsed: false,
-                ..
-            }
-        ));
+        app.toggle_activity("c0");
         app.toggle_cell("c1");
-        match &app.items[0] {
-            Item::CellGroup { cells, .. } => assert!(cells[1].expanded),
-            _ => unreachable!(),
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            _ => panic!(),
+        };
+        let cells = cells_of_turn(turn);
+        assert!(cells[1].expanded);
+        app.toggle_cells();
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            _ => panic!(),
+        };
+        match &turn.work[0] {
+            WorkItem::Activity(activity) => assert!(!activity.expanded),
+            _ => panic!(),
         }
         app.toggle_cells();
-        assert!(matches!(app.items[0], Item::CellGroup { .. }));
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            _ => panic!(),
+        };
+        match &turn.work[0] {
+            WorkItem::Activity(activity) => assert!(activity.expanded),
+            _ => panic!(),
+        }
     }
 
     #[test]
     fn turn_finished_builds_edit_summary_and_turn_summary() {
         let mut app = app();
         app.apply_event(AgentEvent::TurnStarted);
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "plan".into(),
+        });
         let edits_one = vec![FileEdit {
             path: "src/a.rs".into(),
             status: "modified".into(),
@@ -3440,61 +3629,46 @@ mod slash_tests {
                 diff: "@@ -3 +3 @@\n+more".into(),
             }],
         });
-        let cells: Vec<&CellView> = app
-            .items
-            .iter()
-            .flat_map(|item| match item {
-                Item::Cell(cell) => vec![cell],
-                Item::CellGroup { cells, .. } => cells.iter().collect(),
-                _ => Vec::new(),
-            })
-            .collect();
-        assert_eq!(cells.len(), 2);
-        assert_eq!(cells[0].editing, vec!["src/a.rs".to_string()]);
-        assert_eq!(cells[0].edits.len(), 1);
-
-        app.apply_event(AgentEvent::TurnFinished {
-            status: "idle".into(),
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "done".into(),
         });
-        let edit_index = app
-            .items
+        app.apply_event(AgentEvent::TextDelta {
+            delta: " final".into(),
+        });
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        let turn = match app.items.last().unwrap() {
+            Item::Turn(turn) => turn,
+            other => panic!("expected turn, got {other:?}"),
+        };
+        assert!(matches!(&turn.work[0], WorkItem::Narration(text) if text == "plan"));
+        assert_eq!(turn.final_text, "done final");
+        assert!(turn.collapsed);
+        assert_eq!(turn.calls, 2);
+        assert_eq!(turn.probes, 0);
+        assert_eq!(turn.failures, 0);
+        assert_eq!(turn.files.len(), 1);
+        assert_eq!(turn.files[0].path, "src/a.rs");
+        assert_eq!((turn.files[0].added, turn.files[0].removed), (3, 1));
+        assert_eq!((turn.lines_added, turn.lines_removed), (3, 1));
+        let edit_activity = turn
+            .work
             .iter()
-            .position(|item| matches!(item, Item::EditSummary { .. }))
-            .expect("edit summary item");
-        match &app.items[edit_index] {
-            Item::EditSummary { files, expanded } => {
-                assert!(!expanded);
-                assert_eq!(files.len(), 1);
-                assert_eq!(files[0].path, "src/a.rs");
-                assert_eq!((files[0].added, files[0].removed), (3, 1));
-                assert_eq!(files[0].diff, "@@ -3 +3 @@\n+more");
-            }
-            _ => unreachable!(),
-        }
-        match app.items.last().unwrap() {
-            Item::TurnSummary {
-                duration_ms,
-                calls,
-                probes,
-                failures,
-                files_edited,
-                lines_added,
-                lines_removed,
-            } => {
-                assert_eq!(*duration_ms, 0);
-                assert_eq!(*calls, 2);
-                assert_eq!(*probes, 0);
-                assert_eq!(*failures, 0);
-                assert_eq!(*files_edited, 1);
-                assert_eq!((*lines_added, *lines_removed), (3, 1));
-            }
-            other => panic!("expected turn summary, got {other:?}"),
-        }
-        app.toggle_edit_summary(edit_index);
-        assert!(matches!(
-            app.items[edit_index],
-            Item::EditSummary { expanded: true, .. }
-        ));
+            .find_map(|work| match work {
+                WorkItem::Activity(activity) if activity.kind == ActivityKind::Edits => {
+                    Some(activity)
+                }
+                _ => None,
+            })
+            .expect("edit activity");
+        assert_eq!(edit_activity.cells.len(), 2);
+        assert_eq!(edit_activity.cells[0].editing, vec!["src/a.rs".to_string()]);
+        assert_eq!(edit_activity.cells[0].edits.len(), 1);
+        app.toggle_turn(0);
+        assert!(matches!(app.items.last(), Some(Item::Turn(turn)) if !turn.collapsed));
+        app.toggle_turn(0);
+        assert!(matches!(app.items.last(), Some(Item::Turn(turn)) if turn.collapsed));
     }
 
     #[test]
@@ -3530,16 +3704,22 @@ mod slash_tests {
         dot_code_core::edits::record_session_edits(&session.dir, "c1", std::slice::from_ref(&edit))
             .unwrap();
         let items = history_from_session(&session);
-        let cell = items
+        let turn = items
             .iter()
             .find_map(|item| match item {
-                Item::Cell(cell) => Some(cell),
-                Item::CellGroup { cells, .. } => cells.first(),
+                Item::Turn(turn) => Some(turn),
                 _ => None,
             })
+            .expect("restored turn");
+        let cell = cells_of_turn(turn)
+            .into_iter()
+            .next()
             .expect("restored cell");
         assert_eq!(cell.editing, vec!["a.rs".to_string()]);
         assert_eq!(cell.edits, vec![edit]);
+        assert_eq!(turn.calls, 1);
+        assert_eq!(turn.files.len(), 1);
+        assert!(turn.collapsed);
     }
 
     #[test]

@@ -248,71 +248,36 @@ PeerSession }`. On submit the handle moves to a worker thread running `Session::
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
 queues follow-ups until `Done` restores the handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Visual language follows the terminal theme (default foreground + bold/dim/reverse, restrained
-ANSI semantic colors); the header is compact (badge/title/name left, status+spinner+elapsed
-right) and id/cwd/model details sit in the info strip; transcript items use Unicode-minimal markers and subtle action categories (`eval` work glyphs, dim `◇` inspect probes, `≡`/`↩` stack/pop, `?` help; non-work actions collapse to a single-line preview); thinking collapses to at most two wrapped display lines plus a clickable `+N lines` row
-(expanded ends with a clickable `− collapse` row; `Ctrl+R` toggles all reasoning); consecutive successful tool calls collapse into a `CellGroup` of
-up to `TOOL_GROUP_SIZE` (5) calls showing one summary header (`bash ×N`, first non-empty batch
-description, summed duration, failure/conflict counts); clicking a group header toggles it and
-expanded groups render indented cells whose headers remain individually clickable; failed or
-conflicting calls auto-expand their group; failed/conflict cells auto-expand; empty sessions show a welcome
-panel with workspace/model summary, key hints and recent sessions; overlays share thin dim
-borders and reversed selection; notices are transient footer status (4 s) while errors/events
-stay in the transcript. A shared visual component kit (`state::widgets` + metrics helpers) provides shade-density bars
-(`░▒▓█`), block sparklines (`▁▂▃▄▅▆▇█`), borderless dotted-rule panels, semantic badges and
-aligned tables. Dot-matrix Braille marks are brand-only (dot wordmark, header badge, breathing
-status spinner); all other visualizations use ordinary blocks/line glyphs. The header
-carries the dot badge plus title/name/cwd/id, skipping segments that duplicate the brand or
-each other (non-running status at right); while running, a status
-line appears above the info strip with a Claude-style active verb + elapsed/token count and a
-slow character shimmer wave. User messages are shaded prompt blocks (`❯` prefix, background). the single-line info strip shows only core
-metrics (model/mode, context bar+percent, peers count/conflict). Tool cells render diff colors,
-JSON pretty/token highlighting, box-drawn tables, lightweight JS/SQL/Bash/JSON syntax coloring,
-per-file edit stats from declared `editing` paths (or a unified-diff fallback) and output-size
-header badges; expanded cells list edited files with diff previews. Turn end inserts a
-collapsible `✎ Edited N files (+A -R)` summary card and a dim turn summary line (duration,
-edited files/lines, calls, probes, failures). Core collects declared edit baselines/diffs into
-`edits.json` in the session directory so history restore can rebuild cell edit details, and
-`/stats` + CLI stats aggregate edited-file counts and line totals. `/stats` is a KPI-card + action/tool bar-chart + sparkline
-dashboard with a filterable recent-turn list/detail; `/peers` uses compact cards with status/
-unread/conflict badges, relative-time timeline prefixes and detail pane. CLI `stats` shares the
-same visual helpers (`format_visual_summary`) unless `--json` is requested. Panels are borderless (dotted `┄` title/separators and `┊` vertical separators, no outer box);
-composer uses a dotted top rule and `❯` prompt with a line-range hint when wrapped; collapsed
-cells are one dim line, body text stays bright, collapsible content is dim. The welcome screen
-animates only while empty (dot wave). The TUI enables mouse capture: cell/reasoning headers are clickable to toggle expansion, wheel scrolls
-the transcript or moves overlay selection, picker rows select and apply on second click, and
-overlay rows select. Transcript items are rendered through a width-keyed cache in `App`
-(`RenderCache`: per-item fingerprint incl. spinner/expanded state, rendered lines and cell
-header offsets); only changed items re-render, and only the visible line window is cloned/highlighted.
-The layout has no side tab panel: header, transcript (user/assistant/reasoning/cells with
-expandable code/output/tables; assistant Markdown rendered by `markdown.rs` using
-`pulldown-cmark` into styled Ratatui lines with wrapping, headings, emphasis, inline/block code,
-lists, quotes, links, rules and task markers), a two-line near-composer info strip (model/effort/mode/compact
-context/cost on line 1; live bindings summary, cell count, peer presence/plan and conflict marker on
-line 2), composer and footer. Header/info/footer lines are width-fitted with styled-span
-truncation; running header shows a spinner and elapsed seconds; footer shows temporary notices
-(6 s), queue/scroll state, and adaptive key hints. Streaming events keep the user's scroll
-position; `Ctrl+End` follows the bottom again and `Down` at the bottom re-enables auto-scroll.
-Composer supports `Ctrl+U` clear, `Ctrl+W` delete-word, `Alt/Ctrl+↑/↓` input history, and a
-`lines a-b/n` title for wrapped input. Transcript scroll has a right-side scrollbar, position
-in footer, and clickable `↓ N new lines` marker. Cells auto-expand on failure/conflict (success
-stays collapsed); `Ctrl+O` toggles all and mouse click toggles one. Overlays: `/peers` is a
-sectioned Peers/Events/Messages/Alerts viewer with live filter and detail pane; `/stats` is a
-metrics overlay with aggregate header + recent turns (`/stats text` prints plain summary);
-`/queue` manages follow-ups (edit/reorder/send-next/delete). `Ctrl+F` or `/find` opens a live
-transcript search bar with highlight and match navigation. Session/resume pickers and header
-show peer name/role when present. Secondary content moved into centered filterable overlays:
-`/model` `/effort` `/tool` (F2/F3/F4), `/resume` (non-archived sessions), `/sessions` (all
-sessions; Enter resume, Ctrl+A archive/unarchive, Ctrl+D/Delete twice delete), `/context`
-(view items; Ctrl+D/Delete removes, `/restore` restores `last_good.json`), and `/peers` (online peers by name/role +
-plan/last edit, recent workspace events, persistent messages, alerts). SESSION metadata has `archived: bool`; archived sessions are
-hidden from `/resume` and can be managed/unarchived from `/sessions` or the CLI.
-Slash commands handle session CRUD, archive/delete, model/effort/tool changes, `/run` user cells,
-peer `/plan` and `/say`. Typing `/` opens a live slash-command palette above the composer
-(usage + description, substring filter on name/usage, ↑/↓ wrapping selection, Tab completion with
-a trailing space for argument-taking commands, Enter run, Esc clear); the palette hides once
-whitespace introduces arguments. PTY smoke checks exercised rendering, pickers, slash palette,
-session archive/delete, a streamed JS turn, `/run bash` and help.
+Layout is five vertical bands: a 3-line plain header (`>_ dot-code (v…)`, cwd, `permissions:
+unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`), a one-line
+info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
+`Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
+auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below
+(failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
+dim `Narration` (assistant text streamed before a tool), `Reasoning` (two-line wrapped summary +
+clickable `+N lines`/`− collapse` row; `Ctrl+R`), and `Activity` blocks grouped by semantic
+kind — `Explore` (`inspect` probes), `Commands` (non-edit eval), `Edits` (declared/parsed edits;
+merged per-file diff blocks with dark tinted backgrounds, line numbers and `+/-` emphasis) and
+`Notebook` (`stack`/`pop`/`help`). Expanded activities show indented compact cell rows
+(click a cell for code/output/tables); failed/conflict cells auto-expand. `finish_active_turn`
+recomputes calls/probes/failures/files/lines and collapses on `TurnFinished`; `history_from_session`
+rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json` + metrics
+(duration/clock), so resumed sessions keep collapsible turns. A shared visual kit
+(`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
+dotted overlays and aligned tables; dot-matrix wordmark is welcome-only. User messages and
+composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages
+also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
+slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
+there is no permanent scrollbar/info strip/header badge. The info footer shows `model · effort ·
+tool · cwd · session` plus context warning at >=70%, conflict and queued markers; hint footer is
+contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
+with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
+`/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
+palette, and live `Ctrl+F`/`/find` search. Mouse drag selection copies text (wide-glyph-aware,
+native clipboard or OSC 52); clicks toggle turn/activity/reasoning/cell folds and overlay rows.
+Transcript rendering is cached per item/width (`RenderCache` keyed by full `TurnView` state);
+streaming re-renders only the changing item. PTY smoke checks exercised rendering, pickers,
+slash palette, session archive/delete, a streamed JS turn, `/run bash` and help.
 
 ### ACP (`crates/acp`)
 
