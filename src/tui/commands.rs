@@ -27,6 +27,7 @@ pub fn handle_command(app: &mut App, line: &str) {
         "model" => cmd_model(app, rest),
         "effort" => cmd_effort(app, rest),
         "tool" => cmd_tool(app, rest),
+        "window" | "ctx-window" => cmd_window(app, rest),
         "context" => cmd_context(app, rest),
         "drop" => cmd_drop(app, rest),
         "clear" => cmd_clear(app, rest),
@@ -387,6 +388,69 @@ fn cmd_tool(app: &mut App, rest: &str) {
     }
 }
 
+fn cmd_window(app: &mut App, rest: &str) {
+    if !require_idle(app) {
+        return;
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
+        match app.context_window_override() {
+            Some(window) => app.notice(format!(
+                "context window is manually set to {}; use /window off to restore the model window",
+                super::render::format_tokens(window)
+            )),
+            None => app.notice("Usage: /window <size|off> (e.g. 200k, 1m, or a token count)"),
+        }
+        return;
+    }
+    if matches!(
+        rest.to_ascii_lowercase().as_str(),
+        "off" | "auto" | "default" | "clear" | "reset"
+    ) {
+        match app.set_context_window_override(None) {
+            Ok(message) => app.notice(message),
+            Err(error) => app.notice(error),
+        }
+        return;
+    }
+    let Some(window) = parse_window_size(rest) else {
+        app.notice("Invalid window size; use tokens with k/m suffix (e.g. 200k, 1m) or off");
+        return;
+    };
+    match app.set_context_window_override(Some(window)) {
+        Ok(message) => app.notice(message),
+        Err(error) => app.notice(error),
+    }
+}
+
+fn parse_window_size(text: &str) -> Option<u64> {
+    let text = text.trim().to_ascii_lowercase();
+    let (number, multiplier) = match text.strip_suffix('k') {
+        Some(number) => (number, 1_000u64),
+        None => match text.strip_suffix('m') {
+            Some(number) => (number, 1_000_000u64),
+            None => (text.as_str(), 1u64),
+        },
+    };
+    if number.is_empty()
+        || !number
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.')
+        || number.matches('.').count() > 1
+    {
+        return None;
+    }
+    let value: f64 = number.parse().ok()?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let tokens = (value * multiplier as f64).round();
+    if !tokens.is_finite() || tokens < 1.0 || tokens > u64::MAX as f64 {
+        return None;
+    }
+    Some(tokens as u64)
+}
+
 fn cmd_context(app: &mut App, _rest: &str) {
     if !require_idle(app) {
         return;
@@ -635,6 +699,7 @@ fn help_text() -> String {
         "/model · pick a magpie model (also F2)",
         "/effort · pick reasoning effort (also F3)",
         "/tool · pick code mode (also F4)",
+        "/window <size|off> · override context window for the meter/UI (e.g. 200k, 1m)",
         "/run <tool> <code> · run a cell directly in the live notebook",
         "/context · browse transcript items; Ctrl+D/Delete removes one",
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
@@ -662,4 +727,30 @@ fn help_text() -> String {
         "Footer shows model, effort, mode, cwd and session; context %, cache and peers live in /stats and /peers.",
     ]
     .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_window_size;
+
+    #[test]
+    fn window_sizes_support_plain_k_and_m_suffixes() {
+        assert_eq!(parse_window_size("200000"), Some(200_000));
+        assert_eq!(parse_window_size("200k"), Some(200_000));
+        assert_eq!(parse_window_size("128K"), Some(128_000));
+        assert_eq!(parse_window_size("1m"), Some(1_000_000));
+        assert_eq!(parse_window_size("1M"), Some(1_000_000));
+        assert_eq!(parse_window_size("1.5m"), Some(1_500_000));
+    }
+
+    #[test]
+    fn window_sizes_reject_invalid_values() {
+        assert_eq!(parse_window_size(""), None);
+        assert_eq!(parse_window_size("0"), None);
+        assert_eq!(parse_window_size("-1"), None);
+        assert_eq!(parse_window_size("k"), None);
+        assert_eq!(parse_window_size("1.2.3m"), None);
+        assert_eq!(parse_window_size("abc"), None);
+        assert_eq!(parse_window_size("1e5"), None);
+    }
 }

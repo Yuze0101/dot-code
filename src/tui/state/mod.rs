@@ -518,6 +518,7 @@ pub struct ActiveInfo {
     pub tool: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub context_window_override: Option<u64>,
     pub dir: PathBuf,
 }
 
@@ -625,6 +626,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         usage: "/tool",
         description: "pick code mode auto/bash/javascript/sql (also F4)",
         takes_arg: false,
+    },
+    SlashCommand {
+        name: "window",
+        usage: "/window <size|off>",
+        description: "override context window for the model meter (e.g. 200k, 1m)",
+        takes_arg: true,
     },
     SlashCommand {
         name: "run",
@@ -1560,6 +1567,7 @@ impl App {
             tool: meta.tool.clone(),
             model: meta.model.clone(),
             effort: meta.reasoning_effort.clone(),
+            context_window_override: meta.context_window_override,
             dir: handle.session.dir.clone(),
         });
         self.cwd_for_new = PathBuf::from(&meta.cwd);
@@ -1637,6 +1645,9 @@ impl App {
                 .current_model_info()
                 .and_then(|info| info.context_window);
         }
+        if let Some(window) = self.context_window_override() {
+            self.context_window = Some(window);
+        }
     }
 
     pub fn sync_info_from_active(&mut self) {
@@ -1652,6 +1663,7 @@ impl App {
                 tool: meta.tool.clone(),
                 model: meta.model.clone(),
                 effort: meta.reasoning_effort.clone(),
+                context_window_override: meta.context_window_override,
                 dir: handle.session.dir.clone(),
             });
         }
@@ -2623,7 +2635,9 @@ last edit: {}",
                 self.models = models;
                 self.model_error = None;
                 self.last_models_refresh = Some(Instant::now());
-                if self.context_window.is_none() {
+                if let Some(window) = self.context_window_override() {
+                    self.context_window = Some(window);
+                } else if self.context_window.is_none() {
                     self.context_window = self
                         .current_model_info()
                         .and_then(|info| info.context_window);
@@ -2696,6 +2710,41 @@ last edit: {}",
     pub fn current_model_info(&self) -> Option<&ModelInfo> {
         let model = self.current_model()?;
         self.models.iter().find(|info| info.id == model)
+    }
+
+    pub fn context_window_override(&self) -> Option<u64> {
+        self.info
+            .as_ref()
+            .and_then(|info| info.context_window_override)
+    }
+
+    pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<String, String> {
+        let message = {
+            let handle = self.active.as_mut().ok_or_else(|| {
+                "Wait for the current turn to finish before changing the context window".to_string()
+            })?;
+            handle
+                .session
+                .set_context_window_override(window)
+                .map_err(|error| format!("context window change failed: {error}"))?;
+            handle.session.journal(serde_json::json!({
+                "event": "context_window_override",
+                "window": window,
+            }));
+            match window {
+                Some(window) => format!(
+                    "context window set to {} (manual; shown in the meter and footer)",
+                    crate::tui::render::format_tokens(window)
+                ),
+                None => "context window override cleared; using the model window".to_string(),
+            }
+        };
+        self.sync_info_from_active();
+        self.context_window = window.or_else(|| {
+            self.current_model_info()
+                .and_then(|info| info.context_window)
+        });
+        Ok(message)
     }
 
     fn active_turn_mut(&mut self) -> Option<&mut TurnView> {
@@ -3241,6 +3290,7 @@ mod slash_tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir,
         });
         app.open_stats_overlay().unwrap();

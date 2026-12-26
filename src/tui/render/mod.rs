@@ -189,7 +189,7 @@ fn fit_spans(parts: Vec<(String, Style)>, max_width: usize) -> Vec<Span<'static>
     spans
 }
 
-fn format_tokens(tokens: u64) -> String {
+pub(super) fn format_tokens(tokens: u64) -> String {
     if tokens < 1000 {
         return tokens.to_string();
     }
@@ -1562,6 +1562,7 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: std::path::PathBuf::from("/tmp"),
         });
         let lines = header_lines(&app, 100);
@@ -1595,6 +1596,7 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: std::path::PathBuf::from("/tmp"),
         });
         app.items.push(Item::User {

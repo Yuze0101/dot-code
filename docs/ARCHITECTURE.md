@@ -62,6 +62,8 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
    or a level), clamps against the model metadata, rebuilds the provider when it changes, and
    emits `EffortChanged`. Missing file falls back to the user/session effort; a user effort change
    clears the file.
+   The meter/usage window is `session.meta.context_window_override` when set (via
+   `/window <size|off>`), otherwise model metadata/connection config.
 3. Call the provider with the selected tools. Append `output.items` to the transcript
    (`message`, `function_call`, `reasoning` items are carried verbatim).
 4. If there are no tool calls: append the `[harness] step …` meter developer message, save
@@ -318,7 +320,8 @@ composer share the full-width dark slab (`❯` prompt, 2-column horizontal paddi
 also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
 slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
 there is no permanent scrollbar/info strip/header badge. The info footer shows `model · effort ·
-tool · cwd · session` plus context warning at >=70%, conflict and queued markers; hint footer is
+tool · cwd · session` plus context warning at >=70% (a manual `/window` override adds `· manual`
+and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
 with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
 `/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash

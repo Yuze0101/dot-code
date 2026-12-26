@@ -112,6 +112,8 @@ pub struct AgentConfig {
     pub tools: Vec<String>,
     pub auto: bool,
     pub max_steps: usize,
+    /// User-set context window override shown in the meter and usage events.
+    pub context_window_override: Option<u64>,
 }
 
 impl AgentConfig {
@@ -121,6 +123,7 @@ impl AgentConfig {
             tools,
             auto,
             max_steps: DEFAULT_MAX_STEPS,
+            context_window_override: None,
         }
     }
 }
@@ -572,10 +575,14 @@ impl<'a> Agent<'a> {
             total_usage.add_assign(output.usage);
             let context_window = self
                 .config
-                .connection
-                .model_metadata
-                .get(&model)
-                .and_then(|metadata| metadata.context_window)
+                .context_window_override
+                .or_else(|| {
+                    self.config
+                        .connection
+                        .model_metadata
+                        .get(&model)
+                        .and_then(|metadata| metadata.context_window)
+                })
                 .or(self.config.connection.context_window);
             let cost_usd =
                 pricing::price_for(&model).map(|price| pricing::estimate_cost(price, total_usage));
@@ -1350,6 +1357,13 @@ mod tests {
                         })
                     }
                 }
+                "reply" => Ok(ProviderOutput {
+                    items: vec![crate::core::context::assistant_message("done")],
+                    text: "done".into(),
+                    usage: Usage::default(),
+                    truncated: None,
+                    refused: None,
+                }),
                 other => panic!("unknown scripted mode {other}"),
             }
         }
@@ -1360,6 +1374,17 @@ mod tests {
         steer: Option<&SteerQueue>,
         queue: Option<&SteerQueue>,
     ) -> (TurnOutcome, Vec<AgentEvent>, usize) {
+        let (outcome, events, calls, _items) =
+            run_scripted_turn_with_window(mode, steer, queue, None);
+        (outcome, events, calls)
+    }
+
+    fn run_scripted_turn_with_window(
+        mode: &'static str,
+        steer: Option<&SteerQueue>,
+        queue: Option<&SteerQueue>,
+        context_window_override: Option<u64>,
+    ) -> (TurnOutcome, Vec<AgentEvent>, usize, Vec<serde_json::Value>) {
         let temp = tempfile::tempdir().unwrap();
         let session_dir = temp.path().join("session");
         std::fs::create_dir_all(&session_dir).unwrap();
@@ -1378,6 +1403,7 @@ mod tests {
             tools: Vec::new(),
             auto: false,
             max_steps: 4,
+            context_window_override,
         };
         let mut agent = Agent {
             store: &mut store,
@@ -1389,11 +1415,15 @@ mod tests {
         };
         let cancel = CancelToken::new();
         let mut events = Vec::new();
-        let mut emit = |event: AgentEvent| events.push(event);
-        let outcome = agent
-            .run_turn("start", &[], &cancel, steer, queue, None, &mut emit)
-            .unwrap();
-        (outcome, events, calls.load(Ordering::SeqCst))
+        let outcome = {
+            let mut emit = |event: AgentEvent| events.push(event);
+            agent
+                .run_turn("start", &[], &cancel, steer, queue, None, &mut emit)
+                .unwrap()
+        };
+        drop(agent);
+        let items = store.load().unwrap().items;
+        (outcome, events, calls.load(Ordering::SeqCst), items)
     }
 
     #[test]
@@ -1480,5 +1510,26 @@ mod tests {
             AgentEvent::Queued { text, .. } if text == "queued now"
         )));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn context_window_override_replaces_meter_window() {
+        let (outcome, events, calls, items) =
+            run_scripted_turn_with_window("reply", None, None, Some(200_000));
+        assert_eq!(calls, 1);
+        assert_eq!(outcome.final_text, "done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::UsageUpdated {
+                context_window: Some(200_000),
+                ..
+            }
+        )));
+        let meter = items
+            .iter()
+            .map(crate::core::context::item_text)
+            .find(|text| text.contains("[harness] step 1"))
+            .expect("meter line appended");
+        assert!(meter.contains(" / 200000 tokens"), "meter={meter}");
     }
 }

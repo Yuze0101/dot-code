@@ -445,27 +445,33 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut right: Vec<(String, Style)> = Vec::new();
     if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {
+        let manual = app.context_window_override().is_some();
+        let manual_suffix = if manual { " · manual" } else { "" };
         let (text, style) = match app.context_window.filter(|window| *window > 0) {
             Some(window) => {
                 let ratio = app.context_tokens as f64 / window as f64;
                 let style = if ratio >= 0.9 {
                     error_style()
-                } else if ratio >= 0.7 {
+                } else if ratio >= 0.7 || manual {
                     warn_style()
                 } else {
                     dim
                 };
                 (
                     format!(
-                        "ctx {}/{} ({:.0}%)",
+                        "ctx {}/{} ({:.0}%){}",
                         format_tokens(app.context_tokens),
                         format_tokens(window),
-                        ratio * 100.0
+                        ratio * 100.0,
+                        manual_suffix
                     ),
                     style,
                 )
             }
-            None => (format!("ctx {}", format_tokens(app.context_tokens)), dim),
+            None => (
+                format!("ctx {}{}", format_tokens(app.context_tokens), manual_suffix),
+                if manual { warn_style() } else { dim },
+            ),
         };
         right.push((text, style));
     }

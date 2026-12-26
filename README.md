@@ -78,7 +78,9 @@ effort            model-managed reasoning effort knob (auto/low/medium/high/…)
 
 The transcript is reloaded before every model request: edit `transcript.json` on disk and the
 next step adopts it. `dot-code` rolls back to `last_good.json` when a provider rejects the
-context, and appends a small meter line after each step.
+context, and appends a small meter line after each step. `/window <size|off>` overrides the
+context window shown to the meter (supports `k`/`m`, e.g. `200k`, `1m`); the footer marks a
+manual window with `· manual`.
 
 ## Peering (several sessions, one checkout)
 
@@ -126,7 +128,7 @@ is available. Disable it with `"check_updates": false` in `~/.dot-code/config.js
 `DOT_CODE_NO_UPDATE_CHECK=1`.
 
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
-`/unarchive`, `/model`, `/effort`, `/tool`, `/run <tool> <code>`, `/context`, `/clear`,
+`/unarchive`, `/model`, `/effort`, `/tool`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`,
 `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,
 `/say <id> <text>`, `/refresh`, `/quit`.
 

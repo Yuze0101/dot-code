@@ -1686,6 +1686,7 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: PathBuf::from("/tmp"),
         });
         assert_eq!(current_session_id(&app), "current-session-id");
