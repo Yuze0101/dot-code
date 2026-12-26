@@ -603,6 +603,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   Help/footer hints and a TUI regression test updated. Session install now seeds composer
   history from transcript user messages (deduped, last 100) so restart/resume has history immediately.
 
+- 2026-12-26: Session CLI ergonomics: top-level TUI options are flattened so `dot-code --session
+  <id>` works without the `tui` subcommand; TUI session resolution now uses shared
+  `host::session::resolve_session_id` (full ID or unique prefix), matching exec/sessions.
+  Client-side parse test + README updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

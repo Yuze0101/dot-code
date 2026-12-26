@@ -384,3 +384,19 @@ impl Session {
         result
     }
 }
+
+pub fn resolve_session_id(home: &Home, value: &str) -> Result<String> {
+    let sessions = Session::list(home)?;
+    if let Some(meta) = sessions.iter().find(|meta| meta.id == value) {
+        return Ok(meta.id.clone());
+    }
+    let matches: Vec<&SessionMeta> = sessions
+        .iter()
+        .filter(|meta| meta.id.starts_with(value))
+        .collect();
+    match matches.as_slice() {
+        [single] => Ok(single.id.clone()),
+        [] => bail!("Unknown session {value}"),
+        _ => bail!("Ambiguous session prefix {value}"),
+    }
+}

@@ -67,7 +67,10 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         None => std::env::current_dir()?,
     };
     let mut session = match &options.session {
-        Some(id) => Session::open(&home, id)?,
+        Some(id) => {
+            let full = crate::host::session::resolve_session_id(&home, id)?;
+            Session::open(&home, &full)?
+        }
         None => Session::create(
             &home,
             &cwd,

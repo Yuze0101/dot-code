@@ -33,7 +33,7 @@ or API keys are managed in-app.
 ## Quick start
 
 ```sh
-dot-code                       # TUI
+dot-code                       # TUI (new session; add --session <id|prefix> to resume)
 dot-code exec "Inspect this repository and summarize the architecture"
 dot-code exec --tool javascript "Parse data.json and print the largest entries"
 dot-code code-mode check       # verify the three worker handshakes

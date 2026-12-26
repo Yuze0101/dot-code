@@ -23,6 +23,8 @@ use std::sync::Arc;
     about = "Freehand-style coding agent with pluggable code modes and lock-free peering"
 )]
 struct Cli {
+    #[command(flatten)]
+    tui: TuiArgs,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -68,7 +70,7 @@ struct StatsArgs {
 
 #[derive(Args, Clone, Debug, Default)]
 struct TuiArgs {
-    /// Resume a saved session.
+    /// Resume a saved session (full ID or unique prefix).
     #[arg(long)]
     session: Option<String>,
     /// Workspace directory for a new session.
@@ -213,10 +215,8 @@ fn run(cli: Cli) -> Result<i32> {
     let home = Home::discover()?;
     home.ensure()?;
     let config = Config::load(&home)?;
-    match cli
-        .command
-        .unwrap_or_else(|| Command::Tui(TuiArgs::default()))
-    {
+    let Cli { tui, command } = cli;
+    match command.unwrap_or(Command::Tui(tui)) {
         Command::Tui(args) => {
             crate::tui::run(
                 home,
@@ -680,20 +680,21 @@ pub(crate) fn find_meta(home: &Home, id: &str) -> Result<SessionMeta> {
 }
 
 pub(crate) fn resolve_session_id(home: &Home, value: &str) -> Result<String> {
-    let sessions = Session::list(home)?;
-    if let Some(meta) = sessions.iter().find(|meta| meta.id == value) {
-        return Ok(meta.id.clone());
-    }
-    let matches: Vec<&SessionMeta> = sessions
-        .iter()
-        .filter(|meta| meta.id.starts_with(value))
-        .collect();
-    match matches.as_slice() {
-        [single] => Ok(single.id.clone()),
-        [] => bail!("Unknown session {value}"),
-        _ => bail!("Ambiguous session prefix {value}"),
-    }
+    crate::host::session::resolve_session_id(home, value)
 }
 
 #[allow(dead_code)]
 fn _keep_arc(_: Arc<()>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_level_session_argument_defaults_to_tui() {
+        let cli = Cli::try_parse_from(["dot-code", "--session", "abc", "--tool", "bash"]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(cli.tui.session.as_deref(), Some("abc"));
+        assert_eq!(cli.tui.tool.as_deref(), Some("bash"));
+    }
+}
