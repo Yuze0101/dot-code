@@ -413,7 +413,12 @@ fn start_turn_prepared(
     for message in pending_steers {
         steer.push(message);
     }
+    let queue = SteerQueue::new();
+    for queued in &app.followups {
+        queue.push(queued.to_steer_message());
+    }
     let steer_thread = steer.clone();
+    let queue_thread = queue.clone();
     let tx = app.tx.clone();
     let home = app.home.clone();
     let config = app.config.clone();
@@ -446,6 +451,7 @@ fn start_turn_prepared(
             &run_images,
             &cancel_thread,
             Some(&steer_thread),
+            Some(&queue_thread),
             &mut emit,
         );
         let _ = tx.send(TuiMessage::Done {
@@ -460,6 +466,7 @@ fn start_turn_prepared(
     app.running = Some(RunningState {
         cancel,
         steer: Some(steer),
+        queue: Some(queue),
         started: Instant::now(),
         _join: join,
     });
@@ -853,7 +860,7 @@ fn confirm_picker(app: &mut App) {
     if kind == PickerKind::Queue {
         if let Some(item) = picker.selected_item()
             && let Ok(index) = item.value.parse::<usize>()
-            && let Some(draft) = app.remove_followup(index)
+            && let Some(draft) = remove_followup_at(app, index)
         {
             app.set_composer_draft(&draft.text, draft.images);
             app.notice(format!(
@@ -891,7 +898,19 @@ fn queue_move(app: &mut App, delta: isize) {
         .as_ref()
         .map(|picker| picker.query.clone())
         .unwrap_or_default();
+    let moved_id = app
+        .followups
+        .get(index.min(app.followups.len().saturating_sub(1)))
+        .map(|queued| queued.id);
     let target = app.move_followup(index, delta);
+    if let (Some(id), Some(queue)) = (
+        moved_id,
+        app.running
+            .as_ref()
+            .and_then(|running| running.queue.clone()),
+    ) {
+        queue.move_id(id, delta);
+    }
     if let Err(error) = app.refresh_queue_picker(query, target) {
         app.notice(error);
     }
@@ -1080,7 +1099,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                     .map(|picker| picker.query.clone())
                     .unwrap_or_default();
                 app.pending_delete = None;
-                app.remove_followup(index);
+                remove_followup_at(app, index);
                 let prefer = index.min(app.followups.len().saturating_sub(1));
                 if let Err(error) = app.refresh_queue_picker(query, prefer) {
                     app.notice(error);
@@ -1171,13 +1190,42 @@ fn submit(app: &mut App) {
         app.record_history(&text);
     }
     if app.running.is_some() {
-        app.followups.push(QueuedMessage { text, images });
+        enqueue_followup(app, text, images);
         app.notice(
-            "queued follow-up for after the current turn (Ctrl+Enter steers now; /queue manages)",
+            "queued follow-up for the next tool call (Ctrl+Enter steers now; /queue manages)",
         );
     } else {
         start_turn(app, text, images);
     }
+}
+
+fn enqueue_followup(app: &mut App, text: String, images: Vec<ComposerImage>) {
+    app.next_queued_id = app.next_queued_id.wrapping_add(1).max(1);
+    let message = QueuedMessage {
+        id: app.next_queued_id,
+        text,
+        images,
+    };
+    if let Some(queue) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.queue.clone())
+    {
+        queue.push(message.to_steer_message());
+    }
+    app.followups.push(message);
+}
+
+fn remove_followup_at(app: &mut App, index: usize) -> Option<QueuedMessage> {
+    let removed = app.remove_followup(index)?;
+    if let Some(queue) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.queue.clone())
+    {
+        queue.remove_id(removed.id);
+    }
+    Some(removed)
 }
 
 fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
@@ -1188,7 +1236,7 @@ fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
     else {
         return false;
     };
-    let Some(queued) = app.remove_followup(index) else {
+    let Some(queued) = remove_followup_at(app, index) else {
         return false;
     };
     let prepared: Vec<PreparedImage> = queued
@@ -1197,6 +1245,7 @@ fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
         .map(|image| image.prepared)
         .collect();
     steer.push(SteerMessage {
+        id: None,
         text: queued.text,
         images: prepared,
     });
@@ -1226,6 +1275,7 @@ fn steer_composer_now(app: &mut App) {
     };
     let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
     steer.push(SteerMessage {
+        id: None,
         text,
         images: prepared,
     });
@@ -1339,6 +1389,7 @@ mod tests {
         app.running = Some(RunningState {
             cancel: cancel.clone(),
             steer: None,
+            queue: None,
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
@@ -1363,9 +1414,11 @@ mod tests {
             PathBuf::from("/tmp"),
         );
         let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
         app.running = Some(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
@@ -1374,6 +1427,7 @@ mod tests {
         submit(&mut app);
         assert_eq!(app.followups.len(), 1);
         assert!(steer.is_empty());
+        assert_eq!(queue.len(), 1);
 
         // Up recalls input history; it no longer consumes the queued follow-up.
         handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
@@ -1396,6 +1450,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "queue me");
         assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
 
         // Ctrl+Enter with a draft steers the draft immediately.
         app.insert_str("draft steer");

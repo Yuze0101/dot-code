@@ -173,7 +173,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
         if !app.followups.is_empty() {
             "queued · Ctrl+Enter steer now · Esc/Ctrl+C interrupt"
         } else {
-            "queue a follow-up… Esc/Ctrl+C to interrupt"
+            "queue for next tool call… Esc/Ctrl+C interrupt"
         }
     } else {
         "Ask dot-code to do anything"

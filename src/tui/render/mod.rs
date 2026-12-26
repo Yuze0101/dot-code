@@ -1659,6 +1659,7 @@ mod tests {
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
             steer: None,
+            queue: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });
@@ -1713,6 +1714,7 @@ mod tests {
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
             steer: None,
+            queue: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });

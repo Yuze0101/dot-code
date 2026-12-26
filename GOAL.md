@@ -618,6 +618,17 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   the selected queued message now; removed the Up-pulls-queued/queued_send_now path. Tests,
   hints and README updated.
 
+- 2026-12-26: Mid-turn delivery fix for queue and steer: queued follow-ups (Enter while running)
+  now ride a shared TUI queue lane drained by `Agent::run_turn` before the next tool call (any
+  not-yet-started calls in the batch get skip outputs) and before the next model request, instead
+  of waiting for the whole turn to finish; delivery emits `AgentEvent::Queued` with the follow-up
+  id so `/queue` edits/reorders/deletes/steers stay synced. Steers (`Ctrl+Enter`) now interrupt
+  immediately: a linked `CancelToken` observes the steer queue's pending flag, aborting an
+  in-flight provider stream or cancelling a running tool cell (status 130), synthesizing outputs
+  for pending calls, appending the steer message, and retrying the request at once. Tests:
+  queue/steer queue ops, linked cancel token, agent queued/steer append + TUI sync; README,
+  ARCHITECTURE, hints updated. `cargo test --lib` green (168 tests).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -283,7 +283,10 @@ the event loop parses them as typed keys.
 Ratatui 0.30 + Crossterm 0.29; `App` owns an idle `Handle { Session, CodeModeRuntime,
 PeerSession }`. On submit the handle moves to a worker thread running `Session::run_turn`; events
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
-queues follow-ups until `Done` restores the handle. Periodic polling refreshes peers/sessions;
+streams follow-ups mid-turn through a shared queue (delivered before the next tool call/step),
+while steers use a separate queue whose pending flag interrupts in-flight provider/tool calls
+via a linked cancel token; leftover messages start the next turn after `Done` restores the
+handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
 Layout is five vertical bands: a 3-line plain header (`>_ dot-code (v…)`, cwd, `permissions:
 unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`), a one-line

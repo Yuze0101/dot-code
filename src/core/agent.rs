@@ -40,6 +40,11 @@ pub enum AgentEvent {
         text: String,
         images: Vec<ImageSummary>,
     },
+    Queued {
+        id: Option<u64>,
+        text: String,
+        images: Vec<ImageSummary>,
+    },
     TextDelta {
         delta: String,
     },
@@ -292,6 +297,7 @@ impl<'a> Agent<'a> {
         images: &[PreparedImage],
         cancel: &CancelToken,
         steer: Option<&SteerQueue>,
+        queue: Option<&SteerQueue>,
         mut peers: Option<&mut PeerSession>,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> Result<TurnOutcome, String> {
@@ -336,6 +342,10 @@ impl<'a> Agent<'a> {
         let mut rolled_back = false;
         let mut outcome = TurnOutcome::default();
         let peering_enabled = peers.is_some();
+        let operation_cancel = match steer {
+            Some(steer) => cancel.linked_flag(steer.pending_flag()),
+            None => cancel.clone(),
+        };
 
         for step in 1..=self.config.max_steps.max(1) {
             if cancel.is_cancelled() {
@@ -385,6 +395,7 @@ impl<'a> Agent<'a> {
             }
 
             apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+            apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
 
             let (peer_digest, mut watermark) = match peers.as_deref_mut() {
                 Some(session) => {
@@ -402,7 +413,7 @@ impl<'a> Agent<'a> {
             if self.applied_effort != effort_before {
                 recorder.effort_changed(self.applied_effort.as_deref());
             }
-            let request_items = transcript.items.clone();
+            let mut request_items = transcript.items.clone();
 
             // Complete with bounded retries for pre-stream transient errors.
             let calls_before = transcript
@@ -439,7 +450,7 @@ impl<'a> Agent<'a> {
                         wire_context,
                         tools: &tools,
                         trace: None,
-                        cancel,
+                        cancel: &operation_cancel,
                     },
                     &mut on_event,
                 );
@@ -467,6 +478,13 @@ impl<'a> Agent<'a> {
                     }
                     Err(error) => {
                         if cancel.is_cancelled() || error.kind == ProviderErrorKind::Cancelled {
+                            if !cancel.is_cancelled()
+                                && apply_steers(&mut *self.store, steer, &mut transcript, emit)?
+                            {
+                                request_items = transcript.items.clone();
+                                attempt = attempt.saturating_sub(1);
+                                continue;
+                            }
                             self.runtime.finish_turn();
                             outcome.cancelled = true;
                             outcome.steps = step - 1;
@@ -594,7 +612,9 @@ impl<'a> Agent<'a> {
             );
 
             if calls.is_empty() {
-                if apply_steers(&mut *self.store, steer, &mut transcript, emit)? {
+                let steered = apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+                let queued = apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
+                if steered || queued {
                     append_meter(
                         &mut transcript,
                         step,
@@ -670,6 +690,27 @@ impl<'a> Agent<'a> {
                         status: "cancelled".to_string(),
                     });
                     return Ok(outcome);
+                }
+                let steer_pending = steer.is_some_and(|queue| !queue.is_empty());
+                let queue_pending = queue.is_some_and(|queue| !queue.is_empty());
+                if steer_pending || queue_pending {
+                    let message = if steer_pending {
+                        "[interrupted before this tool call by user steer]"
+                    } else {
+                        "[skipped before this tool call: queued follow-up arrived]"
+                    };
+                    for remaining in &calls[index..] {
+                        transcript
+                            .items
+                            .push(context::function_call_output(&remaining.call_id, message));
+                    }
+                    if steer_pending {
+                        apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+                    }
+                    if queue_pending {
+                        apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
+                    }
+                    break;
                 }
                 outcome.tool_calls += 1;
                 let Some(manifest) = self.runtime.manifest(&call.name).cloned() else {
@@ -863,7 +904,7 @@ impl<'a> Agent<'a> {
                     Default::default()
                 };
 
-                let mut outcome_cells = self.runtime.execute(&call.name, &args, cancel);
+                let mut outcome_cells = self.runtime.execute(&call.name, &args, &operation_cancel);
                 if cancel.is_cancelled() {
                     let message = "[interrupted before this tool call finished]".to_string();
                     let mut metric = make_tool_metric(
@@ -910,6 +951,44 @@ impl<'a> Agent<'a> {
                         status: "cancelled".to_string(),
                     });
                     return Ok(outcome);
+                }
+                if outcome_cells.status == 130
+                    && outcome_cells.output == "[cancelled]"
+                    && !cancel.is_cancelled()
+                    && steer.is_some_and(|queue| !queue.is_empty())
+                {
+                    let message = "[interrupted by user steer]".to_string();
+                    let mut metric = make_tool_metric(
+                        &call.name,
+                        args.action.as_str(),
+                        130,
+                        outcome_cells.duration_ms,
+                        &args.description,
+                        &args.code,
+                        args.timeout_s,
+                        args.editing.len(),
+                    );
+                    metric.output_chars = outcome_cells.output.chars().count();
+                    recorder.record_tool(metric);
+                    emit(AgentEvent::ToolFinished {
+                        call_id: call.call_id.clone(),
+                        tool: call.name.clone(),
+                        action: args.action.as_str().to_string(),
+                        status: 130,
+                        duration_ms: outcome_cells.duration_ms,
+                        output_path: outcome_cells.output_path.display().to_string(),
+                        output_preview: message.clone(),
+                        bindings: Vec::new(),
+                        table: None,
+                        conflict: false,
+                        edits: Vec::new(),
+                    });
+                    for remaining in &calls[index..] {
+                        transcript
+                            .items
+                            .push(context::function_call_output(&remaining.call_id, &message));
+                    }
+                    break;
                 }
                 let mut extra_notice = String::new();
 
@@ -1060,10 +1139,29 @@ fn apply_steers(
     transcript: &mut ContextFile,
     emit: &mut dyn FnMut(AgentEvent),
 ) -> Result<bool, String> {
-    let Some(steer) = steer else {
+    apply_messages(store, steer, transcript, emit, false)
+}
+
+fn apply_queued(
+    store: &mut dyn TranscriptStore,
+    queue: Option<&SteerQueue>,
+    transcript: &mut ContextFile,
+    emit: &mut dyn FnMut(AgentEvent),
+) -> Result<bool, String> {
+    apply_messages(store, queue, transcript, emit, true)
+}
+
+fn apply_messages(
+    store: &mut dyn TranscriptStore,
+    queue: Option<&SteerQueue>,
+    transcript: &mut ContextFile,
+    emit: &mut dyn FnMut(AgentEvent),
+    queued: bool,
+) -> Result<bool, String> {
+    let Some(queue) = queue else {
         return Ok(false);
     };
-    let messages = steer.drain();
+    let messages = queue.drain();
     if messages.is_empty() {
         return Ok(false);
     }
@@ -1075,15 +1173,24 @@ fn apply_steers(
             context::user_message_with_images(&message.text, &image_urls)
         };
         transcript.items.push(item);
-        emit(AgentEvent::Steer {
-            text: message.text,
-            images: message
-                .images
-                .iter()
-                .enumerate()
-                .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
-                .collect(),
-        });
+        let images = message
+            .images
+            .iter()
+            .enumerate()
+            .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+            .collect();
+        if queued {
+            emit(AgentEvent::Queued {
+                id: message.id,
+                text: message.text,
+                images,
+            });
+        } else {
+            emit(AgentEvent::Steer {
+                text: message.text,
+                images,
+            });
+        }
     }
     store.save_external(transcript)?;
     Ok(true)
@@ -1151,10 +1258,12 @@ mod tests {
         let mut transcript = ContextFile::empty();
         let steer = SteerQueue::new();
         steer.push(SteerMessage {
+            id: None,
             text: "first".into(),
             images: Vec::new(),
         });
         steer.push(SteerMessage {
+            id: None,
             text: "second".into(),
             images: Vec::new(),
         });
@@ -1174,5 +1283,32 @@ mod tests {
         assert_eq!(saved.items.len(), 2);
         let mut emit = |_event: AgentEvent| {};
         assert!(!apply_steers(&mut store, Some(&steer), &mut transcript, &mut emit).unwrap());
+    }
+
+    #[test]
+    fn queued_messages_are_appended_and_emit_queue_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut transcript = ContextFile::empty();
+        let queue = SteerQueue::new();
+        queue.push(SteerMessage {
+            id: Some(7),
+            text: "queued follow-up".into(),
+            images: Vec::new(),
+        });
+        let mut seen = Vec::new();
+        {
+            let mut emit = |event: AgentEvent| {
+                if let AgentEvent::Queued { id, text, .. } = event {
+                    seen.push((id, text));
+                }
+            };
+            assert!(apply_queued(&mut store, Some(&queue), &mut transcript, &mut emit).unwrap());
+        }
+        assert_eq!(seen, [(Some(7), "queued follow-up".to_string())]);
+        assert_eq!(transcript.items.len(), 1);
+        assert!(queue.is_empty());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.items.len(), 1);
     }
 }

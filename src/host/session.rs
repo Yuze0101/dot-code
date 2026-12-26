@@ -310,6 +310,7 @@ impl Session {
         images: &[PreparedImage],
         cancel: &CancelToken,
         steer: Option<&crate::core::steer::SteerQueue>,
+        queue: Option<&crate::core::steer::SteerQueue>,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> std::result::Result<TurnOutcome, String> {
         let _ = home;
@@ -350,9 +351,15 @@ impl Session {
         })();
         let result = match setup {
             Ok(agent_config) => match Agent::new(&mut self.store, runtime, agent_config) {
-                Ok(mut agent) => {
-                    agent.run_turn(user_text, images, cancel, steer, peer.as_deref_mut(), emit)
-                }
+                Ok(mut agent) => agent.run_turn(
+                    user_text,
+                    images,
+                    cancel,
+                    steer,
+                    queue,
+                    peer.as_deref_mut(),
+                    emit,
+                ),
                 Err(error) => Err(error),
             },
             Err(error) => Err(error),
