@@ -1,0 +1,71 @@
+name: Publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (for example v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish-crates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: crates io release
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish workspace crates in dependency order
+        if: env.CARGO_REGISTRY_TOKEN != ''
+        run: |
+          for crate in \
+            dot-code-protocol dot-code-peering dot-code-core dot-code-host \
+            dot-code-acp dot-code-tui \
+            dot-code-worker-bash dot-code-worker-javascript dot-code-worker-sql \
+            dot-code-cli; do
+            attempt=1
+            until cargo publish -p "$crate" --locked; do
+              if [ "$attempt" -ge 5 ]; then
+                echo "::error::publish $crate failed (already published or index lag)"
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 20
+            done
+          done
+
+  publish-npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: oven-sh/setup-bun@v2
+      - name: Set npm package version from the tag
+        run: |
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('npm/package.json','utf8'));p.version=process.env.RELEASE_TAG.replace(/^v/,'');fs.writeFileSync('npm/package.json',JSON.stringify(p,null,2)+'\\n')"
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+      - name: Write npm auth
+        if: env.NODE_AUTH_TOKEN != ''
+        working-directory: npm
+        run: printf '//registry.npmjs.org/:_authToken=%s\\n' "$NODE_AUTH_TOKEN" > .npmrc
+      - name: Publish to npm
+        if: env.NODE_AUTH_TOKEN != ''
+        working-directory: npm
+        run: bun publish --access public --registry https://registry.npmjs.org
