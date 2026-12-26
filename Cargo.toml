@@ -81,3 +81,8 @@ which = "8"
 [profile.release]
 lto = "thin"
 strip = true
+
+# ureq 2.12.1 is the latest 2.x release; carry the macOS EINVAL timeout tolerance from
+# upstream algesten/ureq#1220 (fixed in 3.6) until the HTTP client is migrated to 3.x.
+[patch.crates-io]
+ureq = { path = "vendor/ureq" }

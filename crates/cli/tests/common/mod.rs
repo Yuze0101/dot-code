@@ -121,8 +121,15 @@ fn respond(body: &Value) -> String {
                 .unwrap_or("");
             let path = dictation
                 .split_whitespace()
-                .find(|word| word.trim_end_matches('.').ends_with("/effort"))
-                .map(|word| word.trim_end_matches('.').to_string())
+                .find(|word| {
+                    let word = word.trim_end_matches('.');
+                    word.ends_with("/effort") || word.ends_with("\\effort")
+                })
+                .map(|word| {
+                    word.trim_end_matches('.')
+                        .trim_matches(|ch| ch == '"' || ch == '\'')
+                        .replace('\\', "/")
+                })
                 .unwrap_or_default();
             if !path.is_empty() {
                 return call_reply(
@@ -130,7 +137,7 @@ fn respond(body: &Value) -> String {
                     "bash",
                     json!({
                         "action":"eval",
-                        "code": format!("printf 'high' > {}", path.replace('"', "")),
+                        "code": format!("printf 'high' > '{}'", path.replace('\'', "")),
                         "description":"set model-managed reasoning effort"
                     }),
                 );
