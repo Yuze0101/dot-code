@@ -549,6 +549,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   Verified: `cargo publish --dry-run --no-verify` packages the leaf crates, `bun publish
   --dry-run` packs the npm files, and a local mirror test installs + launches the wrapper.
 
+- 2026-12-26: Repo/CI ops: repository is public; `main` branch protection set (require pull request
+  0 approvals, strict status check `linux (self-hosted)`, linear history, no force pushes/deletes,
+  admins may bypass). Self-hosted GitHub Actions runner installed locally
+  (`~/actions-runner/dot-code`, systemd user unit `actions-runner-dot-code.service`, labels
+  `self-hosted,linux,x64,local`); CI/Release linux jobs target `[self-hosted, linux, x64]`, while
+  macOS/Windows jobs stay in the matrix as `continue-on-error` experiments. Tag `v0.1.0` pushed and
+  a GitHub release created (bundle jobs build the per-OS archives). Publishing to crates.io / npm
+  waits on `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN` repository secrets (publish steps skip while unset) —
+  no tokens are available on this machine.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
