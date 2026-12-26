@@ -1216,6 +1216,7 @@ dependencies = [
  "dot-code-peering",
  "dot-code-protocol",
  "image",
+ "libc",
  "pulldown-cmark",
  "ratatui",
  "ratatui-image",

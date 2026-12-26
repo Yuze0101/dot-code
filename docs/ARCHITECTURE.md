@@ -271,6 +271,12 @@ owns `Handle { session, runtime, peer }`; `AgentEvent`s and the final `Done` ret
 `TuiMessage` mpsc channel (single ownership, no locks). All modules except `run`/`TuiOptions` are
 private to the crate.
 
+Startup order: the event loop paints the first frame (welcome), then runs the terminal graphics
+capability query (`ratatui-image` sends kitty / DA / cell-size / `ESC[5n` at once and stops
+reading at the `ESC[5n` reply), then `drain_terminal_replies` discards tty bytes that arrive in
+the following 250 ms — otherwise late replies (e.g. kitty `ESC_Gi=31;OK ESC\\`) stay queued and
+the event loop parses them as typed keys.
+
 Ratatui 0.30 + Crossterm 0.29; `App` owns an idle `Handle { Session, CodeModeRuntime,
 PeerSession }`. On submit the handle moves to a worker thread running `Session::run_turn`; events
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and

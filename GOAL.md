@@ -530,6 +530,14 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `latest_bindings`, `ListOverlay.header` + its summary string, `highlight_code_line`).
   `cargo test --workspace` green; PTY smoke shows braille + lightcyan/cyan tiers.
 
+- 2026-12-26: Fix startup input leak: terminal replies to the `ratatui-image` capability query
+  (kitty `ESC_Gi=31;OK ESC\\`, DA, cell size) that arrive after the `ESC[5n` status reply
+  stayed queued on the tty and were parsed by the event loop as typed keys, showing up in the
+  composer as `_Gi=31;OK\\`. `event_loop` now paints the first frame before the query and
+  `drain_terminal_replies` (unix `poll`/`read` on stdin, `libc` added as a unix-only dep) drains
+  up to 250 ms of stray replies; PTY repro verified for out-of-order replies at 30/100/200 ms,
+  in-order replies and no reply, with `/help` typing still working.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

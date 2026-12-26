@@ -138,7 +138,6 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         // Fullscreen viewport starts on a fresh alternate screen. Ratatui's
         // `Terminal::clear` queries ESC[6n first, which aborts startup on PTYs
         // and multiplexers that do not answer cursor-position reports.
-        app.composer.image_picker = detect_image_picker();
         let result = event_loop(&mut terminal, &mut app, rx);
         drop(terminal);
         result
@@ -168,8 +167,54 @@ fn detect_image_picker() -> ImagePicker {
     {
         picker.set_protocol_type(ImageProtocolType::Kitty);
     }
+    drain_terminal_replies();
     picker
 }
+
+/// Terminals answer the capability query with several sequences at once, but
+/// `ratatui-image` stops reading as soon as it sees the `ESC[5n` status reply. Replies that
+/// arrive after it (kitty `ESC_Gi=31;OK ESC\\`, device attributes, cell size) stay queued on
+/// the tty and the event loop would parse them as typed keys (they appeared in the composer as
+/// `_Gi=31;OK\\`). Drain them before the event loop starts reading.
+#[cfg(unix)]
+fn drain_terminal_replies() {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    let mut buf = [0u8; 256];
+    let mut read_any = false;
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break;
+        }
+        // Late kitty replies can trail the status reply by tens of ms; after the first
+        // read only look for trailing bytes.
+        let wait = if read_any { 20 } else { 120 };
+        let wait = (deadline - now).as_millis().min(wait) as i32;
+        let mut fd = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut fd, 1, wait) };
+        if ready <= 0 || fd.revents & libc::POLLIN == 0 {
+            break;
+        }
+        let count = unsafe {
+            libc::read(
+                libc::STDIN_FILENO,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                buf.len(),
+            )
+        };
+        if count <= 0 {
+            break;
+        }
+        read_any = true;
+    }
+}
+
+#[cfg(not(unix))]
+fn drain_terminal_replies() {}
 
 /// Capability queries are not answered by every graphics-capable terminal (herdr/ghostty only
 /// reports cell size), so fall back to environment hints before settling on halfblocks.
@@ -189,6 +234,12 @@ fn event_loop(
 ) -> Result<()> {
     let mut dirty = true;
     let mut last_tick = Instant::now();
+    // Paint the welcome first so the capability query and its reply-drain window are not
+    // visible as startup latency.
+    terminal.draw(|frame| render::draw(frame, app))?;
+    dirty = false;
+    app.composer.image_picker = detect_image_picker();
+    drain_terminal_replies();
     loop {
         while let Ok(message) = rx.try_recv() {
             handle_message(app, message);
