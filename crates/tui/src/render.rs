@@ -3824,7 +3824,7 @@ mod tests {
     }
 
     #[test]
-    fn welcome_keeps_plain_header_and_static_dot_matrix() {
+    fn welcome_keeps_plain_header_and_animates_braille_wordmark() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
 
@@ -3832,30 +3832,54 @@ mod tests {
         let backend = TestBackend::new(100, 32);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-        let first: String = (0..32)
-            .map(|y| {
-                (0..100)
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let snapshot = |terminal: &Terminal<TestBackend>| -> String {
+            (0..32)
+                .map(|y| {
+                    (0..100)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let first = snapshot(&terminal);
         assert!(first.contains(">_ dot-code (v"), "{first}");
         assert!(first.contains("permissions: unrestricted"), "{first}");
-        assert!(first.contains("-code"), "{first}");
-        assert!(first.contains('●'), "{first}");
+        assert!(
+            first
+                .chars()
+                .any(|ch| (0x2801..=0x28FF).contains(&(ch as u32))),
+            "braille wordmark is drawn: {first}"
+        );
+        assert!(
+            !first.contains('●'),
+            "no cell-sized dots in the wordmark: {first}"
+        );
 
-        app.tick = 77;
+        let styled = |terminal: &Terminal<TestBackend>| -> Vec<(String, ratatui::style::Style)> {
+            (0..32)
+                .flat_map(|y| (0..100).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let cell = &terminal.backend().buffer()[(x, y)];
+                    (cell.symbol().to_string(), cell.style())
+                })
+                .collect()
+        };
+        let base = styled(&terminal);
+
+        app.tick = 20;
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-        let second: String = (0..32)
-            .map(|y| {
-                (0..100)
-                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert_eq!(first, second, "dot-matrix welcome does not animate by tick");
+        let second = snapshot(&terminal);
+        let moved = styled(&terminal);
+        assert_eq!(
+            first.replace('\n', ""),
+            second.replace('\n', ""),
+            "glyph shapes stay identical while the shimmer band moves"
+        );
+        assert!(
+            base.iter().zip(moved.iter()).any(|(a, b)| a != b),
+            "shimmer band changes cell styles with the tick"
+        );
     }
 
     fn test_app() -> App {

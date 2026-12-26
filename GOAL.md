@@ -490,6 +490,28 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   mascot or middle animation; welcome draws do not tick. Removed startup
   `Terminal::clear()` so terminals/PTYs that ignore `ESC[6n` still start.
 
+- 2026-12-26: Pixel-design study of Skecher UI `git-merge-flow` / `migration-ledger`
+  (`CoDesign-Spa27/skecher-ui`, registry source cloned for reading): documented the shared
+  pixel-instrument technique in `docs/PIXEL-UI-NOTES.md` — 3px pitch / 2px cell grid with 1px
+  gutter, alpha+lit cell buffers quantized into 12-level buckets (24 draw calls), 4×4 Bayer
+  dither for shadow/liquid/ambient/CSS bars, precomputed arc-length geometry with normals,
+  one scalar MotionValue per scenario driving both canvas rAF and DOM overlays, sampled theme
+  colors with RGB lerps, reduced-motion parity, 3×3 dot glyphs / 5×5 phase glyph / rolling
+  odometer / shared-layout HEAD ring, and the transfer list for the Ratatui TUI (shade/Braille
+  pitch, bucket-then-spans, Bayer shading, precomputed curves, named choreography constants).
+  No code changes.
+
+- 2026-12-26: Dynamic braille welcome wordmark: `welcome.rs` now rasterizes 5×7 `dot code`
+  glyphs at 2× (2×2-dot strokes, 2-dot letter gap, 6-dot word gap) into an 86×14 dot grid, packs
+  every 2×4 dots into a braille cell (43 cells × 4 rows, blank cells stay spaces) and renders a
+  diagonal shimmer band (`band_level`: base cyan, lightcyan halo, lightcyan bold core; 64-tick
+  sweep + 12-tick rest at 20 fps) by coalescing equal-brightness runs into spans. Event loop
+  redraws on tick while `app.items.is_empty()`; static `●` lockup and its test replaced by
+  braille/shimmer tests (shape stable across ticks, styles move) plus the 20 fps welcome redraw.
+  Compared against cell-resolution `░▒▓█`/Bayer sketches and a sine-undulation variant (both
+  read as noise; braille 2×4 sub-cell dots are the only usable pixel medium) — recorded in
+  `docs/PIXEL-UI-NOTES.md`.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -248,10 +248,11 @@ links, rules, task markers) wrapped to pane width without a `●` prefix. Declar
 `editing` baselines collect per-file status/added/removed/diff even without peering (with a
 unified-diff fallback), persist in the session `edits.json` sidecar and restore on history
 load; `/stats` and `dot-code stats` aggregate edited-file totals. The empty session shows a
-static dot-matrix `dot` + bold `-code` lockup (`welcome.rs`, 5×7 grid, only lit cyan `●`
-dots drawn, unlit grid dots omitted) with `Small dot. Big diff.` below the unchanged
-three-line plain header; model summary, shortcuts and recent sessions sit below without
-any middle animation.
+braille dot-matrix `dot code` wordmark (`welcome.rs`: 5×7 glyphs scaled 2×, packed 2×4 dots per
+braille cell into 4 rows) with a diagonal shimmer band sweeping across it (base cyan → lightcyan
+halo → lightcyan bold core, 3.2 s sweep + 0.6 s rest, redrawn at 20 fps only while the transcript
+is empty); `Small dot. Big diff.` sits below the unchanged three-line plain header, then model
+summary, shortcuts and recent sessions.
 
 User messages and the composer share one full-width dark slab (`Indexed 236`): 2-column
 horizontal padding, 1-line top/bottom padding for user messages, `❯` prompt and no side margins
@@ -381,6 +382,7 @@ crates/tui                 Claude-style Ratatui TUI
 crates/cli                 `dot-code` binary (exec / tui / sessions / peer / acp / code-mode / rg)
 crates/xtask               staging and release bundle helper
 docs/ARCHITECTURE.md       detailed design
+docs/PIXEL-UI-NOTES.md     Skecher-style pixel/dither UI technique study
 GOAL.md                    locked v1 scope and milestone tracker
 ```
 

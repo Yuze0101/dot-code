@@ -214,7 +214,8 @@ fn event_loop(
             if notice_expired {
                 app.last_notice_at = None;
             }
-            if app.running.is_some() || notice_expired {
+            let welcome_animating = app.items.is_empty();
+            if app.running.is_some() || notice_expired || welcome_animating {
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
