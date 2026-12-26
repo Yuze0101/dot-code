@@ -2507,35 +2507,51 @@ last edit: {}",
     pub fn apply_picker_value(&mut self, kind: PickerKind, value: &str) -> Result<String, String> {
         match kind {
             PickerKind::Model => {
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing model".to_string()
+                let model = value.trim();
+                {
+                    let handle = self.active.as_mut().ok_or_else(|| {
+                        "Wait for the current turn to finish before changing model".to_string()
+                    })?;
+                    handle
+                        .session
+                        .set_model(Some(model))
+                        .map_err(|error| format!("model change failed: {error}"))?;
+                }
+                let mut config = self.config.clone();
+                config.default_model = Some(model.to_string());
+                config.save(&self.home).map_err(|error| {
+                    format!("model set for this session, but saving default failed: {error}")
                 })?;
-                handle
-                    .session
-                    .set_model(Some(value))
-                    .map_err(|error| format!("model change failed: {error}"))?;
+                self.config = config;
                 self.sync_info_from_active();
-                Ok(format!("model set to {value}"))
+                Ok(format!("model set to {model} (saved as default)"))
             }
             PickerKind::Effort => {
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing effort".to_string()
-                })?;
                 let effort = if value.trim().is_empty() {
                     None
                 } else {
-                    Some(value)
+                    Some(value.trim())
                 };
-                handle
-                    .session
-                    .set_reasoning_effort(effort)
-                    .map_err(|error| format!("effort change failed: {error}"))?;
+                {
+                    let handle = self.active.as_mut().ok_or_else(|| {
+                        "Wait for the current turn to finish before changing effort".to_string()
+                    })?;
+                    handle
+                        .session
+                        .set_reasoning_effort(effort)
+                        .map_err(|error| format!("effort change failed: {error}"))?;
+                }
+                let mut config = self.config.clone();
+                config.reasoning_effort = effort.map(ToString::to_string);
+                config.save(&self.home).map_err(|error| {
+                    format!("effort set for this session, but saving default failed: {error}")
+                })?;
+                self.config = config;
                 self.model_effort = None;
                 self.sync_info_from_active();
-                Ok(if value.trim().is_empty() {
-                    "effort reset to provider default".to_string()
-                } else {
-                    format!("effort set to {value}")
+                Ok(match effort {
+                    None => "effort reset to provider default (saved as default)".to_string(),
+                    Some(effort) => format!("effort set to {effort} (saved as default)"),
                 })
             }
             PickerKind::Tool => {
@@ -4007,5 +4023,45 @@ mod slash_tests {
             .find(|command| command.name == "resume")
             .unwrap();
         assert!(!resume.takes_arg);
+    }
+
+    #[test]
+    fn model_and_effort_selections_persist_as_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let runtime =
+            CodeModeRuntime::new(temp.path(), &session.dir, std::collections::BTreeMap::new())
+                .unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        app.apply_picker_value(PickerKind::Model, "provider/model-x")
+            .unwrap();
+        app.apply_picker_value(PickerKind::Effort, "high").unwrap();
+        let saved = Config::load(&home).unwrap();
+        assert_eq!(saved.default_model.as_deref(), Some("provider/model-x"));
+        assert_eq!(saved.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(app.current_model().as_deref(), Some("provider/model-x"));
+        assert_eq!(app.current_effort().as_deref(), Some("high"));
+
+        app.apply_picker_value(PickerKind::Effort, "").unwrap();
+        let saved = Config::load(&home).unwrap();
+        assert_eq!(saved.reasoning_effort, None);
     }
 }
