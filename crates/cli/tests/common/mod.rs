@@ -448,7 +448,13 @@ impl TestEnv {
             .env("MAGPIE_GATEWAY", &self.gateway)
             .env("DOT_CODE_CODE_MODES_DIR", &self.modes)
             .env_remove("MAGPIE_ADDR")
-            .env_remove("OPENAI_API_KEY");
+            .env_remove("OPENAI_API_KEY")
+            // The harness/agent that runs tests may itself be a dot-code session; never let
+            // its identity leak into CLI invocations under test.
+            .env_remove("DOT_CODE_SESSION_ID")
+            .env_remove("DOT_CODE_SESSION_DIR")
+            .env_remove("DOT_CODE_WORKSPACE")
+            .env_remove("DOT_CODE_SESSION_TMP");
         command
     }
 
