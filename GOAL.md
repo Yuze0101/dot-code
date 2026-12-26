@@ -613,6 +613,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   bumped Cargo/npm version to 0.1.2, fixed CI's ambiguous `cargo run` with `--bin dot-code`,
   and aligned README/RELEASING/ARCHITECTURE/install hints for crates.io publishing.
 
+- 2026-12-26: Steer shortcut correction: `↑/↓` is input history again; `Ctrl+Enter` is steer-now
+  (queued head when composer is empty, draft when composer has text). `/queue` Ctrl+Enter steers
+  the selected queued message now; removed the Up-pulls-queued/queued_send_now path. Tests,
+  hints and README updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

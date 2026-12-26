@@ -709,6 +709,22 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Char(c) if ctrl => {
             let _ = c;
         }
+        KeyCode::Enter
+            if ctrl
+                && !alt
+                && app
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.steer.is_some()) =>
+        {
+            if !app.composer_text().trim().is_empty() || !app.composer.attachments.is_empty() {
+                steer_composer_now(app);
+            } else if !app.followups.is_empty() {
+                send_queued_as_steer(app, 0);
+            } else {
+                app.insert_char('\n');
+            }
+        }
         KeyCode::Enter if ctrl || alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
             app.insert_char('\n')
         }
@@ -729,23 +745,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.notice("cancelling turn…");
             } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
-            }
-        }
-        KeyCode::Up
-            if !alt
-                && !ctrl
-                && app.running.is_some()
-                && app.composer_text().trim().is_empty()
-                && !app.followups.is_empty() =>
-        {
-            let index = app.followups.len() - 1;
-            if let Some(draft) = app.remove_followup(index) {
-                app.set_composer_draft(&draft.text, draft.images);
-                app.queued_send_now = true;
-                app.notice(format!(
-                    "editing queued message #{} · Enter sends it now as steer",
-                    index + 1
-                ));
             }
         }
         KeyCode::Up if alt || ctrl => app.history_prev(),
@@ -857,9 +856,8 @@ fn confirm_picker(app: &mut App) {
             && let Some(draft) = app.remove_followup(index)
         {
             app.set_composer_draft(&draft.text, draft.images);
-            app.queued_send_now = true;
             app.notice(format!(
-                "editing queued message #{} · Enter sends it now as steer",
+                "editing queued message #{} in composer (Ctrl+Enter steers now)",
                 index + 1
             ));
         }
@@ -899,32 +897,6 @@ fn queue_move(app: &mut App, delta: isize) {
     }
 }
 
-fn queue_reorder_to_front(app: &mut App) {
-    let Some(index) = app
-        .picker
-        .as_ref()
-        .and_then(|picker| picker.selected_item())
-        .and_then(|item| item.value.parse::<usize>().ok())
-    else {
-        return;
-    };
-    if index == 0 {
-        app.notice("already next in queue");
-        return;
-    }
-    let query = app
-        .picker
-        .as_ref()
-        .map(|picker| picker.query.clone())
-        .unwrap_or_default();
-    app.move_followup(index, -(index as isize));
-    if let Err(error) = app.refresh_queue_picker(query, 0) {
-        app.notice(error);
-    } else {
-        app.notice("moved queued message to front (sent next)");
-    }
-}
-
 fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     if ctrl && matches!(key.code, KeyCode::Char('q')) {
         app.should_quit = true;
@@ -949,7 +921,28 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
         }
         KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
         KeyCode::Enter if ctrl && kind == Some(PickerKind::Queue) => {
-            queue_reorder_to_front(app);
+            let Some(index) = app
+                .picker
+                .as_ref()
+                .and_then(|picker| picker.selected_item())
+                .and_then(|item| item.value.parse::<usize>().ok())
+            else {
+                return;
+            };
+            if send_queued_as_steer(app, index) {
+                let query = app
+                    .picker
+                    .as_ref()
+                    .map(|picker| picker.query.clone())
+                    .unwrap_or_default();
+                let prefer = index.min(app.followups.len().saturating_sub(1));
+                if let Err(error) = app.refresh_queue_picker(query, prefer) {
+                    app.picker = None;
+                    app.notice(error);
+                }
+            } else {
+                app.notice("No running turn to steer");
+            }
         }
         KeyCode::Up if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
             queue_move(app, -1);
@@ -1161,8 +1154,6 @@ fn submit_slash(app: &mut App) {
 }
 
 fn submit(app: &mut App) {
-    let send_now = app.queued_send_now;
-    app.queued_send_now = false;
     let text = app.composer_text().trim().to_string();
     let images = app.take_composer_images();
     if text.is_empty() && images.is_empty() {
@@ -1180,25 +1171,65 @@ fn submit(app: &mut App) {
         app.record_history(&text);
     }
     if app.running.is_some() {
-        let steer = app
-            .running
-            .as_ref()
-            .and_then(|running| running.steer.clone());
-        if send_now && let Some(steer) = steer {
-            let prepared: Vec<PreparedImage> =
-                images.into_iter().map(|image| image.prepared).collect();
-            steer.push(SteerMessage {
-                text,
-                images: prepared,
-            });
-            app.notice("queued message sent now (steered into the running turn)");
-        } else {
-            app.followups.push(QueuedMessage { text, images });
-            app.notice("queued follow-up for after the current turn (/queue to manage; ↑ to edit and send now)");
-        }
+        app.followups.push(QueuedMessage { text, images });
+        app.notice(
+            "queued follow-up for after the current turn (Ctrl+Enter steers now; /queue manages)",
+        );
     } else {
         start_turn(app, text, images);
     }
+}
+
+fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
+    let Some(steer) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.steer.clone())
+    else {
+        return false;
+    };
+    let Some(queued) = app.remove_followup(index) else {
+        return false;
+    };
+    let prepared: Vec<PreparedImage> = queued
+        .images
+        .into_iter()
+        .map(|image| image.prepared)
+        .collect();
+    steer.push(SteerMessage {
+        text: queued.text,
+        images: prepared,
+    });
+    app.notice(format!(
+        "queued message #{} sent now (steered into the running turn)",
+        index + 1
+    ));
+    true
+}
+
+fn steer_composer_now(app: &mut App) {
+    let text = app.composer_text().trim().to_string();
+    let images = app.take_composer_images();
+    if text.is_empty() && images.is_empty() {
+        return;
+    }
+    app.clear_composer();
+    if !text.is_empty() {
+        app.record_history(&text);
+    }
+    let Some(steer) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.steer.clone())
+    else {
+        return;
+    };
+    let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
+    steer.push(SteerMessage {
+        text,
+        images: prepared,
+    });
+    app.notice("draft sent now (steered into the running turn)");
 }
 
 fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
@@ -1322,7 +1353,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_queues_while_running_and_edited_queue_sends_now_as_steer() {
+    fn ctrl_enter_steers_queued_or_draft_while_up_recalls_history() {
         let (tx, _rx) = channel();
         let mut app = App::new(
             Home::at("/tmp/unused-dot-code-home"),
@@ -1338,21 +1369,45 @@ mod tests {
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
+        app.record_history("old prompt");
         app.insert_str("queue me");
         submit(&mut app);
         assert_eq!(app.followups.len(), 1);
         assert!(steer.is_empty());
 
+        // Up recalls input history; it no longer consumes the queued follow-up.
         handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
         assert_eq!(app.composer_text(), "queue me");
-        assert!(app.followups.is_empty());
-        assert!(app.queued_send_now);
+        assert_eq!(app.followups.len(), 1);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        assert_eq!(app.composer_text(), "");
 
-        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        // Ctrl+Enter on an empty composer sends the next queued message now as steer.
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        )
+        .unwrap();
         let messages = steer.drain();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "queue me");
         assert!(app.followups.is_empty());
+
+        // Ctrl+Enter with a draft steers the draft immediately.
+        app.insert_str("draft steer");
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        )
+        .unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "draft steer");
+        assert_eq!(app.composer_text(), "");
     }
 
     #[test]

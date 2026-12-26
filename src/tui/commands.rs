@@ -639,7 +639,7 @@ fn help_text() -> String {
         "/drop <n> · remove transcript item n · /restore · restore last_good.json",
         "/stats · open harness metrics overlay (/stats text prints summary)",
         "/find <text> · search transcript (Ctrl+F opens the search bar)",
-        "/queue · manage queued follow-up messages (Enter edit, Alt+↑↓ reorder, Ctrl+Enter next, Delete remove)",
+        "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
         "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
