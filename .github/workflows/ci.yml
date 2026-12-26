@@ -11,8 +11,9 @@ concurrency:
 
 jobs:
   test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 75
     env:
       # DuckDB/V8 debug info makes GitHub runners run out of disk or bus-error in ld.
@@ -22,7 +23,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - name: linux (self-hosted)
+            os: [self-hosted, linux, x64]
+            experimental: false
+          # Hosted runners cannot start while the account billing limit is unresolved;
+          # keep the cross-platform jobs non-blocking until the runner/billing is back.
+          - name: macos
+            os: macos-latest
+            experimental: true
+          - name: windows
+            os: windows-latest
+            experimental: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

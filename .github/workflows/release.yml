@@ -15,6 +15,7 @@ jobs:
   bundle:
     name: bundle ${{ matrix.triple }}
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.experimental }}
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
@@ -23,12 +24,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - name: linux (self-hosted)
+            os: [self-hosted, linux, x64]
             triple: x86_64-unknown-linux-gnu
-          - os: macos-latest
+            experimental: false
+          # Hosted runners cannot start while the account billing limit is unresolved.
+          - name: macos
+            os: macos-latest
             triple: aarch64-apple-darwin
-          - os: windows-latest
+            experimental: true
+          - name: windows
+            os: windows-latest
             triple: x86_64-pc-windows-msvc
+            experimental: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -50,6 +58,7 @@ jobs:
 
   release:
     needs: bundle
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
