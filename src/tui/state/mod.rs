@@ -45,6 +45,9 @@ pub enum TuiMessage {
         handle: Box<Handle>,
         cell: Box<CellView>,
     },
+    UpdateAvailable {
+        version: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1036,6 +1039,7 @@ pub struct App {
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
     pub followups: Vec<QueuedMessage>,
     pub next_queued_id: u64,
+    pub update_available: Option<String>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
     pub peers: Vec<MemberInfo>,
@@ -1115,6 +1119,7 @@ impl App {
             transcript_images: Vec::new(),
             followups: Vec::new(),
             next_queued_id: 0,
+            update_available: None,
             models: Vec::new(),
             model_error: None,
             peers: Vec::new(),

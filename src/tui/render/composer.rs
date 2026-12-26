@@ -439,6 +439,10 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
         parts.push((" · ".to_string(), dim));
         parts.push((format!("queued {}", app.followups.len()), warn_style()));
     }
+    if let Some(version) = &app.update_available {
+        parts.push((" · ".to_string(), dim));
+        parts.push((format!("↑ {version} update"), success_style()));
+    }
     let mut right: Vec<(String, Style)> = Vec::new();
     if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {
         let (text, style) = match app.context_window.filter(|window| *window > 0) {

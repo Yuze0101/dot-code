@@ -22,9 +22,16 @@ pub struct Config {
     /// Open-web page fetch configuration.
     #[serde(default)]
     pub web: crate::core::web::WebConfig,
+    /// Check GitHub releases for a newer version on TUI startup (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_updates: Option<bool>,
 }
 
 impl Config {
+    pub fn update_check_enabled(&self) -> bool {
+        self.check_updates.unwrap_or(true)
+    }
+
     pub fn load(home: &Home) -> Result<Self> {
         match std::fs::read_to_string(home.config_path()) {
             Ok(text) => Ok(serde_json::from_str(&text)?),

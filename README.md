@@ -120,6 +120,11 @@ the next turn if the current one already ended). `↑/↓` on an empty composer 
 history. `/queue` manages queued follow-ups (Enter edits, Alt+↑↓ reorders, Ctrl+Enter steers the
 selected one now).
 
+On TUI startup dot-code checks GitHub releases in the background (cached for 24h, failures
+cached for 1h) and shows an `↑ vX update` indicator plus a one-time notice when a newer version
+is available. Disable it with `"check_updates": false` in `~/.dot-code/config.json` or
+`DOT_CODE_NO_UPDATE_CHECK=1`.
+
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/run <tool> <code>`, `/context`, `/clear`,
 `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,

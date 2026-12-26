@@ -118,6 +118,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     app.refresh_sessions();
     app.refresh_context();
     app.refresh_peers();
+    spawn_update_check(&app);
     if app
         .info
         .as_ref()
@@ -167,6 +168,19 @@ fn current_session_id(app: &App) -> String {
         .as_ref()
         .map(|info| info.session_id.clone())
         .unwrap_or_default()
+}
+
+fn spawn_update_check(app: &App) {
+    let home = app.home.clone();
+    let config = app.config.clone();
+    let tx = app.tx.clone();
+    thread::spawn(move || {
+        if let Some(status) = crate::host::update::check_for_update(&home, &config) {
+            let _ = tx.send(TuiMessage::UpdateAvailable {
+                version: status.latest,
+            });
+        }
+    });
 }
 
 fn detect_image_picker() -> ImagePicker {
@@ -371,6 +385,18 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 app.followups.remove(0);
                 start_turn(app, next.text, next.images);
             }
+        }
+        TuiMessage::UpdateAvailable { version } => {
+            let display = if version.starts_with('v') {
+                version
+            } else {
+                format!("v{version}")
+            };
+            app.update_available = Some(display.clone());
+            app.notice(format!(
+                "update available: {display} (current v{}) — npm install -g dot-code-cli · cargo install dot-code-cli",
+                env!("CARGO_PKG_VERSION")
+            ));
         }
         TuiMessage::UserCell { handle, cell } => {
             app.running = None;
@@ -1663,6 +1689,30 @@ mod tests {
             dir: PathBuf::from("/tmp"),
         });
         assert_eq!(current_session_id(&app), "current-session-id");
+    }
+
+    #[test]
+    fn update_available_message_sets_indicator_and_notice() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        handle_message(
+            &mut app,
+            TuiMessage::UpdateAvailable {
+                version: "v9.9.9".into(),
+            },
+        );
+        assert_eq!(app.update_available.as_deref(), Some("v9.9.9"));
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("update available: v9.9.9"))
+        );
     }
 
     #[test]

@@ -652,6 +652,13 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   archive step, and updated README/RELEASING/npm docs. Linux (self-hosted) remains required;
   macOS stays non-blocking.
 
+- 2026-12-27: Background update detection: TUI startup spawns a non-blocking GitHub latest
+  release check (`host/update.rs`) with `update-check.json` cache (24h success / 1h failure),
+  semantic tag comparison, one-time notice and persistent `↑ vX update` info-line indicator;
+  configurable via `config.json` `check_updates: false` or `DOT_CODE_NO_UPDATE_CHECK=1`,
+  and `DOT_CODE_UPDATE_URL` for mirrors/tests. Unit tests cover version comparison, fresh/stale
+  cache behavior, opt-out, and TUI message handling. `cargo test --lib` green (183 tests).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
