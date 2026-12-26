@@ -452,7 +452,7 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
         .map(|info| info.cwd.display().to_string())
         .unwrap_or_else(|| app.cwd_for_new.display().to_string());
     let mut parts: Vec<(String, Style)> = vec![("  ".to_string(), dim)];
-    parts.push((model, heading_style()));
+    parts.push((model, accent_style()));
     if let Some(effort) = app.current_effort() {
         parts.push((" · ".to_string(), dim));
         parts.push((effort, Style::default()));
@@ -461,7 +461,7 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     parts.push((tool.to_string(), Style::default()));
     parts.push((" · ".to_string(), dim));
     let cwd_path = std::path::Path::new(&cwd);
-    parts.push((project_name(cwd_path), heading_style()));
+    parts.push((project_name(cwd_path), success_style()));
     if let Some(branch) = git_branch(cwd_path) {
         parts.push((" · ".to_string(), dim));
         parts.push((branch, Style::default()));

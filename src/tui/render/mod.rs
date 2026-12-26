@@ -1629,6 +1629,49 @@ mod tests {
     }
 
     #[test]
+    fn info_line_colors_model_and_project_differently() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("dot-code");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut app = test_app();
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "s".into(),
+            title: "".into(),
+            name: None,
+            role: None,
+            cwd: repo,
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: std::path::PathBuf::from("/tmp"),
+        });
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (row, text) = (0..buffer.area.height)
+            .map(|y| {
+                let row: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                (y, row)
+            })
+            .rev()
+            .find(|(_, row)| row.contains("no model"))
+            .expect("info line visible");
+        let model_x = text.find("no model").unwrap() as u16;
+        let project_x = text.find("dot-code").unwrap() as u16;
+        assert_eq!(buffer[(model_x, row)].fg, Color::Cyan);
+        assert_eq!(buffer[(project_x, row)].fg, Color::Green);
+        assert_ne!(buffer[(model_x, row)].fg, buffer[(project_x, row)].fg);
+    }
+
+    #[test]
     fn git_branch_supports_worktree_gitdir_files_and_detached_heads() {
         let temp = tempfile::tempdir().unwrap();
         let worktree = temp.path().join("worktree");
