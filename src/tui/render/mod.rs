@@ -284,7 +284,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let pending_height = pending_input_height(app, area.width);
     let composer_height = composer_height_for(app, area.width, area.height);
     let chunks = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(2),
         Constraint::Min(3),
         Constraint::Length(1),
         Constraint::Length(pending_height),
@@ -455,16 +455,23 @@ fn header_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         .map(|info| info.cwd.display().to_string())
         .unwrap_or_else(|| app.cwd_for_new.display().to_string());
     let version = env!("CARGO_PKG_VERSION");
+    let permissions = "permissions: unrestricted";
+    let separator = "  ·  ";
+    let reserved = UnicodeWidthStr::width(separator) + UnicodeWidthStr::width(permissions);
+    let path_budget = width.saturating_sub(2 + reserved).max(4);
     vec![
         Line::from(vec![
             Span::styled("  >_ ", accent_style()),
             Span::styled(format!("dot-code (v{version})"), accent_style()),
         ]),
-        Line::from(Span::styled(
-            format!("  {}", truncate_display(&cwd, width.saturating_sub(2))),
-            Style::default(),
-        )),
-        Line::from(Span::styled("  permissions: unrestricted", dim_style())),
+        Line::from(vec![
+            Span::styled(
+                format!("  {}", truncate_display(&cwd, path_budget)),
+                Style::default(),
+            ),
+            Span::styled(separator, dim_style()),
+            Span::styled(permissions, dim_style()),
+        ]),
     ]
 }
 
@@ -1544,7 +1551,7 @@ mod tests {
     }
 
     #[test]
-    fn header_is_plain_three_line_codex_style() {
+    fn header_is_plain_two_line_codex_style() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(
             crate::host::Home::at("/tmp/unused-dot-code-home"),
@@ -1566,12 +1573,88 @@ mod tests {
             dir: std::path::PathBuf::from("/tmp"),
         });
         let lines = header_lines(&app, 100);
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
         let first = line_text(&lines[0]);
         assert!(first.contains(">_ dot-code (v"), "{first}");
-        assert!(line_text(&lines[1]).contains("/home/dev/dot-code"));
-        assert!(line_text(&lines[2]).contains("permissions: unrestricted"));
+        let second = line_text(&lines[1]);
+        assert!(second.contains("/home/dev/dot-code"), "{second}");
+        assert!(second.contains("permissions: unrestricted"), "{second}");
+        assert!(
+            second.find("/home/dev/dot-code") < second.find("permissions: unrestricted"),
+            "permissions follows the full path: {second}"
+        );
         assert!(!first.contains('⠿'));
+    }
+
+    #[test]
+    fn info_line_shows_project_name_and_git_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("dot-code");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/tui-polish\n").unwrap();
+        let mut app = test_app();
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: repo.clone(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: std::path::PathBuf::from("/tmp"),
+        });
+        let rows = render_rows(&mut app, 100, 24);
+        let info = rows
+            .iter()
+            .rev()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("no model"))
+            .expect("info line visible");
+        assert!(info.contains("dot-code"), "{info}");
+        assert!(info.contains("feat/tui-polish"), "{info}");
+        assert!(!info.contains("📁"), "no unicode icon: {info}");
+        assert!(!info.contains("⎇"), "no unicode icon: {info}");
+        assert!(
+            !info.contains(&repo.display().to_string()),
+            "full path is not repeated in the info line: {info}"
+        );
+        let header = render_rows(&mut app, 100, 24)
+            .into_iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("permissions: unrestricted"))
+            .expect("header line visible");
+        assert!(header.contains(&repo.display().to_string()), "{header}");
+    }
+
+    #[test]
+    fn git_branch_supports_worktree_gitdir_files_and_detached_heads() {
+        let temp = tempfile::tempdir().unwrap();
+        let worktree = temp.path().join("worktree");
+        let git_dir = temp.path().join(".git/worktrees/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../.git/worktrees/worktree\n",
+        )
+        .unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/fix/window\n").unwrap();
+        assert_eq!(git_branch(&worktree).as_deref(), Some("fix/window"));
+
+        let detached = temp.path().join("detached");
+        std::fs::create_dir_all(detached.join(".git")).unwrap();
+        std::fs::write(
+            detached.join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&detached).as_deref(), Some("@0123456"));
+
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(git_branch(&plain), None);
     }
 
     #[test]

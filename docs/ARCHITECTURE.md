@@ -292,9 +292,9 @@ calls via a linked cancel token (SSE lines are read on a worker thread so the ag
 cancellation every 50 ms); leftover messages start the next turn after `Done` restores the
 handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Layout is five vertical bands: a 3-line plain header (`>_ dot-code (v…)`, cwd, `permissions:
-unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`), a one-line
-info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
+Layout is five vertical bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
+`permissions: unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`),
+a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
 `Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
 auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below
 (failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
@@ -320,7 +320,8 @@ composer share the full-width dark slab (`❯` prompt, 2-column horizontal paddi
 also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
 slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
 there is no permanent scrollbar/info strip/header badge. The info footer shows `model · effort ·
-tool · cwd · session` plus context warning at >=70% (a manual `/window` override adds `· manual`
+tool · project · branch · session` (branch read from the repo's `.git/HEAD`, including
+worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`
 and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
 with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),

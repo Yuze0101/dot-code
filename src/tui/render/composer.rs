@@ -379,6 +379,62 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
+fn project_name(cwd: &std::path::Path) -> String {
+    cwd.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| cwd.display().to_string())
+}
+
+pub(super) fn git_branch(cwd: &std::path::Path) -> Option<String> {
+    let mut dir = Some(cwd);
+    while let Some(current) = dir {
+        let dot_git = current.join(".git");
+        if dot_git.is_dir() {
+            return branch_from_git_dir(&dot_git);
+        }
+        if dot_git.is_file() {
+            let contents = std::fs::read_to_string(&dot_git).ok()?;
+            let target = contents
+                .lines()
+                .next()?
+                .trim()
+                .strip_prefix("gitdir:")?
+                .trim();
+            let target = std::path::Path::new(target);
+            let git_dir = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                current.join(target)
+            };
+            return branch_from_git_dir(&git_dir);
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+fn branch_from_git_dir(git_dir: &std::path::Path) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        let name = reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| reference.strip_prefix("refs/"))
+            .unwrap_or(reference);
+        if name.is_empty() {
+            return None;
+        }
+        return Some(name.to_string());
+    }
+    if head.len() >= 7 && head.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Some(format!("@{}", &head[..7]));
+    }
+    None
+}
+
 pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width as usize;
     let dim = dim_style();
@@ -404,7 +460,12 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     parts.push((" · ".to_string(), dim));
     parts.push((tool.to_string(), Style::default()));
     parts.push((" · ".to_string(), dim));
-    parts.push((cwd.clone(), dim));
+    let cwd_path = std::path::Path::new(&cwd);
+    parts.push((project_name(cwd_path), heading_style()));
+    if let Some(branch) = git_branch(cwd_path) {
+        parts.push((" · ".to_string(), dim));
+        parts.push((branch, Style::default()));
+    }
     if let Some(info) = &app.info {
         let title = info.title.trim();
         let cwd_tail = std::path::Path::new(&cwd)
