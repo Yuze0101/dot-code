@@ -2137,11 +2137,7 @@ last edit: {}",
                     .first_delta_ms
                     .map(|ms| format!("{:.2}s", ms as f64 / 1000.0))
                     .unwrap_or_else(|| "-".to_string());
-                let speed = if request.duration_ms > 0 {
-                    request.output_tokens as f64 / (request.duration_ms as f64 / 1000.0)
-                } else {
-                    0.0
-                };
+                let speed = request.output_tokens_per_sec();
                 detail.push_str(&format!(
                     "  step {} · {:.2}s · {:.1} tok/s · first {}\n",
                     request.step,

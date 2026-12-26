@@ -55,6 +55,26 @@ pub struct RequestMetric {
     pub reasoning_chars: usize,
 }
 
+impl RequestMetric {
+    /// Time spent streaming output after the first delta; falls back to the
+    /// full request duration when the provider never reported a first delta.
+    pub fn generation_ms(&self) -> u64 {
+        match self.first_delta_ms {
+            Some(first) if first < self.duration_ms => self.duration_ms - first,
+            _ => self.duration_ms,
+        }
+    }
+
+    /// Decode speed for this request, excluding time-to-first-token.
+    pub fn output_tokens_per_sec(&self) -> f64 {
+        let generation_ms = self.generation_ms();
+        if generation_ms == 0 {
+            return 0.0;
+        }
+        self.output_tokens as f64 / (generation_ms as f64 / 1000.0)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ToolCallMetric {
     pub tool: String,
@@ -478,6 +498,7 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
     let mut summary = StatsSummary::default();
     let mut first_delta_sum = 0u64;
     let mut first_delta_count = 0usize;
+    let mut generation_ms = 0u64;
     for record in records {
         summary.turns += 1;
         match record.status.as_str() {
@@ -520,6 +541,7 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
         summary.model_requests += record.requests.len();
         summary.model_request_ms += request_ms;
         for request in &record.requests {
+            generation_ms += request.generation_ms();
             if let Some(first) = request.first_delta_ms {
                 first_delta_sum += first;
                 first_delta_count += 1;
@@ -604,9 +626,9 @@ pub fn aggregate(records: &[TurnMetrics]) -> StatsSummary {
     if summary.input_tokens > 0 {
         summary.cache_hit_rate = summary.cached_tokens as f64 / summary.input_tokens as f64;
     }
-    if summary.model_request_ms > 0 {
+    if generation_ms > 0 {
         summary.output_tokens_per_sec =
-            summary.output_tokens as f64 / (summary.model_request_ms as f64 / 1000.0);
+            summary.output_tokens as f64 / (generation_ms as f64 / 1000.0);
     }
     summary
 }
@@ -1146,6 +1168,67 @@ mod tests {
         assert_eq!((summary.lines_added, summary.lines_removed), (5, 1));
         assert!(format_summary(&summary).contains("edited files: 2 · +5 -1"));
         assert!(format_visual_summary(&summary, &[]).contains("edited files 2 · +5 -1"));
+    }
+
+    #[test]
+    fn decode_speed_excludes_time_to_first_token() {
+        let request = RequestMetric {
+            duration_ms: 1_000,
+            first_delta_ms: Some(400),
+            output_tokens: 60,
+            ..Default::default()
+        };
+        assert_eq!(request.generation_ms(), 600);
+        assert!((request.output_tokens_per_sec() - 100.0).abs() < 1e-9);
+
+        let non_streaming = RequestMetric {
+            duration_ms: 500,
+            first_delta_ms: None,
+            output_tokens: 25,
+            ..Default::default()
+        };
+        assert_eq!(non_streaming.generation_ms(), 500);
+        assert!((non_streaming.output_tokens_per_sec() - 50.0).abs() < 1e-9);
+
+        let single_chunk = RequestMetric {
+            duration_ms: 200,
+            first_delta_ms: Some(200),
+            output_tokens: 10,
+            ..Default::default()
+        };
+        assert_eq!(single_chunk.generation_ms(), 200);
+        assert!((single_chunk.output_tokens_per_sec() - 50.0).abs() < 1e-9);
+
+        let records = vec![TurnMetrics {
+            status: "completed".into(),
+            usage: Usage {
+                output_tokens: 90,
+                ..Default::default()
+            },
+            requests: vec![
+                RequestMetric {
+                    duration_ms: 1_000,
+                    first_delta_ms: Some(400),
+                    output_tokens: 60,
+                    ..Default::default()
+                },
+                RequestMetric {
+                    duration_ms: 700,
+                    first_delta_ms: Some(500),
+                    output_tokens: 30,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }];
+        let summary = aggregate(&records);
+        assert_eq!(summary.model_request_ms, 1_700);
+        // 90 tokens over 600ms + 200ms of streaming, not 1.7s of wall time.
+        assert!(
+            (summary.output_tokens_per_sec - 112.5).abs() < 1e-9,
+            "speed={}",
+            summary.output_tokens_per_sec
+        );
     }
 
     #[test]
