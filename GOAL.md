@@ -592,6 +592,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `transcript.json` as user messages with `AgentEvent::Steer` displayed inline; leftovers start
   the next turn after Done. Tests: TUI Esc/steer tests + agent steer append test.
 
+- 2026-12-26: Queue-by-default follow-ups with steer conversion (Claude-style): Enter while a
+  turn is running queues into `followups`; `↑` on an empty composer (or `/queue` Enter) pulls the
+  last queued message into the editor with `queued_send_now`; Enter then pushes it into the
+  running turn's `SteerQueue` instead of re-queueing. Composer hints and README updated; TUI test
+  covers queue → ↑ → Enter → steer.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

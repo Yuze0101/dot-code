@@ -1021,6 +1021,7 @@ pub struct App {
     pub pointer: PointerState,
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
     pub followups: Vec<QueuedMessage>,
+    pub queued_send_now: bool,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
     pub peers: Vec<MemberInfo>,
@@ -1080,6 +1081,7 @@ impl App {
             pointer: PointerState::default(),
             transcript_images: Vec::new(),
             followups: Vec::new(),
+            queued_send_now: false,
             models: Vec::new(),
             model_error: None,
             peers: Vec::new(),
@@ -1151,6 +1153,7 @@ impl App {
         self.composer.attachments.clear();
         self.slash_selected = 0;
         self.composer.history_index = None;
+        self.queued_send_now = false;
     }
 
     pub fn attach_image(&mut self, name: String, data: &[u8]) -> Result<(), String> {

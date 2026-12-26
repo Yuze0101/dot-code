@@ -105,10 +105,11 @@ the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/cont
 `/peers`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
-Typing while a turn is running **steers** it: the message is queued and appended to
-`transcript.json` as a user message before the next model step (unconsumed steers start the
-next turn after the current one ends). `/run` cells and explicit follow-ups use the follow-up
-queue.
+Typing while a turn is running queues a follow-up (sent after the turn ends). To **steer** the
+running turn instead, press `↑` on an empty composer (or pick the message in `/queue` and press
+Enter) to pull the last queued message into the editor; pressing Enter then sends it as a steer
+message: it is appended to `transcript.json` as a user message before the next model step (and
+starts the next turn if the current turn ends first). `/queue` manages queued follow-ups.
 
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/run <tool> <code>`, `/context`, `/clear`,

@@ -728,6 +728,23 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.clear_composer();
             }
         }
+        KeyCode::Up
+            if !alt
+                && !ctrl
+                && app.running.is_some()
+                && app.composer_text().trim().is_empty()
+                && !app.followups.is_empty() =>
+        {
+            let index = app.followups.len() - 1;
+            if let Some(draft) = app.remove_followup(index) {
+                app.set_composer_draft(&draft.text, draft.images);
+                app.queued_send_now = true;
+                app.notice(format!(
+                    "editing queued message #{} · Enter sends it now as steer",
+                    index + 1
+                ));
+            }
+        }
         KeyCode::Up if alt || ctrl => app.history_prev(),
         KeyCode::Down if alt || ctrl => app.history_next(),
         KeyCode::Up => app.scroll_up(1),
@@ -825,7 +842,11 @@ fn confirm_picker(app: &mut App) {
             && let Some(draft) = app.remove_followup(index)
         {
             app.set_composer_draft(&draft.text, draft.images);
-            app.notice(format!("editing queued message #{} in composer", index + 1));
+            app.queued_send_now = true;
+            app.notice(format!(
+                "editing queued message #{} · Enter sends it now as steer",
+                index + 1
+            ));
         }
         return;
     }
@@ -1125,6 +1146,8 @@ fn submit_slash(app: &mut App) {
 }
 
 fn submit(app: &mut App) {
+    let send_now = app.queued_send_now;
+    app.queued_send_now = false;
     let text = app.composer_text().trim().to_string();
     let images = app.take_composer_images();
     if text.is_empty() && images.is_empty() {
@@ -1141,20 +1164,23 @@ fn submit(app: &mut App) {
     if !text.is_empty() {
         app.record_history(&text);
     }
-    let steer = app
-        .running
-        .as_ref()
-        .and_then(|running| running.steer.clone());
-    if let Some(steer) = steer {
-        let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
-        steer.push(SteerMessage {
-            text,
-            images: prepared,
-        });
-        app.notice("steered the running turn (applied before the next model step)");
-    } else if app.running.is_some() {
-        app.followups.push(QueuedMessage { text, images });
-        app.notice("queued follow-up for after the current turn (/queue to manage)");
+    if app.running.is_some() {
+        let steer = app
+            .running
+            .as_ref()
+            .and_then(|running| running.steer.clone());
+        if send_now && let Some(steer) = steer {
+            let prepared: Vec<PreparedImage> =
+                images.into_iter().map(|image| image.prepared).collect();
+            steer.push(SteerMessage {
+                text,
+                images: prepared,
+            });
+            app.notice("queued message sent now (steered into the running turn)");
+        } else {
+            app.followups.push(QueuedMessage { text, images });
+            app.notice("queued follow-up for after the current turn (/queue to manage; ↑ to edit and send now)");
+        }
     } else {
         start_turn(app, text, images);
     }
@@ -1259,7 +1285,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_steers_into_running_turn_instead_of_queueing() {
+    fn enter_queues_while_running_and_edited_queue_sends_now_as_steer() {
         let (tx, _rx) = channel();
         let mut app = App::new(
             Home::at("/tmp/unused-dot-code-home"),
@@ -1275,12 +1301,21 @@ mod tests {
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
-        app.insert_str("change course");
+        app.insert_str("queue me");
         submit(&mut app);
+        assert_eq!(app.followups.len(), 1);
+        assert!(steer.is_empty());
+
+        handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "queue me");
         assert!(app.followups.is_empty());
+        assert!(app.queued_send_now);
+
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
         let messages = steer.drain();
         assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].text, "change course");
+        assert_eq!(messages[0].text, "queue me");
+        assert!(app.followups.is_empty());
     }
 
     #[test]
