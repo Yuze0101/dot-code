@@ -1248,8 +1248,153 @@ fn preview_text(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::code_mode::CodeModeRuntime;
+    use crate::core::config::Connection;
+    use crate::core::provider::{ModelInfo, ProviderKind, ProviderOutput};
     use crate::core::session::FileTranscriptStore;
     use crate::core::steer::SteerMessage;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedProvider {
+        calls: Arc<AtomicUsize>,
+        steer: Option<SteerQueue>,
+        queue: Option<SteerQueue>,
+        mode: &'static str,
+    }
+
+    impl Provider for ScriptedProvider {
+        fn name(&self) -> &'static str {
+            "scripted"
+        }
+
+        fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+            Ok(Vec::new())
+        }
+
+        fn complete(
+            &self,
+            request: &ProviderRequest<'_>,
+            emit: &mut dyn FnMut(StreamEvent),
+        ) -> Result<ProviderOutput, ProviderError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.mode {
+                "steer" => {
+                    if call == 0 {
+                        emit(StreamEvent::TextDelta("partial".into()));
+                        if let Some(steer) = &self.steer {
+                            steer.push(SteerMessage {
+                                id: None,
+                                text: "steer now".into(),
+                                images: Vec::new(),
+                            });
+                        }
+                        for _ in 0..100 {
+                            if request.cancel.is_cancelled() {
+                                return Err(ProviderError::cancelled());
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        panic!("steer did not cancel the in-flight provider request");
+                    }
+                    assert!(
+                        request
+                            .items
+                            .iter()
+                            .any(|item| item.to_string().contains("steer now"))
+                    );
+                    Ok(ProviderOutput {
+                        items: vec![crate::core::context::assistant_message("steered done")],
+                        text: "steered done".into(),
+                        usage: Usage::default(),
+                        truncated: None,
+                        refused: None,
+                    })
+                }
+                "queue_before_tool" => {
+                    if call == 0 {
+                        if let Some(queue) = &self.queue {
+                            queue.push(SteerMessage {
+                                id: Some(1),
+                                text: "queued now".into(),
+                                images: Vec::new(),
+                            });
+                        }
+                        let item = crate::core::context::function_call("call_1", "bash", "{}");
+                        Ok(ProviderOutput {
+                            items: vec![item],
+                            text: String::new(),
+                            usage: Usage::default(),
+                            truncated: None,
+                            refused: None,
+                        })
+                    } else {
+                        let items = request
+                            .items
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        assert!(
+                            items.contains(
+                                "[skipped before this tool call: queued follow-up arrived]"
+                            )
+                        );
+                        assert!(items.contains("queued now"));
+                        Ok(ProviderOutput {
+                            items: vec![crate::core::context::assistant_message("queued done")],
+                            text: "queued done".into(),
+                            usage: Usage::default(),
+                            truncated: None,
+                            refused: None,
+                        })
+                    }
+                }
+                other => panic!("unknown scripted mode {other}"),
+            }
+        }
+    }
+
+    fn run_scripted_turn(
+        mode: &'static str,
+        steer: Option<&SteerQueue>,
+        queue: Option<&SteerQueue>,
+    ) -> (TurnOutcome, Vec<AgentEvent>, usize) {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut runtime =
+            CodeModeRuntime::new(temp.path(), &session_dir, Default::default()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedProvider {
+            calls: calls.clone(),
+            steer: steer.cloned(),
+            queue: queue.cloned(),
+            mode,
+        };
+        let config = AgentConfig {
+            connection: Connection::new(ProviderKind::Responses, "http://127.0.0.1:1", "mock"),
+            tools: Vec::new(),
+            auto: false,
+            max_steps: 4,
+        };
+        let mut agent = Agent {
+            store: &mut store,
+            runtime: &mut runtime,
+            config,
+            provider: Box::new(provider),
+            base_effort: None,
+            applied_effort: None,
+        };
+        let cancel = CancelToken::new();
+        let mut events = Vec::new();
+        let mut emit = |event: AgentEvent| events.push(event);
+        let outcome = agent
+            .run_turn("start", &[], &cancel, steer, queue, None, &mut emit)
+            .unwrap();
+        (outcome, events, calls.load(Ordering::SeqCst))
+    }
 
     #[test]
     fn steers_are_appended_as_user_messages_in_order() {
@@ -1310,5 +1455,30 @@ mod tests {
         assert!(queue.is_empty());
         let saved = store.load().unwrap();
         assert_eq!(saved.items.len(), 1);
+    }
+    #[test]
+    fn steer_interrupts_inflight_provider_and_retries_with_message() {
+        let steer = SteerQueue::new();
+        let (outcome, events, calls) = run_scripted_turn("steer", Some(&steer), None);
+        assert_eq!(calls, 2);
+        assert_eq!(outcome.final_text, "steered done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Steer { text, .. } if text == "steer now"
+        )));
+        assert!(steer.is_empty());
+    }
+
+    #[test]
+    fn queued_followup_is_injected_before_tool_call() {
+        let queue = SteerQueue::new();
+        let (outcome, events, calls) = run_scripted_turn("queue_before_tool", None, Some(&queue));
+        assert_eq!(calls, 2);
+        assert_eq!(outcome.final_text, "queued done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Queued { text, .. } if text == "queued now"
+        )));
+        assert!(queue.is_empty());
     }
 }

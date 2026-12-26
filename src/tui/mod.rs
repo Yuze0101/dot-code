@@ -50,6 +50,8 @@ struct TermGuard;
 impl Drop for TermGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
+        #[cfg(unix)]
+        let _ = execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
         let _ = execute!(
             io::stdout(),
             LeaveAlternateScreen,
@@ -136,6 +138,14 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             EnableMouseCapture,
             crossterm::event::EnableBracketedPaste
         )?;
+        #[cfg(unix)]
+        {
+            use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+            let _ = execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            );
+        }
         let _guard = TermGuard;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
@@ -735,9 +745,30 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Enter if ctrl || alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
             app.insert_char('\n')
         }
-        KeyCode::Enter => submit(app),
+        KeyCode::Enter => {
+            if app.composer_text().trim().is_empty()
+                && app.composer.attachments.is_empty()
+                && !app.followups.is_empty()
+                && app
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.steer.is_some())
+            {
+                send_queued_as_steer(app, 0);
+            } else {
+                submit(app);
+            }
+        }
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete(),
+        KeyCode::Left
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                && !ctrl
+                && !alt
+                && !app.followups.is_empty() =>
+        {
+            edit_last_queued(app);
+        }
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
         KeyCode::Home => app.composer.cursor = 0,
@@ -753,6 +784,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
             }
+        }
+        KeyCode::Up if alt && !ctrl && !app.followups.is_empty() => {
+            edit_last_queued(app);
         }
         KeyCode::Up if alt || ctrl => app.history_prev(),
         KeyCode::Down if alt || ctrl => app.history_next(),
@@ -1228,6 +1262,21 @@ fn remove_followup_at(app: &mut App, index: usize) -> Option<QueuedMessage> {
     Some(removed)
 }
 
+fn edit_last_queued(app: &mut App) -> bool {
+    let Some(index) = app.followups.len().checked_sub(1) else {
+        return false;
+    };
+    let Some(draft) = remove_followup_at(app, index) else {
+        return false;
+    };
+    app.set_composer_draft(&draft.text, draft.images);
+    app.notice(format!(
+        "queued message #{} recalled into composer (withdrawn from queue)",
+        index + 1
+    ));
+    true
+}
+
 fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
     let Some(steer) = app
         .running
@@ -1463,6 +1512,74 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "draft steer");
         assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
+    fn queued_messages_can_be_withdrawn_with_codex_shortcuts() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("first queued");
+        submit(&mut app);
+        app.insert_str("second queued");
+        submit(&mut app);
+        assert_eq!(app.followups.len(), 2);
+        assert_eq!(queue.len(), 2);
+
+        handle_key(&mut app, KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)).unwrap();
+        assert_eq!(app.composer_text(), "second queued");
+        assert_eq!(app.followups.len(), 1);
+        assert_eq!(queue.len(), 1);
+
+        app.clear_composer();
+        handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)).unwrap();
+        assert_eq!(app.composer_text(), "first queued");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
+        assert!(steer.is_empty());
+    }
+
+    #[test]
+    fn plain_enter_on_empty_composer_steers_queued_fallback() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("queued fallback");
+        submit(&mut app);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "queued fallback");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
     }
 
     #[test]

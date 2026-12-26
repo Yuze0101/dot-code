@@ -1,7 +1,8 @@
 use super::{ProviderConfig, ProviderError, ProviderErrorKind};
 use crate::core::cancel::CancelToken;
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 type SseCallback<'a> = dyn FnMut(Option<&str>, &str) -> Result<(), ProviderError> + 'a;
@@ -76,11 +77,36 @@ pub(crate) fn post_sse(
         }
     };
     let reader = BufReader::new(response.into_reader());
-    read_sse(reader, cancel, config.stream_timeout, on_event)
+    // Read SSE lines on a worker thread so the agent can abort a blocked
+    // stream promptly when a steer arrives (a socket read with the full idle
+    // timeout would otherwise delay steering by up to stream_timeout).
+    let (tx, rx) = mpsc::channel::<Result<Option<String>, std::io::Error>>();
+    let _reader_thread = std::thread::spawn(move || {
+        let mut reader = reader;
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    break;
+                }
+                Ok(_) => {
+                    if tx.send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                    break;
+                }
+            }
+        }
+    });
+    read_sse(rx, cancel, config.stream_timeout, on_event)
 }
 
-fn read_sse<R: Read>(
-    mut reader: BufReader<R>,
+fn read_sse(
+    rx: mpsc::Receiver<Result<Option<String>, std::io::Error>>,
     cancel: &CancelToken,
     idle_timeout: Duration,
     on_event: &mut SseCallback<'_>,
@@ -88,16 +114,44 @@ fn read_sse<R: Read>(
     let mut event_name: Option<String> = None;
     let mut data = String::new();
     let mut last_data = Instant::now();
+    let mut last_activity = Instant::now();
     let grace = idle_timeout.saturating_mul(KEEPALIVE_GRACE_CYCLES);
     loop {
         if cancel.is_cancelled() {
             return Err(ProviderError::cancelled());
         }
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).map_err(|error| {
-            if cancel.is_cancelled() {
-                ProviderError::cancelled()
-            } else {
+        let next = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(next) => next,
+            Err(RecvTimeoutError::Timeout) => {
+                if last_activity.elapsed() >= idle_timeout {
+                    return Err(ProviderError::new(
+                        ProviderErrorKind::Retryable,
+                        format!(
+                            "stream idle for {:.3}s without data",
+                            idle_timeout.as_secs_f64()
+                        ),
+                    )
+                    .as_stream());
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => Ok(None),
+        };
+        let line = match next {
+            Ok(Some(line)) => line,
+            Ok(None) => {
+                if !data.is_empty() {
+                    let payload = data.trim_end_matches('\n');
+                    if !payload.is_empty() {
+                        on_event(event_name.as_deref(), payload)?;
+                    }
+                }
+                return Ok(());
+            }
+            Err(error) => {
+                if cancel.is_cancelled() {
+                    return Err(ProviderError::cancelled());
+                }
                 let message = if matches!(
                     error.kind(),
                     std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
@@ -109,18 +163,13 @@ fn read_sse<R: Read>(
                 } else {
                     format!("stream read failed: {error}")
                 };
-                ProviderError::new(ProviderErrorKind::Retryable, message).as_stream()
+                return Err(ProviderError::new(ProviderErrorKind::Retryable, message).as_stream());
             }
-        })?;
-        if read == 0 {
-            if !data.is_empty() {
-                let payload = data.trim_end_matches('\n');
-                if !payload.is_empty() {
-                    on_event(event_name.as_deref(), payload)?;
-                }
-            }
-            return Ok(());
+        };
+        if cancel.is_cancelled() {
+            return Err(ProviderError::cancelled());
         }
+        last_activity = Instant::now();
         let line = line.trim_end_matches(['\r', '\n']);
         if is_keepalive_line(line) {
             if last_data.elapsed() >= grace {

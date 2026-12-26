@@ -629,6 +629,17 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   queue/steer queue ops, linked cancel token, agent queued/steer append + TUI sync; README,
   ARCHITECTURE, hints updated. `cargo test --lib` green (168 tests).
 
+- 2026-12-27: Queue/steer UX follow-up (Codex-aligned): queued follow-ups render above the
+  composer with real message previews ("Messages to be submitted after next tool call",
+  truncated lines, image markers) and `Shift+←` / `Alt+↑` withdraw the last queued message
+  back into the composer; TUI enables the kitty keyboard enhancement protocol
+  (`DISAMBIGUATE_ESCAPE_CODES`) so Ctrl+Enter actually reaches the app in Ghostty/kitty-like
+  terminals, with plain-Enter-empty-composer steer fallback for legacy terminals. Steer
+  cancellation is now responsive during blocked SSE reads (worker-thread reader + 50 ms poll on
+  the linked cancel flag) instead of waiting for the 60s stream idle timeout. Added mock-provider
+  agent tests for in-flight provider steer interruption and queue-before-tool injection, plus
+  TUI recall/preview/fallback tests. `cargo test --lib` green (173 tests).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
