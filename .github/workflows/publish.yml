@@ -21,52 +21,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish-crates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    environment: crates io release
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.tag }}
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Publish workspace crates in dependency order
-        if: env.CARGO_REGISTRY_TOKEN != ''
-        run: |
-          publish_one() {
-            local crate="$1" attempt=1 out
-            while true; do
-              if out=$(cargo publish -p "$crate" --locked 2>&1); then
-                echo "published $crate"
-                return 0
-              fi
-              printf '%s\n' "$out" | tail -4
-              if printf '%s' "$out" | grep -qi 'already'; then
-                echo "skip $crate (already published)"
-                return 0
-              fi
-              if printf '%s' "$out" | grep -qE '429|Too Many Requests'; then
-                echo "rate limited on $crate; waiting 65s"
-                sleep 65
-                continue
-              fi
-              if [ "$attempt" -ge 6 ]; then
-                echo "::error::publish $crate failed"
-                return 1
-              fi
-              attempt=$((attempt + 1))
-              sleep 20
-            done
-          }
-          for crate in dot-code-protocol dot-code-peering dot-code-core dot-code-host \
-            dot-code-acp dot-code-tui \
-            dot-code-worker-bash dot-code-worker-javascript dot-code-worker-sql \
-            dot-code-cli; do
-            publish_one "$crate" || exit 1
-          done
-
   publish-npm:
     runs-on: ubuntu-latest
     timeout-minutes: 30

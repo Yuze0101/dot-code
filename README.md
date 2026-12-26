@@ -10,19 +10,16 @@ Linux, macOS and Windows; Rust only.
 ## Install
 
 ```sh
-# npm / bun (downloads the prebuilt bundle for your platform)
+# npm / bun (postinstall downloads the prebuilt bundle for your platform)
 npm install -g dot-code
 bun add -g dot-code
-
-# crates.io
-cargo install dot-code-cli
-cargo install dot-code-worker-bash dot-code-worker-javascript dot-code-worker-sql
 
 # or grab dot-code-<triple>.tar.gz|zip from the GitHub release and run the bundled dot-code
 ```
 
-`dot-code` finds its workers beside itself (`code_modes/*.toml` next to the binary, or
-`DOT_CODE_CODE_MODES_DIR`). Run `dot-code` with no arguments for the TUI.
+The Rust crates are workspace-internal and not published to crates.io. `dot-code` finds its
+workers beside itself (`code_modes/*.toml` next to the binary, or `DOT_CODE_CODE_MODES_DIR`).
+Run `dot-code` with no arguments for the TUI.
 
 It talks to a local magpie gateway at `http://127.0.0.1:3425/v1` by default
 (`MAGPIE_GATEWAY`, `MAGPIE_ADDR` or `config.json` `gateway` override it); no provider logins

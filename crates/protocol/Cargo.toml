@@ -3,6 +3,7 @@ name = "dot-code-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Protocol v1 wire types, framing and the worker SDK for dot-code code modes"
 repository.workspace = true
 keywords = ["dot-code", "protocol", "agent"]

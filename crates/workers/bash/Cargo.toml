@@ -3,6 +3,7 @@ name = "dot-code-worker-bash"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Bash code-mode worker for dot-code"
 repository.workspace = true
 keywords = ["dot-code", "bash", "code-mode"]

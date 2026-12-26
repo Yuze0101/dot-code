@@ -3,6 +3,7 @@ name = "dot-code-worker-javascript"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "JavaScript (V8) code-mode worker for dot-code"
 repository.workspace = true
 keywords = ["dot-code", "javascript", "code-mode"]

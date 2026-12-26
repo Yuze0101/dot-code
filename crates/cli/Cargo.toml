@@ -3,6 +3,7 @@ name = "dot-code-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Command-line and TUI harness for dot-code"
 repository.workspace = true
 keywords = ["dot-code", "agent", "cli"]

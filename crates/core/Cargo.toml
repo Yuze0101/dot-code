@@ -3,6 +3,7 @@ name = "dot-code-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "Agent loop, transcript store, provider clients and code-mode runtime for dot-code"
 repository.workspace = true
 keywords = ["dot-code", "agent", "llm"]

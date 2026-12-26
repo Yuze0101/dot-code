@@ -559,6 +559,13 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   waits on `CARGO_REGISTRY_TOKEN` and `NPM_TOKEN` repository secrets (publish steps skip while unset) —
   no tokens are available on this machine.
 
+- 2026-12-26: Simplified distribution to npm + GitHub release bundles only: dropped crates.io
+  publishing (publish.yml is npm-only; crates carry `publish = false` again; the five crates
+  that slipped out at 0.1.0 — protocol, peering, core, host, acp — are yanked via the one-off
+  `yank.yml` workflow). README install section lists npm/bun + release bundle only. Version
+  0.1.1; a tag push builds the per-OS bundles, attaches them to the release, then publishes the
+  `dot-code` npm wrapper (needs the `NPM_TOKEN` secret).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
