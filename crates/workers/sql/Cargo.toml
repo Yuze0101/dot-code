@@ -3,8 +3,10 @@ name = "dot-code-worker-sql"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
-build = "../bundle.rs"
+description = "SQL (DuckDB) code-mode worker for dot-code"
+repository.workspace = true
+keywords = ["dot-code", "sql", "code-mode"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "dot-code-sql"

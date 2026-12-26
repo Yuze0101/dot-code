@@ -2,3 +2,8 @@
 /dist
 *.tmp
 .DS_Store
+
+# npm wrapper build artifacts
+npm/node_modules
+npm/.npmrc
+npm/bin/native

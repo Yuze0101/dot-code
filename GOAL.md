@@ -538,6 +538,17 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   up to 250 ms of stray replies; PTY repro verified for out-of-order replies at 30/100/200 ms,
   in-order replies and no reply, with `/help` typing still working.
 
+- 2026-12-26: Release plumbing: crates.io metadata for the 10 publishable crates (description,
+  repository, keywords, categories; `publish = false` dropped; workspace path deps carry
+  `version = "0.1.0"`; worker build scripts moved from `crates/workers/bundle.rs` into each
+  crate), `npm/` wrapper package (`dot-code`, postinstall downloads the platform bundle from
+  GitHub releases, `bin/dot-code.js` launcher; `bun publish` packs it), and
+  `.github/workflows/release.yml` (tag `v*` → per-OS release bundles + GitHub release →
+  `cargo publish` in dependency order + `bun publish`, publish steps skipped while
+  `CARGO_REGISTRY_TOKEN`/`NPM_TOKEN` secrets are absent). README install section added.
+  Verified: `cargo publish --dry-run --no-verify` packages the leaf crates, `bun publish
+  --dry-run` packs the npm files, and a local mirror test installs + launches the wrapper.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

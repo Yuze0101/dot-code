@@ -3,7 +3,10 @@ name = "dot-code-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+description = "Home/config, session metadata and magpie discovery for dot-code"
+repository.workspace = true
+keywords = ["dot-code", "config", "session"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow.workspace = true

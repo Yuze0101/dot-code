@@ -14,6 +14,23 @@ Dot Code is a token-efficient coding agent harness built around the ideas of Mic
 The rewrite targets Linux, macOS and Windows with Cargo only. See `GOAL.md` for the locked v1
 scope and anti-drift rules.
 
+## Install
+
+Prebuilt bundles (Linux x64/arm64, macOS x64/arm64, Windows x64) are attached to GitHub
+releases. The npm package wraps the same bundles, and the crates are on crates.io:
+
+```sh
+npm install -g dot-code     # or: bun add -g dot-code
+dot-code tui
+
+cargo install dot-code-cli
+cargo install dot-code-worker-bash dot-code-worker-javascript dot-code-worker-sql
+```
+
+The manual install layout is the `xtask bundle` directory: `dot-code`, the three
+`dot-code-{bash,javascript,sql}` worker binaries beside it, `code_modes/*.toml`, and the
+optional bundled `shell/niu`.
+
 ## Quick start
 
 Requirements: Rust stable and Cargo, plus a running local magpie gateway for real model calls. Dot Code itself does not manage

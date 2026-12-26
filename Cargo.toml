@@ -31,6 +31,7 @@ default-members = [
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Yuze0101/dot-code"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -42,12 +43,12 @@ crossterm = "0.29"
 dom_smoothie = "0.20"
 html2text = "0.17"
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled-icu", "json", "parquet"] }
-dot-code-acp = { path = "crates/acp" }
-dot-code-core = { path = "crates/core" }
-dot-code-host = { path = "crates/host" }
-dot-code-peering = { path = "crates/peering" }
-dot-code-tui = { path = "crates/tui" }
-dot-code-protocol = { path = "crates/protocol" }
+dot-code-acp = { path = "crates/acp", version = "0.1.0" }
+dot-code-core = { path = "crates/core", version = "0.1.0" }
+dot-code-host = { path = "crates/host", version = "0.1.0" }
+dot-code-peering = { path = "crates/peering", version = "0.1.0" }
+dot-code-tui = { path = "crates/tui", version = "0.1.0" }
+dot-code-protocol = { path = "crates/protocol", version = "0.1.0" }
 fs2 = "0.4"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }

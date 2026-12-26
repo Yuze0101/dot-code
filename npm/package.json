@@ -1,0 +1,39 @@
+{
+  "name": "dot-code",
+  "version": "0.1.0",
+  "description": "Token-efficient coding agent harness with a TUI and Bash / JavaScript / SQL code modes",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yuze0101/dot-code.git"
+  },
+  "homepage": "https://github.com/Yuze0101/dot-code#readme",
+  "bugs": "https://github.com/Yuze0101/dot-code/issues",
+  "bin": {
+    "dot-code": "bin/dot-code.js"
+  },
+  "files": [
+    "bin/dot-code.js",
+    "scripts/install.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/install.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "linux",
+    "darwin",
+    "win32"
+  ],
+  "keywords": [
+    "agent",
+    "cli",
+    "tui",
+    "code-mode",
+    "llm"
+  ]
+}

@@ -3,7 +3,10 @@ name = "dot-code-acp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish = false
+description = "ACP v1 stdio server for dot-code"
+repository.workspace = true
+keywords = ["dot-code", "acp", "agent"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow.workspace = true
