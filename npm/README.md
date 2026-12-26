@@ -1,12 +1,12 @@
-# dot-code (npm)
+# dot-code-cli (npm)
 
 npm wrapper for [dot-code](https://github.com/Yuze0101/dot-code) — a token-efficient
 coding agent harness with a Claude-Code-style TUI and Bash / JavaScript / SQL code modes.
 
 ```sh
-npm install -g dot-code
+npm install -g dot-code-cli
 # or
-bun add -g dot-code
+bun add -g dot-code-cli
 dot-code tui
 ```
 

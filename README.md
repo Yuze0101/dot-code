@@ -11,8 +11,8 @@ Linux, macOS and Windows; Rust only.
 
 ```sh
 # npm / bun (postinstall downloads the prebuilt bundle for your platform)
-npm install -g dot-code
-bun add -g dot-code
+npm install -g dot-code-cli
+bun add -g dot-code-cli
 
 # or grab dot-code-<triple>.tar.gz|zip from the GitHub release and run the bundled dot-code
 ```
@@ -134,7 +134,7 @@ crates/acp                  ACP v1 stdio server
 crates/tui                  Ratatui TUI (state / render / commands / welcome)
 crates/cli                  `dot-code` binary
 crates/xtask                staging and release bundle helper
-npm/                        npm wrapper package (`dot-code`)
+npm/                        npm wrapper package (`dot-code-cli`)
 docs/ARCHITECTURE.md        detailed design
 docs/PIXEL-UI-NOTES.md      pixel/dither UI technique notes
 ```

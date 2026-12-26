@@ -566,6 +566,10 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   0.1.1; a tag push builds the per-OS bundles, attaches them to the release, then publishes the
   `dot-code` npm wrapper (needs the `NPM_TOKEN` secret).
 
+- 2026-12-26: npm publish: the unscoped name `dot-code` is rejected by npm as too similar to
+  `dotcode`; the wrapper is published as `dot-code-cli@0.1.1` (bin is still `dot-code`). The
+  bypass-2FA granular token now works for publishing. README/npm docs updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
