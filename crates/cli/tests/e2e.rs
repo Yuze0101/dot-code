@@ -81,6 +81,66 @@ fn exec_runs_all_three_code_modes_through_magpie_shim() {
     assert_eq!(listing.lines().count(), 3, "{listing}");
 }
 
+#[cfg(unix)]
+#[test]
+fn exec_sigint_cancels_a_long_bash_cell() {
+    use std::io::{BufRead, BufReader};
+    use std::time::Instant;
+
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    let mut child = env
+        .command(&[
+            "exec",
+            "--model",
+            "fake-model",
+            "--tool",
+            "bash",
+            "cancel task",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut started_tx = Some(started_tx);
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("long sleep that must be cancellable")
+                && let Some(tx) = started_tx.take()
+            {
+                let _ = tx.send(());
+            }
+        }
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("long bash cell did not start");
+    let killed = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success(), "failed to send SIGINT");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let exit = loop {
+        if let Some(exit) = child.try_wait().unwrap() {
+            break exit;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "SIGINT did not cancel the long bash cell within 3s"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    reader.join().unwrap();
+    assert_eq!(exit.code(), Some(130), "cancelled exec must exit 130");
+    assert!(
+        !env.work.join("cancelled-marker.txt").exists(),
+        "cancelled command must never reach its trailing write"
+    );
+}
+
 #[test]
 fn first_turn_generates_session_title_with_prompt_fallback() {
     let provider = start_fake_provider();

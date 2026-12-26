@@ -456,7 +456,9 @@ fn cmd_run(app: &mut App, rest: &str) {
         editing: Vec::new(),
         timeout_s: None,
     };
-    let outcome = handle.runtime.execute(tool, &args);
+    let outcome = handle
+        .runtime
+        .execute(tool, &args, &dot_code_core::cancel::CancelToken::new());
     handle.session.journal(serde_json::json!({
         "event": "user_cell",
         "tool": tool,

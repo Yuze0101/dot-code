@@ -8,6 +8,7 @@ pub use worker::{
     WorkerProcess, check_draft, probe_prompt, read_bounded,
 };
 
+use crate::cancel::CancelToken;
 use crate::provider::ToolSpec;
 use dot_code_protocol::{Binding, Diagnostic, TablePreview};
 use serde_json::json;
@@ -231,7 +232,7 @@ impl CodeModeRuntime {
         }
     }
 
-    pub fn execute(&mut self, tool: &str, args: &CellArgs) -> CellOutcome {
+    pub fn execute(&mut self, tool: &str, args: &CellArgs, cancel: &CancelToken) -> CellOutcome {
         let start = Instant::now();
         let mut outcome = CellOutcome {
             tool: tool.to_string(),
@@ -296,6 +297,7 @@ impl CodeModeRuntime {
                     timeout,
                     &mut self.jobs,
                     &self.workspace,
+                    cancel,
                 )
             });
             worker.kill();
@@ -332,6 +334,7 @@ impl CodeModeRuntime {
                 timeout,
                 &mut self.jobs,
                 &self.workspace,
+                cancel,
             );
             if result.is_err() {
                 // A timeout, lost worker or fatal worker error discards the notebook.
@@ -347,6 +350,11 @@ impl CodeModeRuntime {
                 outcome.depth = completed.depth;
                 outcome.bindings = completed.bindings;
                 outcome.table = completed.table;
+            }
+            Err(error) if error.is_cancelled() => {
+                self.jobs.cancel_all();
+                outcome.status = 130;
+                outcome.output = "[cancelled]".to_string();
             }
             Err(error) => {
                 outcome.status = 1;

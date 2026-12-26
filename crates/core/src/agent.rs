@@ -831,7 +831,54 @@ impl<'a> Agent<'a> {
                     Default::default()
                 };
 
-                let mut outcome_cells = self.runtime.execute(&call.name, &args);
+                let mut outcome_cells = self.runtime.execute(&call.name, &args, cancel);
+                if cancel.is_cancelled() {
+                    let message = "[interrupted before this tool call finished]".to_string();
+                    let mut metric = make_tool_metric(
+                        &call.name,
+                        args.action.as_str(),
+                        130,
+                        outcome_cells.duration_ms,
+                        &args.description,
+                        &args.code,
+                        args.timeout_s,
+                        args.editing.len(),
+                    );
+                    metric.output_chars = outcome_cells.output.chars().count();
+                    recorder.record_tool(metric);
+                    emit(AgentEvent::ToolFinished {
+                        call_id: call.call_id.clone(),
+                        tool: call.name.clone(),
+                        action: args.action.as_str().to_string(),
+                        status: 130,
+                        duration_ms: outcome_cells.duration_ms,
+                        output_path: outcome_cells.output_path.display().to_string(),
+                        output_preview: message.clone(),
+                        bindings: Vec::new(),
+                        table: None,
+                        conflict: false,
+                        edits: Vec::new(),
+                    });
+                    for remaining in &calls[index..] {
+                        transcript
+                            .items
+                            .push(context::function_call_output(&remaining.call_id, &message));
+                    }
+                    self.store.clear_pending()?;
+                    self.store.save(&transcript)?;
+                    self.runtime.finish_turn();
+                    if let Some(session) = peers.as_deref_mut() {
+                        let _ = session.set_status("idle");
+                    }
+                    outcome.cancelled = true;
+                    outcome.usage = total_usage;
+                    outcome.steps = step;
+                    recorder.finish("cancelled");
+                    emit(AgentEvent::TurnFinished {
+                        status: "cancelled".to_string(),
+                    });
+                    return Ok(outcome);
+                }
                 let mut extra_notice = String::new();
 
                 if let (Some(session), Some(wm), true) =
