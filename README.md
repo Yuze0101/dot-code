@@ -164,3 +164,6 @@ DOT_CODE_NIU=/path/to/niu cargo run -p dot-code-xtask -- bundle --profile releas
 ## License
 
 MIT. See `LICENSE`, `licenses/` and `THIRD_PARTY_NOTICES.md`.
+
+Release process (version bump, tag, bundles, npm publish, secrets, runner labels):
+[docs/RELEASING.md](docs/RELEASING.md).
