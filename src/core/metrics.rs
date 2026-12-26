@@ -643,31 +643,38 @@ pub fn format_duration(ms: u64) -> String {
     }
 }
 
-/// Density-block progress bar using `░▒▓█` shaded edge cells.
+fn braille_cell(bits: u8) -> char {
+    char::from_u32(0x2800 + u32::from(bits)).unwrap_or(' ')
+}
+
+const BRAILLE_LEFT_COLUMN: u8 = 0x47;
+const BRAILLE_RIGHT_COLUMN: u8 = 0xB8;
+const BRAILLE_BOTTOM_ROWS: [u8; 5] = [0x00, 0xC0, 0xE4, 0xF6, 0xFF];
+
+/// Braille dot-matrix progress bar: two full-height dot columns per cell.
 pub fn progress_bar(ratio: f64, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
     let ratio = ratio.clamp(0.0, 1.0);
-    let fill = ratio * width as f64;
-    let mut out = String::new();
-    for index in 0..width {
-        let coverage = (fill - index as f64).clamp(0.0, 1.0);
-        let glyph = if coverage >= 0.99 {
-            '█'
-        } else if coverage >= 0.66 {
-            '▓'
-        } else if coverage >= 0.33 {
-            '▒'
-        } else {
-            '░'
-        };
-        out.push(glyph);
+    let mut dots = (ratio * (width * 2) as f64).round() as usize;
+    let mut out = String::with_capacity(width);
+    for _ in 0..width {
+        let mut bits = 0u8;
+        if dots > 0 {
+            bits |= BRAILLE_LEFT_COLUMN;
+            dots -= 1;
+        }
+        if dots > 0 {
+            bits |= BRAILLE_RIGHT_COLUMN;
+            dots -= 1;
+        }
+        out.push(braille_cell(bits));
     }
     out
 }
 
-/// Density-block sparkline for a short numeric series (e.g. recent turn durations).
+/// Braille dot-matrix sparkline for a short numeric series (e.g. recent turn durations).
 pub fn sparkline(values: &[u64], max_width: usize) -> String {
     if values.is_empty() || max_width == 0 {
         return String::new();
@@ -687,12 +694,11 @@ pub fn sparkline(values: &[u64], max_width: usize) -> String {
             })
             .collect()
     };
-    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let max = data.iter().copied().max().unwrap_or(0).max(1) as f64;
-    let mut out = String::new();
+    let mut out = String::with_capacity(data.len());
     for value in data {
-        let level = ((value as f64 / max) * 7.0).round() as usize;
-        out.push(BLOCKS[level.min(7)]);
+        let level = ((value as f64 / max) * 4.0).round() as usize;
+        out.push(braille_cell(BRAILLE_BOTTOM_ROWS[level.min(4)]));
     }
     out
 }
@@ -1120,12 +1126,18 @@ mod tests {
     }
 
     #[test]
-    fn visual_helpers_render_blocks_braille_and_summary() {
-        assert_eq!(progress_bar(0.5, 4), "██░░");
-        assert_eq!(progress_bar(2.0, 3), "███");
+    fn visual_helpers_render_braille_and_summary() {
+        assert_eq!(progress_bar(0.5, 4), "⣿⣿⠀⠀");
+        assert_eq!(progress_bar(2.0, 3), "⣿⣿⣿");
+        assert_eq!(progress_bar(0.0, 2), "⠀⠀");
+        assert_eq!(progress_bar(0.125, 4), "\u{2847}\u{2800}\u{2800}\u{2800}");
         let spark = sparkline(&[0, 1, 2, 10, 5], 10);
-        assert!(!spark.is_empty());
-        assert!(spark.chars().all(|ch| ('▁'..='█').contains(&ch)));
+        assert_eq!(spark, "⠀⠀⣀⣿⣤");
+        assert!(
+            spark
+                .chars()
+                .all(|ch| ('\u{2800}'..='\u{28ff}').contains(&ch))
+        );
         let summary = StatsSummary {
             turns: 1,
             completed: 1,
@@ -1142,7 +1154,7 @@ mod tests {
         let text = format_visual_summary(&summary, &[100, 200]);
         assert!(text.contains("turns 1"));
         assert!(text.contains("action categories:"));
-        assert!(text.contains("██"));
+        assert!(text.contains("⣿"));
     }
 
     #[test]

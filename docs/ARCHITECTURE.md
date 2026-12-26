@@ -310,7 +310,7 @@ rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json
 (duration/clock) plus `thinking.json` reasoning blocks keyed by turn started_at_ms, so resumed
 sessions keep collapsible turns and their thinking blocks without sending reasoning back to the
 provider. A shared visual kit
-(`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
+(`state::widgets` + metrics helpers) provides Braille dot-matrix bars and sparklines, borderless
 dotted overlays and aligned tables; the empty-session welcome uses a 3D braille
 `dot code` wordmark (`welcome.rs`: 5×7 glyphs at 2× → 86×14 dot grid extruded 4 layers,
 yaw swing `0.42·sin(tick·0.05)`, perspective projection `CAMERA 230 / FOCAL 200`, solid
