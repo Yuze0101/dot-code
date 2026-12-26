@@ -248,10 +248,11 @@ links, rules, task markers) wrapped to pane width without a `●` prefix. Declar
 `editing` baselines collect per-file status/added/removed/diff even without peering (with a
 unified-diff fallback), persist in the session `edits.json` sidecar and restore on history
 load; `/stats` and `dot-code stats` aggregate edited-file totals. The empty session shows a
-braille dot-matrix `dot code` wordmark (`welcome.rs`: 5×7 glyphs scaled 2×, packed 2×4 dots per
-braille cell into 4 rows) with a diagonal shimmer band sweeping across it (base cyan → lightcyan
-halo → lightcyan bold core, 3.2 s sweep + 0.6 s rest, redrawn at 20 fps only while the transcript
-is empty); `Small dot. Big diff.` sits below the unchanged three-line plain header, then model
+3D braille `dot code` wordmark (`welcome.rs`): 5×7 glyphs scaled 2× form an 86×14 dot grid that
+is extruded 4 layers deep, swung on the y axis (±0.42 rad sine, ~6.3 s period at 20 fps), and
+projected with perspective; front faces are drawn solid lightcyan bold, extruded side faces are
+ordered-dithered with a 4×4 Bayer matrix in cyan, and the result packs 2×4 dots per braille cell
+into 4 rows. `Small dot. Big diff.` sits below the unchanged three-line plain header, then model
 summary, shortcuts and recent sessions.
 
 User messages and the composer share one full-width dark slab (`Indexed 236`): 2-column

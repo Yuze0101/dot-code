@@ -1202,14 +1202,13 @@ mod tests {
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
         let second = snapshot(&terminal);
         let moved = styled(&terminal);
-        assert_eq!(
-            first.replace('\n', ""),
-            second.replace('\n', ""),
-            "glyph shapes stay identical while the shimmer band moves"
+        assert_ne!(
+            first, second,
+            "3D wordmark yaws with the tick, so its braille glyphs change"
         );
         assert!(
             base.iter().zip(moved.iter()).any(|(a, b)| a != b),
-            "shimmer band changes cell styles with the tick"
+            "wordmark cells change with the tick"
         );
     }
 
@@ -1289,7 +1288,6 @@ mod tests {
         app.peers_overlay = Some(crate::state::ListOverlay::new(
             OverlayKind::Peers,
             Vec::new(),
-            "header".into(),
         ));
         let rows = render_rows(&mut app, 100, 24);
         let (y, (row, bgs)) = rows

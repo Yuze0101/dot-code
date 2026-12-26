@@ -258,7 +258,7 @@ Module map:
 | `render/composer.rs` | composer layout/cursor, info and hint lines, slash palette |
 | `render/overlays.rs` | pickers, list overlays, `/stats` KPI cards and charts |
 | `render/cache.rs` | per-item render-cache hash keys |
-| `welcome.rs` | braille `dot code` wordmark + shimmer band |
+| `welcome.rs` | 3D braille `dot code` wordmark (extruded voxels, yaw swing, dithered shading) |
 | `widgets.rs` | code highlighting, diff styling, JSON/table lines |
 | `markdown.rs` | markdown → ratatui lines |
 | `clipboard.rs` | selection copy (OS clipboard / OSC 52) |
@@ -295,10 +295,11 @@ rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json
 sessions keep collapsible turns and their thinking blocks without sending reasoning back to the
 provider. A shared visual kit
 (`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
-dotted overlays and aligned tables; the empty-session welcome uses a braille
-dot-matrix `dot code` wordmark (`welcome.rs`: 5×7 glyphs scaled 2× packed into 2×4-dot braille
-cells, 4 rows) with a diagonal shimmer band (`band_level` 3 brightness tiers, 64-tick sweep +
-12-tick rest) redrawn at 20 fps while the transcript is empty. User messages and
+dotted overlays and aligned tables; the empty-session welcome uses a 3D braille
+`dot code` wordmark (`welcome.rs`: 5×7 glyphs at 2× → 86×14 dot grid extruded 4 layers,
+yaw swing `0.42·sin(tick·0.05)`, perspective projection `CAMERA 230 / FOCAL 200`, solid
+lightcyan-bold front faces and Bayer-dithered cyan side faces, packed 2×4 dots per braille cell
+into 4 rows) redrawn at 20 fps while the transcript is empty. User messages and
 composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages
 also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
 slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;

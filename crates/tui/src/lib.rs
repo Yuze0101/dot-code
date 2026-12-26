@@ -692,7 +692,7 @@ fn confirm_picker(app: &mut App) {
         return;
     };
     let kind = picker.kind;
-    if matches!(kind, PickerKind::Context | PickerKind::Peers) {
+    if matches!(kind, PickerKind::Context) {
         return;
     }
     if kind == PickerKind::Queue {

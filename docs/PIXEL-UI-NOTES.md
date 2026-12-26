@@ -295,3 +295,22 @@ Terminal-native translation of the Skecher idea, implemented in `crates/tui/src/
 Rejected after trying: per-cell `░▒▓█` / Bayer dithering (reads as noise), checkerboard erosion
 wave (destroys letterforms), sine undulation at dot level (rounding shakes the glyphs apart).
 Braille sub-cell dots are the only pixel medium a terminal has; colour carries the motion.
+
+
+## 13. 3D wordmark via braille (adopted for the welcome)
+
+Braille at dot resolution is a real pixel grid, so 3D works without a graphics layer:
+
+- **Voxels**: extrude the 2D wordmark dot grid 4 layers deep (`86×14×4`), each voxel gets its
+  outward normal from empty neighbours (a cheap 6-neighbour test).
+- **Projection**: yaw `θ = 0.42·sin(tick·0.05)`, perspective `scale = 200 / (rz + 230)`, z-buffer
+  picks the nearest voxel per raster pixel; raster is 96×20 dots → 48×5 braille cells, trimmed
+  to 4 rows.
+- **Shading = dither, not alpha**: faces turned to the camera (`nz < -0.55`) draw solid
+  (lightcyan + bold); extrusion faces are Bayer-dithered at 62% or 34% lambert density in cyan.
+  That two-tier scheme is what reads as a lit face plus screened depth — a grayscale mapping
+  fails (the whole word turns to holes).
+- Camera looks `+z`, so the visible front face normal is `nz = -1`: getting this sign wrong makes
+  the front dithered and the sides solid.
+- Per frame cost is ~1.5k voxels + 2k raster pixels: fine at 20 fps; geometry/occupancy is built
+  once in a `LazyLock`.

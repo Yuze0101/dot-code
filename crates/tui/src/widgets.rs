@@ -105,11 +105,6 @@ impl CodeHighlighter {
     }
 }
 
-/// Convenience wrapper for highlighting a single line with a fresh parser state.
-pub fn highlight_code_line(line: &str, tool: &str) -> Vec<Span<'static>> {
-    CodeHighlighter::new(tool).highlight_line(line)
-}
-
 pub fn pretty_json_output(output: &str) -> Option<String> {
     let trimmed = output.trim();
     if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
@@ -266,16 +261,17 @@ mod tests {
     #[test]
     fn syntax_highlight_preserves_text_and_colors_tokens() {
         let line = "const x = \"hi\" // note";
-        let spans = highlight_code_line(line, "javascript");
+        let spans = CodeHighlighter::new("javascript").highlight_line(line);
         assert_eq!(text(&spans), line);
         assert!(spans.len() > 1);
         assert!(
             spans.iter().filter(|span| span.style.fg.is_some()).count() >= 2,
             "syntect colors keyword/string/comment tokens: {spans:?}"
         );
-        let sql = highlight_code_line("SELECT * FROM t WHERE x = 1 -- c", "sql");
+        let sql = CodeHighlighter::new("sql").highlight_line("SELECT * FROM t WHERE x = 1 -- c");
         assert_eq!(text(&sql), "SELECT * FROM t WHERE x = 1 -- c");
-        let bash = highlight_code_line("if true; then echo \"ok\"; fi # done", "bash");
+        let bash =
+            CodeHighlighter::new("bash").highlight_line("if true; then echo \"ok\"; fi # done");
         assert_eq!(text(&bash), "if true; then echo \"ok\"; fi # done");
     }
 

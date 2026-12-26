@@ -17,7 +17,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui_image::picker::Picker as ImagePicker;
 use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
@@ -140,21 +140,19 @@ pub struct ListOverlay {
     pub items: Vec<OverlayItem>,
     pub filtered: Vec<usize>,
     pub selected: usize,
-    pub header: String,
     pub stats: Option<dot_code_core::metrics::StatsSummary>,
     pub sparkline: Vec<u64>,
     pub detail_scroll: usize,
 }
 
 impl ListOverlay {
-    pub fn new(kind: OverlayKind, items: Vec<OverlayItem>, header: String) -> Self {
+    pub fn new(kind: OverlayKind, items: Vec<OverlayItem>) -> Self {
         let mut overlay = Self {
             kind,
             query: String::new(),
             items,
             filtered: Vec::new(),
             selected: 0,
-            header,
             stats: None,
             sparkline: Vec::new(),
             detail_scroll: 0,
@@ -664,7 +662,6 @@ pub enum PickerKind {
     Session,
     Sessions,
     Context,
-    Peers,
     Queue,
 }
 
@@ -677,7 +674,6 @@ impl PickerKind {
             Self::Session => "Resume session",
             Self::Sessions => "Sessions",
             Self::Context => "Context",
-            Self::Peers => "Peers",
             Self::Queue => "Queued messages",
         }
     }
@@ -689,9 +685,6 @@ impl PickerKind {
             }
             Self::Context => {
                 " ↑↓ select · Ctrl+D or Delete removes the item · /restore restores last_good.json · Esc close"
-            }
-            Self::Peers => {
-                " ↑↓ select · /say <id> <text> sends · /plan <text> publishes · Esc close"
             }
             Self::Queue => {
                 " ↑↓ select · Enter edit · Alt+↑↓ reorder · Ctrl+Enter send next · Ctrl+D/Delete remove · Esc close"
@@ -1711,97 +1704,6 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Context, items, None));
                 Ok(())
             }
-            PickerKind::Peers => {
-                self.refresh_peers();
-                let now = dot_code_peering::now_ms();
-                let self_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let mut items = Vec::new();
-                for member in &self.peers {
-                    if Some(&member.session_id) == self_id.as_ref() {
-                        continue;
-                    }
-                    let online = PeerSession::online(member, now);
-                    let label = dot_code_peering::member_label(member);
-                    let short = member.session_id.chars().take(8).collect::<String>();
-                    let mut detail = String::new();
-                    if !member.role.trim().is_empty() {
-                        detail.push_str(&format!("role: {} · ", member.role));
-                    }
-                    if !member.plan.trim().is_empty() {
-                        detail.push_str(&format!("plan: {} · ", member.plan.replace('\n', " ")));
-                    }
-                    if !member.last_edit_summary.trim().is_empty() {
-                        detail.push_str(&format!("last edit: {} · ", member.last_edit_summary));
-                    }
-                    detail.push_str(&format!("gen {}", member.generation));
-                    items.push(PickerItem {
-                        value: member.session_id.clone(),
-                        label: format!(
-                            "{label} ({short}) · {}",
-                            if online {
-                                member.status.as_str()
-                            } else {
-                                "offline"
-                            }
-                        ),
-                        detail,
-                    });
-                }
-                if let Some(info) = &self.info {
-                    let root = peers_root(self.home.root(), &info.cwd);
-                    let events = dot_code_peering::query_events(
-                        &root,
-                        &dot_code_peering::EventQuery {
-                            since: None,
-                            limit: 8,
-                            kind: None,
-                            from: None,
-                        },
-                    );
-                    for event in events.into_iter().rev() {
-                        let from = if event.from_name.trim().is_empty() {
-                            event.from.chars().take(8).collect::<String>()
-                        } else {
-                            event.from_name.clone()
-                        };
-                        items.push(PickerItem {
-                            value: format!("event-{}", event.id),
-                            label: format!("{} · {from}", event.kind),
-                            detail: dot_code_peering::summarize_event(&event),
-                        });
-                    }
-                }
-                for message in self.messages.iter().rev().take(8) {
-                    let short = if message.from_name.trim().is_empty() {
-                        message.from.chars().take(8).collect::<String>()
-                    } else {
-                        format!(
-                            "{} ({})",
-                            message.from_name,
-                            message.from.chars().take(8).collect::<String>()
-                        )
-                    };
-                    items.push(PickerItem {
-                        value: format!("msg-{}", message.id),
-                        label: format!("message from {short}"),
-                        detail: message.text.clone(),
-                    });
-                }
-                for (index, alert) in self.peer_alerts.iter().rev().take(4).enumerate() {
-                    items.push(PickerItem {
-                        value: format!("alert-{index}"),
-                        label: "conflict alert".to_string(),
-                        detail: alert.clone(),
-                    });
-                }
-                if items.is_empty() {
-                    return Err(
-                        "No peers, messages or conflict alerts in this workspace".to_string()
-                    );
-                }
-                self.picker = Some(Picker::new(PickerKind::Peers, items, None));
-                Ok(())
-            }
             PickerKind::Queue => {
                 if self.followups.is_empty() {
                     return Err("No queued messages".to_string());
@@ -2051,7 +1953,7 @@ last edit: {}",
                 "No peers, events, messages or conflict alerts in this workspace".to_string(),
             );
         }
-        self.peers_overlay = Some(ListOverlay::new(OverlayKind::Peers, items, String::new()));
+        self.peers_overlay = Some(ListOverlay::new(OverlayKind::Peers, items));
         Ok(())
     }
 
@@ -2064,52 +1966,6 @@ last edit: {}",
             return Err("No harness metrics recorded yet for this session".to_string());
         }
         let summary = aggregate(&records);
-        let tool_bits = summary
-            .by_tool
-            .iter()
-            .map(|(tool, stats)| format!("{tool} {}", stats.calls))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let action_bits = summary
-            .by_action_category
-            .iter()
-            .map(|(category, stats)| format!("{category} {}", stats.calls))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let edits_bit = if summary.edited_files > 0 {
-            format!(
-                " · edited {} (+{} -{})",
-                summary.edited_files, summary.lines_added, summary.lines_removed
-            )
-        } else {
-            String::new()
-        };
-        let header = format!(
-            "turns {} (ok {} · cancel {} · err {}) · total {:.1}s · requests {} · tools {} · in/out/cached {} / {} / {} · stale {} · posthoc {}{}\n{}\nactions: {}",
-            summary.turns,
-            summary.completed,
-            summary.cancelled,
-            summary.errors,
-            summary.duration_ms as f64 / 1000.0,
-            summary.model_requests,
-            summary.tool_calls,
-            summary.input_tokens,
-            summary.output_tokens,
-            summary.cached_tokens,
-            summary.stale_conflicts,
-            summary.posthoc_conflicts,
-            edits_bit,
-            if tool_bits.is_empty() {
-                "tools: -".to_string()
-            } else {
-                format!("tools: {tool_bits}")
-            },
-            if action_bits.is_empty() {
-                "-".to_string()
-            } else {
-                action_bits
-            }
-        );
         let mut items = Vec::new();
         for record in records.iter().rev() {
             let label = format!(
@@ -2276,7 +2132,7 @@ last edit: {}",
             });
         }
         let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
-        let mut overlay = ListOverlay::new(OverlayKind::Stats, items, header);
+        let mut overlay = ListOverlay::new(OverlayKind::Stats, items);
         overlay.stats = Some(summary);
         overlay.sparkline = durations;
         self.stats_overlay = Some(overlay);
@@ -2601,7 +2457,7 @@ last edit: {}",
                     value.chars().take(8).collect::<String>()
                 ))
             }
-            PickerKind::Context | PickerKind::Peers | PickerKind::Queue => Ok(String::new()),
+            PickerKind::Context | PickerKind::Queue => Ok(String::new()),
         }
     }
 
@@ -2941,35 +2797,6 @@ last edit: {}",
         }
     }
 
-    pub fn latest_bindings(&self) -> BTreeMap<String, Vec<dot_code_protocol::Binding>> {
-        let mut bindings: BTreeMap<String, Vec<dot_code_protocol::Binding>> = BTreeMap::new();
-        for item in &self.items {
-            match item {
-                Item::Cell(cell) => {
-                    if !cell.bindings.is_empty() {
-                        bindings.insert(cell.tool.clone(), cell.bindings.clone());
-                    }
-                }
-                Item::Turn(turn) => {
-                    for work in &turn.work {
-                        if let WorkItem::Activity(activity) = work {
-                            for cell in &activity.cells {
-                                if !cell.bindings.is_empty() {
-                                    bindings.insert(cell.tool.clone(), cell.bindings.clone());
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        for name in &self.available_tools {
-            bindings.entry(name.clone()).or_default();
-        }
-        bindings
-    }
-
     pub fn drop_context_item(&mut self, index: usize) -> Result<(), String> {
         let Some(handle) = self.active.as_mut() else {
             return Err("Wait for the current turn to finish before editing context".to_string());
@@ -3208,9 +3035,6 @@ mod slash_tests {
         app.open_stats_overlay().unwrap();
         let overlay = app.stats_overlay.as_ref().unwrap();
         assert_eq!(overlay.items.len(), 1);
-        assert!(overlay.header.contains("turns 1"));
-        assert!(overlay.header.contains("bash 1"));
-        assert!(overlay.header.contains("actions: work 1"));
         let detail = &overlay.selected_item().unwrap().detail;
         assert!(detail.contains("model   fake-model"));
         assert!(detail.contains("bash:eval"));

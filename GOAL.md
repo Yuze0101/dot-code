@@ -521,6 +521,15 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   modules crate-private except `run`/`TuiOptions`; documented the TUI module map and data flow
   in `docs/ARCHITECTURE.md`. `cargo test --workspace` green (67 TUI, 54 core + rest).
 
+- 2026-12-26: 3D braille welcome wordmark: `welcome.rs` now extrudes the 86×14 dot grid
+  4 voxels deep and renders it at yaw `0.42·sin(tick·0.05)` (~6.3 s swing) with perspective
+  projection (`CAMERA 230`, `FOCAL 200`), face-normal lambert shading and per-voxel z-buffer;
+  front faces (`nz < -0.55`) draw solid lightcyan bold, side faces are ordered-dithered with the
+  4×4 Bayer matrix in cyan, then pack 2×4 dots per braille cell (4 trimmed rows). Also removed
+  dead code surfaced by the private-module change (`PickerKind::Peers` picker branch,
+  `latest_bindings`, `ListOverlay.header` + its summary string, `highlight_code_line`).
+  `cargo test --workspace` green; PTY smoke shows braille + lightcyan/cyan tiers.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
