@@ -747,6 +747,18 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
         KeyCode::Up if alt || ctrl => app.history_prev(),
         KeyCode::Down if alt || ctrl => app.history_next(),
+        KeyCode::Up
+            if !alt
+                && !ctrl
+                && (app.composer.history_index.is_some()
+                    || (app.composer_text().trim().is_empty()
+                        && !app.composer.history.is_empty())) =>
+        {
+            app.history_prev();
+        }
+        KeyCode::Down if !alt && !ctrl && app.composer.history_index.is_some() => {
+            app.history_next();
+        }
         KeyCode::Up => app.scroll_up(1),
         KeyCode::Down => app.scroll_down(1),
         KeyCode::PageUp => app.scroll_up(10),
@@ -1256,6 +1268,28 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_up_down_recalls_history_from_an_empty_composer() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.record_history("first prompt");
+        app.record_history("second prompt");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "second prompt");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "first prompt");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "second prompt");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        assert_eq!(app.composer_text(), "");
+    }
 
     #[test]
     fn esc_cancels_running_turn_before_selection_and_slash_palette() {

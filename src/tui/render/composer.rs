@@ -404,9 +404,9 @@ pub(super) fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
         let hints = if app.running.is_some() {
             "Enter queue · ↑ send queued now · Esc/Ctrl+C cancel · / commands"
         } else if width >= 110 {
-            "Enter send · Ctrl+J newline · / commands · Ctrl+V image · Ctrl+O expand · Ctrl+F find · Ctrl+Q quit"
+            "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+V image · Ctrl+O expand · Ctrl+F find · Ctrl+Q quit"
         } else {
-            "Enter send · Ctrl+J newline · / commands · Ctrl+F find · Ctrl+Q quit"
+            "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+F find · Ctrl+Q quit"
         };
         parts.push((hints.to_string(), dim));
     }

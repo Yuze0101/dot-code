@@ -598,6 +598,10 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   running turn's `SteerQueue` instead of re-queueing. Composer hints and README updated; TUI test
   covers queue → ↑ → Enter → steer.
 
+- 2026-12-26: Input history on plain arrows: with an empty composer (or while browsing history)
+  ↑/↓ recalls previous prompts/draft; Alt/Ctrl+↑↓ still work anywhere and PageUp/PageDown scroll.
+  Help/footer hints and a TUI regression test updated.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
