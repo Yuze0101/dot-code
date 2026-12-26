@@ -1,6 +1,6 @@
 {
   "name": "dot-code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Token-efficient coding agent harness with a TUI and Bash / JavaScript / SQL code modes",
   "license": "MIT",
   "repository": {

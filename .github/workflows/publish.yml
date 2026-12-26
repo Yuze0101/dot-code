@@ -4,7 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (for example v0.1.0)"
+        description: "Release tag to publish (for example v0.1.1)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
         required: true
         type: string
 
@@ -18,7 +23,7 @@ concurrency:
 jobs:
   publish-crates:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     environment: crates io release
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -43,11 +48,11 @@ jobs:
                 return 0
               fi
               if printf '%s' "$out" | grep -qE '429|Too Many Requests'; then
-                echo "rate limited on $crate; waiting 60s"
-                sleep 60
+                echo "rate limited on $crate; waiting 65s"
+                sleep 65
                 continue
               fi
-              if [ "$attempt" -ge 5 ]; then
+              if [ "$attempt" -ge 6 ]; then
                 echo "::error::publish $crate failed"
                 return 1
               fi

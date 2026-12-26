@@ -1107,7 +1107,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-acp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1139,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dot-code-core",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-peering"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1229,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-worker-bash"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dot-code-protocol",
@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-worker-javascript"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "dot-code-protocol",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-worker-sql"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "arrow",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
