@@ -98,7 +98,6 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
     let runtime = session.runtime(&options.extra_dirs)?;
     let peer = session.open_peer(&home)?;
-    let resume_session_id = session.meta.id.clone();
     let handle = Handle {
         session,
         runtime,
@@ -156,12 +155,20 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         drop(terminal);
         result
     };
+    let resume_session_id = current_session_id(&app);
     if !resume_session_id.is_empty() {
         println!();
         println!("To continue this session, run:");
         println!("  dot-code tui --session {resume_session_id}");
     }
     result
+}
+
+fn current_session_id(app: &App) -> String {
+    app.info
+        .as_ref()
+        .map(|info| info.session_id.clone())
+        .unwrap_or_default()
 }
 
 fn detect_image_picker() -> ImagePicker {
@@ -1634,6 +1641,30 @@ mod tests {
         assert_eq!(messages[0].text, "queued fallback");
         assert!(app.followups.is_empty());
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn exit_resume_hint_uses_the_active_session_after_switching() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "current-session-id".into(),
+            title: "test".into(),
+            name: None,
+            role: None,
+            cwd: PathBuf::from("/tmp"),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            dir: PathBuf::from("/tmp"),
+        });
+        assert_eq!(current_session_id(&app), "current-session-id");
     }
 
     #[test]
