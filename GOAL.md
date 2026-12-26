@@ -570,6 +570,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `dotcode`; the wrapper is published as `dot-code-cli@0.1.1` (bin is still `dot-code`). The
   bypass-2FA granular token now works for publishing. README/npm docs updated.
 
+- 2026-12-26: Release docs PR: added `docs/RELEASING.md` (bundle + npm
+  `dot-code-cli` distribution, version bump steps, tag → release → publish workflow chain,
+  `NPM_TOKEN` needs Bypass 2FA, npm `0.0.0-stage` placeholder note, self-hosted runner labels and
+  branch protection summary) and linked it from README.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
