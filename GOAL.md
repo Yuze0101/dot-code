@@ -640,6 +640,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   agent tests for in-flight provider steer interruption and queue-before-tool injection, plus
   TUI recall/preview/fallback tests. `cargo test --lib` green (173 tests).
 
+- 2026-12-27: Steer shortcut fallback: `Alt+Enter` is now the primary steer shortcut (draft or
+  queued head; `/queue` also accepts Alt+Enter), while `Ctrl+Enter` and the empty-composer
+  Enter fallback remain supported. Hints, preview header, README updated; TUI test covers
+  Alt+Enter draft + queued steer. `cargo test --lib` green (174 tests).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

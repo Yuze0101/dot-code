@@ -742,6 +742,23 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.insert_char('\n');
             }
         }
+        KeyCode::Enter
+            if alt
+                && !ctrl
+                && app
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.steer.is_some())
+                && (!app.composer_text().trim().is_empty()
+                    || !app.composer.attachments.is_empty()
+                    || !app.followups.is_empty()) =>
+        {
+            if !app.composer_text().trim().is_empty() || !app.composer.attachments.is_empty() {
+                steer_composer_now(app);
+            } else {
+                send_queued_as_steer(app, 0);
+            }
+        }
         KeyCode::Enter if ctrl || alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
             app.insert_char('\n')
         }
@@ -973,7 +990,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
             app.pending_delete = None;
         }
         KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
-        KeyCode::Enter if ctrl && kind == Some(PickerKind::Queue) => {
+        KeyCode::Enter if (ctrl || alt) && kind == Some(PickerKind::Queue) => {
             let Some(index) = app
                 .picker
                 .as_ref()
@@ -1551,6 +1568,43 @@ mod tests {
         assert!(app.followups.is_empty());
         assert!(queue.is_empty());
         assert!(steer.is_empty());
+    }
+
+    #[test]
+    fn alt_enter_steers_draft_and_queued_without_keyboard_protocol() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("draft alt steer");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "draft alt steer");
+        assert_eq!(app.composer_text(), "");
+
+        app.insert_str("queued alt steer");
+        submit(&mut app);
+        assert_eq!(app.followups.len(), 1);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "queued alt steer");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
     }
 
     #[test]

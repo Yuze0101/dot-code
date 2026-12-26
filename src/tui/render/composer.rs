@@ -193,7 +193,7 @@ pub(super) fn pending_input_lines(app: &App, width: u16) -> Vec<Line<'static>> {
             dim_style(),
         ),
         Span::styled(
-            " (Ctrl+Enter to send immediately)".to_string(),
+            " (Alt+Enter or Ctrl+Enter to send immediately)".to_string(),
             dim_style().add_modifier(Modifier::ITALIC),
         ),
     ]));
@@ -292,9 +292,9 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     };
     let placeholder = if app.running.is_some() {
         if !app.followups.is_empty() {
-            "queued · Ctrl+Enter steer now · Esc/Ctrl+C interrupt"
+            "queued · Alt+Enter steer now · Esc/Ctrl+C interrupt"
         } else {
-            "queue for next tool call… Esc/Ctrl+C interrupt"
+            "queue for next tool call… Alt+Enter steer · Esc interrupt"
         }
     } else {
         "Ask dot-code to do anything"

@@ -109,11 +109,11 @@ Typing while a turn is running queues a follow-up: it is shown above the compose
 actual queued text and shortcuts), then injected before the next tool call (skipping tool calls
 that have not started yet) and before the next model step, so the running turn sees it without
 waiting to finish. Press `Shift+←` or `Alt+↑` to pull the last queued message back into the
-composer and edit/withdraw it (Codex-style). To **steer** instead, press `Ctrl+Enter` (the TUI
-enables the kitty keyboard disambiguation protocol so Ctrl+Enter reaches it): with queued
-follow-ups it sends the next one immediately, and with draft text it sends the draft. On legacy
-terminals where Ctrl+Enter arrives as plain Enter, pressing Enter on an empty composer with queued
-messages steers the next one too. Steers interrupt the in-flight model response or tool call at
+composer and edit/withdraw it (Codex-style). To **steer** instead, press `Alt+Enter` (works in
+ordinary terminals; `Ctrl+Enter` also works where the kitty keyboard disambiguation protocol is
+supported): with queued follow-ups it sends the next one immediately, and with draft text it sends
+the draft. If a terminal maps Ctrl+Enter to plain Enter, pressing Enter on an empty composer with
+queued messages also steers the next one. Steers interrupt the in-flight model response or tool call at
 once, append the message to `transcript.json` as a user message, and continue the turn (or start
 the next turn if the current one already ended). `↑/↓` on an empty composer recalls input
 history. `/queue` manages queued follow-ups (Enter edits, Alt+↑↓ reorders, Ctrl+Enter steers the
