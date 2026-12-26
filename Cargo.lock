@@ -1106,8 +1106,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "dot-code"
-version = "0.1.1"
+name = "dot-code-cli"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "arrow",
@@ -1155,7 +1155,7 @@ dependencies = [
 
 [[package]]
 name = "dot-code-xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",

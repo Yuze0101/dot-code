@@ -608,6 +608,11 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `host::session::resolve_session_id` (full ID or unique prefix), matching exec/sessions.
   Client-side parse test + README updated.
 
+- 2026-12-26: Release prep: renamed the unified package to `dot-code-cli` (matching the npm
+  package; binaries stay `dot-code` and `dot-code-{bash,javascript,sql}`, `default-run` set),
+  bumped Cargo/npm version to 0.1.2, fixed CI's ambiguous `cargo run` with `--bin dot-code`,
+  and aligned README/RELEASING/ARCHITECTURE/install hints for crates.io publishing.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

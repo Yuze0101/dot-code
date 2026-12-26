@@ -6,7 +6,7 @@ one-line meter. Nothing else about how the model approaches a task is hard-coded
 
 ## Module map
 
-Everything is one publishable crate, `dot-code` (library `dot_code`):
+Everything is one publishable crate, `dot-code-cli` (library `dot_code`):
 
 ```text
 src/protocol               wire types and framing (protocol v1), schemars Action, capabilities
