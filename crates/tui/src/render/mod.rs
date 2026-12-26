@@ -1652,6 +1652,50 @@ mod tests {
     }
 
     #[test]
+    fn running_overlay_does_not_decay_a_stale_token_rate_while_idle() {
+        let mut app = test_app();
+        app.status = "thinking".into();
+        app.output_tokens = 900;
+        app.running = Some(crate::state::RunningState {
+            cancel: dot_code_core::cancel::CancelToken::new(),
+            started: std::time::Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        let rows = render_rows(&mut app, 90, 24);
+        let overlay = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("Thinking…"))
+            .expect("running overlay is visible")
+            .clone();
+        assert!(
+            overlay.contains("↓ 900 tokens"),
+            "completed output stays visible: {overlay}"
+        );
+        assert!(
+            overlay.contains("0.0 tok/s"),
+            "no request is streaming, so the rate is zero: {overlay}"
+        );
+
+        app.begin_turn_usage();
+        let rows = render_rows(&mut app, 90, 24);
+        let overlay = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("Thinking…"))
+            .expect("running overlay is visible")
+            .clone();
+        assert!(
+            overlay.contains("↓ 0 tokens"),
+            "previous turn tokens are cleared on a new turn: {overlay}"
+        );
+        assert!(
+            overlay.contains("0.0 tok/s"),
+            "fresh turn starts at zero rate: {overlay}"
+        );
+    }
+
+    #[test]
     fn running_overlay_keeps_a_blank_row_above_the_composer() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;

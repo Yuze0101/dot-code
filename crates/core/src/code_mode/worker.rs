@@ -1,5 +1,6 @@
 //! Host-side code mode worker process management, jobs and protocol exchange.
 use super::manifest::Manifest;
+use crate::cancel::CancelToken;
 use anyhow::{Result, bail, ensure};
 use dot_code_protocol::{
     Action, Capabilities, Diagnostic, Host, Reply, Request, TablePreview, VERSION, Worker,
@@ -18,6 +19,7 @@ use std::time::{Duration, Instant};
 
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(10);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_CAPTURE: usize = 4 * 1024 * 1024;
 const MAX_JOBS: usize = 8;
 
@@ -156,6 +158,7 @@ impl CellArgs {
 #[derive(Debug)]
 pub enum WorkerError {
     Timeout(String),
+    Cancelled(String),
     Closed(String),
     Protocol(String),
     Remote(String),
@@ -166,6 +169,7 @@ impl WorkerError {
     pub fn message(&self) -> &str {
         match self {
             Self::Timeout(message)
+            | Self::Cancelled(message)
             | Self::Closed(message)
             | Self::Protocol(message)
             | Self::Remote(message)
@@ -174,6 +178,9 @@ impl WorkerError {
     }
     pub fn is_timeout(&self) -> bool {
         matches!(self, Self::Timeout(_))
+    }
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Self::Cancelled(_))
     }
 }
 impl std::fmt::Display for WorkerError {
@@ -358,54 +365,77 @@ impl WorkerProcess {
     }
 
     fn receive(&mut self, deadline: Instant) -> Result<Worker, WorkerError> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match self.rx.recv_timeout(remaining) {
-            Ok(FrameMsg::Frame(buf)) => match serde_json::from_slice::<Worker>(&buf) {
-                Ok(Worker::Error { message }) => Err(WorkerError::Remote(message)),
-                Ok(frame) => Ok(frame),
-                Err(error) => {
+        self.receive_cancellable(deadline, None)
+    }
+
+    fn receive_cancellable(
+        &mut self,
+        deadline: Instant,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Worker, WorkerError> {
+        loop {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                self.kill();
+                return Err(WorkerError::Cancelled(format!(
+                    "{} worker cancelled",
+                    self.name
+                )));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let wait = if cancel.is_some() {
+                remaining.min(CANCEL_POLL_INTERVAL)
+            } else {
+                remaining
+            };
+            match self.rx.recv_timeout(wait) {
+                Ok(FrameMsg::Frame(buf)) => match serde_json::from_slice::<Worker>(&buf) {
+                    Ok(Worker::Error { message }) => return Err(WorkerError::Remote(message)),
+                    Ok(frame) => return Ok(frame),
+                    Err(error) => {
+                        let tail = self.stderr_tail();
+                        return Err(WorkerError::Protocol(format!(
+                            "Invalid frame from {}: {error}{}",
+                            self.name,
+                            if tail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({tail})")
+                            }
+                        )));
+                    }
+                },
+                Ok(FrameMsg::Eof) => {
                     let tail = self.stderr_tail();
-                    Err(WorkerError::Protocol(format!(
-                        "Invalid frame from {}: {error}{}",
+                    self.kill();
+                    return Err(WorkerError::Closed(format!(
+                        "{} worker exited{}",
                         self.name,
                         if tail.is_empty() {
                             String::new()
                         } else {
-                            format!(" ({tail})")
+                            format!(": {tail}")
                         }
-                    )))
+                    )));
                 }
-            },
-            Ok(FrameMsg::Eof) => {
-                let tail = self.stderr_tail();
-                self.kill();
-                Err(WorkerError::Closed(format!(
-                    "{} worker exited{}",
-                    self.name,
-                    if tail.is_empty() {
-                        String::new()
-                    } else {
-                        format!(": {tail}")
-                    }
-                )))
-            }
-            Ok(FrameMsg::Failed(error)) => Err(WorkerError::Protocol(error)),
-            Err(RecvTimeoutError::Timeout) => {
-                let stderr = self.stderr_tail();
-                self.kill();
-                Err(WorkerError::Timeout(format!(
-                    "{} worker timed out{}",
-                    self.name,
-                    if stderr.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({stderr})")
-                    }
-                )))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.kill();
-                Err(WorkerError::Closed(format!("{} worker stopped", self.name)))
+                Ok(FrameMsg::Failed(error)) => return Err(WorkerError::Protocol(error)),
+                Err(RecvTimeoutError::Timeout) if wait < remaining => continue,
+                Err(RecvTimeoutError::Timeout) => {
+                    let stderr = self.stderr_tail();
+                    self.kill();
+                    return Err(WorkerError::Timeout(format!(
+                        "{} worker timed out{}",
+                        self.name,
+                        if stderr.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({stderr})")
+                        }
+                    )));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.kill();
+                    return Err(WorkerError::Closed(format!("{} worker stopped", self.name)));
+                }
             }
         }
     }
@@ -468,7 +498,15 @@ impl WorkerProcess {
         timeout: Duration,
         jobs: &mut JobManager,
         workspace: &Path,
+        cancel: &CancelToken,
     ) -> Result<CompletedData, WorkerError> {
+        if cancel.is_cancelled() {
+            self.kill();
+            return Err(WorkerError::Cancelled(format!(
+                "{} worker cancelled",
+                self.name
+            )));
+        }
         let deadline = Instant::now() + timeout;
         let action = args
             .action
@@ -485,7 +523,7 @@ impl WorkerProcess {
             env: Vec::new(),
         })?;
         loop {
-            match self.receive(deadline)? {
+            match self.receive_cancellable(deadline, Some(cancel))? {
                 Worker::Completed {
                     status,
                     launches,
@@ -502,7 +540,15 @@ impl WorkerProcess {
                     });
                 }
                 Worker::Job { request } => {
-                    let reply = jobs.handle(request, workspace, Some(deadline));
+                    let reply = jobs.handle(request, workspace, Some(deadline), Some(cancel));
+                    if cancel.is_cancelled() {
+                        jobs.cancel_all();
+                        self.kill();
+                        return Err(WorkerError::Cancelled(format!(
+                            "{} worker cancelled",
+                            self.name
+                        )));
+                    }
                     self.send_host(&Host::JobResult { result: reply })?;
                 }
                 other => {
@@ -683,7 +729,13 @@ impl JobManager {
         request: Request,
         workspace: &Path,
         _cell_deadline: Option<Instant>,
+        cancel: Option<&CancelToken>,
     ) -> Reply {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Reply::Error {
+                error: "cancelled".to_string(),
+            };
+        }
         match request {
             Request::Spawn {
                 program,
@@ -750,6 +802,16 @@ impl JobManager {
             },
             Request::Await { id } => {
                 loop {
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        if let Some(mut job) = self.jobs.remove(&id)
+                            && job.result.is_none()
+                        {
+                            kill_child(&mut job.child, true, false);
+                        }
+                        return Reply::Error {
+                            error: "cancelled".to_string(),
+                        };
+                    }
                     let Some(job) = self.jobs.get_mut(&id) else {
                         return Reply::Error {
                             error: "Unknown job".to_string(),

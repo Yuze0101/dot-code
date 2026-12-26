@@ -224,6 +224,20 @@ fn respond(body: &Value) -> String {
         }
         return text_reply("Web done.");
     }
+    if prompt.contains("cancel task") {
+        if outputs.is_empty() {
+            return call_reply(
+                "call_cancel",
+                "bash",
+                json!({
+                    "action":"eval",
+                    "code":"sleep 5; printf 'done\\n' > cancelled-marker.txt",
+                    "description":"long sleep that must be cancellable"
+                }),
+            );
+        }
+        return text_reply("Cancelled.");
+    }
     if prompt.contains("bash") {
         if outputs.is_empty() {
             return call_reply(
