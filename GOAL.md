@@ -42,7 +42,7 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
 - Path reservation locks, wait queues, shared-memory peering, cross-machine peering
 - Private git snapshots / cross-peer undo attribution
 - Provider OAuth / key management in-app, `rig-core`
-- WebSocket SELF continuation / live steering (v1 uses HTTP SSE + queued follow-ups)
+- WebSocket SELF continuation / live streaming interrupt (v1 uses HTTP SSE + queued follow-ups + step-boundary steer)
 - MCP bridge in ACP, OS sandboxing / approval policies
 
 ## Deliverables / Definition of Done
@@ -574,6 +574,44 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `dot-code-cli` distribution, version bump steps, tag → release → publish workflow chain,
   `NPM_TOKEN` needs Bypass 2FA, npm `0.0.0-stage` placeholder note, self-hosted runner labels and
   branch protection summary) and linked it from README.
+
+- 2026-12-26: Unified publishing into one crates.io package: merged the eight internal Rust
+  crates (`protocol`, `peering`, `core`, `host`, `acp`, `tui`, `cli`, three workers) into the
+  root `dot-code` package (`src/` modules, `dot_code` lib, four `[[bin]]` targets), moved the
+  worker manifests/prompts under `src/workers/`, embedded the manifests as a discovery fallback
+  so `cargo install dot-code` works without a staged `code_modes/`, kept the vendored `ureq`
+  patch in `Cargo.toml` (cargo strips it and normalizes the packaged `Cargo.lock` to the
+  registry source, so `cargo publish --locked` stays consistent), kept only `crates/xtask`
+  private, and wired `publish.yml` to `cargo publish --locked` when `CARGO_REGISTRY_TOKEN` is
+  set.
+
+- 2026-12-26: TUI cancellation + step-boundary steer: Esc/Ctrl+C cancel the active turn before
+  selection/slash/overlay handling; `/run` cells run on a background thread with a cancel token;
+  messages typed while a turn is running go into a shared `SteerQueue`, drained by
+  `Agent::run_turn` before the next provider request (and before finishing a no-tool reply) into
+  `transcript.json` as user messages with `AgentEvent::Steer` displayed inline; leftovers start
+  the next turn after Done. Tests: TUI Esc/steer tests + agent steer append test.
+
+- 2026-12-26: Queue-by-default follow-ups with steer conversion (Claude-style): Enter while a
+  turn is running queues into `followups`; `↑` on an empty composer (or `/queue` Enter) pulls the
+  last queued message into the editor with `queued_send_now`; Enter then pushes it into the
+  running turn's `SteerQueue` instead of re-queueing. Composer hints and README updated; TUI test
+  covers queue → ↑ → Enter → steer.
+
+- 2026-12-26: Input history on plain arrows: with an empty composer (or while browsing history)
+  ↑/↓ recalls previous prompts/draft; Alt/Ctrl+↑↓ still work anywhere and PageUp/PageDown scroll.
+  Help/footer hints and a TUI regression test updated. Session install now seeds composer
+  history from transcript user messages (deduped, last 100) so restart/resume has history immediately.
+
+- 2026-12-26: Session CLI ergonomics: top-level TUI options are flattened so `dot-code --session
+  <id>` works without the `tui` subcommand; TUI session resolution now uses shared
+  `host::session::resolve_session_id` (full ID or unique prefix), matching exec/sessions.
+  Client-side parse test + README updated.
+
+- 2026-12-26: Release prep: renamed the unified package to `dot-code-cli` (matching the npm
+  package; binaries stay `dot-code` and `dot-code-{bash,javascript,sql}`, `default-run` set),
+  bumped Cargo/npm version to 0.1.2, fixed CI's ambiguous `cargo run` with `--bin dot-code`,
+  and aligned README/RELEASING/ARCHITECTURE/install hints for crates.io publishing.
 
 ## Next
 

@@ -1,0 +1,480 @@
+//! Render helpers.
+
+use super::*;
+
+pub(super) struct ComposerGlyph {
+    text: String,
+    image: bool,
+    cursor_before: usize,
+    width: usize,
+}
+
+pub(super) struct ComposerLayoutLine {
+    glyphs: Vec<ComposerGlyph>,
+    start_cursor: usize,
+    end_cursor: usize,
+}
+
+pub(super) fn composer_hpad(width: u16) -> usize {
+    2usize.min(width.saturating_sub(3) as usize)
+}
+
+pub(super) fn composer_wrap_width(width: u16) -> usize {
+    let hpad = composer_hpad(width);
+    (width as usize).saturating_sub(hpad * 2 + 2).max(4)
+}
+
+pub(super) fn composer_image_ordinals(
+    pieces: &[ComposerPiece],
+) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::Image(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
+pub(super) fn composer_layout(
+    pieces: &[ComposerPiece],
+    wrap_width: usize,
+) -> Vec<ComposerLayoutLine> {
+    let wrap_width = wrap_width.max(1);
+    let ordinals = composer_image_ordinals(pieces);
+    let mut lines: Vec<ComposerLayoutLine> = Vec::new();
+    let mut glyphs: Vec<ComposerGlyph> = Vec::new();
+    let mut width = 0usize;
+    let mut start_cursor = 0usize;
+    for (index, piece) in pieces.iter().enumerate() {
+        match piece {
+            ComposerPiece::Char('\n') => {
+                lines.push(ComposerLayoutLine {
+                    glyphs: std::mem::take(&mut glyphs),
+                    start_cursor,
+                    end_cursor: index,
+                });
+                width = 0;
+                start_cursor = index + 1;
+            }
+            ComposerPiece::Char(ch) => {
+                let ch_width = ch.width().unwrap_or(0);
+                if width + ch_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: ch.to_string(),
+                    image: false,
+                    cursor_before: index,
+                    width: ch_width,
+                });
+                width += ch_width;
+            }
+            ComposerPiece::Image(id) => {
+                let ordinal = ordinals.get(id).copied().unwrap_or(1);
+                let label = format!("[Image{ordinal}]");
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    image: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+        }
+    }
+    lines.push(ComposerLayoutLine {
+        glyphs,
+        start_cursor,
+        end_cursor: pieces.len(),
+    });
+    lines
+}
+
+pub(super) fn composer_line_boundaries(line: &ComposerLayoutLine) -> Vec<(usize, usize)> {
+    let mut boundaries = Vec::with_capacity(line.glyphs.len() + 1);
+    boundaries.push((0, line.start_cursor));
+    let mut col = 0usize;
+    for glyph in &line.glyphs {
+        col += glyph.width;
+        boundaries.push((col, glyph.cursor_before + 1));
+    }
+    if boundaries.last().map(|(_, cursor)| *cursor) != Some(line.end_cursor) {
+        boundaries.push((col, line.end_cursor));
+    }
+    boundaries
+}
+
+pub(super) fn composer_cursor_position(
+    lines: &[ComposerLayoutLine],
+    cursor: usize,
+) -> (usize, usize) {
+    let mut found = (0, 0);
+    for (line_index, line) in lines.iter().enumerate() {
+        for (col, boundary) in composer_line_boundaries(line) {
+            if boundary == cursor {
+                found = (line_index, col);
+            }
+        }
+    }
+    found
+}
+
+pub(super) fn composer_height_for(app: &App, width: u16, terminal_height: u16) -> u16 {
+    let lines = composer_layout(&app.composer.pieces, composer_wrap_width(width))
+        .len()
+        .max(1);
+    let max_height = terminal_height.saturating_sub(3 + 3 + 1 + 1 + 1).max(3);
+    ((lines + 2) as u16).clamp(3, max_height)
+}
+
+pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
+    app.view.composer_area = area;
+    app.view.composer_hit_lines.clear();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    frame.render_widget(Clear, area);
+    frame
+        .buffer_mut()
+        .set_style(area, Style::default().bg(SLAB_BG));
+    let height = area.height as usize;
+    let hpad = composer_hpad(area.width);
+    let wrap_width = composer_wrap_width(area.width);
+    let layout = composer_layout(&app.composer.pieces, wrap_width);
+    let visible_rows = height.saturating_sub(2).max(1);
+    let cursor_line = composer_cursor_position(&layout, app.composer.cursor).0;
+    let start = if layout.len() <= visible_rows {
+        0
+    } else {
+        cursor_line
+            .saturating_sub(visible_rows - 1)
+            .min(layout.len() - visible_rows)
+    };
+    let placeholder = if app.running.is_some() {
+        if !app.followups.is_empty() {
+            "queued · ↑ edit & send now · Esc/Ctrl+C interrupt"
+        } else {
+            "queue a follow-up… Esc/Ctrl+C to interrupt"
+        }
+    } else {
+        "Ask dot-code to do anything"
+    };
+    let x_origin = area.x + (hpad + 2) as u16;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if app.composer.pieces.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(vec![
+            Span::styled(" ".repeat(hpad), Style::default()),
+            Span::styled("❯ ", accent_style()),
+            Span::styled(placeholder.to_string(), dim_style()),
+        ]));
+        let y = area.y + 1;
+        app.view.composer_hit_lines.push(ComposerHitLine {
+            y,
+            boundaries: vec![(x_origin, 0)],
+        });
+    } else {
+        lines.push(Line::from(""));
+        for (visible_offset, line) in layout.iter().skip(start).take(visible_rows).enumerate() {
+            let line_index = start + visible_offset;
+            let prefix = if line_index == 0 { "❯ " } else { "  " };
+            let mut spans = vec![
+                Span::styled(" ".repeat(hpad), Style::default()),
+                Span::styled(
+                    prefix.to_string(),
+                    if line_index == 0 {
+                        accent_style()
+                    } else {
+                        dim_style()
+                    },
+                ),
+            ];
+            for glyph in &line.glyphs {
+                let style = if glyph.image {
+                    accent_style()
+                } else {
+                    Style::default()
+                };
+                spans.push(Span::styled(glyph.text.clone(), style));
+            }
+            lines.push(Line::from(spans));
+            let y = area.y + 1 + visible_offset as u16;
+            let mut boundaries = Vec::with_capacity(line.glyphs.len() + 1);
+            let mut col = 0usize;
+            boundaries.push((x_origin, line.start_cursor));
+            for glyph in &line.glyphs {
+                col += glyph.width;
+                boundaries.push((x_origin.saturating_add(col as u16), glyph.cursor_before + 1));
+            }
+            if boundaries.last().map(|(_, cursor)| *cursor) != Some(line.end_cursor) {
+                boundaries.push((x_origin.saturating_add(col as u16), line.end_cursor));
+            }
+            app.view
+                .composer_hit_lines
+                .push(ComposerHitLine { y, boundaries });
+        }
+    }
+    while lines.len() < height {
+        lines.push(Line::from(""));
+    }
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
+        area,
+    );
+    if app.composer.pieces.is_empty() {
+        let y = area.y + 1;
+        frame.set_cursor_position((x_origin, y.min(area.y + area.height - 1)));
+    } else {
+        let (line_index, col) = composer_cursor_position(&layout, app.composer.cursor);
+        if let Some(rel) = line_index.checked_sub(start) {
+            if rel < visible_rows {
+                let y = area.y + 1 + rel as u16;
+                let x = x_origin.saturating_add(col as u16);
+                frame.set_cursor_position((
+                    x.min(area.x + area.width.saturating_sub(1)),
+                    y.min(area.y + area.height.saturating_sub(1)),
+                ));
+            }
+        }
+    }
+}
+
+pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width as usize;
+    let dim = dim_style();
+    let model = app
+        .current_model()
+        .unwrap_or_else(|| "no model".to_string());
+    let tool = app
+        .info
+        .as_ref()
+        .map(|info| info.tool.as_str())
+        .unwrap_or("auto");
+    let cwd = app
+        .info
+        .as_ref()
+        .map(|info| info.cwd.display().to_string())
+        .unwrap_or_else(|| app.cwd_for_new.display().to_string());
+    let mut parts: Vec<(String, Style)> = vec![("  ".to_string(), dim)];
+    parts.push((model, heading_style()));
+    if let Some(effort) = app.current_effort() {
+        parts.push((" · ".to_string(), dim));
+        parts.push((effort, Style::default()));
+    }
+    parts.push((" · ".to_string(), dim));
+    parts.push((tool.to_string(), Style::default()));
+    parts.push((" · ".to_string(), dim));
+    parts.push((cwd.clone(), dim));
+    if let Some(info) = &app.info {
+        let title = info.title.trim();
+        let cwd_tail = std::path::Path::new(&cwd)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("");
+        let name = info.name.as_deref().map(str::trim).unwrap_or("");
+        let role = info.role.as_deref().map(str::trim).unwrap_or("");
+        let mut label_parts: Vec<String> = Vec::new();
+        if !title.is_empty() && title != cwd_tail {
+            label_parts.push(title.to_string());
+        }
+        if !name.is_empty() {
+            label_parts.push(format!("@{name}"));
+        }
+        if !role.is_empty() {
+            label_parts.push(role.to_string());
+        }
+        if !label_parts.is_empty() {
+            parts.push((" · ".to_string(), dim));
+            parts.push((label_parts.join(" "), heading_style()));
+        }
+    }
+    if !app.peer_alerts.is_empty() {
+        parts.push((" · ".to_string(), dim));
+        parts.push((
+            "! conflict".to_string(),
+            warn_style().add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !app.followups.is_empty() {
+        parts.push((" · ".to_string(), dim));
+        parts.push((format!("queued {}", app.followups.len()), warn_style()));
+    }
+    let mut right: Vec<(String, Style)> = Vec::new();
+    if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {
+        let (text, style) = match app.context_window.filter(|window| *window > 0) {
+            Some(window) => {
+                let ratio = app.context_tokens as f64 / window as f64;
+                let style = if ratio >= 0.9 {
+                    error_style()
+                } else if ratio >= 0.7 {
+                    warn_style()
+                } else {
+                    dim
+                };
+                (
+                    format!(
+                        "ctx {}/{} ({:.0}%)",
+                        format_tokens(app.context_tokens),
+                        format_tokens(window),
+                        ratio * 100.0
+                    ),
+                    style,
+                )
+            }
+            None => (format!("ctx {}", format_tokens(app.context_tokens)), dim),
+        };
+        right.push((text, style));
+    }
+    if app.input_tokens > 0 {
+        let rate = app.cached_tokens as f64 / app.input_tokens as f64 * 100.0;
+        if !right.is_empty() {
+            right.push(("  ".to_string(), dim));
+        }
+        right.push((format!("cache {rate:.0}%"), dim));
+    }
+    let right_width: usize = right
+        .iter()
+        .map(|(text, _)| UnicodeWidthStr::width(text.as_str()))
+        .sum();
+    if right_width > 0 && width > right_width {
+        let left_budget = width.saturating_sub(right_width + 1);
+        let mut spans = fit_spans(parts, left_budget);
+        let used: usize = spans
+            .iter()
+            .map(|span| UnicodeWidthStr::width(span.content.as_ref()))
+            .sum();
+        let pad = width.saturating_sub(used + right_width).max(1);
+        spans.push(Span::styled(" ".repeat(pad), Style::default()));
+        spans.extend(
+            right
+                .into_iter()
+                .map(|(text, style)| Span::styled(text, style)),
+        );
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    } else {
+        frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+    }
+}
+
+pub(super) fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width as usize;
+    let dim = dim_style();
+    if let Some(search) = &app.search {
+        let total = search.matches.len();
+        let current = if total == 0 { 0 } else { search.selected + 1 };
+        let query = truncate_display(&search.query, width.saturating_sub(60).max(10));
+        let parts = vec![
+            ("  Find: ".to_string(), accent_style()),
+            (format!("{query}▏"), accent_style()),
+            (format!(" · {current}/{total} matches · "), Style::default()),
+            ("↑↓".to_string(), accent_style()),
+            (" prev/next · ".to_string(), dim),
+            ("Enter".to_string(), accent_style()),
+            (" next · ".to_string(), dim),
+            ("Esc".to_string(), accent_style()),
+            (" close".to_string(), dim),
+        ];
+        frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+        return;
+    }
+    let mut parts: Vec<(String, Style)> = vec![("  ".to_string(), dim)];
+    if let Some(notice) = app.active_notice() {
+        parts.push(("· ".to_string(), dim));
+        parts.push((notice.replace('\n', " ⏎ "), accent_style()));
+    } else {
+        let hints = if app.running.is_some() {
+            "Enter queue · ↑ send queued now · Esc/Ctrl+C cancel · / commands"
+        } else if width >= 110 {
+            "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+V image · Ctrl+O expand · Ctrl+F find · Ctrl+Q quit"
+        } else {
+            "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+F find · Ctrl+Q quit"
+        };
+        parts.push((hints.to_string(), dim));
+    }
+    frame.render_widget(Paragraph::new(Line::from(fit_spans(parts, width))), area);
+}
+
+pub(super) fn draw_slash_palette(
+    frame: &mut Frame,
+    composer_area: Rect,
+    area: Rect,
+    app: &App,
+    matches: &[&'static SlashCommand],
+) {
+    let available_height = composer_area.y.saturating_sub(area.y.saturating_add(2)) as usize;
+    let height = (matches.len() + 2).min(10).min(available_height);
+    if height < 3 {
+        return;
+    }
+    let selected = app.slash_selected.min(matches.len() - 1);
+    let y = composer_area.y.saturating_sub(height as u16);
+    let popup = Rect::new(area.x, y, area.width, height as u16);
+    fill_slab(frame, popup);
+    let title = format!(
+        "Commands {}/{} · ↑↓ select · Tab complete · Enter run · Esc clear",
+        selected + 1,
+        matches.len()
+    );
+    frame.render_widget(
+        Paragraph::new(sheet_title_line(&title, popup.width as usize))
+            .style(Style::default().bg(SLAB_BG)),
+        Rect::new(popup.x, popup.y, popup.width, 1),
+    );
+    let inner = Rect::new(
+        popup.x + 2,
+        popup.y + 1,
+        popup.width.saturating_sub(4),
+        popup.height.saturating_sub(2),
+    );
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let list_height = inner.height as usize;
+    let start = selected
+        .saturating_sub(list_height / 2)
+        .min(matches.len().saturating_sub(list_height));
+    let width_inner = inner.width.saturating_sub(1) as usize;
+    let usage_width = 24usize.min(width_inner / 2);
+    let mut lines: Vec<Line> = Vec::new();
+    for (rank, command) in matches.iter().enumerate().skip(start).take(list_height) {
+        let is_selected = rank == selected;
+        let usage = format!(
+            " {:<usage_width$}",
+            truncate_display(command.usage, usage_width)
+        );
+        let desc_width = width_inner.saturating_sub(usage_width + 2);
+        let description = truncate_display(command.description, desc_width);
+        let (usage_style, desc_style) = if is_selected {
+            (selected_style(), selected_style())
+        } else {
+            (accent_style(), Style::default())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(usage, usage_style),
+            Span::styled(format!("  {description}"), desc_style),
+        ]));
+    }
+    frame.render_widget(
+        Paragraph::new(Text::from(lines)).style(Style::default().bg(SLAB_BG)),
+        inner,
+    );
+}

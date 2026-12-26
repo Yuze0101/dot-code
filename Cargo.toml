@@ -1,55 +1,70 @@
 [workspace]
 resolver = "3"
-members = [
-    "crates/protocol",
-    "crates/workers/bash",
-    "crates/workers/javascript",
-    "crates/workers/sql",
-    "crates/core",
-    "crates/peering",
-    "crates/host",
-    "crates/acp",
-    "crates/tui",
-    "crates/cli",
-    "crates/xtask",
-]
-default-members = [
-    "crates/protocol",
-    "crates/workers/bash",
-    "crates/workers/javascript",
-    "crates/workers/sql",
-    "crates/core",
-    "crates/peering",
-    "crates/host",
-    "crates/acp",
-    "crates/tui",
-    "crates/cli",
-    "crates/xtask",
-]
+members = ["crates/xtask"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Yuze0101/dot-code"
 
-[workspace.dependencies]
+[package]
+name = "dot-code-cli"
+version.workspace = true
+default-run = "dot-code"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Token-efficient coding agent harness with a TUI, ACP v1 server and Bash / JavaScript / SQL code modes"
+readme = "README.md"
+keywords = ["agent", "cli", "tui", "code-mode", "llm"]
+categories = ["command-line-utilities", "development-tools"]
+include = [
+    "/src/**",
+    "/tests/**",
+    "/examples/**",
+    "/build.rs",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+    "/licenses/**",
+    "/THIRD_PARTY_NOTICES.md",
+]
+
+[lib]
+name = "dot_code"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dot-code"
+path = "src/bin/dot-code.rs"
+
+[[bin]]
+name = "dot-code-bash"
+path = "src/bin/dot-code-bash.rs"
+
+[[bin]]
+name = "dot-code-javascript"
+path = "src/bin/dot-code-javascript.rs"
+
+[[bin]]
+name = "dot-code-sql"
+path = "src/bin/dot-code-sql.rs"
+
+[dependencies]
 anyhow = "1"
 arrow = { version = "60", default-features = false, features = ["chrono-tz"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
+ctrlc = "3.4"
 dom_smoothie = "0.20"
-html2text = "0.17"
 duckdb = { version = "=1.20001.0", default-features = false, features = ["bundled-icu", "json", "parquet"] }
-dot-code-acp = { path = "crates/acp", version = "0.1.1" }
-dot-code-core = { path = "crates/core", version = "0.1.1" }
-dot-code-host = { path = "crates/host", version = "0.1.1" }
-dot-code-peering = { path = "crates/peering", version = "0.1.1" }
-dot-code-tui = { path = "crates/tui", version = "0.1.1" }
-dot-code-protocol = { path = "crates/protocol", version = "0.1.1" }
 fs2 = "0.4"
+globset = "0.4"
+html2text = "0.17"
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 libc = "0.2"
@@ -63,21 +78,27 @@ pulldown-cmark = "0.13"
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 regex = "1"
-rustix = { version = "1", features = ["stdio"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+simdutf8 = "0.1"
 similar = "2"
-tempfile = "3"
-toml = "1"
 syntect = "5"
+toml = "1"
 tui-markdown = "0.3.15"
 unicode-width = "0.2"
 ureq = { version = "2.12", features = ["tls", "native-certs"] }
 uuid = { version = "1", features = ["v4"] }
 v8 = "=158.1.0"
+vte = "0.14"
 which = "8"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["stdio"] }
+
+[dev-dependencies]
+tempfile = "3"
 
 [profile.release]
 lto = "thin"
@@ -85,5 +106,7 @@ strip = true
 
 # ureq 2.12.1 is the latest 2.x release; carry the macOS EINVAL timeout tolerance from
 # upstream algesten/ureq#1220 (fixed in 3.6) until the HTTP client is migrated to 3.x.
+# Cargo strips this workspace patch (and normalizes Cargo.lock to the registry source)
+# when packaging, so the published dot-code crate resolves upstream ureq 2.12.1.
 [patch.crates-io]
 ureq = { path = "vendor/ureq" }

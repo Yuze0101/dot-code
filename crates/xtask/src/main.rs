@@ -79,11 +79,11 @@ fn stage(root: &Path, profile: Profile) -> Result<PathBuf> {
         let binary = profile_dir.join(exe(&format!("dot-code-{worker}")));
         if !binary.is_file() {
             bail!(
-                "Missing worker binary {}; run `cargo build -p dot-code-worker-{worker}`",
+                "Missing worker binary {}; run `cargo build -p dot-code --bin dot-code-{worker}`",
                 binary.display()
             );
         }
-        let manifest = root.join("crates/workers").join(worker).join("plugin.toml");
+        let manifest = root.join("src/workers").join(worker).join("plugin.toml");
         let dest = modes_dir.join(format!("{worker}.toml"));
         std::fs::copy(&manifest, &dest)
             .with_context(|| format!("copy {} -> {}", manifest.display(), dest.display()))?;

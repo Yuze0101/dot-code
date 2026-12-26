@@ -1,0 +1,14 @@
+//! Dot Code: a token-efficient coding agent harness with a TUI, an ACP v1
+//! server and pluggable Bash / JavaScript / SQL code modes.
+//!
+//! The crate ships the `dot-code` command and its three worker executables
+//! (`dot-code-bash`, `dot-code-javascript`, `dot-code-sql`) from one package.
+
+pub mod acp;
+pub mod cli;
+pub mod core;
+pub mod host;
+pub mod peering;
+pub mod protocol;
+pub mod tui;
+pub mod workers;

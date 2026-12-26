@@ -280,7 +280,7 @@ What actually works:
 
 ## 12. Adopted: braille `dot code` wordmark (welcome)
 
-Terminal-native translation of the Skecher idea, implemented in `crates/tui/src/welcome.rs`:
+Terminal-native translation of the Skecher idea, implemented in `src/tui/welcome.rs`:
 
 - 5×7 glyphs (`d o t c e`) scaled 2× (every stroke a 2×2 dot block), 2-dot letter gap, 6-dot
   word gap → 86×14 dot grid → **43 braille cells × 4 rows** (empty cells stay plain spaces so

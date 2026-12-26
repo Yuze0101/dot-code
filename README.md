@@ -10,6 +10,9 @@ Linux, macOS and Windows; Rust only.
 ## Install
 
 ```sh
+# crates.io (installs dot-code and its three worker binaries in one package)
+cargo install dot-code-cli
+
 # npm / bun (postinstall downloads the prebuilt bundle for your platform)
 npm install -g dot-code-cli
 bun add -g dot-code-cli
@@ -17,9 +20,11 @@ bun add -g dot-code-cli
 # or grab dot-code-<triple>.tar.gz|zip from the GitHub release and run the bundled dot-code
 ```
 
-The Rust crates are workspace-internal and not published to crates.io. `dot-code` finds its
-workers beside itself (`code_modes/*.toml` next to the binary, or `DOT_CODE_CODE_MODES_DIR`).
-Run `dot-code` with no arguments for the TUI.
+The whole harness ships as one crates.io crate, `dot-code-cli` (library `dot_code`, binaries
+`dot-code`, `dot-code-bash`, `dot-code-javascript` and `dot-code-sql`). `dot-code` finds its
+workers beside itself (`code_modes/*.toml` next to the binary, or `DOT_CODE_CODE_MODES_DIR`)
+and falls back to manifests embedded in the binary, so `cargo install dot-code-cli` works without
+a staged `code_modes/` directory. Run `dot-code` with no arguments for the TUI.
 
 It talks to a local magpie gateway at `http://127.0.0.1:3425/v1` by default
 (`MAGPIE_GATEWAY`, `MAGPIE_ADDR` or `config.json` `gateway` override it); no provider logins
@@ -28,7 +33,7 @@ or API keys are managed in-app.
 ## Quick start
 
 ```sh
-dot-code                       # TUI
+dot-code                       # TUI (new session; add --session <id|prefix> to resume)
 dot-code exec "Inspect this repository and summarize the architecture"
 dot-code exec --tool javascript "Parse data.json and print the largest entries"
 dot-code code-mode check       # verify the three worker handshakes
@@ -100,6 +105,12 @@ the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/cont
 `/peers`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
+Typing while a turn is running queues a follow-up (sent after the turn ends). To **steer** the
+running turn instead, press `↑` on an empty composer (or pick the message in `/queue` and press
+Enter) to pull the last queued message into the editor; pressing Enter then sends it as a steer
+message: it is appended to `transcript.json` as a user message before the next model step (and
+starts the next turn if the current turn ends first). `/queue` manages queued follow-ups.
+
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/run <tool> <code>`, `/context`, `/clear`,
 `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,
@@ -125,16 +136,19 @@ Updates stream `agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
 ## Repository layout
 
 ```text
-crates/protocol             code-mode v1 wire types, framing, manifest metadata
-crates/workers/{bash,javascript,sql}  worker executables
-crates/core                 agent loop, SELF transcript, providers, code-mode host, metrics
-crates/host                 sessions, config, magpie discovery
-crates/peering              event field, members, messages, digest, conflicts
-crates/acp                  ACP v1 stdio server
-crates/tui                  Ratatui TUI (state / render / commands / welcome)
-crates/cli                  `dot-code` binary
-crates/xtask                staging and release bundle helper
+src/lib.rs                  single `dot-code-cli` crate and its public modules
+src/protocol/               code-mode v1 wire types, framing, manifest metadata
+src/workers/{bash,javascript,sql}/  worker implementations, embedded manifests and prompts
+src/core/                   agent loop, SELF transcript, providers, code-mode host, metrics
+src/host/                   sessions, config, magpie discovery
+src/peering/                event field, members, messages, digest, conflicts
+src/acp.rs                  ACP v1 stdio server
+src/tui/                    Ratatui TUI (state / render / commands / welcome)
+src/cli/                    `dot-code` command implementation
+src/bin/                    `dot-code` and `dot-code-{bash,javascript,sql}` binaries
+crates/xtask/               private staging and release bundle helper
 npm/                        npm wrapper package (`dot-code-cli`)
+tests/                      peering, ACP, JavaScript protocol and CLI e2e tests
 docs/ARCHITECTURE.md        detailed design
 docs/PIXEL-UI-NOTES.md      pixel/dither UI technique notes
 ```
@@ -147,7 +161,7 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-End-to-end tests in `crates/cli/tests` start an in-process fake magpie server and drive the real
+End-to-end tests in `tests/` start an in-process fake magpie server and drive the real
 `dot-code` binary and workers (no network or credentials): Bash/JS/SQL turns, SELF external
 edit + provider-rejection rollback, two-process peering stale reject, harness metrics, ACP.
 

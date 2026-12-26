@@ -50,6 +50,6 @@ jobs:
       - name: Stage code-mode manifests
         run: cargo run --locked -p dot-code-xtask -- stage --profile debug
       - name: Check code-mode handshakes
-        run: cargo run --locked -p dot-code-cli -- code-mode check
+        run: cargo run --locked -p dot-code-cli --bin dot-code -- code-mode check
       - name: Workspace tests (unit + protocol + e2e + ACP)
         run: cargo test --workspace --locked
