@@ -512,6 +512,15 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   read as noise; braille 2×4 sub-cell dots are the only usable pixel medium) — recorded in
   `docs/PIXEL-UI-NOTES.md`.
 
+- 2026-12-26: Architecture cleanup (behavior-preserving): deleted the dead `core/src/event`
+  module (1463 lines; only `Usage` was live, now `core/src/usage.rs`); split the 537-line
+  `handle_command` into `tui/src/commands.rs` (dispatcher + one function per command); split
+  `tui/src/render.rs` (3149 lines) into `render/{mod,transcript,composer,overlays,cache}.rs`;
+  split `tui/src/state.rs` into `state/{mod,adapter}.rs` and grouped `App` into
+  `Composer`/`ViewState`/`PointerState` so `render` only writes `app.view.*`; made all TUI
+  modules crate-private except `run`/`TuiOptions`; documented the TUI module map and data flow
+  in `docs/ARCHITECTURE.md`. `cargo test --workspace` green (67 TUI, 54 core + rest).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

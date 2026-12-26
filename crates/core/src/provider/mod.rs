@@ -4,7 +4,7 @@ mod http;
 mod responses;
 
 use crate::cancel::CancelToken;
-use crate::event::Usage;
+use crate::usage::Usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;

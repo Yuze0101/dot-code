@@ -5,7 +5,6 @@ use crate::code_mode::{CellAction, CellArgs, CodeModeRuntime, Manifest, tool_spe
 use crate::config::Connection;
 use crate::context::{self, ContextFile};
 use crate::edits::{FileEdit, edit_totals, parse_diff_edits, record_session_edits};
-use crate::event::Usage;
 use crate::images::{ImageSummary, PreparedImage};
 use crate::metrics::{TurnRecorder, make_tool_metric};
 use crate::pricing;
@@ -15,6 +14,7 @@ use crate::provider::{
 };
 use crate::session::TranscriptStore;
 use crate::thinking::ThinkingBlock;
+use crate::usage::Usage;
 use dot_code_peering::{
     PeerSession, capture_declared_baseline, collect_declared_edits, publish_declared_changes,
 };

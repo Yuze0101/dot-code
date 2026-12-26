@@ -4,8 +4,8 @@ use super::{
     ProviderRequest, StreamEvent, model_info_from_json,
 };
 use crate::context::{assistant_message, function_call, item_text};
-use crate::event::Usage;
 use crate::images;
+use crate::usage::Usage;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use uuid::Uuid;

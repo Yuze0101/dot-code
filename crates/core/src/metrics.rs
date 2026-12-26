@@ -4,7 +4,7 @@
 //! record contains only metadata/aggregates (mode, action, durations, token
 //! usage, conflicts, descriptions); it never stores full cell code or output.
 use crate::edits::FileEdit;
-use crate::event::Usage;
+use crate::usage::Usage;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

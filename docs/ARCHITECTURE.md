@@ -245,6 +245,32 @@ Observability is automatic and local, with no model-facing tool or prompt change
 
 ### TUI (`crates/tui`)
 
+Module map:
+
+| module | responsibility |
+|---|---|
+| `lib.rs` | `run`, event loop, key/mouse/paste input, turn-worker dispatch (`start_turn`), `TuiOptions` |
+| `commands.rs` | slash-command dispatcher plus one function per command (`/help` … `/refresh`) |
+| `state/mod.rs` | `App` (session/transcript/peering/metrics state, 47 fields) with `Composer`, `ViewState`, `PointerState` sub-structs; item, overlay and picker models; state mutations |
+| `state/adapter.rs` | domain → view-model rows: `history_from_session`, session/context picker rows |
+| `render/mod.rs` | `draw` entry, shared styles and text helpers, header, hover highlight, screen capture for selection copy |
+| `render/transcript.rs` | items, turns, activities, diff blocks, cells, transcript images |
+| `render/composer.rs` | composer layout/cursor, info and hint lines, slash palette |
+| `render/overlays.rs` | pickers, list overlays, `/stats` KPI cards and charts |
+| `render/cache.rs` | per-item render-cache hash keys |
+| `welcome.rs` | braille `dot code` wordmark + shimmer band |
+| `widgets.rs` | code highlighting, diff styling, JSON/table lines |
+| `markdown.rs` | markdown → ratatui lines |
+| `clipboard.rs` | selection copy (OS clipboard / OSC 52) |
+
+Data flow: `lib.rs` owns the loop; input becomes `commands::handle_command` (slash commands) or
+`state` mutations / mouse handlers. `App` is the single mutable state; `render::draw(&mut Frame,
+&mut App)` runs per frame and writes **only** `app.view.*` (scroll, render cache, click regions,
+composer layout) — everything else is read-only from the view. Turns run on a worker thread that
+owns `Handle { session, runtime, peer }`; `AgentEvent`s and the final `Done` return over the
+`TuiMessage` mpsc channel (single ownership, no locks). All modules except `run`/`TuiOptions` are
+private to the crate.
+
 Ratatui 0.30 + Crossterm 0.29; `App` owns an idle `Handle { Session, CodeModeRuntime,
 PeerSession }`. On submit the handle moves to a worker thread running `Session::run_turn`; events
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and

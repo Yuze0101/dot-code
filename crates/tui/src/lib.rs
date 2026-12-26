@@ -1,13 +1,15 @@
-pub mod clipboard;
-pub mod markdown;
-pub mod render;
-pub mod state;
-pub mod welcome;
-pub mod widgets;
+mod clipboard;
+mod commands;
+mod markdown;
+mod render;
+mod state;
+mod welcome;
+mod widgets;
 
+use crate::commands::handle_command;
 use crate::state::{
-    App, CellView, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage,
-    RunningState, Selection, TuiMessage,
+    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, RunningState,
+    Selection, TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -20,9 +22,7 @@ use crossterm::terminal::{
 };
 use dot_code_core::agent::AgentEvent;
 use dot_code_core::cancel::CancelToken;
-use dot_code_core::code_mode::{CellAction, CellArgs};
 use dot_code_core::images::{ImageSummary, PreparedImage};
-use dot_code_core::metrics::{aggregate, format_summary, read_session_metrics};
 use dot_code_host::{Config, Home, Session};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
@@ -138,7 +138,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         // Fullscreen viewport starts on a fresh alternate screen. Ratatui's
         // `Terminal::clear` queries ESC[6n first, which aborts startup on PTYs
         // and multiplexers that do not answer cursor-position reports.
-        app.image_picker = detect_image_picker();
+        app.composer.image_picker = detect_image_picker();
         let result = event_loop(&mut terminal, &mut app, rx);
         drop(terminal);
         result
@@ -236,9 +236,9 @@ fn event_loop(
                     dirty = true;
                 }
                 Event::Mouse(mouse) => {
-                    let previous = hover_target(app, app.hover);
+                    let previous = hover_target(app, app.pointer.hover);
                     handle_mouse(app, mouse);
-                    let current = hover_target(app, app.hover);
+                    let current = hover_target(app, app.pointer.hover);
                     if mouse.kind != MouseEventKind::Moved || previous != current {
                         dirty = true;
                     }
@@ -308,7 +308,7 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
         text,
         images: summaries,
     });
-    app.auto_scroll = true;
+    app.view.auto_scroll = true;
     app.status = "thinking".to_string();
     app.ticket = 0;
     let join = thread::spawn(move || {
@@ -349,7 +349,8 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
 }
 
 fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
-    app.click_regions
+    app.view
+        .click_regions
         .iter()
         .rev()
         .find(|region| {
@@ -402,7 +403,7 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
 }
 
 fn handle_mouse(app: &mut App, mouse: MouseEvent) {
-    app.hover = Some((mouse.column, mouse.row));
+    app.pointer.hover = Some((mouse.column, mouse.row));
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if let Some(picker) = app.picker.as_mut() {
@@ -430,32 +431,32 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 && app.search.is_none()
                 && app.composer_cursor_from_point(mouse.column, mouse.row)
             {
-                app.pending_click = None;
-                app.drag_start = None;
-                app.selection = None;
+                app.pointer.pending_click = None;
+                app.pointer.drag_start = None;
+                app.pointer.range = None;
                 return;
             }
-            app.pending_click = action;
-            app.drag_start = Some((mouse.column, mouse.row));
-            app.selection = None;
+            app.pointer.pending_click = action;
+            app.pointer.drag_start = Some((mouse.column, mouse.row));
+            app.pointer.range = None;
         }
         MouseEventKind::Drag(MouseButton::Left) => {
-            if let Some(anchor) = app.drag_start {
-                app.selection = Some(Selection {
+            if let Some(anchor) = app.pointer.drag_start {
+                app.pointer.range = Some(Selection {
                     anchor,
                     cursor: (mouse.column, mouse.row),
                 });
             }
         }
         MouseEventKind::Up(MouseButton::Left) => {
-            let Some(anchor) = app.drag_start.take() else {
+            let Some(anchor) = app.pointer.drag_start.take() else {
                 return;
             };
-            let pending = app.pending_click.take();
+            let pending = app.pointer.pending_click.take();
             // The terminal may coalesce a fast drag so no Drag event arrives;
             // always compare the release position too, and prefer it when it
             // moved past the last drag sample.
-            let previous = app.selection.take();
+            let previous = app.pointer.range.take();
             let release = (mouse.column, mouse.row);
             let cursor = if release != anchor {
                 release
@@ -465,10 +466,10 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                 anchor
             };
             if cursor != anchor {
-                app.selection = Some(Selection { anchor, cursor });
-                let text = clipboard::selection_text(&app.screen_cells, anchor, cursor);
+                app.pointer.range = Some(Selection { anchor, cursor });
+                let text = clipboard::selection_text(&app.view.screen_cells, anchor, cursor);
                 if text.trim().is_empty() {
-                    app.selection = None;
+                    app.pointer.range = None;
                 } else {
                     match clipboard::copy_to_clipboard(&text) {
                         Ok(()) => app.notice(format!(
@@ -479,7 +480,7 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
                     }
                 }
             } else {
-                app.selection = None;
+                app.pointer.range = None;
                 if let Some(action) = pending {
                     execute_click_action(app, action);
                 }
@@ -554,7 +555,7 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
-            } else if !app.composer.is_empty() || !app.attachments.is_empty() {
+            } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
             } else if app
                 .ctrl_c_at
@@ -589,17 +590,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
         KeyCode::Delete => app.delete(),
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
-        KeyCode::Home => app.composer_cursor = 0,
+        KeyCode::Home => app.composer.cursor = 0,
         KeyCode::End if ctrl => app.follow_bottom(),
-        KeyCode::End => app.composer_cursor = app.composer.len(),
+        KeyCode::End => app.composer.cursor = app.composer.pieces.len(),
         KeyCode::Char(c) if !ctrl => app.insert_char(c),
         KeyCode::Esc => {
-            if app.selection.is_some() {
-                app.selection = None;
+            if app.pointer.range.is_some() {
+                app.pointer.range = None;
             } else if let Some(running) = &app.running {
                 running.cancel.cancel();
                 app.notice("cancelling turn…");
-            } else if !app.composer.is_empty() || !app.attachments.is_empty() {
+            } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
             }
         }
@@ -1028,7 +1029,7 @@ fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
     match app.attach_image(name, bytes) {
         Ok(()) => app.notice(format!(
             "attached image {}/{} · Ctrl+V paste · Backspace removes",
-            app.attachments.len(),
+            app.composer.attachments.len(),
             dot_code_core::images::MAX_IMAGES
         )),
         Err(error) => app.notice(format!("image paste failed: {error}")),
@@ -1088,574 +1089,6 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
         Some(matches[0].clone())
     } else {
         None
-    }
-}
-
-fn help_text() -> String {
-    [
-        "Commands (type / in the composer for the live palette):",
-        "/help · show this help and key bindings",
-        "/model · pick a magpie model (also F2)",
-        "/effort · pick reasoning effort (also F3)",
-        "/tool · pick code mode (also F4)",
-        "/run <tool> <code> · run a cell directly in the live notebook",
-        "/context · browse transcript items; Ctrl+D/Delete removes one",
-        "/drop <n> · remove transcript item n · /restore · restore last_good.json",
-        "/stats · open harness metrics overlay (/stats text prints summary)",
-        "/find <text> · search transcript (Ctrl+F opens the search bar)",
-        "/queue · manage queued follow-up messages (Enter edit, Alt+↑↓ reorder, Ctrl+Enter next, Delete remove)",
-        "/peers · peers/events/messages/alerts overlay with filter and detail",
-        "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
-        "/sessions · manage saved sessions (archive/delete/resume)",
-        "/resume · pick a non-archived session to resume (/resume <id> also works)",
-        "/archive [id] · archive current or named session",
-        "/unarchive <id> · show an archived session again",
-        "/rm [id] · delete a session (no id opens the sessions picker; needs double confirm)",
-        "/new [title] · start a new session · /rename <title> · rename current",
-        "/refresh · refresh models, sessions, peers and context",
-        "/quit · leave the TUI",
-        "",
-        "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "      Up/Down/PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
-        "      Ctrl+V paste image/text · Backspace on empty input removes last image · Ctrl+U clear line · Ctrl+W delete word",
-        "      Alt/Ctrl+↑↓ input history · Ctrl+F find · Ctrl+R reasoning",
-        "      F2 model · F3 effort · F4 tool · F5 refresh",
-        "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
-        "Mouse: click Worked/activity/cell headers to toggle · wheel scrolls transcript · click picker/overlay rows.",
-        "Footer shows model, effort, mode, cwd and session; context %, cache and peers live in /stats and /peers.",
-    ]
-    .join("\n")
-}
-
-fn handle_command(app: &mut App, line: &str) {
-    let body = line.trim_start_matches('/');
-    let (command, rest) = match body.split_once(char::is_whitespace) {
-        Some((command, rest)) => (command, rest.trim()),
-        None => (body, ""),
-    };
-    match command {
-        "help" | "?" => {
-            app.items.push(Item::Notice(help_text()));
-            app.auto_scroll = true;
-        }
-        "quit" | "exit" | "q" => {
-            if let Some(running) = &app.running {
-                running.cancel.cancel();
-            }
-            app.should_quit = true;
-        }
-        "new" => {
-            if !require_idle(app) {
-                return;
-            }
-            let cwd = app
-                .info
-                .as_ref()
-                .map(|info| info.cwd.clone())
-                .unwrap_or_else(|| app.cwd_for_new.clone());
-            let current_model = app.current_model();
-            let tool = app
-                .info
-                .as_ref()
-                .map(|info| info.tool.clone())
-                .unwrap_or_else(|| {
-                    app.config
-                        .tool
-                        .clone()
-                        .unwrap_or_else(|| "auto".to_string())
-                });
-            let title = (!rest.is_empty()).then_some(rest);
-            let mut session = match Session::create(
-                &app.home,
-                &cwd,
-                title,
-                Some(&tool),
-                current_model.as_deref(),
-            ) {
-                Ok(session) => session,
-                Err(error) => {
-                    app.notice(format!("cannot create session: {error}"));
-                    return;
-                }
-            };
-            if let Some(effort) = app.current_effort() {
-                let _ = session.set_reasoning_effort(Some(&effort));
-            }
-            let runtime = match session.runtime(&app.extra_dirs) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    app.notice(format!("cannot start runtime: {error}"));
-                    return;
-                }
-            };
-            let peer = match session.open_peer(&app.home) {
-                Ok(peer) => peer,
-                Err(error) => {
-                    app.notice(format!("cannot join peers: {error}"));
-                    return;
-                }
-            };
-            app.items.clear();
-            if let Err(error) = app.install_session(
-                Handle {
-                    session,
-                    runtime,
-                    peer,
-                },
-                true,
-            ) {
-                app.notice(error);
-            }
-            app.notice(format!(
-                "new session {}",
-                app.info
-                    .as_ref()
-                    .map(|info| info.session_id.clone())
-                    .unwrap_or_default()
-            ));
-        }
-        "sessions" | "ls" => {
-            if !require_idle(app) {
-                return;
-            }
-            if let Err(error) = app.open_picker(PickerKind::Sessions) {
-                app.notice(error);
-            }
-        }
-        "resume" => {
-            if !require_idle(app) {
-                return;
-            }
-            if rest.is_empty() {
-                if let Err(error) = app.open_picker(PickerKind::Session) {
-                    app.notice(error);
-                }
-                return;
-            }
-            app.refresh_sessions();
-            let Some(id) = resolve_session_id(app, rest) else {
-                app.notice(format!("No unique session matches {rest:?}"));
-                return;
-            };
-            let session = match Session::open(&app.home, &id) {
-                Ok(session) => session,
-                Err(error) => {
-                    app.notice(format!("cannot open session: {error}"));
-                    return;
-                }
-            };
-            let runtime = match session.runtime(&app.extra_dirs) {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    app.notice(format!("cannot start runtime: {error}"));
-                    return;
-                }
-            };
-            let peer = match session.open_peer(&app.home) {
-                Ok(peer) => peer,
-                Err(error) => {
-                    app.notice(format!("cannot join peers: {error}"));
-                    return;
-                }
-            };
-            if let Err(error) = app.install_session(
-                Handle {
-                    session,
-                    runtime,
-                    peer,
-                },
-                true,
-            ) {
-                app.notice(error);
-            } else {
-                app.notice(format!("resumed {id}"));
-            }
-        }
-        "rename" => {
-            if !require_idle(app) {
-                return;
-            }
-            if rest.is_empty() {
-                app.notice("Usage: /rename <title>");
-                return;
-            }
-            if let Some(handle) = app.active.as_mut() {
-                match handle.session.set_title(rest) {
-                    Ok(()) => {
-                        app.sync_info_from_active();
-                        app.refresh_sessions();
-                        app.notice(format!("renamed to {rest}"));
-                    }
-                    Err(error) => app.notice(format!("rename failed: {error}")),
-                }
-            }
-        }
-        "rm" | "delete" => {
-            if !require_idle(app) {
-                return;
-            }
-            if rest.is_empty() {
-                if let Err(error) = app.open_picker(PickerKind::Sessions) {
-                    app.notice(error);
-                } else {
-                    app.notice("Select a session; press Ctrl+D or Delete twice to delete it");
-                }
-                return;
-            }
-            app.refresh_sessions();
-            let Some(id) = resolve_session_id(app, rest) else {
-                app.notice(format!("No unique session matches {rest:?}"));
-                return;
-            };
-            match app.delete_session(&id) {
-                Ok(message) => app.notice(message),
-                Err(error) => app.notice(error),
-            }
-        }
-        "archive" => {
-            if !require_idle(app) {
-                return;
-            }
-            let Some(info) = app.info.clone() else {
-                app.notice("No active session");
-                return;
-            };
-            let id = if rest.is_empty() {
-                info.session_id
-            } else {
-                app.refresh_sessions();
-                match resolve_session_id(app, rest) {
-                    Some(id) => id,
-                    None => {
-                        app.notice(format!("No unique session matches {rest:?}"));
-                        return;
-                    }
-                }
-            };
-            match app.archive_session(&id, true) {
-                Ok(message) => app.notice(message),
-                Err(error) => app.notice(error),
-            }
-        }
-        "unarchive" => {
-            if !require_idle(app) {
-                return;
-            }
-            if rest.is_empty() {
-                if let Err(error) = app.open_picker(PickerKind::Sessions) {
-                    app.notice(error);
-                } else {
-                    app.notice("Select a session; Ctrl+A toggles archive/unarchive");
-                }
-                return;
-            }
-            app.refresh_sessions();
-            let Some(id) = resolve_session_id(app, rest) else {
-                app.notice(format!("No unique session matches {rest:?}"));
-                return;
-            };
-            match app.archive_session(&id, false) {
-                Ok(message) => app.notice(message),
-                Err(error) => app.notice(error),
-            }
-        }
-        "model" => {
-            if rest.is_empty() || rest == "list" {
-                if !require_idle(app) {
-                    return;
-                }
-                if let Err(error) = app.open_picker(PickerKind::Model) {
-                    app.notice(error);
-                }
-            } else if rest == "refresh" {
-                app.refresh_models();
-                match &app.model_error {
-                    Some(error) => app.notice(error.clone()),
-                    None => {
-                        app.notice(format!("loaded {} models from magpie", app.models.len()));
-                        if !require_idle(app) {
-                            return;
-                        }
-                        if let Err(error) = app.open_picker(PickerKind::Model) {
-                            app.notice(error);
-                        }
-                    }
-                }
-            } else {
-                if !require_idle(app) {
-                    return;
-                }
-                if app.models.is_empty() {
-                    app.refresh_models();
-                }
-                if !app.models.is_empty() && !app.models.iter().any(|model| model.id == rest) {
-                    app.notice(format!(
-                        "Unknown model {rest}; press F2 or type /model to pick one"
-                    ));
-                    return;
-                }
-                match app.apply_picker_value(PickerKind::Model, rest) {
-                    Ok(message) => app.notice(message),
-                    Err(error) => app.notice(error),
-                }
-            }
-        }
-        "effort" => {
-            let supported: Vec<String> = app
-                .current_model_info()
-                .and_then(|info| info.reasoning_efforts.clone())
-                .filter(|levels| !levels.is_empty())
-                .unwrap_or_else(|| {
-                    vec![
-                        "low".to_string(),
-                        "medium".to_string(),
-                        "high".to_string(),
-                        "xhigh".to_string(),
-                        "max".to_string(),
-                    ]
-                });
-            if rest.is_empty() || rest == "list" {
-                if !require_idle(app) {
-                    return;
-                }
-                if let Err(error) = app.open_picker(PickerKind::Effort) {
-                    app.notice(error);
-                }
-            } else {
-                if !require_idle(app) {
-                    return;
-                }
-                if !supported.iter().any(|level| level == rest) {
-                    app.notice(format!(
-                        "Unsupported effort {rest}; supported: {}",
-                        supported.join(", ")
-                    ));
-                    return;
-                }
-                match app.apply_picker_value(PickerKind::Effort, rest) {
-                    Ok(message) => app.notice(message),
-                    Err(error) => app.notice(error),
-                }
-            }
-        }
-        "tool" => {
-            if rest.is_empty() || rest == "list" {
-                if !require_idle(app) {
-                    return;
-                }
-                if let Err(error) = app.open_picker(PickerKind::Tool) {
-                    app.notice(error);
-                }
-            } else {
-                if !require_idle(app) {
-                    return;
-                }
-                if rest != "auto" {
-                    let exists = app
-                        .active
-                        .as_ref()
-                        .is_some_and(|handle| handle.runtime.manifest(rest).is_some());
-                    if !exists {
-                        app.notice(format!("Unknown code mode {rest}; use /tool list"));
-                        return;
-                    }
-                }
-                match app.apply_picker_value(PickerKind::Tool, rest) {
-                    Ok(message) => app.notice(message),
-                    Err(error) => app.notice(error),
-                }
-            }
-        }
-        "context" => {
-            if !require_idle(app) {
-                return;
-            }
-            if let Err(error) = app.open_picker(PickerKind::Context) {
-                app.notice(error);
-            }
-        }
-        "drop" => {
-            if !require_idle(app) {
-                return;
-            }
-            match rest.parse::<usize>() {
-                Ok(number) if number >= 1 => match app.drop_context_item(number - 1) {
-                    Ok(()) => app.notice(format!("removed transcript item {number}")),
-                    Err(error) => app.notice(format!("drop failed: {error}")),
-                },
-                _ => app.notice("Usage: /drop <1-based transcript item index>"),
-            }
-        }
-        "clear" => {
-            if !require_idle(app) {
-                return;
-            }
-            match app.clear_context() {
-                Ok(()) => app.notice("cleared transcript; context starts fresh"),
-                Err(error) => app.notice(format!("clear failed: {error}")),
-            }
-        }
-        "restore" => {
-            if !require_idle(app) {
-                return;
-            }
-            match app.restore_context() {
-                Ok(()) => app.notice("restored transcript.json from last_good.json"),
-                Err(error) => app.notice(format!("restore failed: {error}")),
-            }
-        }
-        "run" => {
-            if !require_idle(app) {
-                return;
-            }
-            let (tool, code) = match rest.split_once(char::is_whitespace) {
-                Some((tool, code)) => (tool, code.trim()),
-                None => {
-                    app.notice("Usage: /run <tool> <code>");
-                    return;
-                }
-            };
-            if code.is_empty() {
-                app.notice("Usage: /run <tool> <code>");
-                return;
-            }
-            let Some(handle) = app.active.as_mut() else {
-                return;
-            };
-            if handle.runtime.manifest(tool).is_none() {
-                app.notice(format!("Unknown code mode {tool}"));
-                return;
-            }
-            let args = CellArgs {
-                action: CellAction::Eval,
-                code: code.to_string(),
-                description: "user cell".to_string(),
-                editing: Vec::new(),
-                timeout_s: None,
-            };
-            let outcome = handle.runtime.execute(tool, &args);
-            handle.session.journal(serde_json::json!({
-                "event": "user_cell",
-                "tool": tool,
-                "status": outcome.status,
-                "duration_ms": outcome.duration_ms,
-            }));
-            let output_preview = if outcome.output.chars().count() > 4000 {
-                let mut preview: String = outcome.output.chars().take(4000).collect();
-                preview.push_str("\n[truncated]");
-                preview
-            } else {
-                outcome.output.clone()
-            };
-            app.items.push(Item::Cell(CellView {
-                call_id: format!("user-{}", app.tick),
-                tool: tool.to_string(),
-                action: "eval".to_string(),
-                description: "user cell".to_string(),
-                code: code.to_string(),
-                editing: Vec::new(),
-                edits: Vec::new(),
-                running: false,
-                status: outcome.status,
-                output: output_preview,
-                output_path: outcome.output_path.display().to_string(),
-                duration_ms: outcome.duration_ms,
-                bindings: outcome.bindings,
-                table: outcome.table,
-                conflict: false,
-                expanded: true,
-                output_expanded: false,
-                expanded_diffs: Default::default(),
-            }));
-            app.auto_scroll = true;
-            app.notice(format!(
-                "user cell {tool} finished with status {}",
-                outcome.status
-            ));
-        }
-        "stats" => {
-            if rest.trim() == "text" {
-                let Some(info) = app.info.as_ref() else {
-                    app.notice("No active session");
-                    return;
-                };
-                let records = read_session_metrics(&info.dir);
-                if records.is_empty() {
-                    app.notice("No harness metrics recorded yet for this session");
-                } else {
-                    let summary = format_summary(&aggregate(&records));
-                    app.items.push(Item::Notice(summary));
-                    app.auto_scroll = true;
-                }
-            } else if let Err(error) = app.open_stats_overlay() {
-                app.notice(error);
-            }
-        }
-        "find" => {
-            app.search_open(rest.trim());
-        }
-        "queue" => {
-            if let Err(error) = app.open_picker(PickerKind::Queue) {
-                app.notice(error);
-            }
-        }
-        "peers" => {
-            if let Err(error) = app.open_peers_overlay() {
-                app.notice(error);
-            }
-        }
-        "plan" | "outbox" => {
-            if !require_idle(app) {
-                return;
-            }
-            let Some(handle) = app.active.as_mut() else {
-                return;
-            };
-            match handle.peer.write_plan(rest) {
-                Ok(()) => {
-                    app.notice("updated outbox plan");
-                    app.refresh_peers();
-                }
-                Err(error) => app.notice(format!("plan update failed: {error}")),
-            }
-        }
-        "say" => {
-            let Some(info) = app.info.clone() else {
-                app.notice("No active session");
-                return;
-            };
-            let (to, text) = match rest.split_once(char::is_whitespace) {
-                Some((to, text)) => (to.trim(), text.trim()),
-                None => {
-                    app.notice("Usage: /say <session-id or prefix> <text>");
-                    return;
-                }
-            };
-            if text.is_empty() {
-                app.notice("Usage: /say <session-id or prefix> <text>");
-                return;
-            }
-            app.refresh_sessions();
-            let target = resolve_session_id(app, to).unwrap_or_else(|| to.to_string());
-            match dot_code_peering::send_message(
-                app.home.root(),
-                &info.cwd,
-                &info.session_id,
-                &target,
-                text,
-            ) {
-                Ok(()) => app.notice(format!("message sent to {target}")),
-                Err(error) => app.notice(format!("send failed: {error}")),
-            }
-        }
-        "refresh" => {
-            app.refresh_models();
-            app.refresh_peers();
-            app.refresh_sessions();
-            app.refresh_context();
-            app.notice("refreshed models, peers and sessions");
-        }
-        other => app.notice(format!("Unknown command /{other}; try /help")),
     }
 }
 

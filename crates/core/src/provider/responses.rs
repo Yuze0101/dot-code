@@ -4,7 +4,7 @@ use super::{
     ProviderRequest, StreamEvent, model_info_from_json,
 };
 use crate::context::{assistant_message, estimate_tokens, function_call};
-use crate::event::Usage;
+use crate::usage::Usage;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

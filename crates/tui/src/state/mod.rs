@@ -24,6 +24,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+mod adapter;
+
+use self::adapter::*;
+
 pub struct Handle {
     pub session: Session,
     pub runtime: CodeModeRuntime,
@@ -866,6 +870,73 @@ impl IntoIterator for ItemList {
     }
 }
 
+/// Composer buffer, attachments and input history.
+pub struct Composer {
+    pub pieces: Vec<ComposerPiece>,
+    pub cursor: usize,
+    pub attachments: Vec<ComposerImage>,
+    pub next_image: u64,
+    pub history: Vec<String>,
+    pub history_index: Option<usize>,
+    pub history_draft: String,
+    pub image_picker: ImagePicker,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self {
+            pieces: Vec::new(),
+            cursor: 0,
+            attachments: Vec::new(),
+            next_image: 0,
+            history: Vec::new(),
+            history_index: None,
+            history_draft: String::new(),
+            image_picker: ImagePicker::halfblocks(),
+        }
+    }
+}
+
+/// Scroll position, render cache and layout output; written by `render::draw`.
+pub struct ViewState {
+    pub scroll: usize,
+    pub max_scroll: usize,
+    pub auto_scroll: bool,
+    pub unseen_lines: usize,
+    pub last_total_lines: usize,
+    pub cache: RenderCache,
+    pub click_regions: Vec<ClickRegion>,
+    pub composer_area: Rect,
+    pub composer_hit_lines: Vec<ComposerHitLine>,
+    pub screen_cells: Vec<Vec<String>>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            scroll: 0,
+            max_scroll: 0,
+            auto_scroll: true,
+            unseen_lines: 0,
+            last_total_lines: 0,
+            cache: RenderCache::default(),
+            click_regions: Vec::new(),
+            composer_area: Rect::default(),
+            composer_hit_lines: Vec::new(),
+            screen_cells: Vec::new(),
+        }
+    }
+}
+
+/// Mouse selection, drag state and hover feedback.
+#[derive(Default)]
+pub struct PointerState {
+    pub range: Option<Selection>,
+    pub drag_start: Option<(u16, u16)>,
+    pub pending_click: Option<ClickAction>,
+    pub hover: Option<(u16, u16)>,
+}
+
 pub struct App {
     pub home: Home,
     pub config: Config,
@@ -875,17 +946,10 @@ pub struct App {
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
     pub items: ItemList,
-    pub scroll: usize,
-    pub max_scroll: usize,
-    pub auto_scroll: bool,
-    pub composer: Vec<ComposerPiece>,
-    pub composer_cursor: usize,
-    pub attachments: Vec<ComposerImage>,
-    pub next_image_id: u64,
+    pub composer: Composer,
+    pub view: ViewState,
+    pub pointer: PointerState,
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
-    pub composer_area: Rect,
-    pub composer_hit_lines: Vec<ComposerHitLine>,
-    pub image_picker: ImagePicker,
     pub followups: Vec<QueuedMessage>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
@@ -919,20 +983,8 @@ pub struct App {
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
     pub slash_selected: usize,
-    pub input_history: Vec<String>,
-    pub history_index: Option<usize>,
-    pub history_draft: String,
     pub expand_all_cells: bool,
     pub expand_all_reasoning: bool,
-    pub click_regions: Vec<ClickRegion>,
-    pub drag_start: Option<(u16, u16)>,
-    pub pending_click: Option<ClickAction>,
-    pub selection: Option<Selection>,
-    pub hover: Option<(u16, u16)>,
-    pub screen_cells: Vec<Vec<String>>,
-    pub render_cache: RenderCache,
-    pub unseen_lines: usize,
-    pub last_total_lines: usize,
 }
 
 impl App {
@@ -952,17 +1004,10 @@ impl App {
             info: None,
             running: None,
             items: ItemList::default(),
-            scroll: 0,
-            max_scroll: 0,
-            auto_scroll: true,
-            composer: Vec::new(),
-            composer_cursor: 0,
-            attachments: Vec::new(),
-            next_image_id: 0,
+            composer: Composer::default(),
+            view: ViewState::default(),
+            pointer: PointerState::default(),
             transcript_images: Vec::new(),
-            composer_area: Rect::default(),
-            composer_hit_lines: Vec::new(),
-            image_picker: ImagePicker::halfblocks(),
             followups: Vec::new(),
             models: Vec::new(),
             model_error: None,
@@ -996,25 +1041,14 @@ impl App {
             pending_delete: None,
             ctrl_c_at: None,
             slash_selected: 0,
-            input_history: Vec::new(),
-            history_index: None,
-            history_draft: String::new(),
             expand_all_cells: false,
             expand_all_reasoning: false,
-            click_regions: Vec::new(),
-            drag_start: None,
-            pending_click: None,
-            selection: None,
-            hover: None,
-            screen_cells: Vec::new(),
-            render_cache: RenderCache::default(),
-            unseen_lines: 0,
-            last_total_lines: 0,
         }
     }
 
     pub fn composer_text(&self) -> String {
         self.composer
+            .pieces
             .iter()
             .filter_map(|piece| match piece {
                 ComposerPiece::Char(ch) => Some(*ch),
@@ -1024,30 +1058,32 @@ impl App {
     }
 
     pub fn clear_composer(&mut self) {
-        self.composer.clear();
-        self.composer_cursor = 0;
-        self.attachments.clear();
+        self.composer.pieces.clear();
+        self.composer.cursor = 0;
+        self.composer.attachments.clear();
         self.slash_selected = 0;
-        self.history_index = None;
+        self.composer.history_index = None;
     }
 
     pub fn attach_image(&mut self, name: String, data: &[u8]) -> Result<(), String> {
-        if self.attachments.len() >= images::MAX_IMAGES {
+        if self.composer.attachments.len() >= images::MAX_IMAGES {
             return Err(format!("at most {} images per message", images::MAX_IMAGES));
         }
         let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
-        self.next_image_id = self.next_image_id.wrapping_add(1).max(1);
-        let id = self.next_image_id;
-        self.attachments.push(ComposerImage { id, name, prepared });
-        let at = self.composer_cursor.min(self.composer.len());
+        self.composer.next_image = self.composer.next_image.wrapping_add(1).max(1);
+        let id = self.composer.next_image;
+        self.composer
+            .attachments
+            .push(ComposerImage { id, name, prepared });
+        let at = self.composer.cursor.min(self.composer.pieces.len());
         let prev_needs_space = at > 0
             && !matches!(
-                self.composer[at - 1],
+                self.composer.pieces[at - 1],
                 ComposerPiece::Char(ch) if ch.is_whitespace()
             );
-        let next_needs_space = at < self.composer.len()
+        let next_needs_space = at < self.composer.pieces.len()
             && !matches!(
-                self.composer[at],
+                self.composer.pieces[at],
                 ComposerPiece::Char(ch) if ch.is_whitespace()
             );
         let mut inserted = Vec::new();
@@ -1059,23 +1095,24 @@ impl App {
             inserted.push(ComposerPiece::Char(' '));
         }
         let count = inserted.len();
-        self.composer.splice(at..at, inserted);
-        self.composer_cursor = at + count;
+        self.composer.pieces.splice(at..at, inserted);
+        self.composer.cursor = at + count;
         self.slash_selected = 0;
-        self.history_index = None;
+        self.composer.history_index = None;
         Ok(())
     }
 
     pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
         let ids: Vec<u64> = self
             .composer
+            .pieces
             .iter()
             .filter_map(|piece| match piece {
                 ComposerPiece::Image(id) => Some(*id),
                 ComposerPiece::Char(_) => None,
             })
             .collect();
-        let attachments = std::mem::take(&mut self.attachments);
+        let attachments = std::mem::take(&mut self.composer.attachments);
         let mut by_id: std::collections::HashMap<u64, ComposerImage> = attachments
             .into_iter()
             .map(|image| (image.id, image))
@@ -1084,18 +1121,18 @@ impl App {
     }
 
     pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
-        self.composer = text.chars().map(ComposerPiece::Char).collect();
-        self.attachments = images;
-        for image in &self.attachments {
-            self.next_image_id = self.next_image_id.max(image.id);
-            if self.composer.last().is_some_and(
+        self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        self.composer.attachments = images;
+        for image in &self.composer.attachments {
+            self.composer.next_image = self.composer.next_image.max(image.id);
+            if self.composer.pieces.last().is_some_and(
                 |piece| !matches!(piece, ComposerPiece::Char(ch) if ch.is_whitespace()),
             ) {
-                self.composer.push(ComposerPiece::Char(' '));
+                self.composer.pieces.push(ComposerPiece::Char(' '));
             }
-            self.composer.push(ComposerPiece::Image(image.id));
+            self.composer.pieces.push(ComposerPiece::Image(image.id));
         }
-        self.composer_cursor = self.composer.len();
+        self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
 
@@ -1117,7 +1154,7 @@ impl App {
                                 .decode(payload)
                                 .ok()?;
                             let image = image::load_from_memory(&bytes).ok()?;
-                            Some(self.image_picker.new_resize_protocol(image))
+                            Some(self.composer.image_picker.new_resize_protocol(image))
                         }
                         images::ImageUrl::Remote(_) => None,
                     }
@@ -1134,7 +1171,7 @@ impl App {
     }
 
     pub fn composer_cursor_from_point(&mut self, column: u16, row: u16) -> bool {
-        let area = self.composer_area;
+        let area = self.view.composer_area;
         if column < area.x
             || column >= area.x + area.width
             || row < area.y
@@ -1143,11 +1180,12 @@ impl App {
             return false;
         }
         let Some(line) = self
+            .view
             .composer_hit_lines
             .iter()
             .min_by_key(|line| line.y.abs_diff(row))
         else {
-            self.composer_cursor = self.composer.len();
+            self.composer.cursor = self.composer.pieces.len();
             return true;
         };
         if let Some((_, cursor)) = line
@@ -1155,7 +1193,7 @@ impl App {
             .iter()
             .min_by_key(|(x, _)| (x.abs_diff(column), std::cmp::Reverse(*x)))
         {
-            self.composer_cursor = (*cursor).min(self.composer.len());
+            self.composer.cursor = (*cursor).min(self.composer.pieces.len());
         }
         self.slash_selected = 0;
         true
@@ -1163,44 +1201,44 @@ impl App {
 
     fn remove_composer_piece_image(&mut self, piece: ComposerPiece) {
         if let ComposerPiece::Image(id) = piece {
-            self.attachments.retain(|image| image.id != id);
+            self.composer.attachments.retain(|image| image.id != id);
         }
     }
 
     pub fn insert_char(&mut self, ch: char) {
-        let at = self.composer_cursor.min(self.composer.len());
-        self.composer.insert(at, ComposerPiece::Char(ch));
-        self.composer_cursor = at + 1;
+        let at = self.composer.cursor.min(self.composer.pieces.len());
+        self.composer.pieces.insert(at, ComposerPiece::Char(ch));
+        self.composer.cursor = at + 1;
         self.slash_selected = 0;
-        self.history_index = None;
+        self.composer.history_index = None;
     }
 
     pub fn insert_str(&mut self, text: &str) {
-        let at = self.composer_cursor.min(self.composer.len());
+        let at = self.composer.cursor.min(self.composer.pieces.len());
         let pieces: Vec<ComposerPiece> = text.chars().map(ComposerPiece::Char).collect();
         let count = pieces.len();
-        self.composer.splice(at..at, pieces);
-        self.composer_cursor = at + count;
+        self.composer.pieces.splice(at..at, pieces);
+        self.composer.cursor = at + count;
         self.slash_selected = 0;
-        self.history_index = None;
+        self.composer.history_index = None;
     }
 
     pub fn backspace(&mut self) {
-        if self.composer_cursor > 0 && !self.composer.is_empty() {
-            self.composer_cursor -= 1;
-            let piece = self.composer.remove(self.composer_cursor);
+        if self.composer.cursor > 0 && !self.composer.pieces.is_empty() {
+            self.composer.cursor -= 1;
+            let piece = self.composer.pieces.remove(self.composer.cursor);
             self.remove_composer_piece_image(piece);
             self.slash_selected = 0;
-            self.history_index = None;
+            self.composer.history_index = None;
         }
     }
 
     pub fn delete(&mut self) {
-        if self.composer_cursor < self.composer.len() {
-            let piece = self.composer.remove(self.composer_cursor);
+        if self.composer.cursor < self.composer.pieces.len() {
+            let piece = self.composer.pieces.remove(self.composer.cursor);
             self.remove_composer_piece_image(piece);
             self.slash_selected = 0;
-            self.history_index = None;
+            self.composer.history_index = None;
         }
     }
 
@@ -1209,80 +1247,81 @@ impl App {
         if text.is_empty() {
             return;
         }
-        if self.input_history.last().map(String::as_str) != Some(text) {
-            self.input_history.push(text.to_string());
-            if self.input_history.len() > 100 {
-                self.input_history.remove(0);
+        if self.composer.history.last().map(String::as_str) != Some(text) {
+            self.composer.history.push(text.to_string());
+            if self.composer.history.len() > 100 {
+                self.composer.history.remove(0);
             }
         }
-        self.history_index = None;
-        self.history_draft.clear();
+        self.composer.history_index = None;
+        self.composer.history_draft.clear();
     }
 
     pub fn set_composer_text(&mut self, text: &str) {
         let images: Vec<ComposerPiece> = self
             .composer
+            .pieces
             .iter()
             .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
             .cloned()
             .collect();
-        self.composer = text.chars().map(ComposerPiece::Char).collect();
-        self.composer.extend(images);
-        self.composer_cursor = self.composer.len();
+        self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        self.composer.pieces.extend(images);
+        self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
 
     pub fn history_prev(&mut self) {
-        if self.input_history.is_empty() {
+        if self.composer.history.is_empty() {
             return;
         }
-        if self.history_index.is_none() {
-            self.history_draft = self.composer_text();
-            self.history_index = Some(self.input_history.len());
+        if self.composer.history_index.is_none() {
+            self.composer.history_draft = self.composer_text();
+            self.composer.history_index = Some(self.composer.history.len());
         }
-        let index = self.history_index.unwrap_or(0).saturating_sub(1);
-        if let Some(text) = self.input_history.get(index).cloned() {
-            self.history_index = Some(index);
+        let index = self.composer.history_index.unwrap_or(0).saturating_sub(1);
+        if let Some(text) = self.composer.history.get(index).cloned() {
+            self.composer.history_index = Some(index);
             self.set_composer_text(&text);
         }
     }
 
     pub fn history_next(&mut self) {
-        let Some(index) = self.history_index else {
+        let Some(index) = self.composer.history_index else {
             return;
         };
-        if index + 1 < self.input_history.len() {
+        if index + 1 < self.composer.history.len() {
             let next = index + 1;
-            if let Some(text) = self.input_history.get(next).cloned() {
-                self.history_index = Some(next);
+            if let Some(text) = self.composer.history.get(next).cloned() {
+                self.composer.history_index = Some(next);
                 self.set_composer_text(&text);
             }
         } else {
-            let draft = self.history_draft.clone();
-            self.history_index = None;
+            let draft = self.composer.history_draft.clone();
+            self.composer.history_index = None;
             self.set_composer_text(&draft);
         }
     }
 
     pub fn delete_word_back(&mut self) {
-        while self.composer_cursor > 0
+        while self.composer.cursor > 0
             && matches!(
-                self.composer[self.composer_cursor - 1],
+                self.composer.pieces[self.composer.cursor - 1],
                 ComposerPiece::Char(ch) if ch.is_whitespace()
             )
         {
-            self.composer_cursor -= 1;
-            self.composer.remove(self.composer_cursor);
+            self.composer.cursor -= 1;
+            self.composer.pieces.remove(self.composer.cursor);
         }
-        while self.composer_cursor > 0 {
-            match self.composer[self.composer_cursor - 1] {
+        while self.composer.cursor > 0 {
+            match self.composer.pieces[self.composer.cursor - 1] {
                 ComposerPiece::Char(ch) if !ch.is_whitespace() => {
-                    self.composer_cursor -= 1;
-                    self.composer.remove(self.composer_cursor);
+                    self.composer.cursor -= 1;
+                    self.composer.pieces.remove(self.composer.cursor);
                 }
                 ComposerPiece::Image(_) => {
-                    self.composer_cursor -= 1;
-                    let piece = self.composer.remove(self.composer_cursor);
+                    self.composer.cursor -= 1;
+                    let piece = self.composer.pieces.remove(self.composer.cursor);
                     self.remove_composer_piece_image(piece);
                     break;
                 }
@@ -1290,31 +1329,31 @@ impl App {
             }
         }
         self.slash_selected = 0;
-        self.history_index = None;
+        self.composer.history_index = None;
     }
 
     pub fn scroll_up(&mut self, lines: usize) {
-        if self.max_scroll == 0 {
+        if self.view.max_scroll == 0 {
             return;
         }
-        self.scroll = self.scroll.saturating_sub(lines);
-        self.auto_scroll = false;
+        self.view.scroll = self.view.scroll.saturating_sub(lines);
+        self.view.auto_scroll = false;
     }
 
     pub fn scroll_down(&mut self, lines: usize) {
-        if self.auto_scroll {
+        if self.view.auto_scroll {
             return;
         }
-        self.scroll = (self.scroll.saturating_add(lines)).min(self.max_scroll);
-        if self.scroll >= self.max_scroll {
-            self.auto_scroll = true;
-            self.unseen_lines = 0;
+        self.view.scroll = (self.view.scroll.saturating_add(lines)).min(self.view.max_scroll);
+        if self.view.scroll >= self.view.max_scroll {
+            self.view.auto_scroll = true;
+            self.view.unseen_lines = 0;
         }
     }
 
     pub fn follow_bottom(&mut self) {
-        self.auto_scroll = true;
-        self.unseen_lines = 0;
+        self.view.auto_scroll = true;
+        self.view.unseen_lines = 0;
     }
 
     pub fn search_open(&mut self, query: &str) {
@@ -1357,12 +1396,12 @@ impl App {
     }
 
     pub fn move_left(&mut self) {
-        self.composer_cursor = self.composer_cursor.saturating_sub(1);
+        self.composer.cursor = self.composer.cursor.saturating_sub(1);
     }
 
     pub fn move_right(&mut self) {
-        if self.composer_cursor < self.composer.len() {
-            self.composer_cursor += 1;
+        if self.composer.cursor < self.composer.pieces.len() {
+            self.composer.cursor += 1;
         }
     }
 
@@ -1398,15 +1437,15 @@ impl App {
         self.cwd_for_new = PathBuf::from(&meta.cwd);
         if reload_history {
             self.items.replace(history_from_session(&handle.session));
-            self.scroll = 0;
-            self.auto_scroll = true;
-            self.unseen_lines = 0;
-            self.last_total_lines = 0;
-            self.render_cache = RenderCache::default();
+            self.view.scroll = 0;
+            self.view.auto_scroll = true;
+            self.view.unseen_lines = 0;
+            self.view.last_total_lines = 0;
+            self.view.cache = RenderCache::default();
             self.peers_overlay = None;
             self.stats_overlay = None;
             self.search = None;
-            self.selection = None;
+            self.pointer.range = None;
             self.context_tokens = 0;
             self.context_window = None;
             self.output_tokens = 0;
@@ -1513,19 +1552,20 @@ impl App {
     pub fn complete_slash_command(&mut self, command: &SlashCommand) {
         let images: Vec<ComposerPiece> = self
             .composer
+            .pieces
             .iter()
             .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
             .cloned()
             .collect();
-        self.composer = format!("/{}", command.name)
+        self.composer.pieces = format!("/{}", command.name)
             .chars()
             .map(ComposerPiece::Char)
             .collect();
         if command.takes_arg {
-            self.composer.push(ComposerPiece::Char(' '));
+            self.composer.pieces.push(ComposerPiece::Char(' '));
         }
-        self.composer.extend(images);
-        self.composer_cursor = self.composer.len();
+        self.composer.pieces.extend(images);
+        self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
 
@@ -2973,452 +3013,20 @@ last edit: {}",
             .session
             .journal(serde_json::json!({ "event": "context_cleared" }));
         self.items.clear();
-        self.scroll = 0;
-        self.max_scroll = 0;
-        self.auto_scroll = true;
-        self.unseen_lines = 0;
-        self.last_total_lines = 0;
-        self.render_cache = RenderCache::default();
+        self.view.scroll = 0;
+        self.view.max_scroll = 0;
+        self.view.auto_scroll = true;
+        self.view.unseen_lines = 0;
+        self.view.last_total_lines = 0;
+        self.view.cache = RenderCache::default();
         self.peers_overlay = None;
         self.stats_overlay = None;
         self.search = None;
-        self.selection = None;
+        self.pointer.range = None;
         self.refresh_context();
         Ok(())
     }
 }
-
-fn session_manager_items(
-    sessions: &[SessionMeta],
-    current_id: Option<&str>,
-    home: &Home,
-) -> Vec<PickerItem> {
-    sessions
-        .iter()
-        .map(|meta| {
-            let mut item = session_picker_item(meta, home);
-            if meta.archived {
-                item.label.push_str("  [archived]");
-            }
-            if current_id == Some(meta.id.as_str()) {
-                item.label.push_str("  (current)");
-            }
-            item
-        })
-        .collect()
-}
-
-fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<PickerItem> {
-    context_items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let kind = item
-                .get("type")
-                .and_then(|value| value.as_str())
-                .unwrap_or("?");
-            let label = match kind {
-                "message" => format!(
-                    "#{} message[{}]",
-                    index + 1,
-                    item.get("role")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("?")
-                ),
-                "function_call" => format!(
-                    "#{} call {}",
-                    index + 1,
-                    item.get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("?")
-                ),
-                "function_call_output" => format!("#{} output", index + 1),
-                other => format!("#{} {other}", index + 1),
-            };
-            let preview = if kind == "message" {
-                context::item_text(item)
-            } else if kind == "function_call" {
-                item.get("arguments")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            } else {
-                item.get("output")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            };
-            let tokens = context::estimate_tokens(std::slice::from_ref(item));
-            PickerItem {
-                value: index.to_string(),
-                label,
-                detail: format!("{tokens} tok · {}", preview.replace('\n', " ⏎ ")),
-            }
-        })
-        .collect()
-}
-
-fn session_picker_item(meta: &SessionMeta, home: &Home) -> PickerItem {
-    let short = meta.id.chars().take(8).collect::<String>();
-    let mut detail = format!("{short}");
-    let profile = dot_code_peering::read_profile(&home.session_dir(&meta.id));
-    let name = profile.name.or_else(|| meta.name.clone());
-    let role = profile.role.or_else(|| meta.role.clone());
-    if let Some(name) = name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        detail.push_str(&format!(" · name {name}"));
-    }
-    if let Some(role) = role
-        .as_deref()
-        .map(str::trim)
-        .filter(|role| !role.is_empty())
-    {
-        detail.push_str(&format!(" · role {role}"));
-    }
-    detail.push_str(&format!(" · {}", meta.tool));
-    if !meta.cwd.is_empty() {
-        detail.push_str(&format!(" · {}", meta.cwd));
-    }
-    if let Some(model) = &meta.model {
-        detail.push_str(&format!(" · {model}"));
-    }
-    if let Some(effort) = &meta.reasoning_effort {
-        detail.push_str(&format!(" · effort {effort}"));
-    }
-    PickerItem {
-        value: meta.id.clone(),
-        label: meta.title.clone(),
-        detail,
-    }
-}
-
-fn compact_count(value: u64) -> String {
-    if value < 1000 {
-        return value.to_string();
-    }
-    if value < 1_000_000 {
-        let scaled = value as f64 / 1000.0;
-        if (scaled.fract() * 10.0).round() == 0.0 {
-            format!("{scaled:.0}k")
-        } else {
-            format!("{scaled:.1}k")
-        }
-    } else {
-        let scaled = value as f64 / 1_000_000.0;
-        if (scaled.fract() * 10.0).round() == 0.0 {
-            format!("{scaled:.0}M")
-        } else {
-            format!("{scaled:.1}M")
-        }
-    }
-}
-
-fn truncate_inline(text: &str, max_chars: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.chars().count() <= max_chars {
-        line
-    } else {
-        let mut out: String = line.chars().take(max_chars).collect();
-        out.push('…');
-        out
-    }
-}
-
-fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
-    let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
-        return Vec::new();
-    };
-    let mut images = Vec::new();
-    for part in parts {
-        if part.get("type").and_then(serde_json::Value::as_str) != Some("input_image") {
-            continue;
-        }
-        let index = images.len() + 1;
-        let raw = part.get("image_url");
-        let url = match raw {
-            Some(serde_json::Value::String(url)) => Some(url.as_str()),
-            Some(serde_json::Value::Object(source)) => {
-                source.get("url").and_then(serde_json::Value::as_str)
-            }
-            _ => None,
-        };
-        let summary = match url.map(images::parse_image_url) {
-            Some(Ok(images::ImageUrl::Data {
-                mime, decoded_len, ..
-            })) => ImageSummary {
-                name: format!("image {index}"),
-                mime: mime.to_string(),
-                bytes: decoded_len as u64,
-                original_bytes: 0,
-                resized: false,
-                width: 0,
-                height: 0,
-                data_url: url.map(str::to_string),
-            },
-            Some(Ok(images::ImageUrl::Remote(_))) => ImageSummary {
-                name: format!("image {index}"),
-                mime: "remote".to_string(),
-                bytes: 0,
-                original_bytes: 0,
-                resized: false,
-                width: 0,
-                height: 0,
-                data_url: None,
-            },
-            _ => ImageSummary {
-                name: format!("image {index}"),
-                mime: "unknown".to_string(),
-                bytes: 0,
-                original_bytes: 0,
-                resized: false,
-                width: 0,
-                height: 0,
-                data_url: None,
-            },
-        };
-        images.push(summary);
-    }
-    images
-}
-
-enum ParsedEntry {
-    User {
-        text: String,
-        images: Vec<ImageSummary>,
-    },
-    Assistant(String),
-    Cell(CellView),
-}
-
-pub fn history_from_session(session: &Session) -> Vec<Item> {
-    let text = match std::fs::read_to_string(session.dir.join("transcript.json")) {
-        Ok(text) => text,
-        Err(_) => return Vec::new(),
-    };
-    let Ok(context) = serde_json::from_str::<ContextFile>(&text) else {
-        return Vec::new();
-    };
-    let edits_map = read_session_edits(&session.dir);
-    let metrics = read_session_metrics(&session.dir);
-    let thinking = read_session_thinking(&session.dir);
-    let mut entries: Vec<ParsedEntry> = Vec::new();
-    for item in &context.items {
-        let kind = item
-            .get("type")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        match kind {
-            "message" => {
-                let role = item
-                    .get("role")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let text = context::item_text(item);
-                let images = user_message_images(item);
-                if role == "user" && (!text.trim().is_empty() || !images.is_empty()) {
-                    entries.push(ParsedEntry::User { text, images });
-                } else if role == "assistant" && !text.trim().is_empty() {
-                    if let Some(ParsedEntry::Assistant(existing)) = entries.last_mut() {
-                        existing.push_str(&text);
-                    } else {
-                        entries.push(ParsedEntry::Assistant(text));
-                    }
-                }
-            }
-            "function_call" => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let tool = item
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let arguments = item
-                    .get("arguments")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("{}");
-                let parsed = serde_json::from_str::<serde_json::Value>(arguments).ok();
-                let action = parsed
-                    .as_ref()
-                    .and_then(|value| value.get("action"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("eval")
-                    .to_string();
-                let description = parsed
-                    .as_ref()
-                    .and_then(|value| value.get("description"))
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let code = parsed
-                    .as_ref()
-                    .and_then(|value| value.get("code"))
-                    .and_then(|value| value.as_str())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| arguments.to_string());
-                let editing = parsed
-                    .as_ref()
-                    .and_then(|value| value.get("editing"))
-                    .and_then(|value| value.as_array())
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(|value| value.as_str().map(ToString::to_string))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                entries.push(ParsedEntry::Cell(CellView {
-                    call_id,
-                    tool,
-                    action,
-                    description,
-                    code,
-                    editing,
-                    edits: Vec::new(),
-                    running: false,
-                    status: 0,
-                    output: String::new(),
-                    output_path: String::new(),
-                    duration_ms: 0,
-                    bindings: Vec::new(),
-                    table: None,
-                    conflict: false,
-                    expanded: false,
-                    output_expanded: false,
-                    expanded_diffs: BTreeSet::new(),
-                }));
-            }
-            "function_call_output" => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let output = item
-                    .get("output")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let failed = output.starts_with("[exit status")
-                    || output.starts_with("[conflict]")
-                    || output.starts_with("[worker error]")
-                    || output.starts_with("[invalid editing paths]");
-                if let Some(ParsedEntry::Cell(cell)) = entries.iter_mut().rev().find(
-                    |entry| matches!(entry, ParsedEntry::Cell(cell) if cell.call_id == call_id),
-                ) {
-                    cell.status = if failed { 1 } else { 0 };
-                    cell.output = output;
-                    cell.conflict = cell.output.starts_with("[conflict]");
-                    cell.edits = edits_map
-                        .get(call_id)
-                        .cloned()
-                        .unwrap_or_else(|| parse_diff_edits(&cell.output));
-                    if failed || !cell.edits.is_empty() {
-                        cell.expanded = true;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    build_history_items(entries, &metrics, &thinking)
-}
-
-fn build_history_items(
-    entries: Vec<ParsedEntry>,
-    metrics: &[dot_code_core::metrics::TurnMetrics],
-    thinking: &[dot_code_core::thinking::TurnThinking],
-) -> Vec<Item> {
-    let mut items = Vec::new();
-    let mut metric_index = 0usize;
-    let mut index = 0usize;
-    while index < entries.len() {
-        if let ParsedEntry::User { text, images } = &entries[index] {
-            items.push(Item::User {
-                text: text.clone(),
-                images: images.clone(),
-            });
-            index += 1;
-            continue;
-        }
-        let start = index;
-        while index < entries.len() && !matches!(entries[index], ParsedEntry::User { .. }) {
-            index += 1;
-        }
-        let segment = &entries[start..index];
-        let mut work_end = segment.len();
-        let mut final_text = String::new();
-        if let Some(ParsedEntry::Assistant(text)) = segment.last() {
-            final_text = text.clone();
-            work_end = work_end.saturating_sub(1);
-        }
-        let metric = metrics.get(metric_index);
-        metric_index += 1;
-        let mut turn = TurnView::new(
-            metric
-                .map(|record| record.started_at_ms as i64)
-                .unwrap_or(0),
-            false,
-        );
-        let blocks: Vec<ThinkingBlock> = metric
-            .and_then(|record| {
-                thinking
-                    .iter()
-                    .find(|entry| entry.started_at_ms == record.started_at_ms)
-            })
-            .map(|entry| entry.blocks.clone())
-            .unwrap_or_default();
-        let mut block_index = 0usize;
-        let mut cells_seen = 0usize;
-        let push_blocks = |turn: &mut TurnView, cells_seen: usize, block_index: &mut usize| {
-            while *block_index < blocks.len() && blocks[*block_index].after_calls <= cells_seen {
-                turn.work.push(WorkItem::Reasoning {
-                    text: blocks[*block_index].text.clone(),
-                    expanded: false,
-                });
-                *block_index += 1;
-            }
-        };
-        for entry in &segment[..work_end] {
-            push_blocks(&mut turn, cells_seen, &mut block_index);
-            match entry {
-                ParsedEntry::Assistant(text) => {
-                    if !text.trim().is_empty() {
-                        turn.work.push(WorkItem::Narration(text.clone()));
-                    }
-                }
-                ParsedEntry::Cell(cell) => {
-                    turn.push_cell(cell.clone());
-                    cells_seen += 1;
-                }
-                ParsedEntry::User { .. } => {}
-            }
-        }
-        while block_index < blocks.len() {
-            turn.work.push(WorkItem::Reasoning {
-                text: blocks[block_index].text.clone(),
-                expanded: false,
-            });
-            block_index += 1;
-        }
-        turn.final_text = final_text;
-        turn.running = false;
-        turn.duration_ms = metric.map(|record| record.duration_ms).unwrap_or(0);
-        turn.recompute_stats();
-        let status = metric
-            .map(|record| record.status.as_str())
-            .unwrap_or("completed");
-        turn.collapsed = turn.failures == 0 && status == "completed";
-        items.push(Item::Turn(turn));
-    }
-    items
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3519,26 +3127,26 @@ mod slash_tests {
     #[test]
     fn streaming_does_not_steal_scroll_when_user_scrolled_up() {
         let mut app = app();
-        app.max_scroll = 100;
-        app.auto_scroll = true;
+        app.view.max_scroll = 100;
+        app.view.auto_scroll = true;
         app.apply_event(AgentEvent::TextDelta {
             delta: "first".into(),
         });
-        assert!(app.auto_scroll);
+        assert!(app.view.auto_scroll);
         app.scroll_up(10);
-        assert!(!app.auto_scroll);
+        assert!(!app.view.auto_scroll);
         app.apply_event(AgentEvent::TextDelta {
             delta: " more".into(),
         });
         assert!(
-            !app.auto_scroll,
+            !app.view.auto_scroll,
             "streaming must preserve a scrolled-up view"
         );
         app.scroll_down(100);
-        assert!(app.auto_scroll);
+        assert!(app.view.auto_scroll);
         app.scroll_up(1);
         app.follow_bottom();
-        assert!(app.auto_scroll);
+        assert!(app.view.auto_scroll);
     }
 
     #[test]
@@ -3648,10 +3256,10 @@ mod slash_tests {
             text: "hello".into(),
             images: Vec::new(),
         });
-        app.auto_scroll = false;
+        app.view.auto_scroll = false;
         app.clear_context().unwrap();
         assert!(app.items.is_empty());
-        assert!(app.auto_scroll);
+        assert!(app.view.auto_scroll);
         let mut handle = app.active.take().unwrap();
         let transcript = handle.session.store.load().unwrap();
         assert!(transcript.items.is_empty());
@@ -3769,8 +3377,8 @@ mod slash_tests {
             .unwrap();
         app.insert_str("describe this");
         app.attach_image("shot.png".into(), &png).unwrap();
-        assert_eq!(app.attachments.len(), 1);
-        let summary = app.attachments[0].summary();
+        assert_eq!(app.composer.attachments.len(), 1);
+        let summary = app.composer.attachments[0].summary();
         assert_eq!(summary.name, "shot.png");
         assert_eq!(summary.mime, "image/png");
         assert_eq!(summary.bytes, png.len() as u64);
@@ -3784,18 +3392,19 @@ mod slash_tests {
                 .contains("at most 8 images")
         );
         assert!(app.attach_image("bad.png".into(), b"not an image").is_err());
-        let before = app.attachments.len();
+        let before = app.composer.attachments.len();
         app.backspace();
-        assert_eq!(app.attachments.len(), before - 1);
+        assert_eq!(app.composer.attachments.len(), before - 1);
         assert!(
-            app.attachments
+            app.composer
+                .attachments
                 .iter()
                 .all(|image| image.name != "shot-7.png"),
             "deleting an image token removes its attachment"
         );
         assert!(!app.composer_text().contains("[Image"));
         app.clear_composer();
-        assert!(app.attachments.is_empty());
+        assert!(app.composer.attachments.is_empty());
         assert_eq!(app.composer_text(), "");
     }
 
@@ -3809,7 +3418,7 @@ mod slash_tests {
         first.attach_image("one.png".into(), &png).unwrap();
         first.insert_str(" b");
         first.attach_image("two.png".into(), &png).unwrap();
-        assert_eq!(first.attachments.len(), 2);
+        assert_eq!(first.composer.attachments.len(), 2);
         let images = first.take_composer_images();
         assert_eq!(
             images
@@ -3819,7 +3428,7 @@ mod slash_tests {
             vec!["one.png", "two.png"],
             "images follow token order in the composer"
         );
-        assert!(first.attachments.is_empty());
+        assert!(first.composer.attachments.is_empty());
         assert!(
             !first.composer_text().contains("[Image"),
             "composer_text excludes inline image tokens"
@@ -3829,7 +3438,7 @@ mod slash_tests {
         second.attach_image("one.png".into(), &png).unwrap();
         second.backspace();
         assert!(
-            second.attachments.is_empty(),
+            second.composer.attachments.is_empty(),
             "backspace removes a token atomically"
         );
         assert_eq!(second.composer_text(), "hi ");
@@ -3841,7 +3450,7 @@ mod slash_tests {
         app.record_history("first prompt");
         app.record_history("second prompt");
         app.record_history("second prompt");
-        assert_eq!(app.input_history.len(), 2);
+        assert_eq!(app.composer.history.len(), 2);
         app.set_composer_text("draft");
         app.history_prev();
         assert_eq!(app.composer_text(), "second prompt");

@@ -1,4 +1,4 @@
-use crate::event::Usage;
+use crate::usage::Usage;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Price {
