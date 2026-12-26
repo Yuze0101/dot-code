@@ -42,10 +42,8 @@ jobs:
             os: macos-latest
             triple: aarch64-apple-darwin
             experimental: true
-          - name: windows
-            os: windows-latest
-            triple: x86_64-pc-windows-msvc
-            experimental: true
+          # Windows bundles are temporarily disabled: DuckDB + Rusty V8 hit
+          # MSVC duplicate symbol errors (LNK2005/LNK1169).
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,11 +54,7 @@ jobs:
       - name: Bundle
         run: cargo run --release --locked -p dot-code-xtask -- bundle --profile release --out dist/dot-code
       - name: Archive (unix)
-        if: runner.os != 'Windows'
         run: tar -czf "dist/dot-code-${{ matrix.triple }}.tar.gz" -C dist dot-code
-      - name: Archive (windows)
-        if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/dot-code -DestinationPath "dist/dot-code-${{ matrix.triple }}.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.triple }}

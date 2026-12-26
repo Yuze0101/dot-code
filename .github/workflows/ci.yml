@@ -34,9 +34,8 @@ jobs:
           - name: macos
             os: macos-latest
             experimental: true
-          - name: windows
-            os: windows-latest
-            experimental: true
+          # Windows is temporarily disabled: DuckDB bundled C++ and Rusty V8
+          # static libraries collide on MSVC (LNK2005 std::exception_ptr).
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

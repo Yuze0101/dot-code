@@ -5,7 +5,8 @@ modes** (Bash, JavaScript, SQL) instead of a pile of single-purpose JSON tools, 
 context in an editable `transcript.json` (SELF), peers with other sessions over plain files,
 and ships a Claude-Code-style TUI, headless `exec` and an **ACP v1** server.
 
-Linux, macOS and Windows; Rust only.
+Linux and macOS; Rust only. Windows builds are temporarily disabled while the DuckDB/V8 MSVC
+link conflict is resolved.
 
 ## Install
 

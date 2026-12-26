@@ -645,6 +645,13 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   Enter fallback remain supported. Hints, preview header, README updated; TUI test covers
   Alt+Enter draft + queued steer. `cargo test --lib` green (174 tests).
 
+- 2026-12-27: Temporarily disabled Windows CI and release bundles: the unified crate linked
+  DuckDB bundled C++ and Rusty V8 static libraries together in the Windows worker binaries,
+  causing MSVC duplicate `std::exception_ptr` definitions (LNK2005/LNK1169) and CRT mismatch
+  (LNK4098). Removed Windows from `ci.yml` and `release.yml` matrices, dropped the Windows
+  archive step, and updated README/RELEASING/npm docs. Linux (self-hosted) remains required;
+  macOS stays non-blocking.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack
