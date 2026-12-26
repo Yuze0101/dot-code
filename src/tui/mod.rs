@@ -340,6 +340,36 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 start_turn(app, next.text, next.images);
             }
         }
+        TuiMessage::UserCell { handle, cell } => {
+            app.running = None;
+            app.status = "idle".to_string();
+            let tool = cell.tool.clone();
+            let status = cell.status;
+            let call_id = cell.call_id.clone();
+            let index = app.items.iter().rposition(
+                |item| matches!(item, Item::Cell(existing) if existing.call_id == call_id),
+            );
+            if let Some(index) = index {
+                app.items[index] = Item::Cell(*cell);
+            } else {
+                app.items.push(Item::Cell(*cell));
+            }
+            if let Err(error) = app.install_session(*handle, false) {
+                app.notice(format!("failed to restore session: {error}"));
+            }
+            app.view.auto_scroll = true;
+            if status == 130 {
+                app.notice(format!("user cell {tool} cancelled"));
+            } else {
+                app.notice(format!("user cell {tool} finished with status {status}"));
+            }
+            app.refresh_context();
+            app.refresh_peers();
+            if let Some(next) = app.followups.first().cloned() {
+                app.followups.remove(0);
+                start_turn(app, next.text, next.images);
+            }
+        }
     }
 }
 
@@ -546,6 +576,16 @@ fn handle_mouse(app: &mut App, mouse: MouseEvent) {
 fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let interrupt =
+        matches!(key.code, KeyCode::Esc) || (ctrl && matches!(key.code, KeyCode::Char('c')));
+    if app.running.is_some() && interrupt && !alt {
+        app.pointer.range = None;
+        if let Some(running) = &app.running {
+            running.cancel.cancel();
+        }
+        app.notice("cancelling…");
+        return Ok(());
+    }
     if app.picker.is_some() {
         handle_picker_key(app, key, ctrl, alt);
         return Ok(());
@@ -1148,6 +1188,32 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esc_cancels_running_turn_before_selection_and_slash_palette() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let cancel = CancelToken::new();
+        app.running = Some(RunningState {
+            cancel: cancel.clone(),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.pointer.range = Some(Selection {
+            anchor: (0, 0),
+            cursor: (4, 0),
+        });
+        app.insert_str("/");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
+        assert!(cancel.is_cancelled());
+        assert!(app.pointer.range.is_none());
+    }
 
     #[test]
     fn ghostty_and_kitty_env_hints_request_kitty_graphics() {

@@ -40,6 +40,10 @@ pub enum TuiMessage {
         handle: Box<Handle>,
         result: Result<TurnOutcome, String>,
     },
+    UserCell {
+        handle: Box<Handle>,
+        cell: Box<CellView>,
+    },
 }
 
 #[derive(Clone, Debug)]

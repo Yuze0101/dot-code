@@ -1,10 +1,12 @@
 //! Slash command implementations and their dispatcher.
 
 use super::{require_idle, resolve_session_id};
+use crate::core::cancel::CancelToken;
 use crate::core::code_mode::{CellAction, CellArgs};
 use crate::core::metrics::{aggregate, format_summary, read_session_metrics};
 use crate::host::Session;
-use crate::tui::state::{App, CellView, Handle, Item, PickerKind};
+use crate::tui::state::{App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage};
+use std::time::Instant;
 
 pub fn handle_command(app: &mut App, line: &str) {
     let body = line.trim_start_matches('/');
@@ -442,61 +444,102 @@ fn cmd_run(app: &mut App, rest: &str) {
         app.notice("Usage: /run <tool> <code>");
         return;
     }
-    let Some(handle) = app.active.as_mut() else {
-        return;
-    };
-    if handle.runtime.manifest(tool).is_none() {
+    if app
+        .active
+        .as_ref()
+        .and_then(|handle| handle.runtime.manifest(tool))
+        .is_none()
+    {
         app.notice(format!("Unknown code mode {tool}"));
         return;
     }
+    let Some(mut handle) = app.active.take() else {
+        return;
+    };
+    let tool = tool.to_string();
+    let code = code.to_string();
     let args = CellArgs {
         action: CellAction::Eval,
-        code: code.to_string(),
+        code: code.clone(),
         description: "user cell".to_string(),
         editing: Vec::new(),
         timeout_s: None,
     };
-    let outcome = handle
-        .runtime
-        .execute(tool, &args, &crate::core::cancel::CancelToken::new());
-    handle.session.journal(serde_json::json!({
-        "event": "user_cell",
-        "tool": tool,
-        "status": outcome.status,
-        "duration_ms": outcome.duration_ms,
-    }));
-    let output_preview = if outcome.output.chars().count() > 4000 {
-        let mut preview: String = outcome.output.chars().take(4000).collect();
-        preview.push_str("\n[truncated]");
-        preview
-    } else {
-        outcome.output.clone()
-    };
+    let call_id = format!("user-{}", app.tick);
+    let cancel = CancelToken::new();
+    let cancel_thread = cancel.clone();
+    let tx = app.tx.clone();
+    let tool_thread = tool.clone();
+    let code_thread = code.clone();
+    let call_id_thread = call_id.clone();
+    let join = std::thread::spawn(move || {
+        let outcome = handle.runtime.execute(&tool_thread, &args, &cancel_thread);
+        handle.session.journal(serde_json::json!({
+            "event": "user_cell",
+            "tool": tool_thread.as_str(),
+            "status": outcome.status,
+            "duration_ms": outcome.duration_ms,
+        }));
+        let output_preview = if outcome.output.chars().count() > 4000 {
+            let mut preview: String = outcome.output.chars().take(4000).collect();
+            preview.push_str("\n[truncated]");
+            preview
+        } else {
+            outcome.output.clone()
+        };
+        let cell = CellView {
+            call_id: call_id_thread,
+            tool: tool_thread,
+            action: "eval".to_string(),
+            description: "user cell".to_string(),
+            code: code_thread,
+            editing: Vec::new(),
+            edits: Vec::new(),
+            running: false,
+            status: outcome.status,
+            output: output_preview,
+            output_path: outcome.output_path.display().to_string(),
+            duration_ms: outcome.duration_ms,
+            bindings: outcome.bindings,
+            table: outcome.table,
+            conflict: false,
+            expanded: true,
+            output_expanded: false,
+            expanded_diffs: Default::default(),
+        };
+        let _ = tx.send(TuiMessage::UserCell {
+            handle: Box::new(handle),
+            cell: Box::new(cell),
+        });
+    });
     app.items.push(Item::Cell(CellView {
-        call_id: format!("user-{}", app.tick),
-        tool: tool.to_string(),
+        call_id,
+        tool: tool.clone(),
         action: "eval".to_string(),
         description: "user cell".to_string(),
-        code: code.to_string(),
+        code,
         editing: Vec::new(),
         edits: Vec::new(),
-        running: false,
-        status: outcome.status,
-        output: output_preview,
-        output_path: outcome.output_path.display().to_string(),
-        duration_ms: outcome.duration_ms,
-        bindings: outcome.bindings,
-        table: outcome.table,
+        running: true,
+        status: 0,
+        output: String::new(),
+        output_path: String::new(),
+        duration_ms: 0,
+        bindings: Vec::new(),
+        table: None,
         conflict: false,
         expanded: true,
         output_expanded: false,
         expanded_diffs: Default::default(),
     }));
     app.view.auto_scroll = true;
-    app.notice(format!(
-        "user cell {tool} finished with status {}",
-        outcome.status
-    ));
+    app.status = "running".to_string();
+    app.notice(format!("user cell {tool} running… (Esc/Ctrl+C to cancel)"));
+    app.running = Some(RunningState {
+        cancel,
+        started: Instant::now(),
+        _join: join,
+    });
 }
 
 fn cmd_stats(app: &mut App, rest: &str) {
