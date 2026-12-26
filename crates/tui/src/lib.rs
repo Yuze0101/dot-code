@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod markdown;
 pub mod render;
 pub mod state;
+pub mod welcome;
 pub mod widgets;
 
 use crate::state::{
@@ -134,7 +135,9 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         let _guard = TermGuard;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
-        terminal.clear()?;
+        // Fullscreen viewport starts on a fresh alternate screen. Ratatui's
+        // `Terminal::clear` queries ESC[6n first, which aborts startup on PTYs
+        // and multiplexers that do not answer cursor-position reports.
         app.image_picker = detect_image_picker();
         let result = event_loop(&mut terminal, &mut app, rx);
         drop(terminal);
@@ -211,12 +214,11 @@ fn event_loop(
             if notice_expired {
                 app.last_notice_at = None;
             }
-            let welcome_animating = app.items.is_empty() && app.tick % 2 == 0;
-            if app.running.is_some() || notice_expired || welcome_animating {
+            if app.running.is_some() || notice_expired {
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
-        let animating = app.running.is_some() || app.items.is_empty();
+        let animating = app.running.is_some();
         let poll_ms = if animating { 16 } else { 50 };
         if event::poll(Duration::from_millis(poll_ms))? {
             match event::read()? {

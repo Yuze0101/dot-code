@@ -484,6 +484,12 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `crossterm` (no chafa/system lib requirement). Tests cover inline token deletion, token
   ordering, click-to-caret, newline growth, transcript thumbnail rendering and Kitty probing.
 
+- 2026-12-26: Static dot-matrix welcome: `welcome.rs` renders the 5×7 `dot` dot-matrix +
+  bold `-code` lockup (only lit cyan `●` dots, no unlit grid noise) with tagline, model
+  summary and optional recent sessions below the unchanged 3-line plain header. No
+  mascot or middle animation; welcome draws do not tick. Removed startup
+  `Terminal::clear()` so terminals/PTYs that ignore `ESC[6n` still start.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

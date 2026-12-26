@@ -269,7 +269,8 @@ rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json
 sessions keep collapsible turns and their thinking blocks without sending reasoning back to the
 provider. A shared visual kit
 (`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
-dotted overlays and aligned tables; dot-matrix wordmark is welcome-only. User messages and
+dotted overlays and aligned tables; the empty-session welcome uses the static dot-matrix
+`dot` + `-code` lockup (`welcome.rs`). User messages and
 composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages
 also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
 slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;

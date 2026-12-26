@@ -1106,270 +1106,6 @@ fn render_item_at(
     None
 }
 
-const DOT_GLYPH_HEIGHT: usize = 5;
-/// One LED pixel spans two terminal columns (dot + spacer) so the horizontal
-/// pitch matches the taller terminal row height: the matrix stays square
-/// instead of being stretched vertically.
-const DOT_PIXEL_STRIDE: usize = 2;
-
-fn dot_glyph(ch: char) -> Option<[&'static str; DOT_GLYPH_HEIGHT]> {
-    match ch {
-        'D' => Some(["110", "101", "101", "101", "110"]),
-        'O' => Some(["010", "101", "101", "101", "010"]),
-        'T' => Some(["111", "010", "010", "010", "010"]),
-        'C' => Some(["011", "100", "100", "100", "011"]),
-        'E' => Some(["111", "100", "110", "100", "111"]),
-        _ => None,
-    }
-}
-
-const DOT_WORDMARK_WIDTH: usize = 57;
-
-/// Build the LED matrix rows as logical pixels: one leading blank pixel column,
-/// 3-column glyphs, 1-column letter gaps and 2-column word gaps.
-fn dot_wordmark_matrix(word: &str) -> Option<Vec<Vec<bool>>> {
-    let mut matrix = Vec::with_capacity(DOT_GLYPH_HEIGHT);
-    for row in 0..DOT_GLYPH_HEIGHT {
-        let mut pixels = vec![false];
-        let mut in_word = false;
-        for ch in word.chars() {
-            if ch == ' ' {
-                pixels.extend([false, false]);
-                in_word = false;
-                continue;
-            }
-            if in_word {
-                pixels.push(false);
-            }
-            in_word = true;
-            let glyph = dot_glyph(ch)?;
-            for pixel in glyph[row].chars() {
-                pixels.push(pixel == '1');
-            }
-        }
-        matrix.push(pixels);
-    }
-    Some(matrix)
-}
-
-fn dot_wordmark_lines(width: usize, tick: u64) -> Option<Vec<Line<'static>>> {
-    if width < DOT_WORDMARK_WIDTH {
-        return None;
-    }
-    let matrix = dot_wordmark_matrix("DOT CODE")?;
-    let unlit = dim_style();
-    let sweep = tick as f64 * 0.26;
-    let mut lines = Vec::with_capacity(DOT_GLYPH_HEIGHT);
-    for (row_index, row) in matrix.into_iter().enumerate() {
-        let mut spans = Vec::with_capacity(row.len() * DOT_PIXEL_STRIDE);
-        for (index, on) in row.into_iter().enumerate() {
-            if index > 0 {
-                spans.push(Span::styled(" ", Style::default()));
-            }
-            if on {
-                let wave =
-                    ((index as f64 * 0.42 + row_index as f64 * 0.62) - sweep).sin() * 0.5 + 0.5;
-                let style = if wave > 0.80 {
-                    Style::default()
-                        .fg(Color::White)
-                        .add_modifier(Modifier::BOLD)
-                } else if wave > 0.52 {
-                    accent_style()
-                } else {
-                    Style::default().fg(Color::Cyan)
-                };
-                spans.push(Span::styled("●", style));
-            } else {
-                spans.push(Span::styled("·", unlit));
-            }
-        }
-        lines.push(Line::from(spans));
-    }
-    Some(lines)
-}
-
-#[cfg(test)]
-fn dot_wordmark_static_lines(width: usize) -> Option<Vec<Line<'static>>> {
-    dot_wordmark_lines(width, 0)
-}
-
-fn braille_wave_line(
-    chars: usize,
-    tick: u64,
-    phase: f64,
-    freq: f64,
-    amplitude: f64,
-    primary: bool,
-) -> Line<'static> {
-    let t = tick as f64 * 0.16;
-    let mut spans = Vec::with_capacity(chars + 1);
-    spans.push(Span::styled("  ", Style::default()));
-    for column in 0..chars {
-        let mut bits = 0u32;
-        for sub in 0..2 {
-            let x = (column * 2 + sub) as f64;
-            let y = 1.5 + amplitude * (x * freq - t + phase).sin();
-            let row = y.round().clamp(0.0, 3.0) as usize;
-            let bit = match (sub, row) {
-                (0, 0) => 0x01,
-                (0, 1) => 0x02,
-                (0, 2) => 0x04,
-                (0, 3) => 0x40,
-                (1, 0) => 0x08,
-                (1, 1) => 0x10,
-                (1, 2) => 0x20,
-                (1, 3) => 0x80,
-                _ => 0,
-            };
-            bits |= bit;
-        }
-        let glyph = char::from_u32(0x2800 + bits).unwrap_or(' ');
-        let style = if primary {
-            let glow = ((column as f64 * 0.32 - t * 0.72 + phase).sin() + 1.0) * 0.5;
-            if glow > 0.72 {
-                accent_style()
-            } else {
-                Style::default().fg(Color::Cyan)
-            }
-        } else {
-            dim_style()
-        };
-        spans.push(Span::styled(glyph.to_string(), style));
-    }
-    Line::from(spans)
-}
-
-fn dot_wave_lines(width: usize, tick: u64) -> Vec<Line<'static>> {
-    if width < 26 {
-        return Vec::new();
-    }
-    let chars = width.saturating_sub(4).clamp(18, 62);
-    vec![
-        braille_wave_line(chars, tick, 0.0, 0.18, 1.45, true),
-        braille_wave_line(chars, tick, std::f64::consts::PI, 0.15, 1.45, false),
-    ]
-}
-
-fn render_welcome(app: &App, width: usize) -> Vec<Line<'static>> {
-    let dim = dim_style();
-    let anim_tick = app.tick / 2;
-    let mut lines = Vec::new();
-    lines.push(Line::from(""));
-    if let Some(logo) = dot_wordmark_lines(width, anim_tick) {
-        lines.extend(logo);
-    } else {
-        lines.push(Line::from(Span::styled("  Dot Code", accent_style())));
-    }
-    lines.push(Line::from(""));
-    let waves = dot_wave_lines(width, anim_tick);
-    if !waves.is_empty() {
-        lines.extend(waves);
-        lines.push(Line::from(""));
-    }
-    // Brand-only dot wave tagline (animated while the transcript is empty).
-    let phase = (anim_tick as usize / 2) % 7;
-    let mut tagline = vec![Span::styled("  ", Style::default())];
-    for index in 0..7 {
-        if index > 0 {
-            tagline.push(Span::styled(" ", Style::default()));
-        }
-        if index == phase {
-            tagline.push(Span::styled("●", accent_style()));
-        } else {
-            tagline.push(Span::styled("·", dim_style()));
-        }
-    }
-    tagline.push(Span::styled("   Freehand-style coding agent", dim_style()));
-    lines.push(Line::from(tagline));
-    lines.push(Line::from(""));
-    if let Some(info) = &app.info {
-        let name = info
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(|name| format!(" @{name}"))
-            .unwrap_or_default();
-        let role = info
-            .role
-            .as_deref()
-            .map(str::trim)
-            .filter(|role| !role.is_empty())
-            .map(|role| format!(" · {role}"))
-            .unwrap_or_default();
-        lines.push(Line::from(vec![
-            Span::styled("  session    ", dim),
-            Span::styled(format!("{}{}{}", info.title, name, role), heading_style()),
-        ]));
-        lines.push(Line::from(vec![
-            Span::styled("  workspace  ", dim),
-            Span::styled(
-                truncate_display(&info.cwd.display().to_string(), width.saturating_sub(16)),
-                Style::default(),
-            ),
-        ]));
-        let model = app
-            .current_model()
-            .unwrap_or_else(|| "no model".to_string());
-        let effort = app.current_effort().unwrap_or_else(|| "auto".to_string());
-        lines.push(Line::from(vec![
-            Span::styled("  model      ", dim),
-            Span::styled(truncate_display(&model, 42), Style::default()),
-            Span::styled(" · mode ", dim),
-            Span::styled(info.tool.clone(), accent_style()),
-            Span::styled(" · effort ", dim),
-            Span::styled(effort, Style::default()),
-        ]));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("  Start", heading_style())));
-    lines.push(Line::from(""));
-    lines.push(Line::from(
-        "  Type a request and press Enter · type / for commands · Ctrl+V pastes images",
-    ));
-    lines.push(Line::from(
-        "  F2 model · F3 effort · F4 code mode · Ctrl+F find · Ctrl+O expand · Ctrl+R reasoning",
-    ));
-    lines.push(Line::from(
-        "  Mouse: click Worked/activity/cell headers to toggle · wheel scrolls",
-    ));
-    lines.push(Line::from(""));
-    lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled(
-        "  Recent sessions",
-        heading_style(),
-    )));
-    let recent: Vec<&dot_code_host::SessionMeta> = app
-        .sessions
-        .iter()
-        .filter(|meta| !meta.archived)
-        .take(5)
-        .collect();
-    if recent.is_empty() {
-        lines.push(Line::from(Span::styled("  no saved sessions yet", dim)));
-    } else {
-        for meta in recent {
-            let short: String = meta.id.chars().take(8).collect();
-            let mut meta_line = format!("  · {}  ({short}) · {}", meta.title, meta.tool);
-            if let Some(name) = meta
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-            {
-                meta_line.push_str(&format!(" · @{name}"));
-            }
-            lines.push(Line::from(vec![Span::styled(
-                truncate_display(&meta_line, width.saturating_sub(2)),
-                Style::default(),
-            )]));
-        }
-    }
-    lines.push(Line::from(""));
-    lines
-}
-
 fn push_text_lines(
     lines: &mut Vec<Line<'static>>,
     text: &str,
@@ -1868,7 +1604,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     };
 
     let intro = if app.items.is_empty() {
-        render_welcome(app, width)
+        crate::welcome::render_welcome(app, width, area.height as usize)
     } else {
         Vec::new()
     };
@@ -1881,7 +1617,10 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let height = area.height as usize;
     let max_scroll = content_lines.saturating_sub(height);
     app.max_scroll = max_scroll;
-    if app.auto_scroll {
+    if app.items.is_empty() {
+        app.scroll = 0;
+        app.unseen_lines = 0;
+    } else if app.auto_scroll {
         app.scroll = max_scroll;
         app.unseen_lines = 0;
     } else {
@@ -4062,7 +3801,7 @@ mod tests {
     }
 
     #[test]
-    fn shimmer_and_dot_wordmark_are_deterministic() {
+    fn shimmer_is_deterministic_with_varying_styles() {
         let a: String = shimmer_line("Thinking…", 0)
             .iter()
             .map(|span| span.content.as_ref())
@@ -4082,47 +3821,41 @@ mod tests {
             .map(|span| format!("{:?}", span.style))
             .collect();
         assert_ne!(tick0, tick8);
-        let logo = dot_wordmark_static_lines(80).unwrap();
-        assert_eq!(logo.len(), DOT_GLYPH_HEIGHT);
-        let rows: Vec<String> = logo.iter().map(line_text).collect();
-        let first = &rows[0];
-        assert!(first.contains('●'));
-        assert!(
-            first.contains('·'),
-            "LED panel keeps dim unlit dots in the matrix"
-        );
-        assert!(
-            first.contains("· ·"),
-            "letter and word gaps stay unlit inside the LED matrix"
-        );
-        let width = rows
-            .iter()
-            .map(|row| UnicodeWidthStr::width(row.as_str()))
-            .max()
-            .unwrap();
-        assert_eq!(width, DOT_WORDMARK_WIDTH);
-        // Each pixel is dot + spacer, so physical dot pitch is square:
-        // 2 columns horizontally vs one row (2 cells tall) vertically.
-        for row in &rows {
-            assert!(
-                row.chars()
-                    .skip(1)
-                    .step_by(DOT_PIXEL_STRIDE)
-                    .all(|c| c == ' '),
-                "LED pixels must be spaced by one column: {row:?}"
-            );
-        }
-        let matrix = dot_wordmark_matrix("DOT CODE").unwrap();
-        assert_eq!(matrix.len(), DOT_GLYPH_HEIGHT);
-        assert!(
-            matrix
-                .iter()
-                .all(|row| row.len() * DOT_PIXEL_STRIDE - 1 == DOT_WORDMARK_WIDTH),
-            "square-pitch LED grid fills the wordmark width"
-        );
-        assert!(dot_wordmark_static_lines(DOT_WORDMARK_WIDTH).is_some());
-        assert!(dot_wordmark_static_lines(DOT_WORDMARK_WIDTH - 1).is_none());
-        assert!(dot_wordmark_static_lines(20).is_none());
+    }
+
+    #[test]
+    fn welcome_keeps_plain_header_and_static_dot_matrix() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = test_app();
+        let backend = TestBackend::new(100, 32);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let first: String = (0..32)
+            .map(|y| {
+                (0..100)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(first.contains(">_ dot-code (v"), "{first}");
+        assert!(first.contains("permissions: unrestricted"), "{first}");
+        assert!(first.contains("-code"), "{first}");
+        assert!(first.contains('●'), "{first}");
+
+        app.tick = 77;
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let second: String = (0..32)
+            .map(|y| {
+                (0..100)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(first, second, "dot-matrix welcome does not animate by tick");
     }
 
     fn test_app() -> App {
