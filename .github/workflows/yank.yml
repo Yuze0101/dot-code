@@ -25,7 +25,7 @@ jobs:
           for crate in dot-code-protocol dot-code-peering dot-code-core dot-code-host \
             dot-code-acp dot-code-tui dot-code-worker-bash dot-code-worker-javascript \
             dot-code-worker-sql dot-code-cli; do
-            if cargo yank --version "${{ inputs.version }}" -p "$crate"; then
+            if cargo yank --version "${{ inputs.version }}" "$crate"; then
               echo "yanked $crate"
             else
               echo "skip $crate (not published)"
