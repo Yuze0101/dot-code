@@ -142,6 +142,39 @@ impl Session {
         Ok(session)
     }
 
+    /// Resume an existing never-used session for the same workspace, or create one.
+    pub fn open_or_create_for_workspace(
+        home: &Home,
+        cwd: &Path,
+        title: Option<&str>,
+        tool: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<Self> {
+        let canonical = std::fs::canonicalize(cwd)
+            .with_context(|| format!("Workspace not found: {}", cwd.display()))?;
+        if !canonical.is_dir() {
+            bail!("Workspace is not a directory: {}", canonical.display());
+        }
+        let cwd_text = canonical.to_string_lossy().into_owned();
+        for meta in Session::list(home)? {
+            if meta.archived || meta.cwd != cwd_text || meta.turns != 0 || meta.calls != 0 {
+                continue;
+            }
+            let Ok(mut session) = Session::open(home, &meta.id) else {
+                continue;
+            };
+            let empty = session
+                .store
+                .load()
+                .map(|context| context.items.is_empty())
+                .unwrap_or(false);
+            if empty {
+                return Ok(session);
+            }
+        }
+        Self::create(home, &canonical, title, tool, model)
+    }
+
     pub fn open(home: &Home, id: &str) -> Result<Self> {
         validate_session_id(id)?;
         let dir = home.session_dir(id);
@@ -405,5 +438,52 @@ pub fn resolve_session_id(home: &Home, value: &str) -> Result<String> {
         [single] => Ok(single.id.clone()),
         [] => bail!("Unknown session {value}"),
         _ => bail!("Ambiguous session prefix {value}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_or_create_for_workspace_reuses_empty_session() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let first =
+            Session::open_or_create_for_workspace(&home, work.path(), None, Some("bash"), None)
+                .unwrap();
+        let id = first.meta.id.clone();
+        drop(first);
+        let second =
+            Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
+        assert_eq!(second.meta.id, id);
+        assert_eq!(second.meta.tool, "bash");
+    }
+
+    #[test]
+    fn open_or_create_for_workspace_creates_new_when_used_or_other_workspace() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let first =
+            Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
+        let first_id = first.meta.id.clone();
+        drop(first);
+
+        let other_session =
+            Session::open_or_create_for_workspace(&home, other.path(), None, None, None).unwrap();
+        assert_ne!(other_session.meta.id, first_id);
+        drop(other_session);
+
+        let mut used = Session::open(&home, &first_id).unwrap();
+        used.meta.turns = 1;
+        used.save_meta().unwrap();
+        drop(used);
+
+        let next =
+            Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
+        assert_ne!(next.meta.id, first_id);
     }
 }

@@ -73,7 +73,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             let full = crate::host::session::resolve_session_id(&home, id)?;
             Session::open(&home, &full)?
         }
-        None => Session::create(
+        None => Session::open_or_create_for_workspace(
             &home,
             &cwd,
             None,
@@ -81,13 +81,11 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             options.model.as_deref(),
         )?,
     };
-    if options.session.is_some() {
-        if let Some(tool) = &options.tool {
-            session.set_tool(tool)?;
-        }
-        if let Some(model) = &options.model {
-            session.set_model(Some(model))?;
-        }
+    if let Some(tool) = &options.tool {
+        session.set_tool(tool)?;
+    }
+    if let Some(model) = &options.model {
+        session.set_model(Some(model))?;
     }
     if options.name.is_some() || options.role.is_some() {
         session.set_identity(options.name.as_deref(), options.role.as_deref())?;
