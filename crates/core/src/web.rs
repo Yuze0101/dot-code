@@ -490,6 +490,7 @@ mod tests {
         hits: &Arc<Mutex<Vec<String>>>,
     ) -> std::io::Result<()> {
         use std::io::{Read as _, Write as _};
+        stream.set_nonblocking(false)?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut request = Vec::new();
         let mut buf = [0u8; 1024];
