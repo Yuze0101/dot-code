@@ -618,6 +618,47 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   the selected queued message now; removed the Up-pulls-queued/queued_send_now path. Tests,
   hints and README updated.
 
+- 2026-12-26: Mid-turn delivery fix for queue and steer: queued follow-ups (Enter while running)
+  now ride a shared TUI queue lane drained by `Agent::run_turn` before the next tool call (any
+  not-yet-started calls in the batch get skip outputs) and before the next model request, instead
+  of waiting for the whole turn to finish; delivery emits `AgentEvent::Queued` with the follow-up
+  id so `/queue` edits/reorders/deletes/steers stay synced. Steers (`Ctrl+Enter`) now interrupt
+  immediately: a linked `CancelToken` observes the steer queue's pending flag, aborting an
+  in-flight provider stream or cancelling a running tool cell (status 130), synthesizing outputs
+  for pending calls, appending the steer message, and retrying the request at once. Tests:
+  queue/steer queue ops, linked cancel token, agent queued/steer append + TUI sync; README,
+  ARCHITECTURE, hints updated. `cargo test --lib` green (168 tests).
+
+- 2026-12-27: Queue/steer UX follow-up (Codex-aligned): queued follow-ups render above the
+  composer with real message previews ("Messages to be submitted after next tool call",
+  truncated lines, image markers) and `Shift+←` / `Alt+↑` withdraw the last queued message
+  back into the composer; TUI enables the kitty keyboard enhancement protocol
+  (`DISAMBIGUATE_ESCAPE_CODES`) so Ctrl+Enter actually reaches the app in Ghostty/kitty-like
+  terminals, with plain-Enter-empty-composer steer fallback for legacy terminals. Steer
+  cancellation is now responsive during blocked SSE reads (worker-thread reader + 50 ms poll on
+  the linked cancel flag) instead of waiting for the 60s stream idle timeout. Added mock-provider
+  agent tests for in-flight provider steer interruption and queue-before-tool injection, plus
+  TUI recall/preview/fallback tests. `cargo test --lib` green (173 tests).
+
+- 2026-12-27: Steer shortcut fallback: `Alt+Enter` is now the primary steer shortcut (draft or
+  queued head; `/queue` also accepts Alt+Enter), while `Ctrl+Enter` and the empty-composer
+  Enter fallback remain supported. Hints, preview header, README updated; TUI test covers
+  Alt+Enter draft + queued steer. `cargo test --lib` green (174 tests).
+
+- 2026-12-27: Temporarily disabled Windows CI and release bundles: the unified crate linked
+  DuckDB bundled C++ and Rusty V8 static libraries together in the Windows worker binaries,
+  causing MSVC duplicate `std::exception_ptr` definitions (LNK2005/LNK1169) and CRT mismatch
+  (LNK4098). Removed Windows from `ci.yml` and `release.yml` matrices, dropped the Windows
+  archive step, and updated README/RELEASING/npm docs. Linux (self-hosted) remains required;
+  macOS stays non-blocking.
+
+- 2026-12-27: Background update detection: TUI startup spawns a non-blocking GitHub latest
+  release check (`host/update.rs`) with `update-check.json` cache (24h success / 1h failure),
+  semantic tag comparison, one-time notice and persistent `↑ vX update` info-line indicator;
+  configurable via `config.json` `check_updates: false` or `DOT_CODE_NO_UPDATE_CHECK=1`,
+  and `DOT_CODE_UPDATE_URL` for mirrors/tests. Unit tests cover version comparison, fresh/stale
+  cache behavior, opt-out, and TUI message handling. `cargo test --lib` green (183 tests).
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

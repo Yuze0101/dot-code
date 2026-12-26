@@ -142,8 +142,129 @@ pub(super) fn composer_height_for(app: &App, width: u16, terminal_height: u16) -
     let lines = composer_layout(&app.composer.pieces, composer_wrap_width(width))
         .len()
         .max(1);
-    let max_height = terminal_height.saturating_sub(3 + 3 + 1 + 1 + 1).max(3);
+    let pending = pending_input_height(app, width);
+    let max_height = terminal_height
+        .saturating_sub(3 + 3 + 1 + pending + 1 + 1)
+        .max(3);
     ((lines + 2) as u16).clamp(3, max_height)
+}
+
+const QUEUE_PREVIEW_MESSAGE_LINES: usize = 3;
+const QUEUE_PREVIEW_TOTAL_LINES: usize = 10;
+
+fn wrap_preview_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(4);
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let mut line = String::new();
+        let mut line_width = 0usize;
+        for ch in raw.chars() {
+            if ch == '\r' {
+                continue;
+            }
+            let w = ch.width().unwrap_or(0);
+            if line_width + w > width && !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+                line_width = 0;
+            }
+            line.push(ch);
+            line_width += w;
+        }
+        out.push(line);
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+pub(super) fn pending_input_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+    if app.followups.is_empty() || width < 8 {
+        return Vec::new();
+    }
+    let hpad = composer_hpad(width);
+    let pad = " ".repeat(hpad);
+    let content_width = (width as usize).saturating_sub(hpad * 2 + 4).max(4);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(format!("{pad}• "), dim_style()),
+        Span::styled(
+            "Messages to be submitted after next tool call".to_string(),
+            dim_style(),
+        ),
+        Span::styled(
+            " (Alt+Enter or Ctrl+Enter to send immediately)".to_string(),
+            dim_style().add_modifier(Modifier::ITALIC),
+        ),
+    ]));
+    let mut rendered = 0usize;
+    let mut truncated = false;
+    for queued in &app.followups {
+        let mut raw = queued.text.clone();
+        if !queued.images.is_empty() {
+            let marker = format!(
+                "[{} image{}]",
+                queued.images.len(),
+                if queued.images.len() == 1 { "" } else { "s" }
+            );
+            raw = if raw.trim().is_empty() {
+                marker
+            } else {
+                format!("{marker} {}", raw.trim())
+            };
+        }
+        let wrapped = wrap_preview_text(raw.trim_end(), content_width);
+        let visible = wrapped.len().min(QUEUE_PREVIEW_MESSAGE_LINES);
+        for index in 0..visible {
+            if rendered >= QUEUE_PREVIEW_TOTAL_LINES {
+                truncated = true;
+                break;
+            }
+            let prefix = if index == 0 { "  ↳ " } else { "    " };
+            lines.push(Line::from(Span::styled(
+                format!("{pad}{prefix}{}", wrapped[index]),
+                dim_style(),
+            )));
+            rendered += 1;
+        }
+        if wrapped.len() > QUEUE_PREVIEW_MESSAGE_LINES && rendered < QUEUE_PREVIEW_TOTAL_LINES {
+            lines.push(Line::from(Span::styled(format!("{pad}    …"), dim_style())));
+            rendered += 1;
+        }
+        if truncated {
+            break;
+        }
+    }
+    if truncated {
+        lines.push(Line::from(Span::styled(
+            format!("{pad}    … more queued messages"),
+            dim_style(),
+        )));
+    }
+    lines.push(Line::from(vec![
+        Span::styled(format!("{pad}    "), Style::default()),
+        Span::styled(
+            "Shift+← / Alt+↑".to_string(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" edit last queued message".to_string(), dim_style()),
+    ]));
+    lines
+}
+
+pub(super) fn pending_input_height(app: &App, width: u16) -> u16 {
+    pending_input_lines(app, width).len() as u16
+}
+
+pub(super) fn draw_pending_input(frame: &mut Frame, area: Rect, app: &App) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let lines = pending_input_lines(app, area.width);
+    if lines.is_empty() {
+        return;
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -171,9 +292,9 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     };
     let placeholder = if app.running.is_some() {
         if !app.followups.is_empty() {
-            "queued · Ctrl+Enter steer now · Esc/Ctrl+C interrupt"
+            "queued · Alt+Enter steer now · Esc/Ctrl+C interrupt"
         } else {
-            "queue a follow-up… Esc/Ctrl+C to interrupt"
+            "queue for next tool call… Alt+Enter steer · Esc interrupt"
         }
     } else {
         "Ask dot-code to do anything"
@@ -317,6 +438,10 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     if !app.followups.is_empty() {
         parts.push((" · ".to_string(), dim));
         parts.push((format!("queued {}", app.followups.len()), warn_style()));
+    }
+    if let Some(version) = &app.update_available {
+        parts.push((" · ".to_string(), dim));
+        parts.push((format!("↑ {version} update"), success_style()));
     }
     let mut right: Vec<(String, Style)> = Vec::new();
     if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {

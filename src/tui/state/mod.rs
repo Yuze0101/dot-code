@@ -9,7 +9,7 @@ use crate::core::images::{self, ImageSummary, PreparedImage};
 use crate::core::metrics::{aggregate, read_session_metrics};
 use crate::core::provider::ModelInfo;
 use crate::core::session::TranscriptStore;
-use crate::core::steer::SteerQueue;
+use crate::core::steer::{SteerMessage, SteerQueue};
 use crate::core::thinking::{ThinkingBlock, read_session_thinking};
 use crate::host::{Config, Home, Session, SessionMeta};
 use crate::peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
@@ -44,6 +44,9 @@ pub enum TuiMessage {
     UserCell {
         handle: Box<Handle>,
         cell: Box<CellView>,
+    },
+    UpdateAvailable {
+        version: String,
     },
 }
 
@@ -274,11 +277,24 @@ pub fn image_summary_key(summary: &ImageSummary) -> u64 {
 
 #[derive(Clone, Debug)]
 pub struct QueuedMessage {
+    pub id: u64,
     pub text: String,
     pub images: Vec<ComposerImage>,
 }
 
 impl QueuedMessage {
+    pub fn to_steer_message(&self) -> SteerMessage {
+        SteerMessage {
+            id: Some(self.id),
+            text: self.text.clone(),
+            images: self
+                .images
+                .iter()
+                .map(|image| image.prepared.clone())
+                .collect(),
+        }
+    }
+
     pub fn preview(&self) -> String {
         let first = self.text.lines().next().unwrap_or("").trim();
         let mut preview: String = first.chars().take(72).collect();
@@ -572,6 +588,7 @@ impl TokenRateTracker {
 pub struct RunningState {
     pub cancel: CancelToken,
     pub steer: Option<SteerQueue>,
+    pub queue: Option<SteerQueue>,
     pub started: Instant,
     pub _join: std::thread::JoinHandle<()>,
 }
@@ -1021,6 +1038,8 @@ pub struct App {
     pub pointer: PointerState,
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
     pub followups: Vec<QueuedMessage>,
+    pub next_queued_id: u64,
+    pub update_available: Option<String>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
     pub peers: Vec<MemberInfo>,
@@ -1099,6 +1118,8 @@ impl App {
             pointer: PointerState::default(),
             transcript_images: Vec::new(),
             followups: Vec::new(),
+            next_queued_id: 0,
+            update_available: None,
             models: Vec::new(),
             model_error: None,
             peers: Vec::new(),
@@ -1875,6 +1896,11 @@ impl App {
         }
     }
 
+    pub fn remove_followup_by_id(&mut self, id: u64) -> Option<QueuedMessage> {
+        let index = self.followups.iter().position(|queued| queued.id == id)?;
+        Some(self.followups.remove(index))
+    }
+
     pub fn move_followup(&mut self, index: usize, delta: isize) -> usize {
         if self.followups.is_empty() {
             return 0;
@@ -2486,35 +2512,51 @@ last edit: {}",
     pub fn apply_picker_value(&mut self, kind: PickerKind, value: &str) -> Result<String, String> {
         match kind {
             PickerKind::Model => {
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing model".to_string()
+                let model = value.trim();
+                {
+                    let handle = self.active.as_mut().ok_or_else(|| {
+                        "Wait for the current turn to finish before changing model".to_string()
+                    })?;
+                    handle
+                        .session
+                        .set_model(Some(model))
+                        .map_err(|error| format!("model change failed: {error}"))?;
+                }
+                let mut config = self.config.clone();
+                config.default_model = Some(model.to_string());
+                config.save(&self.home).map_err(|error| {
+                    format!("model set for this session, but saving default failed: {error}")
                 })?;
-                handle
-                    .session
-                    .set_model(Some(value))
-                    .map_err(|error| format!("model change failed: {error}"))?;
+                self.config = config;
                 self.sync_info_from_active();
-                Ok(format!("model set to {value}"))
+                Ok(format!("model set to {model} (saved as default)"))
             }
             PickerKind::Effort => {
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing effort".to_string()
-                })?;
                 let effort = if value.trim().is_empty() {
                     None
                 } else {
-                    Some(value)
+                    Some(value.trim())
                 };
-                handle
-                    .session
-                    .set_reasoning_effort(effort)
-                    .map_err(|error| format!("effort change failed: {error}"))?;
+                {
+                    let handle = self.active.as_mut().ok_or_else(|| {
+                        "Wait for the current turn to finish before changing effort".to_string()
+                    })?;
+                    handle
+                        .session
+                        .set_reasoning_effort(effort)
+                        .map_err(|error| format!("effort change failed: {error}"))?;
+                }
+                let mut config = self.config.clone();
+                config.reasoning_effort = effort.map(ToString::to_string);
+                config.save(&self.home).map_err(|error| {
+                    format!("effort set for this session, but saving default failed: {error}")
+                })?;
+                self.config = config;
                 self.model_effort = None;
                 self.sync_info_from_active();
-                Ok(if value.trim().is_empty() {
-                    "effort reset to provider default".to_string()
-                } else {
-                    format!("effort set to {value}")
+                Ok(match effort {
+                    None => "effort reset to provider default (saved as default)".to_string(),
+                    Some(effort) => format!("effort set to {effort} (saved as default)"),
                 })
             }
             PickerKind::Tool => {
@@ -2692,6 +2734,26 @@ last edit: {}",
             }
             AgentEvent::UserMessage { .. } => {}
             AgentEvent::Steer { text, images } => {
+                if let Some(turn) = self.active_turn_mut() {
+                    turn.flush_narration();
+                    turn.work.push(WorkItem::Steer { text, images });
+                } else {
+                    self.items.push(Item::User { text, images });
+                }
+            }
+            AgentEvent::Queued { id, text, images } => {
+                if let Some(id) = id {
+                    self.remove_followup_by_id(id);
+                    let query = self
+                        .picker
+                        .as_ref()
+                        .filter(|picker| picker.kind == PickerKind::Queue)
+                        .map(|picker| picker.query.clone());
+                    if let Some(query) = query {
+                        let prefer = self.followups.len().saturating_sub(1);
+                        let _ = self.refresh_queue_picker(query, prefer);
+                    }
+                }
                 if let Some(turn) = self.active_turn_mut() {
                     turn.flush_narration();
                     turn.work.push(WorkItem::Steer { text, images });
@@ -3305,11 +3367,12 @@ mod slash_tests {
     #[test]
     fn queue_management_moves_removes_and_reorders() {
         let mut app = app();
-        let queued = |text: &str| QueuedMessage {
+        let queued = |id: u64, text: &str| QueuedMessage {
+            id,
             text: text.into(),
             images: Vec::new(),
         };
-        app.followups = vec![queued("one"), queued("two"), queued("three")];
+        app.followups = vec![queued(1, "one"), queued(2, "two"), queued(3, "three")];
         let target = app.move_followup(2, -2);
         assert_eq!(target, 0);
         assert_eq!(
@@ -3340,6 +3403,30 @@ mod slash_tests {
             vec!["one", "two"]
         );
         assert!(app.remove_followup(99).is_none());
+    }
+
+    #[test]
+    fn queued_event_removes_followup_and_shows_inline() {
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 1 });
+        app.followups = vec![QueuedMessage {
+            id: 7,
+            text: "queued".into(),
+            images: Vec::new(),
+        }];
+        app.apply_event(AgentEvent::Queued {
+            id: Some(7),
+            text: "queued".into(),
+            images: Vec::new(),
+        });
+        assert!(app.followups.is_empty());
+        let Some(Item::Turn(turn)) = app.items.last() else {
+            panic!("expected turn item");
+        };
+        assert!(turn.work.iter().any(|item| matches!(
+            item,
+            WorkItem::Steer { text, .. } if text == "queued"
+        )));
     }
 
     #[test]
@@ -3941,5 +4028,45 @@ mod slash_tests {
             .find(|command| command.name == "resume")
             .unwrap();
         assert!(!resume.takes_arg);
+    }
+
+    #[test]
+    fn model_and_effort_selections_persist_as_defaults() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let session = Session::create(&home, temp.path(), None, Some("bash"), None).unwrap();
+        let runtime =
+            CodeModeRuntime::new(temp.path(), &session.dir, std::collections::BTreeMap::new())
+                .unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        app.apply_picker_value(PickerKind::Model, "provider/model-x")
+            .unwrap();
+        app.apply_picker_value(PickerKind::Effort, "high").unwrap();
+        let saved = Config::load(&home).unwrap();
+        assert_eq!(saved.default_model.as_deref(), Some("provider/model-x"));
+        assert_eq!(saved.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(app.current_model().as_deref(), Some("provider/model-x"));
+        assert_eq!(app.current_effort().as_deref(), Some("high"));
+
+        app.apply_picker_value(PickerKind::Effort, "").unwrap();
+        let saved = Config::load(&home).unwrap();
+        assert_eq!(saved.reasoning_effort, None);
     }
 }

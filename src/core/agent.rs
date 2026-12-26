@@ -40,6 +40,11 @@ pub enum AgentEvent {
         text: String,
         images: Vec<ImageSummary>,
     },
+    Queued {
+        id: Option<u64>,
+        text: String,
+        images: Vec<ImageSummary>,
+    },
     TextDelta {
         delta: String,
     },
@@ -292,6 +297,7 @@ impl<'a> Agent<'a> {
         images: &[PreparedImage],
         cancel: &CancelToken,
         steer: Option<&SteerQueue>,
+        queue: Option<&SteerQueue>,
         mut peers: Option<&mut PeerSession>,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> Result<TurnOutcome, String> {
@@ -336,6 +342,10 @@ impl<'a> Agent<'a> {
         let mut rolled_back = false;
         let mut outcome = TurnOutcome::default();
         let peering_enabled = peers.is_some();
+        let operation_cancel = match steer {
+            Some(steer) => cancel.linked_flag(steer.pending_flag()),
+            None => cancel.clone(),
+        };
 
         for step in 1..=self.config.max_steps.max(1) {
             if cancel.is_cancelled() {
@@ -385,6 +395,7 @@ impl<'a> Agent<'a> {
             }
 
             apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+            apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
 
             let (peer_digest, mut watermark) = match peers.as_deref_mut() {
                 Some(session) => {
@@ -402,7 +413,7 @@ impl<'a> Agent<'a> {
             if self.applied_effort != effort_before {
                 recorder.effort_changed(self.applied_effort.as_deref());
             }
-            let request_items = transcript.items.clone();
+            let mut request_items = transcript.items.clone();
 
             // Complete with bounded retries for pre-stream transient errors.
             let calls_before = transcript
@@ -439,7 +450,7 @@ impl<'a> Agent<'a> {
                         wire_context,
                         tools: &tools,
                         trace: None,
-                        cancel,
+                        cancel: &operation_cancel,
                     },
                     &mut on_event,
                 );
@@ -467,6 +478,13 @@ impl<'a> Agent<'a> {
                     }
                     Err(error) => {
                         if cancel.is_cancelled() || error.kind == ProviderErrorKind::Cancelled {
+                            if !cancel.is_cancelled()
+                                && apply_steers(&mut *self.store, steer, &mut transcript, emit)?
+                            {
+                                request_items = transcript.items.clone();
+                                attempt = attempt.saturating_sub(1);
+                                continue;
+                            }
                             self.runtime.finish_turn();
                             outcome.cancelled = true;
                             outcome.steps = step - 1;
@@ -594,7 +612,9 @@ impl<'a> Agent<'a> {
             );
 
             if calls.is_empty() {
-                if apply_steers(&mut *self.store, steer, &mut transcript, emit)? {
+                let steered = apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+                let queued = apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
+                if steered || queued {
                     append_meter(
                         &mut transcript,
                         step,
@@ -670,6 +690,27 @@ impl<'a> Agent<'a> {
                         status: "cancelled".to_string(),
                     });
                     return Ok(outcome);
+                }
+                let steer_pending = steer.is_some_and(|queue| !queue.is_empty());
+                let queue_pending = queue.is_some_and(|queue| !queue.is_empty());
+                if steer_pending || queue_pending {
+                    let message = if steer_pending {
+                        "[interrupted before this tool call by user steer]"
+                    } else {
+                        "[skipped before this tool call: queued follow-up arrived]"
+                    };
+                    for remaining in &calls[index..] {
+                        transcript
+                            .items
+                            .push(context::function_call_output(&remaining.call_id, message));
+                    }
+                    if steer_pending {
+                        apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
+                    }
+                    if queue_pending {
+                        apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
+                    }
+                    break;
                 }
                 outcome.tool_calls += 1;
                 let Some(manifest) = self.runtime.manifest(&call.name).cloned() else {
@@ -863,7 +904,7 @@ impl<'a> Agent<'a> {
                     Default::default()
                 };
 
-                let mut outcome_cells = self.runtime.execute(&call.name, &args, cancel);
+                let mut outcome_cells = self.runtime.execute(&call.name, &args, &operation_cancel);
                 if cancel.is_cancelled() {
                     let message = "[interrupted before this tool call finished]".to_string();
                     let mut metric = make_tool_metric(
@@ -910,6 +951,44 @@ impl<'a> Agent<'a> {
                         status: "cancelled".to_string(),
                     });
                     return Ok(outcome);
+                }
+                if outcome_cells.status == 130
+                    && outcome_cells.output == "[cancelled]"
+                    && !cancel.is_cancelled()
+                    && steer.is_some_and(|queue| !queue.is_empty())
+                {
+                    let message = "[interrupted by user steer]".to_string();
+                    let mut metric = make_tool_metric(
+                        &call.name,
+                        args.action.as_str(),
+                        130,
+                        outcome_cells.duration_ms,
+                        &args.description,
+                        &args.code,
+                        args.timeout_s,
+                        args.editing.len(),
+                    );
+                    metric.output_chars = outcome_cells.output.chars().count();
+                    recorder.record_tool(metric);
+                    emit(AgentEvent::ToolFinished {
+                        call_id: call.call_id.clone(),
+                        tool: call.name.clone(),
+                        action: args.action.as_str().to_string(),
+                        status: 130,
+                        duration_ms: outcome_cells.duration_ms,
+                        output_path: outcome_cells.output_path.display().to_string(),
+                        output_preview: message.clone(),
+                        bindings: Vec::new(),
+                        table: None,
+                        conflict: false,
+                        edits: Vec::new(),
+                    });
+                    for remaining in &calls[index..] {
+                        transcript
+                            .items
+                            .push(context::function_call_output(&remaining.call_id, &message));
+                    }
+                    break;
                 }
                 let mut extra_notice = String::new();
 
@@ -1060,10 +1139,29 @@ fn apply_steers(
     transcript: &mut ContextFile,
     emit: &mut dyn FnMut(AgentEvent),
 ) -> Result<bool, String> {
-    let Some(steer) = steer else {
+    apply_messages(store, steer, transcript, emit, false)
+}
+
+fn apply_queued(
+    store: &mut dyn TranscriptStore,
+    queue: Option<&SteerQueue>,
+    transcript: &mut ContextFile,
+    emit: &mut dyn FnMut(AgentEvent),
+) -> Result<bool, String> {
+    apply_messages(store, queue, transcript, emit, true)
+}
+
+fn apply_messages(
+    store: &mut dyn TranscriptStore,
+    queue: Option<&SteerQueue>,
+    transcript: &mut ContextFile,
+    emit: &mut dyn FnMut(AgentEvent),
+    queued: bool,
+) -> Result<bool, String> {
+    let Some(queue) = queue else {
         return Ok(false);
     };
-    let messages = steer.drain();
+    let messages = queue.drain();
     if messages.is_empty() {
         return Ok(false);
     }
@@ -1075,15 +1173,24 @@ fn apply_steers(
             context::user_message_with_images(&message.text, &image_urls)
         };
         transcript.items.push(item);
-        emit(AgentEvent::Steer {
-            text: message.text,
-            images: message
-                .images
-                .iter()
-                .enumerate()
-                .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
-                .collect(),
-        });
+        let images = message
+            .images
+            .iter()
+            .enumerate()
+            .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+            .collect();
+        if queued {
+            emit(AgentEvent::Queued {
+                id: message.id,
+                text: message.text,
+                images,
+            });
+        } else {
+            emit(AgentEvent::Steer {
+                text: message.text,
+                images,
+            });
+        }
     }
     store.save_external(transcript)?;
     Ok(true)
@@ -1141,8 +1248,153 @@ fn preview_text(text: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::code_mode::CodeModeRuntime;
+    use crate::core::config::Connection;
+    use crate::core::provider::{ModelInfo, ProviderKind, ProviderOutput};
     use crate::core::session::FileTranscriptStore;
     use crate::core::steer::SteerMessage;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ScriptedProvider {
+        calls: Arc<AtomicUsize>,
+        steer: Option<SteerQueue>,
+        queue: Option<SteerQueue>,
+        mode: &'static str,
+    }
+
+    impl Provider for ScriptedProvider {
+        fn name(&self) -> &'static str {
+            "scripted"
+        }
+
+        fn list_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+            Ok(Vec::new())
+        }
+
+        fn complete(
+            &self,
+            request: &ProviderRequest<'_>,
+            emit: &mut dyn FnMut(StreamEvent),
+        ) -> Result<ProviderOutput, ProviderError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            match self.mode {
+                "steer" => {
+                    if call == 0 {
+                        emit(StreamEvent::TextDelta("partial".into()));
+                        if let Some(steer) = &self.steer {
+                            steer.push(SteerMessage {
+                                id: None,
+                                text: "steer now".into(),
+                                images: Vec::new(),
+                            });
+                        }
+                        for _ in 0..100 {
+                            if request.cancel.is_cancelled() {
+                                return Err(ProviderError::cancelled());
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        panic!("steer did not cancel the in-flight provider request");
+                    }
+                    assert!(
+                        request
+                            .items
+                            .iter()
+                            .any(|item| item.to_string().contains("steer now"))
+                    );
+                    Ok(ProviderOutput {
+                        items: vec![crate::core::context::assistant_message("steered done")],
+                        text: "steered done".into(),
+                        usage: Usage::default(),
+                        truncated: None,
+                        refused: None,
+                    })
+                }
+                "queue_before_tool" => {
+                    if call == 0 {
+                        if let Some(queue) = &self.queue {
+                            queue.push(SteerMessage {
+                                id: Some(1),
+                                text: "queued now".into(),
+                                images: Vec::new(),
+                            });
+                        }
+                        let item = crate::core::context::function_call("call_1", "bash", "{}");
+                        Ok(ProviderOutput {
+                            items: vec![item],
+                            text: String::new(),
+                            usage: Usage::default(),
+                            truncated: None,
+                            refused: None,
+                        })
+                    } else {
+                        let items = request
+                            .items
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        assert!(
+                            items.contains(
+                                "[skipped before this tool call: queued follow-up arrived]"
+                            )
+                        );
+                        assert!(items.contains("queued now"));
+                        Ok(ProviderOutput {
+                            items: vec![crate::core::context::assistant_message("queued done")],
+                            text: "queued done".into(),
+                            usage: Usage::default(),
+                            truncated: None,
+                            refused: None,
+                        })
+                    }
+                }
+                other => panic!("unknown scripted mode {other}"),
+            }
+        }
+    }
+
+    fn run_scripted_turn(
+        mode: &'static str,
+        steer: Option<&SteerQueue>,
+        queue: Option<&SteerQueue>,
+    ) -> (TurnOutcome, Vec<AgentEvent>, usize) {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut runtime =
+            CodeModeRuntime::new(temp.path(), &session_dir, Default::default()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedProvider {
+            calls: calls.clone(),
+            steer: steer.cloned(),
+            queue: queue.cloned(),
+            mode,
+        };
+        let config = AgentConfig {
+            connection: Connection::new(ProviderKind::Responses, "http://127.0.0.1:1", "mock"),
+            tools: Vec::new(),
+            auto: false,
+            max_steps: 4,
+        };
+        let mut agent = Agent {
+            store: &mut store,
+            runtime: &mut runtime,
+            config,
+            provider: Box::new(provider),
+            base_effort: None,
+            applied_effort: None,
+        };
+        let cancel = CancelToken::new();
+        let mut events = Vec::new();
+        let mut emit = |event: AgentEvent| events.push(event);
+        let outcome = agent
+            .run_turn("start", &[], &cancel, steer, queue, None, &mut emit)
+            .unwrap();
+        (outcome, events, calls.load(Ordering::SeqCst))
+    }
 
     #[test]
     fn steers_are_appended_as_user_messages_in_order() {
@@ -1151,10 +1403,12 @@ mod tests {
         let mut transcript = ContextFile::empty();
         let steer = SteerQueue::new();
         steer.push(SteerMessage {
+            id: None,
             text: "first".into(),
             images: Vec::new(),
         });
         steer.push(SteerMessage {
+            id: None,
             text: "second".into(),
             images: Vec::new(),
         });
@@ -1174,5 +1428,57 @@ mod tests {
         assert_eq!(saved.items.len(), 2);
         let mut emit = |_event: AgentEvent| {};
         assert!(!apply_steers(&mut store, Some(&steer), &mut transcript, &mut emit).unwrap());
+    }
+
+    #[test]
+    fn queued_messages_are_appended_and_emit_queue_events() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut transcript = ContextFile::empty();
+        let queue = SteerQueue::new();
+        queue.push(SteerMessage {
+            id: Some(7),
+            text: "queued follow-up".into(),
+            images: Vec::new(),
+        });
+        let mut seen = Vec::new();
+        {
+            let mut emit = |event: AgentEvent| {
+                if let AgentEvent::Queued { id, text, .. } = event {
+                    seen.push((id, text));
+                }
+            };
+            assert!(apply_queued(&mut store, Some(&queue), &mut transcript, &mut emit).unwrap());
+        }
+        assert_eq!(seen, [(Some(7), "queued follow-up".to_string())]);
+        assert_eq!(transcript.items.len(), 1);
+        assert!(queue.is_empty());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.items.len(), 1);
+    }
+    #[test]
+    fn steer_interrupts_inflight_provider_and_retries_with_message() {
+        let steer = SteerQueue::new();
+        let (outcome, events, calls) = run_scripted_turn("steer", Some(&steer), None);
+        assert_eq!(calls, 2);
+        assert_eq!(outcome.final_text, "steered done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Steer { text, .. } if text == "steer now"
+        )));
+        assert!(steer.is_empty());
+    }
+
+    #[test]
+    fn queued_followup_is_injected_before_tool_call() {
+        let queue = SteerQueue::new();
+        let (outcome, events, calls) = run_scripted_turn("queue_before_tool", None, Some(&queue));
+        assert_eq!(calls, 2);
+        assert_eq!(outcome.final_text, "queued done");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Queued { text, .. } if text == "queued now"
+        )));
+        assert!(queue.is_empty());
     }
 }

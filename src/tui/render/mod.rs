@@ -281,11 +281,13 @@ fn format_size(bytes: usize) -> String {
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.view.click_regions.clear();
+    let pending_height = pending_input_height(app, area.width);
     let composer_height = composer_height_for(app, area.width, area.height);
     let chunks = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(3),
         Constraint::Length(1),
+        Constraint::Length(pending_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -295,16 +297,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
     // One blank row keeps the running/thinking overlay off the composer slab.
-    draw_composer(frame, chunks[3], app);
-    draw_info_line(frame, chunks[4], app);
-    draw_hints_line(frame, chunks[5], app);
+    draw_pending_input(frame, chunks[3], app);
+    draw_composer(frame, chunks[4], app);
+    draw_info_line(frame, chunks[5], app);
+    draw_hints_line(frame, chunks[6], app);
     if app.picker.is_some() {
         draw_picker(frame, area, app);
     } else if app.active_overlay().is_some() {
         draw_list_overlay(frame, area, app);
     } else if let Some(matches) = app.slash_palette() {
         if !matches.is_empty() {
-            draw_slash_palette(frame, chunks[3], area, app, &matches);
+            draw_slash_palette(frame, chunks[4], area, app, &matches);
         }
     }
     apply_hover_highlight(frame, app);
@@ -1659,6 +1662,7 @@ mod tests {
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
             steer: None,
+            queue: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });
@@ -1713,6 +1717,7 @@ mod tests {
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
             steer: None,
+            queue: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });
@@ -1872,6 +1877,31 @@ mod tests {
             3,
             "all reasoning lines must be clickable, got regions: {:?}",
             app.view.click_regions
+        );
+    }
+
+    #[test]
+    fn queued_preview_shows_message_text_and_edit_hint() {
+        let mut app = test_app();
+        app.followups.push(crate::tui::state::QueuedMessage {
+            id: 1,
+            text: "queued follow-up body".into(),
+            images: Vec::new(),
+        });
+        let rows = render_rows(&mut app, 80, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            screen.contains("Messages to be submitted after next tool call"),
+            "{screen}"
+        );
+        assert!(screen.contains("↳ queued follow-up body"), "{screen}");
+        assert!(
+            screen.contains("Shift+← / Alt+↑ edit last queued message"),
+            "{screen}"
         );
     }
 

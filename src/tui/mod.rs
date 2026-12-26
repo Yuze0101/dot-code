@@ -50,6 +50,8 @@ struct TermGuard;
 impl Drop for TermGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
+        #[cfg(unix)]
+        let _ = execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
         let _ = execute!(
             io::stdout(),
             LeaveAlternateScreen,
@@ -71,7 +73,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             let full = crate::host::session::resolve_session_id(&home, id)?;
             Session::open(&home, &full)?
         }
-        None => Session::create(
+        None => Session::open_or_create_for_workspace(
             &home,
             &cwd,
             None,
@@ -79,13 +81,11 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             options.model.as_deref(),
         )?,
     };
-    if options.session.is_some() {
-        if let Some(tool) = &options.tool {
-            session.set_tool(tool)?;
-        }
-        if let Some(model) = &options.model {
-            session.set_model(Some(model))?;
-        }
+    if let Some(tool) = &options.tool {
+        session.set_tool(tool)?;
+    }
+    if let Some(model) = &options.model {
+        session.set_model(Some(model))?;
     }
     if options.name.is_some() || options.role.is_some() {
         session.set_identity(options.name.as_deref(), options.role.as_deref())?;
@@ -96,7 +96,6 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
     let runtime = session.runtime(&options.extra_dirs)?;
     let peer = session.open_peer(&home)?;
-    let resume_session_id = session.meta.id.clone();
     let handle = Handle {
         session,
         runtime,
@@ -119,6 +118,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     app.refresh_sessions();
     app.refresh_context();
     app.refresh_peers();
+    spawn_update_check(&app);
     if app
         .info
         .as_ref()
@@ -136,6 +136,14 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
             EnableMouseCapture,
             crossterm::event::EnableBracketedPaste
         )?;
+        #[cfg(unix)]
+        {
+            use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
+            let _ = execute!(
+                stdout,
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            );
+        }
         let _guard = TermGuard;
         let backend = CrosstermBackend::new(stdout);
         let mut terminal = Terminal::new(backend)?;
@@ -146,12 +154,33 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
         drop(terminal);
         result
     };
+    let resume_session_id = current_session_id(&app);
     if !resume_session_id.is_empty() {
         println!();
         println!("To continue this session, run:");
         println!("  dot-code tui --session {resume_session_id}");
     }
     result
+}
+
+fn current_session_id(app: &App) -> String {
+    app.info
+        .as_ref()
+        .map(|info| info.session_id.clone())
+        .unwrap_or_default()
+}
+
+fn spawn_update_check(app: &App) {
+    let home = app.home.clone();
+    let config = app.config.clone();
+    let tx = app.tx.clone();
+    thread::spawn(move || {
+        if let Some(status) = crate::host::update::check_for_update(&home, &config) {
+            let _ = tx.send(TuiMessage::UpdateAvailable {
+                version: status.latest,
+            });
+        }
+    });
 }
 
 fn detect_image_picker() -> ImagePicker {
@@ -357,6 +386,18 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 start_turn(app, next.text, next.images);
             }
         }
+        TuiMessage::UpdateAvailable { version } => {
+            let display = if version.starts_with('v') {
+                version
+            } else {
+                format!("v{version}")
+            };
+            app.update_available = Some(display.clone());
+            app.notice(format!(
+                "update available: {display} (current v{}) — npm install -g dot-code-cli · cargo install dot-code-cli",
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
         TuiMessage::UserCell { handle, cell } => {
             app.running = None;
             app.status = "idle".to_string();
@@ -413,7 +454,12 @@ fn start_turn_prepared(
     for message in pending_steers {
         steer.push(message);
     }
+    let queue = SteerQueue::new();
+    for queued in &app.followups {
+        queue.push(queued.to_steer_message());
+    }
     let steer_thread = steer.clone();
+    let queue_thread = queue.clone();
     let tx = app.tx.clone();
     let home = app.home.clone();
     let config = app.config.clone();
@@ -446,6 +492,7 @@ fn start_turn_prepared(
             &run_images,
             &cancel_thread,
             Some(&steer_thread),
+            Some(&queue_thread),
             &mut emit,
         );
         let _ = tx.send(TuiMessage::Done {
@@ -460,6 +507,7 @@ fn start_turn_prepared(
     app.running = Some(RunningState {
         cancel,
         steer: Some(steer),
+        queue: Some(queue),
         started: Instant::now(),
         _join: join,
     });
@@ -725,12 +773,50 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 app.insert_char('\n');
             }
         }
+        KeyCode::Enter
+            if alt
+                && !ctrl
+                && app
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.steer.is_some())
+                && (!app.composer_text().trim().is_empty()
+                    || !app.composer.attachments.is_empty()
+                    || !app.followups.is_empty()) =>
+        {
+            if !app.composer_text().trim().is_empty() || !app.composer.attachments.is_empty() {
+                steer_composer_now(app);
+            } else {
+                send_queued_as_steer(app, 0);
+            }
+        }
         KeyCode::Enter if ctrl || alt || key.modifiers.contains(KeyModifiers::SHIFT) => {
             app.insert_char('\n')
         }
-        KeyCode::Enter => submit(app),
+        KeyCode::Enter => {
+            if app.composer_text().trim().is_empty()
+                && app.composer.attachments.is_empty()
+                && !app.followups.is_empty()
+                && app
+                    .running
+                    .as_ref()
+                    .is_some_and(|running| running.steer.is_some())
+            {
+                send_queued_as_steer(app, 0);
+            } else {
+                submit(app);
+            }
+        }
         KeyCode::Backspace => app.backspace(),
         KeyCode::Delete => app.delete(),
+        KeyCode::Left
+            if key.modifiers.contains(KeyModifiers::SHIFT)
+                && !ctrl
+                && !alt
+                && !app.followups.is_empty() =>
+        {
+            edit_last_queued(app);
+        }
         KeyCode::Left => app.move_left(),
         KeyCode::Right => app.move_right(),
         KeyCode::Home => app.composer.cursor = 0,
@@ -746,6 +832,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
             } else if !app.composer.pieces.is_empty() || !app.composer.attachments.is_empty() {
                 app.clear_composer();
             }
+        }
+        KeyCode::Up if alt && !ctrl && !app.followups.is_empty() => {
+            edit_last_queued(app);
         }
         KeyCode::Up if alt || ctrl => app.history_prev(),
         KeyCode::Down if alt || ctrl => app.history_next(),
@@ -853,7 +942,7 @@ fn confirm_picker(app: &mut App) {
     if kind == PickerKind::Queue {
         if let Some(item) = picker.selected_item()
             && let Ok(index) = item.value.parse::<usize>()
-            && let Some(draft) = app.remove_followup(index)
+            && let Some(draft) = remove_followup_at(app, index)
         {
             app.set_composer_draft(&draft.text, draft.images);
             app.notice(format!(
@@ -891,7 +980,19 @@ fn queue_move(app: &mut App, delta: isize) {
         .as_ref()
         .map(|picker| picker.query.clone())
         .unwrap_or_default();
+    let moved_id = app
+        .followups
+        .get(index.min(app.followups.len().saturating_sub(1)))
+        .map(|queued| queued.id);
     let target = app.move_followup(index, delta);
+    if let (Some(id), Some(queue)) = (
+        moved_id,
+        app.running
+            .as_ref()
+            .and_then(|running| running.queue.clone()),
+    ) {
+        queue.move_id(id, delta);
+    }
     if let Err(error) = app.refresh_queue_picker(query, target) {
         app.notice(error);
     }
@@ -920,7 +1021,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
             app.pending_delete = None;
         }
         KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
-        KeyCode::Enter if ctrl && kind == Some(PickerKind::Queue) => {
+        KeyCode::Enter if (ctrl || alt) && kind == Some(PickerKind::Queue) => {
             let Some(index) = app
                 .picker
                 .as_ref()
@@ -1080,7 +1181,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                     .map(|picker| picker.query.clone())
                     .unwrap_or_default();
                 app.pending_delete = None;
-                app.remove_followup(index);
+                remove_followup_at(app, index);
                 let prefer = index.min(app.followups.len().saturating_sub(1));
                 if let Err(error) = app.refresh_queue_picker(query, prefer) {
                     app.notice(error);
@@ -1171,13 +1272,57 @@ fn submit(app: &mut App) {
         app.record_history(&text);
     }
     if app.running.is_some() {
-        app.followups.push(QueuedMessage { text, images });
+        enqueue_followup(app, text, images);
         app.notice(
-            "queued follow-up for after the current turn (Ctrl+Enter steers now; /queue manages)",
+            "queued follow-up for the next tool call (Ctrl+Enter steers now; /queue manages)",
         );
     } else {
         start_turn(app, text, images);
     }
+}
+
+fn enqueue_followup(app: &mut App, text: String, images: Vec<ComposerImage>) {
+    app.next_queued_id = app.next_queued_id.wrapping_add(1).max(1);
+    let message = QueuedMessage {
+        id: app.next_queued_id,
+        text,
+        images,
+    };
+    if let Some(queue) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.queue.clone())
+    {
+        queue.push(message.to_steer_message());
+    }
+    app.followups.push(message);
+}
+
+fn remove_followup_at(app: &mut App, index: usize) -> Option<QueuedMessage> {
+    let removed = app.remove_followup(index)?;
+    if let Some(queue) = app
+        .running
+        .as_ref()
+        .and_then(|running| running.queue.clone())
+    {
+        queue.remove_id(removed.id);
+    }
+    Some(removed)
+}
+
+fn edit_last_queued(app: &mut App) -> bool {
+    let Some(index) = app.followups.len().checked_sub(1) else {
+        return false;
+    };
+    let Some(draft) = remove_followup_at(app, index) else {
+        return false;
+    };
+    app.set_composer_draft(&draft.text, draft.images);
+    app.notice(format!(
+        "queued message #{} recalled into composer (withdrawn from queue)",
+        index + 1
+    ));
+    true
 }
 
 fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
@@ -1188,7 +1333,7 @@ fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
     else {
         return false;
     };
-    let Some(queued) = app.remove_followup(index) else {
+    let Some(queued) = remove_followup_at(app, index) else {
         return false;
     };
     let prepared: Vec<PreparedImage> = queued
@@ -1197,6 +1342,7 @@ fn send_queued_as_steer(app: &mut App, index: usize) -> bool {
         .map(|image| image.prepared)
         .collect();
     steer.push(SteerMessage {
+        id: None,
         text: queued.text,
         images: prepared,
     });
@@ -1226,6 +1372,7 @@ fn steer_composer_now(app: &mut App) {
     };
     let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
     steer.push(SteerMessage {
+        id: None,
         text,
         images: prepared,
     });
@@ -1339,6 +1486,7 @@ mod tests {
         app.running = Some(RunningState {
             cancel: cancel.clone(),
             steer: None,
+            queue: None,
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
@@ -1363,9 +1511,11 @@ mod tests {
             PathBuf::from("/tmp"),
         );
         let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
         app.running = Some(RunningState {
             cancel: CancelToken::new(),
             steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
@@ -1374,6 +1524,7 @@ mod tests {
         submit(&mut app);
         assert_eq!(app.followups.len(), 1);
         assert!(steer.is_empty());
+        assert_eq!(queue.len(), 1);
 
         // Up recalls input history; it no longer consumes the queued follow-up.
         handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
@@ -1396,6 +1547,7 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "queue me");
         assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
 
         // Ctrl+Enter with a draft steers the draft immediately.
         app.insert_str("draft steer");
@@ -1408,6 +1560,159 @@ mod tests {
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].text, "draft steer");
         assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
+    fn queued_messages_can_be_withdrawn_with_codex_shortcuts() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("first queued");
+        submit(&mut app);
+        app.insert_str("second queued");
+        submit(&mut app);
+        assert_eq!(app.followups.len(), 2);
+        assert_eq!(queue.len(), 2);
+
+        handle_key(&mut app, KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)).unwrap();
+        assert_eq!(app.composer_text(), "second queued");
+        assert_eq!(app.followups.len(), 1);
+        assert_eq!(queue.len(), 1);
+
+        app.clear_composer();
+        handle_key(&mut app, KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)).unwrap();
+        assert_eq!(app.composer_text(), "first queued");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
+        assert!(steer.is_empty());
+    }
+
+    #[test]
+    fn alt_enter_steers_draft_and_queued_without_keyboard_protocol() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("draft alt steer");
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "draft alt steer");
+        assert_eq!(app.composer_text(), "");
+
+        app.insert_str("queued alt steer");
+        submit(&mut app);
+        assert_eq!(app.followups.len(), 1);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "queued alt steer");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn plain_enter_on_empty_composer_steers_queued_fallback() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        let queue = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            queue: Some(queue.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("queued fallback");
+        submit(&mut app);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "queued fallback");
+        assert!(app.followups.is_empty());
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn exit_resume_hint_uses_the_active_session_after_switching() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "current-session-id".into(),
+            title: "test".into(),
+            name: None,
+            role: None,
+            cwd: PathBuf::from("/tmp"),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            dir: PathBuf::from("/tmp"),
+        });
+        assert_eq!(current_session_id(&app), "current-session-id");
+    }
+
+    #[test]
+    fn update_available_message_sets_indicator_and_notice() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        handle_message(
+            &mut app,
+            TuiMessage::UpdateAvailable {
+                version: "v9.9.9".into(),
+            },
+        );
+        assert_eq!(app.update_available.as_deref(), Some("v9.9.9"));
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("update available: v9.9.9"))
+        );
     }
 
     #[test]

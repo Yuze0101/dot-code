@@ -538,6 +538,7 @@ fn cmd_run(app: &mut App, rest: &str) {
     app.running = Some(RunningState {
         cancel,
         steer: None,
+        queue: None,
         started: Instant::now(),
         _join: join,
     });
