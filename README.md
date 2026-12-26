@@ -105,6 +105,11 @@ the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/cont
 `/peers`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
+Typing while a turn is running **steers** it: the message is queued and appended to
+`transcript.json` as a user message before the next model step (unconsumed steers start the
+next turn after the current one ends). `/run` cells and explicit follow-ups use the follow-up
+queue.
+
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/run <tool> <code>`, `/context`, `/clear`,
 `/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,

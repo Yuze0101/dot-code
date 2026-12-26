@@ -1658,6 +1658,7 @@ mod tests {
         app.output_tokens = 900;
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });
@@ -1711,6 +1712,7 @@ mod tests {
         app.status = "thinking".into();
         app.running = Some(crate::tui::state::RunningState {
             cancel: crate::core::cancel::CancelToken::new(),
+            steer: None,
             started: std::time::Instant::now(),
             _join: std::thread::spawn(|| {}),
         });

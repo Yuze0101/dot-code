@@ -13,6 +13,7 @@ use crate::core::provider::{
     build_provider,
 };
 use crate::core::session::TranscriptStore;
+use crate::core::steer::SteerQueue;
 use crate::core::thinking::ThinkingBlock;
 use crate::core::usage::Usage;
 use crate::peering::{
@@ -32,6 +33,10 @@ pub enum AgentEvent {
         started_at_ms: u64,
     },
     UserMessage {
+        text: String,
+        images: Vec<ImageSummary>,
+    },
+    Steer {
         text: String,
         images: Vec<ImageSummary>,
     },
@@ -286,6 +291,7 @@ impl<'a> Agent<'a> {
         user_text: &str,
         images: &[PreparedImage],
         cancel: &CancelToken,
+        steer: Option<&SteerQueue>,
         mut peers: Option<&mut PeerSession>,
         emit: &mut dyn FnMut(AgentEvent),
     ) -> Result<TurnOutcome, String> {
@@ -377,6 +383,8 @@ impl<'a> Agent<'a> {
                     });
                 }
             }
+
+            apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
 
             let (peer_digest, mut watermark) = match peers.as_deref_mut() {
                 Some(session) => {
@@ -586,6 +594,30 @@ impl<'a> Agent<'a> {
             );
 
             if calls.is_empty() {
+                if apply_steers(&mut *self.store, steer, &mut transcript, emit)? {
+                    append_meter(
+                        &mut transcript,
+                        step,
+                        total_usage,
+                        cost_usd,
+                        started.elapsed(),
+                        context_window,
+                    );
+                    self.store.clear_pending()?;
+                    self.store.save(&transcript)?;
+                    emit(AgentEvent::UsageUpdated {
+                        usage: total_usage,
+                        context_tokens: context::estimate_tokens(&transcript.items),
+                        context_window,
+                        cost_usd,
+                    });
+                    recorder.set_context(
+                        cost_usd,
+                        context::estimate_tokens(&transcript.items),
+                        context_window,
+                    );
+                    continue;
+                }
                 outcome.final_text = output.text.clone();
                 append_meter(
                     &mut transcript,
@@ -1022,6 +1054,41 @@ impl<'a> Agent<'a> {
     }
 }
 
+fn apply_steers(
+    store: &mut dyn TranscriptStore,
+    steer: Option<&SteerQueue>,
+    transcript: &mut ContextFile,
+    emit: &mut dyn FnMut(AgentEvent),
+) -> Result<bool, String> {
+    let Some(steer) = steer else {
+        return Ok(false);
+    };
+    let messages = steer.drain();
+    if messages.is_empty() {
+        return Ok(false);
+    }
+    for message in messages {
+        let image_urls: Vec<String> = message.images.iter().map(PreparedImage::data_url).collect();
+        let item = if image_urls.is_empty() {
+            context::user_message(&message.text)
+        } else {
+            context::user_message_with_images(&message.text, &image_urls)
+        };
+        transcript.items.push(item);
+        emit(AgentEvent::Steer {
+            text: message.text,
+            images: message
+                .images
+                .iter()
+                .enumerate()
+                .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+                .collect(),
+        });
+    }
+    store.save_external(transcript)?;
+    Ok(true)
+}
+
 fn provider_error_text(error: &ProviderError) -> String {
     match error.status {
         Some(status) => format!("provider error {status}: {}", error.message),
@@ -1068,5 +1135,44 @@ fn preview_text(text: &str, max_chars: usize) -> String {
         let mut out: String = text.chars().take(max_chars).collect();
         out.push_str("\n[truncated]");
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::session::FileTranscriptStore;
+    use crate::core::steer::SteerMessage;
+
+    #[test]
+    fn steers_are_appended_as_user_messages_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut transcript = ContextFile::empty();
+        let steer = SteerQueue::new();
+        steer.push(SteerMessage {
+            text: "first".into(),
+            images: Vec::new(),
+        });
+        steer.push(SteerMessage {
+            text: "second".into(),
+            images: Vec::new(),
+        });
+        let mut seen = Vec::new();
+        {
+            let mut emit = |event: AgentEvent| {
+                if let AgentEvent::Steer { text, .. } = event {
+                    seen.push(text);
+                }
+            };
+            assert!(apply_steers(&mut store, Some(&steer), &mut transcript, &mut emit).unwrap());
+        }
+        assert_eq!(seen, ["first", "second"]);
+        assert_eq!(transcript.items.len(), 2);
+        assert!(steer.is_empty());
+        let saved = store.load().unwrap();
+        assert_eq!(saved.items.len(), 2);
+        let mut emit = |_event: AgentEvent| {};
+        assert!(!apply_steers(&mut store, Some(&steer), &mut transcript, &mut emit).unwrap());
     }
 }

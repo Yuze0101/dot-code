@@ -537,6 +537,7 @@ fn cmd_run(app: &mut App, rest: &str) {
     app.notice(format!("user cell {tool} running… (Esc/Ctrl+C to cancel)"));
     app.running = Some(RunningState {
         cancel,
+        steer: None,
         started: Instant::now(),
         _join: join,
     });

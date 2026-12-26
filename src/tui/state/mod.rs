@@ -9,6 +9,7 @@ use crate::core::images::{self, ImageSummary, PreparedImage};
 use crate::core::metrics::{aggregate, read_session_metrics};
 use crate::core::provider::ModelInfo;
 use crate::core::session::TranscriptStore;
+use crate::core::steer::SteerQueue;
 use crate::core::thinking::{ThinkingBlock, read_session_thinking};
 use crate::host::{Config, Home, Session, SessionMeta};
 use crate::peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
@@ -329,7 +330,14 @@ pub struct ActivityView {
 #[derive(Clone, Debug)]
 pub enum WorkItem {
     Narration(String),
-    Reasoning { text: String, expanded: bool },
+    Reasoning {
+        text: String,
+        expanded: bool,
+    },
+    Steer {
+        text: String,
+        images: Vec<ImageSummary>,
+    },
     Activity(ActivityView),
 }
 
@@ -563,6 +571,7 @@ impl TokenRateTracker {
 
 pub struct RunningState {
     pub cancel: CancelToken,
+    pub steer: Option<SteerQueue>,
     pub started: Instant,
     pub _join: std::thread::JoinHandle<()>,
 }
@@ -2660,6 +2669,14 @@ last edit: {}",
                 )));
             }
             AgentEvent::UserMessage { .. } => {}
+            AgentEvent::Steer { text, images } => {
+                if let Some(turn) = self.active_turn_mut() {
+                    turn.flush_narration();
+                    turn.work.push(WorkItem::Steer { text, images });
+                } else {
+                    self.items.push(Item::User { text, images });
+                }
+            }
             AgentEvent::TextDelta { delta } => {
                 self.token_rate.add_delta(&delta, Instant::now());
                 if let Some(turn) = self.active_turn_mut() {
@@ -2855,7 +2872,7 @@ last edit: {}",
                         WorkItem::Activity(activity) => {
                             activity.expanded || activity.cells.iter().any(|cell| cell.expanded)
                         }
-                        WorkItem::Narration(_) => false,
+                        WorkItem::Narration(_) | WorkItem::Steer { .. } => false,
                     })
             }
             _ => false,
@@ -2878,7 +2895,7 @@ last edit: {}",
                                     cell.expanded = target;
                                 }
                             }
-                            WorkItem::Narration(_) => {}
+                            WorkItem::Narration(_) | WorkItem::Steer { .. } => {}
                         }
                     }
                 }

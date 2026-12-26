@@ -10,6 +10,7 @@ pub mod metrics;
 pub mod pricing;
 pub mod provider;
 pub mod session;
+pub mod steer;
 pub mod thinking;
 pub mod usage;
 pub mod web;

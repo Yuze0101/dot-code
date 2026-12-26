@@ -9,6 +9,7 @@ mod widgets;
 use crate::core::agent::AgentEvent;
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
+use crate::core::steer::{SteerMessage, SteerQueue};
 use crate::host::{Config, Home, Session};
 use crate::tui::commands::handle_command;
 use crate::tui::state::{
@@ -306,6 +307,11 @@ fn handle_message(app: &mut App, message: TuiMessage) {
     match message {
         TuiMessage::Agent(event) => app.apply_event(event),
         TuiMessage::Done { handle, result } => {
+            let running = app.running.take();
+            let pending_steers = running
+                .and_then(|running| running.steer)
+                .map(|steer| steer.drain())
+                .unwrap_or_default();
             let status = match &result {
                 Ok(outcome) if outcome.cancelled => "cancelled",
                 Ok(_) => "completed",
@@ -313,7 +319,6 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             };
             app.token_rate.end_request();
             app.finish_active_turn(status);
-            app.running = None;
             let handle = *handle;
             if let Err(error) = app.install_session(handle, false) {
                 app.notice(format!("failed to restore session: {error}"));
@@ -335,7 +340,16 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             }
             app.refresh_context();
             app.refresh_peers();
-            if let Some(next) = app.followups.first().cloned() {
+            if let Some(first) = pending_steers.first().cloned() {
+                let rest = pending_steers[1..].to_vec();
+                let images: Vec<ImageSummary> = first
+                    .images
+                    .iter()
+                    .enumerate()
+                    .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+                    .collect();
+                start_turn_prepared(app, first.text, images, first.images, rest);
+            } else if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);
                 start_turn(app, next.text, next.images);
             }
@@ -374,18 +388,33 @@ fn handle_message(app: &mut App, message: TuiMessage) {
 }
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
+    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
+    let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
+    start_turn_prepared(app, text, summaries, prepared, Vec::new());
+}
+
+fn start_turn_prepared(
+    app: &mut App,
+    text: String,
+    summaries: Vec<ImageSummary>,
+    run_images: Vec<PreparedImage>,
+    pending_steers: Vec<SteerMessage>,
+) {
     let Some(handle) = app.active.take() else {
         app.notice("No active session");
         return;
     };
     let cancel = CancelToken::new();
     let cancel_thread = cancel.clone();
+    let steer = SteerQueue::new();
+    for message in pending_steers {
+        steer.push(message);
+    }
+    let steer_thread = steer.clone();
     let tx = app.tx.clone();
     let home = app.home.clone();
     let config = app.config.clone();
     let user_text = text.clone();
-    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
-    let run_images: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
     app.items.push(Item::User {
         text,
         images: summaries,
@@ -413,6 +442,7 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
             &user_text,
             &run_images,
             &cancel_thread,
+            Some(&steer_thread),
             &mut emit,
         );
         let _ = tx.send(TuiMessage::Done {
@@ -426,6 +456,7 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
     });
     app.running = Some(RunningState {
         cancel,
+        steer: Some(steer),
         started: Instant::now(),
         _join: join,
     });
@@ -1110,7 +1141,18 @@ fn submit(app: &mut App) {
     if !text.is_empty() {
         app.record_history(&text);
     }
-    if app.running.is_some() {
+    let steer = app
+        .running
+        .as_ref()
+        .and_then(|running| running.steer.clone());
+    if let Some(steer) = steer {
+        let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
+        steer.push(SteerMessage {
+            text,
+            images: prepared,
+        });
+        app.notice("steered the running turn (applied before the next model step)");
+    } else if app.running.is_some() {
         app.followups.push(QueuedMessage { text, images });
         app.notice("queued follow-up for after the current turn (/queue to manage)");
     } else {
@@ -1202,6 +1244,7 @@ mod tests {
         let cancel = CancelToken::new();
         app.running = Some(RunningState {
             cancel: cancel.clone(),
+            steer: None,
             started: Instant::now(),
             _join: thread::spawn(|| {}),
         });
@@ -1213,6 +1256,31 @@ mod tests {
         handle_key(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)).unwrap();
         assert!(cancel.is_cancelled());
         assert!(app.pointer.range.is_none());
+    }
+
+    #[test]
+    fn enter_steers_into_running_turn_instead_of_queueing() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        let steer = SteerQueue::new();
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: Some(steer.clone()),
+            started: Instant::now(),
+            _join: thread::spawn(|| {}),
+        });
+        app.insert_str("change course");
+        submit(&mut app);
+        assert!(app.followups.is_empty());
+        let messages = steer.drain();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "change course");
     }
 
     #[test]

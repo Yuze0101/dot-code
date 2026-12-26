@@ -59,6 +59,17 @@ pub(super) fn hash_work(work: &[WorkItem], spinner: &str, hasher: &mut DefaultHa
                 text.hash(hasher);
                 expanded.hash(hasher);
             }
+            WorkItem::Steer { text, images } => {
+                4u8.hash(hasher);
+                text.hash(hasher);
+                images.len().hash(hasher);
+                for image in images {
+                    image.name.hash(hasher);
+                    image.bytes.hash(hasher);
+                    image.width.hash(hasher);
+                    image.height.hash(hasher);
+                }
+            }
             WorkItem::Activity(activity) => {
                 3u8.hash(hasher);
                 activity.id.hash(hasher);

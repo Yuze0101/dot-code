@@ -293,6 +293,7 @@ pub fn serve(home: Home, config: Config, defaults: AcpDefaults) -> Result<()> {
                                 &text,
                                 &[],
                                 &cancel,
+                                None,
                                 &mut emit,
                             );
                             let reply = match result {
@@ -759,6 +760,7 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
         ),
         AgentEvent::TurnStarted { .. }
         | AgentEvent::UserMessage { .. }
+        | AgentEvent::Steer { .. }
         | AgentEvent::AssistantMessage { .. }
         | AgentEvent::TurnFinished { .. } => {}
     }

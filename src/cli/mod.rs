@@ -375,6 +375,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
             }
             AgentEvent::TurnStarted { .. }
             | AgentEvent::UserMessage { .. }
+            | AgentEvent::Steer { .. }
             | AgentEvent::UsageUpdated { .. } => {}
         }
     };
@@ -387,6 +388,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         &text,
         &[],
         &cancel,
+        None,
         &mut emit,
     );
     match result {
@@ -410,6 +412,9 @@ fn event_json(event: &AgentEvent) -> Value {
         }
         AgentEvent::UserMessage { text, images } => json!({
             "type":"user_message","text":text,"images":images
+        }),
+        AgentEvent::Steer { text, images } => json!({
+            "type":"steer","text":text,"images":images
         }),
         AgentEvent::TextDelta { delta } => json!({"type":"text_delta","delta":delta}),
         AgentEvent::ReasoningDelta { delta } => json!({"type":"reasoning_delta","delta":delta}),

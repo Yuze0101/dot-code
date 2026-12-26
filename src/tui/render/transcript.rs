@@ -629,6 +629,9 @@ pub(super) fn render_turn(
     for (work_index, work) in turn.work.iter().enumerate() {
         match work {
             WorkItem::Narration(text) => render_work_narration(lines, text, width),
+            WorkItem::Steer { text, images } => {
+                render_user_message(lines, text, images, width);
+            }
             WorkItem::Reasoning { text, expanded } => {
                 let toggle = render_reasoning(lines, text, *expanded, width);
                 if let (Some(turn_index), Some((first, last))) = (item_index, toggle) {
