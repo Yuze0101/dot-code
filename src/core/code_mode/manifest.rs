@@ -73,23 +73,23 @@ impl Manifest {
             return description.to_string();
         }
         let mut description = format!(
-            "Evaluate {} code {}.",
+            "评估 {} 代码（{}）。",
             self.label(),
             if self.capabilities.persistent {
-                "in the persistent notebook"
+                "在持久 notebook 中"
             } else {
-                "in a fresh worker"
+                "在全新 worker 中"
             }
         );
-        description.push_str(" Use action=help for the full instructions.");
+        description.push_str(" 使用 action=help 查看完整说明。");
         if self.capabilities.inspect {
-            description.push_str(" Use inspect for independent read-only work in a fresh worker.");
+            description.push_str(" 使用 inspect 在全新 worker 中做独立的只读工作。");
         }
         if self.capabilities.stack {
-            description.push_str(" Use stack to list cells.");
+            description.push_str(" 使用 stack 列出 cell。");
         }
         if self.capabilities.pop {
-            description.push_str(" Use pop to restore previous bindings.");
+            description.push_str(" 使用 pop 恢复之前的绑定。");
         }
         description
     }

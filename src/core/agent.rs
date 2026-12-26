@@ -208,7 +208,7 @@ impl<'a> Agent<'a> {
                 .map(|manifest| format!("`{}`", manifest.name))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("Available providers: {names}.\n\n{AUTO_PROMPT}")
+            format!("可用的 provider：{names}。\n\n{AUTO_PROMPT}")
         } else if manifests.len() == 1 {
             self.runtime.help(&manifests[0].name)?
         } else {
@@ -221,7 +221,7 @@ impl<'a> Agent<'a> {
             .replace("{transcript_path}", &transcript_path);
         let workspace = self.runtime.workspace().display().to_string();
         instructions.push_str(&format!(
-            "\n\n<environment>\nworking directory: {workspace}\nplatform: {}\n</environment>",
+            "\n\n<environment>\n工作目录: {workspace}\n平台: {}\n</environment>",
             std::env::consts::OS
         ));
         let model = &self.config.connection.model;
@@ -235,11 +235,11 @@ impl<'a> Agent<'a> {
         let levels_text = if levels.is_empty() {
             "auto".to_string()
         } else {
-            format!("auto or one of {}", levels.join(", "))
+            format!("auto 或以下之一：{}", levels.join(", "))
         };
         let effort_path = self.runtime.session_dir().join("effort");
         instructions.push_str(&format!(
-            "\n\nYou can change the reasoning effort used for your next model request by writing {levels_text} to {}. The file is re-read before every request; a user effort change clears it. Use your existing file tools; no extra tool is needed.",
+            "\n\n你可以通过把 {levels_text} 写入 {} 来修改下一次模型请求使用的推理强度。该文件在每次请求前都会重新读取；用户对 effort 的修改会清除它。使用你已有的文件工具；不需要额外工具。",
             effort_path.display()
         ));
         if peering_enabled {
@@ -251,7 +251,7 @@ impl<'a> Agent<'a> {
                 .unwrap_or("");
             let outbox_path = self.runtime.session_dir().join("outbox.md");
             instructions.push_str(&format!(
-                "\n\nPeering is active in this workspace. Your session ID is {session_id}. You may be alone or one of several concurrent sessions (including identical ones) sharing this checkout; peers can change files while you work. `$DOT_CODE_EXE` is available to your code tool, and workers inherit DOT_CODE_SESSION_ID, DOT_CODE_SESSION_DIR, DOT_CODE_WORKSPACE and a private DOT_CODE_SESSION_TMP directory. Environment capabilities (all through your existing code tool; `\"$DOT_CODE_EXE\" peer help` prints details): `\"$DOT_CODE_EXE\" peer list` (who is online, status, plan), `peer show <name|id>`, `peer log [--since <cursor>]`, `peer inbox [--all]`, `peer say --session {session_id} --to <peer-name-or-id|all> \"short message\"`, and `peer label --session {session_id} --name <name> --role <role>`. Your plan's single source of truth is {} (at most 1 KiB; peers see changes; clear it to withdraw). Declare every deliberately edited relative path in `editing` on eval calls. A stale overlapping write is rejected with `[conflict]` and a diff; simultaneous overlaps produce a `[peer conflict]` warning. After either, re-read the affected files. How you coordinate — whether to check peers, plan, message, wait, edit around peers, or just edit and rely on conflict feedback — is your decision; there is no required workflow. Build caches, ports, databases and git index are shared resources outside file peering.",
+                "\n\n此工作区已启用 peering。你的会话 ID 是 {session_id}。你可能独自工作，也可能是共享此 checkout 的多个并发会话之一（包括完全相同的会话）；peer 可能在你工作时修改文件。`$DOT_CODE_EXE` 可用于你的代码工具，worker 会继承 DOT_CODE_SESSION_ID、DOT_CODE_SESSION_DIR、DOT_CODE_WORKSPACE 和一个私有的 DOT_CODE_SESSION_TMP 目录。环境能力（全部通过你已有的代码工具使用；`\"$DOT_CODE_EXE\" peer help` 会打印详情）：`\"$DOT_CODE_EXE\" peer list`（谁在线、状态、计划）、`peer show <name|id>`、`peer log [--since <cursor>]`、`peer inbox [--all]`、`peer say --session {session_id} --to <peer-name-or-id|all> \"short message\"`，以及 `peer label --session {session_id} --name <name> --role <role>`。你的计划的唯一事实来源是 {}（最多 1 KiB；peer 能看到变化；清空即可撤回）。在 eval 调用的 `editing` 中声明每个你故意修改的相对路径。过期的重叠写入会被拒绝并返回 `[conflict]` 和 diff；同时发生的重叠会产生 `[peer conflict]` 警告。发生任一情况后，重新读取受影响文件。如何协调——检查 peer、写计划、发消息、等待、绕过 peer 编辑，还是直接编辑并依赖冲突反馈——由你决定；没有固定流程。构建缓存、端口、数据库和 git index 是 peering 之外的共享资源。",
                 outbox_path.display()
             ));
         }

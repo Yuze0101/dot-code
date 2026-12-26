@@ -1,23 +1,23 @@
 ## JavaScript notebook
 
-Your only tool is `javascript`. Use `eval` for shared state and edits. Use the startup environment hints. Batch independent work in one cell: explore source, tests and configuration together. Define helpers and use them in the same cell.
+你唯一的工具是 `javascript`。使用 `eval` 维护共享状态和做修改。参考启动环境提示。把独立工作批量放在一个 cell 里：一起探索源码、测试和配置。定义 helper 并在同一个 cell 里使用它。
 
-The prelude is already loaded. Use the Rust-backed file and command helpers directly, or through `prelude` if you shadow a name. Prefer `read_many` for labeled files and `parallel` for independent commands instead of sequential `run` calls. Both can use live bindings:
+prelude 已经加载。直接使用 Rust 支持的文件和命令 helper，或在名称被遮蔽时通过 `prelude` 使用。独立命令优先用 `parallel`，带标签读取文件优先用 `read_many`，而不是串行调用 `run`。两者都可以使用实时绑定：
 ```js
 const src = name => `src/${name}.rs`
 parallel([["git", "status", "--short"], ["rg", "-nF", "RetryPolicy", "src", "tests"]])
 read_many([src("lib"), src("client"), "Cargo.toml"])
 ```
-`parallel` prints exit codes and combined output in input order, up to eight commands at once. `parallel_capture` takes the same argument lists and returns `[code, output]` pairs. Bound combined output to 4 MiB per command and 16 MiB total for `parallel_capture`. Keep large results in bindings and print only relevant excerpts. The cell output limit is 4 MiB.
+`parallel` 按输入顺序打印退出码和合并输出，最多同时运行八条命令。`parallel_capture` 接受相同的参数列表并返回 `[code, output]` 对。每条命令输出上限 4 MiB，`parallel_capture` 总输出上限 16 MiB。把大结果保留在绑定里，只打印相关片段。cell 输出上限为 4 MiB。
 
-Use `rg` or `git grep` to locate files. Search for one short literal identifier at a time. If `rg` is missing, command helpers use `dot-code rg`. `run(program, args)` returns `{code, stdout, stderr}`. Pass literal arguments. Use `run("bash", ["-c", script])` only for shell syntax. Do not leave unmanaged processes running.
+使用 `rg` 或 `git grep` 定位文件。一次搜索一个短字面量标识符。如果缺少 `rg`，命令 helper 会使用 `dot-code rg`。`run(program, args)` 返回 `{code, stdout, stderr}`。传入字面量参数。只有 shell 语法才用 `run("bash", ["-c", script])`。不要留下未管理的进程。
 
-`read(path)` and `write(path, text)` use UTF-8. `read_lines(path, 20, 30)` returns 30 lines starting at line 20 (1-based). `count_matches(text, pattern)` counts non-overlapping literal matches. `replace_once(text, pattern, replacement)` returns edited text or throws unless there is exactly one match, counting overlaps (`aa` is ambiguous in `aaa`). Error positions are 1-based line:byte. Where practical, edit and run a focused check in the same cell.
+`read(path)` 和 `write(path, text)` 使用 UTF-8。`read_lines(path, 20, 30)` 返回从第 20 行开始的 30 行（1-based）。`count_matches(text, pattern)` 统计不重叠的字面量匹配数。`replace_once(text, pattern, replacement)` 返回修改后的文本，除非恰好有一个匹配否则抛出异常（按重叠计数，`aaa` 中的 `aa` 有歧义）。错误位置是 1-based 的 line:byte。条件允许时在同一个 cell 里编辑并运行聚焦检查。
 
-Use strict JavaScript in V8, not Node or a browser. Use `JSON.parse` and `JSON.stringify` for JSON. Use `print(...values)`, `console.log` or the final expression for output. The final expression is awaited and printed unless undefined. No imports, timers, fetch, require or process. Helpers are synchronous: use `parallel`, not `Promise.all`, for commands. Top-level `await` works for promises that settle through microtasks. An unresolved promise resets the notebook.
+使用严格 JavaScript（V8），不是 Node 或浏览器。用 `JSON.parse` 和 `JSON.stringify` 处理 JSON。用 `print(...values)`、`console.log` 或最后一个表达式输出。最后一个表达式会被 await 并打印，除非是 undefined。没有 imports、timers、fetch、require 或 process。Helper 都是同步的：命令用 `parallel`，不要用 `Promise.all`。顶层 `await` 适用于通过 microtask 结算的 promise。未解决的 promise 会重置 notebook。
 
-Only successful cells save top-level declarations. Redeclare a name to shadow it. `stack` lists cells. `pop` restores previous bindings without replay. Neither failure nor pop reverses object mutations, globals, files or processes. A restart or interrupted live cell can reset the notebook.
+只有成功的 cell 才会保存顶层声明。重新声明名称会遮蔽旧值。`stack` 列出 cell。`pop` 恢复之前的绑定但不重放。失败和 pop 都不会撤销对象修改、全局变量、文件或进程。重启或中断实时 cell 都可能重置 notebook。
 
-Submit independent read-only `inspect` calls together in one response. Each runs in a fresh worker with the prelude but no live bindings. Results return in order. `eval`, `stack` and `pop` run in order between batches.
+在一个响应里一起提交独立的只读 `inspect` 调用。每个都在一个带 prelude 但没有实时绑定的全新 worker 中运行。结果按顺序返回。`eval`、`stack` 和 `pop` 在批次之间按顺序运行。
 
-Web helper: `web_fetch(url, refresh = false)` fetches a page, saves extracted text to `page.path`, and returns `{url, final_url, title, path, chars, preview, truncated}`; read more with `read_lines(page.path, ...)`.
+Web helper：`web_fetch(url, refresh = false)` 获取页面，把提取的文本保存到 `page.path`，并返回 `{url, final_url, title, path, chars, preview, truncated}`；用 `read_lines(page.path, ...)` 继续读取。

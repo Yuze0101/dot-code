@@ -33,25 +33,25 @@ pub fn tool_specs(manifests: &[Manifest], auto: bool) -> Vec<ToolSpec> {
                 actions.push("pop");
             }
             actions.push("help");
-            let mut source = format!("{} source for eval", manifest.label());
+            let mut source = format!("{} 用于 eval 的源码", manifest.label());
             if caps.inspect {
-                source.push_str(" or inspect");
+                source.push_str(" 或 inspect");
             }
-            source.push('.');
+            source.push('。');
             if !manifest.terminator.is_empty() {
-                source.push_str(&format!(" End with {}.", manifest.terminator));
+                source.push_str(&format!(" 以 {} 结束。", manifest.terminator));
             }
             if actions.len() > 2 {
-                source.push_str(" Use an empty string for stack, pop and help.");
+                source.push_str(" stack、pop 和 help 使用空字符串。");
             }
             let timeout_description = if caps.persistent {
                 if caps.inspect {
-                    "Timeout in seconds. Default: 120. An inspect timeout discards only that worker. Other timeouts reset the notebook."
+                    "超时秒数。默认：120。inspect 超时仅丢弃该 worker。其他超时重置 notebook。"
                 } else {
-                    "Timeout in seconds. Default: 120. A timeout resets the notebook."
+                    "超时秒数。默认：120。超时重置 notebook。"
                 }
             } else {
-                "Timeout in seconds. Default: 120."
+                "超时秒数。默认：120。"
             };
             let parameters = json!({
                 "type": "object",
@@ -59,7 +59,7 @@ pub fn tool_specs(manifests: &[Manifest], auto: bool) -> Vec<ToolSpec> {
                     "action": {
                         "type": "string",
                         "enum": actions,
-                        "description": "Use eval for live state and edits, inspect for independent read-only work in a fresh worker, stack/pop for the notebook, or help for the full instructions."
+                        "description": "实时状态和修改使用 eval，独立的只读工作使用 inspect（在全新 worker 中），notebook 使用 stack/pop，完整说明使用 help。"
                     },
                     "code": {
                         "type": "string",
@@ -67,12 +67,12 @@ pub fn tool_specs(manifests: &[Manifest], auto: bool) -> Vec<ToolSpec> {
                     },
                     "description": {
                         "type": "string",
-                        "description": "Briefly describe the purpose of this cell or the batch it starts in the user's language. Optional per call; in a run of consecutive calls, the first call of each batch (up to 5) must describe what the batch is doing."
+                        "description": "简要描述此 cell 或它开始的批次的目的，使用用户的语言。每次调用可选。"
                     },
                     "editing": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Relative workspace paths deliberately created, modified, renamed or deleted by this cell. Omit for reads."
+                        "description": "此 cell 故意创建、修改、重命名或删除的相对工作区路径。读取时省略。"
                     },
                     "timeout_s": {
                         "type": "integer",
@@ -84,7 +84,7 @@ pub fn tool_specs(manifests: &[Manifest], auto: bool) -> Vec<ToolSpec> {
             });
             let mut description = manifest.description(auto);
             if !description.contains("action=help") && !description.contains("help") {
-                description.push_str(" Use action=help for full instructions.");
+                description.push_str(" 使用 action=help 查看完整说明。");
             }
             ToolSpec {
                 name: manifest.name.clone(),

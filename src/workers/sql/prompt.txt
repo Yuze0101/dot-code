@@ -1,4 +1,4 @@
-Send DuckDB SQL, not shell commands or CLI dot commands. eval shares an in-memory database across cells; inspect runs independent read-only work in a fresh database without live bindings. Use CREATE TEMP TABLE for snapshots and CREATE TEMP VIEW for reusable queries. {results} Use LIMIT for exploration. Errors do not undo previous statements or file writes.
-Batch independent read-only inspections in one response. In eval, combine setup, analysis and verification in one cell when possible. Use scalar subqueries to preview several checks in one SELECT. When exporting, write and verify the file in the same cell.
-List files with FROM glob('data/*'); read documentation with SELECT content FROM read_text('notes.md'); inspect schemas with DESCRIBE FROM read_csv('data.csv'); query JSON and Parquet with read_json and read_parquet. For a one-value answer use COPY (SELECT 42) TO 'answer.txt' (FORMAT CSV, HEADER false); declare output files in editing. No automatic extension downloads.
-DuckDB configuration is locked (512 MB memory limit, no disk spill); reduce query size instead of changing limits. Use ROLLBACK after an aborted transaction.
+发送 DuckDB SQL，而不是 shell 命令或 CLI 点命令。eval 在 cell 之间共享内存数据库；inspect 在一个没有实时绑定的全新数据库中运行独立的只读工作。用 CREATE TEMP TABLE 做快照，用 CREATE TEMP VIEW 做可复用查询。{results} 探索时使用 LIMIT。错误不会撤销之前的语句或文件写入。
+在一个响应里批量提交独立的只读检查。在 eval 中，尽可能在同一个 cell 里合并设置、分析和验证。用标量子查询在一个 SELECT 里预览多个检查。导出时在同一个 cell 里写入并验证文件。
+用 FROM glob('data/*') 列出文件；用 SELECT content FROM read_text('notes.md') 读取文档；用 DESCRIBE FROM read_csv('data.csv') 检查 schema；用 read_json 和 read_parquet 查询 JSON 和 Parquet。单值答案使用 COPY (SELECT 42) TO 'answer.txt' (FORMAT CSV, HEADER false)；在 editing 中声明输出文件。不会自动下载扩展。
+DuckDB 配置已锁定（512 MB 内存限制，无磁盘溢出）；应减少查询规模而不是改限制。事务中止后使用 ROLLBACK。

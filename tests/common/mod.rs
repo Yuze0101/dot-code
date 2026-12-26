@@ -104,7 +104,7 @@ fn respond(body: &Value) -> String {
         .get("instructions")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if instructions.contains("You name coding chat sessions") {
+    if instructions.contains("你为编码聊天会话命名") {
         if prompt.contains("no title task") {
             return completed(vec![message_item("")]);
         }

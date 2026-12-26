@@ -595,13 +595,13 @@ fn peer_environment_cli_and_worker_env_work_from_a_cell() {
             text.contains("peer say --session")
                 && text.contains("peer inbox")
                 && text.contains("DOT_CODE_SESSION_TMP")
-                && text.contains("including identical ones")
-                && text.contains("one of several concurrent sessions")
-                && text.contains("no required workflow")
+                && text.contains("包括完全相同的会话")
+                && text.contains("多个并发会话之一")
+                && text.contains("没有固定流程")
         })
     }));
     let transcript = env.latest_transcript();
-    assert!(!transcript.contains("Peering is active"));
+    assert!(!transcript.contains("此工作区已启用 peering"));
 }
 
 #[test]
