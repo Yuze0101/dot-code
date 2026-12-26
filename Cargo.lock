@@ -1106,167 +1106,51 @@ dependencies = [
 ]
 
 [[package]]
-name = "dot-code-acp"
+name = "dot-code"
 version = "0.1.1"
 dependencies = [
  "anyhow",
- "chrono",
- "dot-code-core",
- "dot-code-host",
- "dot-code-peering",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "dot-code-cli"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "clap",
- "ctrlc",
- "dot-code-acp",
- "dot-code-core",
- "dot-code-host",
- "dot-code-peering",
- "dot-code-tui",
- "globset",
- "ignore",
- "regex",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "dot-code-core"
-version = "0.1.1"
-dependencies = [
- "anyhow",
+ "arrow",
  "base64 0.22.1",
- "dom_smoothie",
- "dot-code-peering",
- "dot-code-protocol",
- "html2text",
- "image",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "tempfile",
- "toml",
- "ureq",
- "uuid",
-]
-
-[[package]]
-name = "dot-code-host"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "dot-code-core",
- "dot-code-peering",
- "fs2",
- "serde",
- "serde_json",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "dot-code-peering"
-version = "0.1.1"
-dependencies = [
- "anyhow",
  "chrono",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "similar",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "dot-code-protocol"
-version = "0.1.1"
-dependencies = [
- "anyhow",
+ "clap",
+ "crossterm",
+ "ctrlc",
+ "dom_smoothie",
+ "duckdb",
+ "fs2",
+ "globset",
+ "html2text",
+ "ignore",
+ "image",
  "libc",
  "memchr",
- "schemars",
- "serde",
- "serde_json",
- "simdutf8",
- "vte",
- "which 8.0.7",
-]
-
-[[package]]
-name = "dot-code-tui"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "chrono",
- "crossterm",
- "dot-code-core",
- "dot-code-host",
- "dot-code-peering",
- "dot-code-protocol",
- "image",
- "libc",
- "pulldown-cmark",
- "ratatui",
- "ratatui-image",
- "serde_json",
- "syntect",
- "tempfile",
- "tui-markdown",
- "unicode-width",
-]
-
-[[package]]
-name = "dot-code-worker-bash"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "dot-code-protocol",
- "libc",
- "serde_json",
- "which 8.0.7",
-]
-
-[[package]]
-name = "dot-code-worker-javascript"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "dot-code-protocol",
- "libc",
  "oxc_allocator",
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
  "oxc_span",
- "serde_json",
- "tempfile",
- "v8",
-]
-
-[[package]]
-name = "dot-code-worker-sql"
-version = "0.1.1"
-dependencies = [
- "anyhow",
- "arrow",
- "dot-code-protocol",
- "duckdb",
+ "pulldown-cmark",
+ "ratatui",
+ "ratatui-image",
+ "regex",
  "rustix 1.1.7",
+ "schemars",
+ "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "simdutf8",
+ "similar",
+ "syntect",
  "tempfile",
+ "toml",
+ "tui-markdown",
  "unicode-width",
+ "ureq",
+ "uuid",
+ "v8",
+ "vte",
+ "which 8.0.7",
 ]
 
 [[package]]

@@ -575,6 +575,16 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
   `NPM_TOKEN` needs Bypass 2FA, npm `0.0.0-stage` placeholder note, self-hosted runner labels and
   branch protection summary) and linked it from README.
 
+- 2026-12-26: Unified publishing into one crates.io package: merged the eight internal Rust
+  crates (`protocol`, `peering`, `core`, `host`, `acp`, `tui`, `cli`, three workers) into the
+  root `dot-code` package (`src/` modules, `dot_code` lib, four `[[bin]]` targets), moved the
+  worker manifests/prompts under `src/workers/`, embedded the manifests as a discovery fallback
+  so `cargo install dot-code` works without a staged `code_modes/`, kept the vendored `ureq`
+  patch in `Cargo.toml` (cargo strips it and normalizes the packaged `Cargo.lock` to the
+  registry source, so `cargo publish --locked` stays consistent), kept only `crates/xtask`
+  private, and wired `publish.yml` to `cargo publish --locked` when `CARGO_REGISTRY_TOKEN` is
+  set.
+
 ## Next
 
 - Keep GOAL.md scope locked. If continuing after v1: only polish items inside the locked stack

@@ -20,7 +20,7 @@ function triple() {
   const found = TRIPLES[key];
   if (!found) {
     throw new Error(
-      "dot-code: no prebuilt bundle for " + key + '; install with "cargo install dot-code-cli"',
+      "dot-code: no prebuilt bundle for " + key + '; install with "cargo install dot-code"',
     );
   }
   return found;

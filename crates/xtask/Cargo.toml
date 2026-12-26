@@ -10,5 +10,5 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
-anyhow.workspace = true
-clap.workspace = true
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }

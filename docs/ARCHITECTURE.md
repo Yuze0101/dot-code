@@ -4,29 +4,32 @@ Dot Code is a small Rust harness around a stateless model. Its core loop sends t
 transcript and code-mode tools, executes the model's tool calls, appends results, and appends a
 one-line meter. Nothing else about how the model approaches a task is hard-coded.
 
-## Crate map
+## Module map
+
+Everything is one publishable crate, `dot-code` (library `dot_code`):
 
 ```text
-crates/protocol            wire types and framing (protocol v1), schemars Action, capabilities
-crates/workers/bash        stateless fresh-shell worker with syntax diagnostics and `rg` fallback
-crates/workers/javascript  persistent V8 + oxc notebook (bindings, stack/pop, jobs, diagnostics)
-crates/workers/sql         persistent DuckDB notebook (Arrow preview, table cache)
-crates/core                agent loop, transcript type, provider clients, code-mode runtime, metrics
-crates/host                home/config, session metadata + lock, magpie discovery, mode choice
-crates/peering             immutable workspace event field, member projections, digest, optimistic conflict checks
-crates/acp                 ACP v1 JSON-RPC server over stdio
-crates/tui                 Ratatui/Crossterm Claude-style TUI
-crates/cli                 `dot-code` main binary and `rg` fallback
-crates/xtask               staging/release bundle helper
+src/protocol               wire types and framing (protocol v1), schemars Action, capabilities
+src/workers/bash           stateless fresh-shell worker with syntax diagnostics and `rg` fallback
+src/workers/javascript     persistent V8 + oxc notebook (bindings, stack/pop, jobs, diagnostics)
+src/workers/sql            persistent DuckDB notebook (Arrow preview, table cache)
+src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
+src/host                   home/config, session metadata + lock, magpie discovery, mode choice
+src/peering                immutable workspace event field, member projections, digest, optimistic conflict checks
+src/acp.rs                 ACP v1 JSON-RPC server over stdio
+src/tui                    Ratatui/Crossterm Claude-style TUI
+src/cli                    `dot-code` command implementation and `rg` fallback
+src/bin                    `dot-code` and `dot-code-{bash,javascript,sql}` binaries
+crates/xtask               private staging/release bundle helper (publish = false)
 ```
 
-Dependency direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `acp`,
+Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `acp`,
 `tui`, `cli` → host/core/peering. No UI code lives in the engine; the TUI and ACP server both
 call the same `Session::run_turn` → `Agent::run_turn` path.
 
 ## Provider layer
 
-`crates/core/src/provider` adapts the previous Dot Code implementation:
+`src/core/src/provider` adapts the previous Dot Code implementation:
 
 - `responses.rs`: OpenAI Responses API SSE (`/responses`) — default through magpie.
 - `chat.rs`: OpenAI-compatible Chat Completions SSE (`/chat/completions`).
@@ -36,7 +39,7 @@ call the same `Session::run_turn` → `Agent::run_turn` path.
 - `provider/mod.rs`: canonical `ProviderRequest { instructions, items, wire_context, tools, trace, cancel }`,
   `ProviderOutput { items, text, usage, truncated, refused }`, model metadata extraction and
   reasoning-effort normalization/clamping.
-- `crates/core/src/magpie.rs`: discovers the local gateway in this order:
+- `src/core/src/magpie.rs`: discovers the local gateway in this order:
   `MAGPIE_GATEWAY`, `MAGPIE_ADDR`, `~/.config/magpie/gateway.json` (and macOS path),
   `http://127.0.0.1:3425/v1`, probing `GET /v1/models`. A connection defaults to Responses with
   magpie's metadata (context window, supported reasoning levels). No API keys or provider login
@@ -45,7 +48,7 @@ call the same `Session::run_turn` → `Agent::run_turn` path.
 The agent loop streams deltas through an event callback, retries pre-stream transient errors up
 to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
 
-## Agent loop (`crates/core/src/agent.rs`)
+## Agent loop (`src/core/src/agent.rs`)
 
 `Agent::run_turn(user_text, cancel, peers, emit)`:
 
@@ -140,7 +143,7 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   refresh only when needed. Stock `duckdb-rs` executes the last statement only (the `duckdb_batch`
   cfg is not set under Cargo).
 
-## Sessions and storage (`crates/host`, `crates/core/src/session.rs`)
+## Sessions and storage (`src/host`, `src/core/src/session.rs`)
 
 - `Home`: `$DOT_CODE_HOME` or `~/.dot-code`; `sessions/` and `config.json`.
 - `Config`: `default_model`, `tool` ("auto" or mode), `auto_providers`, `reasoning_effort`,
@@ -155,7 +158,7 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
 - Atomic writes use temp file + flush/sync + rename. `FileTranscriptStore` maintains
   `transcript.json`, `last_good.json`, `pending.json`, and `journal.jsonl`.
 
-## Lock-free peering (`crates/peering`)
+## Lock-free peering (`src/peering`)
 
 Stateless file protocol built around one shared workspace event field; no
 daemon/broker/shared memory/reservations/locks. Modules: `events` (immutable
@@ -214,13 +217,13 @@ $SESSION/peer/profile.json                 Profile {name?, role?}
   other sessions' `edit` events after `request_cursor` for overlaps → `[peer conflict]` warning
   (deduplicated). There is no full-workspace snapshot in the per-cell path.
 - **Stress**: 50 concurrent sessions × 3 rounds of capture/edit/broadcast plus 24-peer digest
-  budget tests run in `crates/peering/tests/swarm.rs`; query limits, TTL cleanup and fixed digest
+  budget tests run in `tests/swarm.rs`; query limits, TTL cleanup and fixed digest
   budget keep resource growth bounded. Same design applies from 1 to ~50–100 local sessions.
 - **Honest tradeoffs**: no lock means same-instant passes can overwrite last-wins; the after-the-
   fact warning notifies both sides. External/undeclared writes are only detected within the small
   repo snapshot. Non-file resources (build cache, ports, DB, git index) are not coordinated.
 
-## Harness metrics (`crates/core/src/metrics.rs`)
+## Harness metrics (`src/core/src/metrics.rs`)
 
 Observability is automatic and local, with no model-facing tool or prompt change:
 
@@ -243,7 +246,7 @@ Observability is automatic and local, with no model-facing tool or prompt change
 
 ## Frontends
 
-### TUI (`crates/tui`)
+### TUI (`src/tui`)
 
 Module map:
 
@@ -321,7 +324,7 @@ Transcript rendering is cached per item/width (`RenderCache` keyed by full `Turn
 streaming re-renders only the changing item. PTY smoke checks exercised rendering, pickers,
 slash palette, session archive/delete, a streamed JS turn, `/run bash` and help.
 
-### ACP (`crates/acp`)
+### ACP (`src/acp.rs`)
 
 One reader thread + dispatch loop over an mpsc channel; idle sessions live in a map, a
 `session/prompt` moves the session into a turn thread and streams `session/update` notifications
@@ -330,7 +333,7 @@ loop; `session/close` cancels and drops the session after the turn returns. Supp
 update shapes are documented in `README.md`; `session/list` paginates 50 entries; config options
 expose magpie models and effort levels; no MCP bridge/images/replay.
 
-### CLI (`crates/cli`)
+### CLI (`src/cli`)
 
 Clap subcommands: `tui` (default, `--name/--role`), `exec` (text or `--json` event lines,
 `--peer`, `--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
