@@ -1,6 +1,7 @@
 //! Render helpers.
 
 use super::*;
+use std::time::Instant;
 
 pub(super) fn push_slab_line(
     lines: &mut Vec<Line<'static>>,
@@ -789,9 +790,10 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     let Some(running) = &app.running else {
         return;
     };
-    let secs = running.started.elapsed().as_secs();
-    let elapsed = running.started.elapsed().as_secs_f64().max(0.001);
-    let token_rate = app.output_tokens as f64 / elapsed;
+    let elapsed = running.started.elapsed();
+    let secs = elapsed.as_secs();
+    let tokens = app.live_output_tokens();
+    let token_rate = app.token_rate.tokens_per_sec(Instant::now());
     let verb = running_verb(app, secs);
     let symbol = running_symbol(app.tick / 2);
     let budget = area.width.saturating_sub(right_used) as usize;
@@ -800,7 +802,7 @@ pub(super) fn draw_transcript_overlays(frame: &mut Frame, area: Rect, app: &mut 
     }
     let long_tail = format!(
         " · {secs}s · ↓ {} tokens · {:.1} tok/s ",
-        format_tokens(app.output_tokens),
+        format_tokens(tokens),
         token_rate
     );
     let short_tail = format!(" · {secs}s · {:.1} tok/s ", token_rate);

@@ -311,6 +311,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 Ok(_) => "completed",
                 Err(_) => "error",
             };
+            app.token_rate.end_request();
             app.finish_active_turn(status);
             app.running = None;
             let handle = *handle;
@@ -362,6 +363,7 @@ fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
     app.view.auto_scroll = true;
     app.status = "thinking".to_string();
     app.ticket = 0;
+    app.begin_turn_usage();
     let join = thread::spawn(move || {
         let Handle {
             mut session,

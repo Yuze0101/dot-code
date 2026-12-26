@@ -493,6 +493,70 @@ pub struct ActiveInfo {
     pub dir: PathBuf,
 }
 
+/// Live output-token throughput for the running turn.
+///
+/// Only the in-flight model request contributes to the rate: its clock starts
+/// when the request starts (turn start or the last tool completion) and the
+/// numerator counts tokens estimated from the streamed deltas. Waiting for the
+/// first token, running tools, and other idle gaps therefore read 0 tok/s
+/// instead of decaying a previous total over wall-clock time.
+#[derive(Debug, Default)]
+pub struct TokenRateTracker {
+    request_started: Option<Instant>,
+    request_ascii_bytes: u64,
+    request_non_ascii_chars: u64,
+}
+
+impl TokenRateTracker {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn begin_request(&mut self, now: Instant) {
+        self.request_started = Some(now);
+        self.request_ascii_bytes = 0;
+        self.request_non_ascii_chars = 0;
+    }
+
+    pub fn end_request(&mut self) {
+        self.request_started = None;
+        self.request_ascii_bytes = 0;
+        self.request_non_ascii_chars = 0;
+    }
+
+    pub fn add_delta(&mut self, text: &str, now: Instant) {
+        if self.request_started.is_none() {
+            self.request_started = Some(now);
+        }
+        for character in text.chars() {
+            if character.is_ascii() {
+                self.request_ascii_bytes += 1;
+            } else {
+                self.request_non_ascii_chars += 1;
+            }
+        }
+    }
+
+    pub fn live_tokens(&self) -> u64 {
+        self.request_ascii_bytes.div_ceil(4) + self.request_non_ascii_chars
+    }
+
+    pub fn tokens_per_sec(&self, now: Instant) -> f64 {
+        let Some(started) = self.request_started else {
+            return 0.0;
+        };
+        let live = self.live_tokens();
+        if live == 0 {
+            return 0.0;
+        }
+        let elapsed = now.saturating_duration_since(started).as_secs_f64();
+        if elapsed <= 0.0 {
+            return 0.0;
+        }
+        live as f64 / elapsed
+    }
+}
+
 pub struct RunningState {
     pub cancel: CancelToken,
     pub started: Instant,
@@ -968,6 +1032,7 @@ pub struct App {
     pub output_tokens: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    pub token_rate: TokenRateTracker,
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
@@ -1026,6 +1091,7 @@ impl App {
             output_tokens: 0,
             input_tokens: 0,
             cached_tokens: 0,
+            token_rate: TokenRateTracker::default(),
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
@@ -1037,6 +1103,22 @@ impl App {
             expand_all_cells: false,
             expand_all_reasoning: false,
         }
+    }
+
+    /// Output tokens for the running turn: exact provider usage for completed
+    /// requests plus an estimate for the stream still in flight.
+    pub fn live_output_tokens(&self) -> u64 {
+        self.output_tokens
+            .saturating_add(self.token_rate.live_tokens())
+    }
+
+    /// Clear per-turn usage and live throughput when a new turn begins.
+    pub fn begin_turn_usage(&mut self) {
+        self.output_tokens = 0;
+        self.input_tokens = 0;
+        self.cached_tokens = 0;
+        self.cost_usd = None;
+        self.token_rate.reset();
     }
 
     pub fn composer_text(&self) -> String {
@@ -1444,6 +1526,7 @@ impl App {
             self.output_tokens = 0;
             self.input_tokens = 0;
             self.cached_tokens = 0;
+            self.token_rate.reset();
             self.cost_usd = None;
         }
         self.available_tools = handle
@@ -2567,6 +2650,8 @@ last edit: {}",
     pub fn apply_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::TurnStarted { started_at_ms } => {
+                self.begin_turn_usage();
+                self.token_rate.begin_request(Instant::now());
                 self.status = "thinking".to_string();
                 self.ticket = 0;
                 self.items.push(Item::Turn(TurnView::new(
@@ -2576,11 +2661,13 @@ last edit: {}",
             }
             AgentEvent::UserMessage { .. } => {}
             AgentEvent::TextDelta { delta } => {
+                self.token_rate.add_delta(&delta, Instant::now());
                 if let Some(turn) = self.active_turn_mut() {
                     turn.pending_text.push_str(&delta);
                 }
             }
             AgentEvent::ReasoningDelta { delta } => {
+                self.token_rate.add_delta(&delta, Instant::now());
                 let expanded = self.expand_all_reasoning;
                 if let Some(turn) = self.active_turn_mut() {
                     if let Some(WorkItem::Reasoning { text, .. }) = turn.work.last_mut() {
@@ -2685,6 +2772,7 @@ last edit: {}",
                     turn.recompute_stats();
                 }
                 self.refresh_context();
+                self.token_rate.begin_request(Instant::now());
                 self.status = "thinking".to_string();
             }
             AgentEvent::UsageUpdated {
@@ -2693,6 +2781,7 @@ last edit: {}",
                 context_window,
                 cost_usd,
             } => {
+                self.token_rate.end_request();
                 self.output_tokens = usage.output_tokens;
                 self.input_tokens = usage.input_tokens;
                 self.cached_tokens = usage.cached_tokens;
@@ -2749,6 +2838,7 @@ last edit: {}",
                 self.notice(format!("error: {message}"));
             }
             AgentEvent::TurnFinished { status } => {
+                self.token_rate.end_request();
                 self.finish_active_turn(&status);
                 self.status = status;
             }
@@ -3696,6 +3786,76 @@ mod slash_tests {
         assert!(matches!(&turn.work[1], WorkItem::Narration(text) if text == "plan"));
         let cells = cells_of_turn(turn);
         assert_eq!(cells.len(), 1);
+    }
+
+    #[test]
+    fn token_rate_is_zero_while_waiting_and_counts_only_in_flight_stream() {
+        use std::time::Duration;
+
+        let mut tracker = TokenRateTracker::default();
+        let start = Instant::now();
+        assert_eq!(tracker.tokens_per_sec(start), 0.0);
+
+        tracker.begin_request(start);
+        assert_eq!(
+            tracker.tokens_per_sec(start + Duration::from_secs(2)),
+            0.0,
+            "waiting for the first token reports zero"
+        );
+
+        tracker.add_delta(&"a".repeat(40), start + Duration::from_secs(1));
+        assert_eq!(tracker.live_tokens(), 10);
+        let rate = tracker.tokens_per_sec(start + Duration::from_secs(3));
+        assert!((rate - 10.0 / 3.0).abs() < 1e-9, "rate={rate}");
+
+        tracker.add_delta("你好", start + Duration::from_secs(3));
+        assert_eq!(tracker.live_tokens(), 12);
+
+        tracker.end_request();
+        assert_eq!(tracker.live_tokens(), 0);
+        assert_eq!(
+            tracker.tokens_per_sec(start + Duration::from_secs(10)),
+            0.0,
+            "running tools or waiting between requests reports zero"
+        );
+
+        let next = start + Duration::from_secs(20);
+        tracker.begin_request(next);
+        tracker.add_delta(&"b".repeat(8), next + Duration::from_secs(1));
+        let rate = tracker.tokens_per_sec(next + Duration::from_secs(2));
+        assert!((rate - 1.0).abs() < 1e-9, "rate={rate}");
+    }
+
+    #[test]
+    fn new_turn_clears_stale_usage_and_live_rate() {
+        let mut app = app();
+        app.output_tokens = 512;
+        app.input_tokens = 1000;
+        app.cached_tokens = 800;
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        assert_eq!(app.output_tokens, 0);
+        assert_eq!(app.input_tokens, 0);
+        assert_eq!(app.cached_tokens, 0);
+        assert_eq!(app.live_output_tokens(), 0);
+
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "abcdefgh".into(),
+        });
+        assert_eq!(app.live_output_tokens(), 2);
+        app.apply_event(AgentEvent::UsageUpdated {
+            usage: dot_code_core::usage::Usage {
+                input_tokens: 5,
+                output_tokens: 40,
+                cached_tokens: 1,
+            },
+            context_tokens: 5,
+            context_window: Some(100),
+            cost_usd: None,
+        });
+        assert_eq!(app.output_tokens, 40);
+        assert_eq!(app.live_output_tokens(), 40);
+        assert_eq!(app.token_rate.live_tokens(), 0);
+        assert_eq!(app.token_rate.tokens_per_sec(Instant::now()), 0.0);
     }
 
     #[test]
