@@ -600,7 +600,8 @@ clipboard path parsing, attachment limits/clearing, and chip rendering.
 
 - 2026-12-26: Input history on plain arrows: with an empty composer (or while browsing history)
   ↑/↓ recalls previous prompts/draft; Alt/Ctrl+↑↓ still work anywhere and PageUp/PageDown scroll.
-  Help/footer hints and a TUI regression test updated.
+  Help/footer hints and a TUI regression test updated. Session install now seeds composer
+  history from transcript user messages (deduped, last 100) so restart/resume has history immediately.
 
 ## Next
 

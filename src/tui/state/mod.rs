@@ -1059,6 +1059,25 @@ pub struct App {
     pub expand_all_reasoning: bool,
 }
 
+fn seed_history(history: &mut Vec<String>, items: &ItemList) {
+    let texts: Vec<String> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::User { text, .. } if !text.trim().is_empty() => Some(text.trim().to_string()),
+            _ => None,
+        })
+        .collect();
+    history.clear();
+    for text in texts {
+        if history.last().map(String::as_str) != Some(text.as_str()) {
+            history.push(text);
+            if history.len() > 100 {
+                history.remove(0);
+            }
+        }
+    }
+}
+
 impl App {
     pub fn new(
         home: Home,
@@ -1528,6 +1547,9 @@ impl App {
         self.cwd_for_new = PathBuf::from(&meta.cwd);
         if reload_history {
             self.items.replace(history_from_session(&handle.session));
+            seed_history(&mut self.composer.history, &self.items);
+            self.composer.history_index = None;
+            self.composer.history_draft.clear();
             self.view.scroll = 0;
             self.view.auto_scroll = true;
             self.view.unseen_lines = 0;
@@ -3043,6 +3065,26 @@ mod slash_tests {
             tx,
             PathBuf::from("/tmp"),
         )
+    }
+
+    #[test]
+    fn composer_history_seeds_from_session_user_messages() {
+        let mut items = ItemList::default();
+        items.push(Item::User {
+            text: "first".into(),
+            images: Vec::new(),
+        });
+        items.push(Item::User {
+            text: "second".into(),
+            images: Vec::new(),
+        });
+        items.push(Item::User {
+            text: "second".into(),
+            images: Vec::new(),
+        });
+        let mut history = Vec::new();
+        seed_history(&mut history, &items);
+        assert_eq!(history, ["first", "second"]);
     }
 
     #[test]
