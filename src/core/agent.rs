@@ -1513,6 +1513,15 @@ mod tests {
     }
 
     #[test]
+    fn guidance_locks_tool_call_contract() {
+        assert!(GUIDANCE.contains("必须严格遵循工具 schema"));
+        assert!(GUIDANCE.contains("`action` 只能取 schema 中列出的枚举值"));
+        assert!(GUIDANCE.contains("`code` 字段"));
+        assert!(GUIDANCE.contains("不要凭记忆发明函数或字段"));
+        assert!(GUIDANCE.contains("`action=help`"));
+    }
+
+    #[test]
     fn context_window_override_replaces_meter_window() {
         let (outcome, events, calls, items) =
             run_scripted_turn_with_window("reply", None, None, Some(200_000));
