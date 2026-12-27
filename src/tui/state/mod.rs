@@ -312,6 +312,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: false,
     },
     SlashCommand {
+        name: "jobs",
+        usage: "/jobs",
+        description: "manage managed jobs (suspended jobs, output tail, cancel)",
+        takes_arg: false,
+    },
+    SlashCommand {
         name: "say",
         usage: "/say <id> <text>",
         description: "send a message to a peer session",
@@ -623,6 +629,9 @@ pub struct App {
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
     pub help_overlay: Option<ListOverlay>,
+    pub jobs_overlay: Option<ListOverlay>,
+    /// Cloneable job control kept across turns while the Handle is in a turn thread.
+    pub jobs_control: Option<crate::core::code_mode::jobs::JobControl>,
     pub search: Option<SearchState>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
@@ -644,6 +653,7 @@ pub struct App {
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
+    pub last_jobs_refresh: Instant,
     pub last_wake_check: Instant,
     pub last_models_refresh: Option<Instant>,
     /// Cached git branch for the active cwd (info footer is drawn every frame).
@@ -797,6 +807,8 @@ impl App {
             peers_overlay: None,
             stats_overlay: None,
             help_overlay: None,
+            jobs_overlay: None,
+            jobs_control: None,
             search: None,
             sessions: Vec::new(),
             context_items: Vec::new(),
@@ -818,6 +830,7 @@ impl App {
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
+            last_jobs_refresh: Instant::now(),
             last_wake_check: Instant::now(),
             last_models_refresh: None,
             git_branch: None,
@@ -1369,6 +1382,7 @@ impl App {
             self.peers_overlay = None;
             self.stats_overlay = None;
             self.help_overlay = None;
+            self.jobs_overlay = None;
             self.search = None;
             self.pointer.range = None;
             self.context_tokens = 0;
@@ -1388,6 +1402,7 @@ impl App {
         if reload_history {
             self.peer_inbox = PeerInbox::seed_session(&self.home, &handle.session);
         }
+        self.jobs_control = Some(handle.runtime.jobs_control());
         self.active = Some(handle);
         self.refresh_context();
         if reload_history {
@@ -1726,6 +1741,7 @@ impl App {
             .as_ref()
             .or(self.stats_overlay.as_ref())
             .or(self.help_overlay.as_ref())
+            .or(self.jobs_overlay.as_ref())
     }
 
     pub fn active_overlay_mut(&mut self) -> Option<&mut ListOverlay> {
@@ -1733,8 +1749,10 @@ impl App {
             self.peers_overlay.as_mut()
         } else if self.stats_overlay.is_some() {
             self.stats_overlay.as_mut()
-        } else {
+        } else if self.help_overlay.is_some() {
             self.help_overlay.as_mut()
+        } else {
+            self.jobs_overlay.as_mut()
         }
     }
 
@@ -1742,6 +1760,7 @@ impl App {
         self.peers_overlay = None;
         self.stats_overlay = None;
         self.help_overlay = None;
+        self.jobs_overlay = None;
     }
 
     pub fn open_help_overlay(
@@ -1935,6 +1954,77 @@ last edit: {}",
         }
         self.peers_overlay = Some(ListOverlay::new(OverlayKind::Peers, items));
         Ok(())
+    }
+
+    pub fn open_jobs_overlay(&mut self) -> Result<(), String> {
+        let Some(info) = self.info.as_ref() else {
+            return Err("No active session".to_string());
+        };
+        let items = crate::model::jobs::job_overlay_items(&info.dir);
+        if items.is_empty() {
+            return Err("No managed jobs in this session".to_string());
+        }
+        self.jobs_overlay = Some(ListOverlay::new(OverlayKind::Jobs, items));
+        self.last_jobs_refresh = Instant::now();
+        Ok(())
+    }
+
+    /// Rebuild the open `/jobs` overlay from disk, keeping filter and selection.
+    pub fn refresh_jobs_overlay(&mut self) -> bool {
+        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
+            return false;
+        };
+        let Some(existing) = self.jobs_overlay.take() else {
+            return false;
+        };
+        let query = existing.query.clone();
+        let selected_label = existing.selected_item().map(|item| item.label.clone());
+        let items = crate::model::jobs::job_overlay_items(&dir);
+        let mut overlay = ListOverlay::new(OverlayKind::Jobs, items);
+        overlay.query = query;
+        overlay.refilter();
+        if let Some(label) = selected_label
+            && let Some(position) = overlay
+                .filtered
+                .iter()
+                .position(|&index| overlay.items[index].label == label)
+        {
+            overlay.selected = position;
+        }
+        self.jobs_overlay = Some(overlay);
+        true
+    }
+
+    /// Cancel the running job selected in the `/jobs` overlay.
+    pub fn cancel_selected_job(&mut self) -> bool {
+        let Some(item) = self
+            .jobs_overlay
+            .as_ref()
+            .and_then(ListOverlay::selected_item)
+            .cloned()
+        else {
+            return false;
+        };
+        if !item.badge.starts_with('●') {
+            self.notice("Selected job is not running");
+            return false;
+        }
+        let id = item
+            .label
+            .strip_prefix('j')
+            .and_then(|rest| rest.get(..4))
+            .and_then(|digits| digits.parse::<u64>().ok());
+        let Some(id) = id else {
+            return false;
+        };
+        let Some(control) = self.jobs_control.clone() else {
+            self.notice("Job control unavailable");
+            return false;
+        };
+        control.cancel(id);
+        self.notice(format!("cancel requested for job j{id:04}"));
+        self.refresh_jobs_overlay();
+        true
     }
 
     pub fn open_stats_overlay(&mut self) -> Result<(), String> {
@@ -2584,6 +2674,7 @@ last edit: {}",
         self.peers_overlay = None;
         self.stats_overlay = None;
         self.help_overlay = None;
+        self.jobs_overlay = None;
         self.search = None;
         self.pointer.range = None;
         self.refresh_context();
@@ -2864,6 +2955,91 @@ mod slash_tests {
             tx,
             PathBuf::from("/tmp"),
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn jobs_overlay_rebuilds_and_cancels_selected_running_job() {
+        use crate::core::code_mode::jobs::{self, JobHandle};
+        use crate::host::{Config, Home};
+        use crate::protocol::{JobLifetime, Reply, Request};
+        use std::time::Duration;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut handle = JobHandle::start(session_dir.join("jobs"), workspace).unwrap();
+        let id = match handle.handle(
+            Request::Spawn {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "sleep 30".into()],
+                timeout_s: 0,
+                lifetime: JobLifetime::Session,
+            },
+            None,
+        ) {
+            Reply::Spawned(id) => id,
+            other => panic!("spawn failed: {other:?}"),
+        };
+        let mut app = App::new(
+            Home::at(temp.path().join("home")),
+            Config::default(),
+            Vec::new(),
+            std::sync::mpsc::channel().0,
+            temp.path().to_path_buf(),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: temp.path().to_path_buf(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: session_dir.clone(),
+        });
+        app.jobs_control = Some(handle.control());
+        app.open_jobs_overlay().unwrap();
+        {
+            let overlay = app.jobs_overlay.as_ref().unwrap();
+            assert_eq!(overlay.items.len(), 1);
+            assert!(overlay.items[0].label.contains(&format!("j{id:04}")));
+            assert!(overlay.items[0].badge.starts_with('●'));
+        }
+        // Selection and filter survive a refresh.
+        app.jobs_overlay.as_mut().unwrap().push_char('s');
+        assert!(app.refresh_jobs_overlay());
+        assert_eq!(app.jobs_overlay.as_ref().unwrap().query, "s");
+        app.jobs_overlay.as_mut().unwrap().backspace();
+        assert!(app.refresh_jobs_overlay());
+
+        assert!(app.cancel_selected_job());
+        let mut state = String::new();
+        for _ in 0..60 {
+            state = jobs::list_jobs(&session_dir)
+                .first()
+                .map(|job| job.state.to_string())
+                .unwrap_or_default();
+            if state == "cancelled" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(state, "cancelled");
+        app.refresh_jobs_overlay();
+        assert!(
+            app.jobs_overlay.as_ref().unwrap().items[0]
+                .badge
+                .contains("cancelled")
+        );
+        assert!(
+            !app.cancel_selected_job(),
+            "finished jobs cannot be cancelled"
+        );
+        handle.shutdown();
     }
 
     #[test]

@@ -352,7 +352,8 @@ tool · project · branch · session` (branch read from the repo's `.git/HEAD`, 
 worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`
 and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
-with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
+with filter/detail), `/jobs` (managed jobs: Running/Finished sections, filter, output tail detail,
+`Delete` cancels the selected running job, refreshed every 500ms while open), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
 `/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
 palette, and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
 sheets using the composer slab background. Mouse drag selection copies text (wide-glyph-aware,

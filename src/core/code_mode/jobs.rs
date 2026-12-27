@@ -987,6 +987,84 @@ impl JobHandle {
     }
 }
 
+impl JobHandle {
+    /// Cloneable control handle usable by frontends while a turn owns the runtime.
+    pub fn control(&self) -> JobControl {
+        JobControl {
+            tx: self.tx.clone(),
+        }
+    }
+}
+
+/// Frontend-side job control: clones of the supervisor command channel.
+#[derive(Clone)]
+pub struct JobControl {
+    tx: Sender<JobCommand>,
+}
+
+impl JobControl {
+    /// Fire-and-forget cancellation of one job.
+    pub fn cancel(&self, id: u64) {
+        let (reply, _rx) = channel();
+        let _ = self.tx.send(JobCommand::Cancel { id, reply });
+    }
+}
+
+/// UI-agnostic job row read from `$SESSION/jobs/` records.
+#[derive(Clone, Debug)]
+pub struct JobView {
+    pub id: u64,
+    pub command: String,
+    pub state: &'static str,
+    pub lifetime: JobLifetime,
+    pub exit_code: Option<i32>,
+    pub pid: u32,
+    pub elapsed_s: u64,
+    pub output_path: PathBuf,
+}
+
+/// Read all persisted job records, sorted by id.
+pub fn list_jobs(session_dir: &Path) -> Vec<JobView> {
+    let dir = jobs_dir(session_dir);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut views = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !(name.starts_with('j') && name.ends_with(".json")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<JobRecord>(&text) else {
+            continue;
+        };
+        let end = record.finished_ms.unwrap_or_else(now_ms);
+        views.push(JobView {
+            id: record.id,
+            command: record.command,
+            state: record.state.as_str(),
+            lifetime: record.lifetime,
+            exit_code: record.exit_code,
+            pid: record.pid,
+            elapsed_s: end.saturating_sub(record.started_ms) / 1000,
+            output_path: dir.join(record.output),
+        });
+    }
+    views.sort_by_key(|view| view.id);
+    views
+}
+
+/// Tail the output file of one persisted job. `None` when the job is unknown.
+pub fn tail_job(session_dir: &Path, id: u64, lines: usize) -> Option<(String, bool)> {
+    let dir = jobs_dir(session_dir);
+    let text = std::fs::read_to_string(dir.join(format!("j{id:04}.json"))).ok()?;
+    let record = serde_json::from_str::<JobRecord>(&text).ok()?;
+    Some(read_tail(&dir.join(record.output), lines.max(1)))
+}
+
 impl Drop for JobHandle {
     fn drop(&mut self) {
         self.shutdown();

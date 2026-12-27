@@ -106,7 +106,7 @@ session is notified; after-the-fact overlaps are reported too. Worker cells get
 `dot-code` (or `dot-code tui [--session ID] [--cwd PATH] [--tool auto] [--model ID]`) opens the
 Claude-Code-style TUI: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
-`/peers`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
+`/peers`, `/jobs`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
 Typing while a turn is running queues a follow-up: it is shown above the composer (with the

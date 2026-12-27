@@ -2191,4 +2191,43 @@ mod tests {
         assert_eq!(format_tokens(1_000_000), "1M");
         assert_eq!(format_tokens(1_250_000), "1.2M");
     }
+
+    #[test]
+    fn jobs_overlay_renders_sections_labels_and_detail() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let items = vec![
+            OverlayItem {
+                section: "Running",
+                label: "j0002 · sleep 30".into(),
+                detail: "command: sleep 30\ntail:\nworking".into(),
+                badge: "● running".into(),
+                summary: "session · running · 3s · pid 42".into(),
+                timestamp_ms: None,
+                peer_online: None,
+            },
+            OverlayItem {
+                section: "Finished",
+                label: "j0001 · echo hi".into(),
+                detail: "tail:\nhi".into(),
+                badge: "✓ exited(0)".into(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            },
+        ];
+        let mut app = test_app();
+        app.jobs_overlay = Some(ListOverlay::new(OverlayKind::Jobs, items));
+        let rows = render_rows(&mut app, 100, 24);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("Managed jobs"), "{screen}");
+        assert!(screen.contains("Running"), "{screen}");
+        assert!(screen.contains("Finished"), "{screen}");
+        assert!(screen.contains("j0002"), "{screen}");
+        assert!(screen.contains("working"), "{screen}");
+    }
 }

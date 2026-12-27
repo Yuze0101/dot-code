@@ -40,6 +40,7 @@ pub fn handle_command(app: &mut App, line: &str) {
         "queue" => cmd_queue(app, rest),
         "swarm" => cmd_swarm(app, rest),
         "peers" => cmd_peers(app, rest),
+        "jobs" => cmd_jobs(app, rest),
         "say" => cmd_say(app, rest),
         "refresh" => cmd_refresh(app, rest),
         other => app.notice(format!("Unknown command /{other}; try /help")),
@@ -668,6 +669,12 @@ fn cmd_peers(app: &mut App, _rest: &str) {
     }
 }
 
+fn cmd_jobs(app: &mut App, _rest: &str) {
+    if let Err(error) = app.open_jobs_overlay() {
+        app.notice(error);
+    }
+}
+
 fn cmd_say(app: &mut App, rest: &str) {
     let Some(info) = app.info.clone() else {
         app.notice("No active session");
@@ -698,6 +705,7 @@ fn cmd_refresh(app: &mut App, _rest: &str) {
     app.refresh_peers();
     app.refresh_sessions();
     app.refresh_context();
+    app.refresh_jobs_overlay();
     app.notice("refreshed models, peers and sessions");
 }
 
@@ -716,6 +724,7 @@ fn help_sections() -> Vec<(&'static str, String)> {
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
         "/swarm <task> · 提交 swarm 任务；模型按难度决定是否拆子 Worker（同一 worktree，共享场协调）",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
+        "/jobs · managed jobs overlay (running/suspended, output tail; Delete cancels running)",
         "/say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
         "/resume · pick a non-archived session to resume (/resume <id> also works)",
@@ -1080,5 +1089,79 @@ mod tests {
         handle_command(&mut app, "/swarm 做一件事");
         assert_eq!(app.followups.len(), 1);
         assert!(app.followups[0].text.contains("做一件事"));
+    }
+
+    #[test]
+    fn jobs_command_opens_overlay_from_session_job_records() {
+        use crate::host::{Config, Home};
+        use crate::model::OverlayKind;
+        use crate::tui::state::{ActiveInfo, App};
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: temp.path().to_path_buf(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: session_dir.clone(),
+        });
+        handle_command(&mut app, "/jobs");
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("No managed jobs")),
+            "{:?}",
+            app.notices.last()
+        );
+
+        let jobs = session_dir.join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join("j0001.json"),
+            serde_json::json!({
+                "id": 1,
+                "command": "sleep 30",
+                "lifetime": "session",
+                "state": "running",
+                "exit_code": null,
+                "started_ms": 1000,
+                "finished_ms": null,
+                "timeout_s": 0,
+                "pid": 4242,
+                "start_ticks": null,
+                "output": "j0001.out"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(jobs.join("j0001.out"), "still working\n").unwrap();
+        handle_command(&mut app, "/jobs");
+        let overlay = app.jobs_overlay.as_ref().expect("/jobs overlay opens");
+        assert_eq!(overlay.kind, OverlayKind::Jobs);
+        assert_eq!(overlay.items.len(), 1);
+        assert!(overlay.items[0].label.contains("j0001"));
+        assert!(overlay.items[0].badge.contains("running"));
+        assert!(overlay.items[0].detail.contains("still working"));
+        assert!(app.items.is_empty(), "/jobs must not write the transcript");
+        assert!(app.active_overlay().is_some());
+        // Filtering goes through the shared overlay model.
+        app.active_overlay_mut().unwrap().push_char('z');
+        assert!(app.active_overlay().unwrap().filtered.is_empty());
     }
 }

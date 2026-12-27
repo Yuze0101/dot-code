@@ -393,6 +393,11 @@ impl CodeModeRuntime {
     pub fn ack_jobs_digest(&self, seq: u64) {
         jobs::ack_digest(&self.session_dir, seq);
     }
+
+    /// Cloneable job control channel for frontends (survives turn handoff).
+    pub fn jobs_control(&self) -> jobs::JobControl {
+        self.jobs.control()
+    }
 }
 
 fn format_prompt(info: &PromptInfo) -> String {

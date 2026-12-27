@@ -310,6 +310,14 @@ fn event_loop(
                 dirty = true;
             }
         }
+        if app.jobs_overlay.is_some()
+            && app.last_jobs_refresh.elapsed() > Duration::from_millis(500)
+        {
+            app.last_jobs_refresh = Instant::now();
+            if app.refresh_jobs_overlay() {
+                dirty = true;
+            }
+        }
         let can_wake = app.running.is_none()
             && app.active.is_some()
             && app.picker.is_none()
@@ -960,6 +968,13 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
     }
     if (ctrl && matches!(key.code, KeyCode::Char('c'))) || matches!(key.code, KeyCode::Esc) {
         app.close_overlays();
+        return;
+    }
+    let jobs_overlay = app.jobs_overlay.is_some();
+    if jobs_overlay
+        && (matches!(key.code, KeyCode::Delete) || (ctrl && matches!(key.code, KeyCode::Char('d'))))
+    {
+        app.cancel_selected_job();
         return;
     }
     let Some(overlay) = app.active_overlay_mut() else {

@@ -2,6 +2,7 @@
 //! Pure data plus small helpers; no terminal/ratatui/crossterm dependencies.
 pub mod event;
 pub mod history;
+pub mod jobs;
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
 use crate::core::metrics::StatsSummary;
@@ -38,6 +39,7 @@ pub enum OverlayKind {
     Peers,
     Stats,
     Help,
+    Jobs,
 }
 
 #[derive(Clone, Debug, Default)]
