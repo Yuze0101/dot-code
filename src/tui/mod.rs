@@ -6,16 +6,21 @@ mod state;
 mod welcome;
 mod widgets;
 
+#[cfg(test)]
 use crate::core::agent::AgentEvent;
+#[cfg(test)]
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
-use crate::core::steer::{SteerMessage, SteerQueue};
+#[cfg(test)]
+use crate::core::steer::SteerQueue;
+use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, Session};
 use crate::tui::commands::handle_command;
 use crate::tui::state::{
-    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, RunningState,
-    Selection, TuiMessage,
+    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
 };
+#[cfg(test)]
+use crate::tui::state::RunningState;
 use anyhow::Result;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -451,7 +456,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
 }
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
-    app.peer_wake_turns = 0;
+    app.peer_inbox.reset_wake_budget();
     let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
     let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
     start_turn_prepared(app, text, summaries, prepared, Vec::new());
@@ -482,22 +487,11 @@ fn start_turn_with_item(
         app.notice("No active session");
         return;
     };
-    let cancel = CancelToken::new();
-    let cancel_thread = cancel.clone();
-    let steer = SteerQueue::new();
-    for message in pending_steers {
-        steer.push(message);
-    }
-    let queue = SteerQueue::new();
-    for queued in &app.followups {
-        queue.push(queued.to_steer_message());
-    }
-    let steer_thread = steer.clone();
-    let queue_thread = queue.clone();
-    let tx = app.tx.clone();
-    let home = app.home.clone();
-    let config = app.config.clone();
-    let user_text = text;
+    let queued: Vec<SteerMessage> = app
+        .followups
+        .iter()
+        .map(QueuedMessage::to_steer_message)
+        .collect();
     if let Some(item) = display {
         app.items.push(item);
     }
@@ -505,45 +499,17 @@ fn start_turn_with_item(
     app.status = "thinking".to_string();
     app.ticket = 0;
     app.begin_turn_usage();
-    let join = thread::spawn(move || {
-        let Handle {
-            mut session,
-            mut runtime,
-            mut peer,
-        } = handle;
-        let model_override = session.meta.model.clone();
-        let mut emit = |event: AgentEvent| {
-            let _ = tx.send(TuiMessage::Agent(event));
-        };
-        let result = session.run_turn(
-            &home,
-            &mut runtime,
-            peer.as_mut(),
-            &config,
-            model_override.as_deref(),
-            &user_text,
-            &run_images,
-            &cancel_thread,
-            Some(&steer_thread),
-            Some(&queue_thread),
-            &mut emit,
-        );
-        let _ = tx.send(TuiMessage::Done {
-            handle: Box::new(Handle {
-                session,
-                runtime,
-                peer,
-            }),
-            result,
-        });
-    });
-    app.running = Some(RunningState {
-        cancel,
-        steer: Some(steer),
-        queue: Some(queue),
-        started: Instant::now(),
-        _join: join,
-    });
+    let task = crate::runtime::spawn_turn(
+        handle,
+        app.home.clone(),
+        app.config.clone(),
+        text,
+        run_images,
+        pending_steers,
+        queued,
+        app.tx.clone(),
+    );
+    app.running = Some(task);
 }
 
 fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {

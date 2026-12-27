@@ -1041,19 +1041,19 @@ mod tests {
             text: "hello".to_string(),
             timestamp_ms: 0,
         };
-        app.messages.push(message("m1"));
+        app.peer_inbox.messages.push(message("m1"));
         assert!(app.next_peer_wake().is_some());
         assert!(app.next_peer_wake().is_none());
 
         let dir = app.info.as_ref().unwrap().dir.clone();
         crate::peering::mark_messages_read(&dir, &["m1".to_string()]).unwrap();
-        app.peer_wake_seen.clear();
+        app.peer_inbox.wake_seen.clear();
         assert!(app.next_peer_wake().is_none());
 
-        app.messages.push(message("m2"));
+        app.peer_inbox.messages.push(message("m2"));
         assert!(app.next_peer_wake().is_some());
         app.swarm = false;
-        app.messages.push(message("m3"));
+        app.peer_inbox.messages.push(message("m3"));
         assert!(app.next_peer_wake().is_none());
     }
     #[test]
@@ -1149,17 +1149,17 @@ mod tests {
             timestamp_ms: 0,
         };
         app.config.workers.auto_wake_max_turns = 1;
-        app.messages.push(message("m1"));
+        app.peer_inbox.messages.push(message("m1"));
         let first = app.next_peer_wake().expect("first wake");
         assert_eq!(first.id, "m1");
-        app.messages.push(message("m2"));
+        app.peer_inbox.messages.push(message("m2"));
         assert!(app.next_peer_wake().is_none(), "budget exhausted");
-        assert!(!app.peer_wake_seen.contains("m2"));
-        app.peer_wake_turns = 0; // user message resets the budget
+        assert!(!app.peer_inbox.wake_seen.contains("m2"));
+        app.peer_inbox.reset_wake_budget(); // user message resets the budget
         let second = app.next_peer_wake().expect("after reset");
         assert_eq!(second.id, "m2");
         app.config.workers.auto_wake_max_turns = 0;
-        app.messages.push(message("m3"));
+        app.peer_inbox.messages.push(message("m3"));
         assert!(app.next_peer_wake().is_none(), "zero disables auto wake");
     }
 }
