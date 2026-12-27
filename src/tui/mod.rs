@@ -1398,7 +1398,12 @@ fn handle_pasted_text(app: &mut App, text: &str) {
         }
         return;
     }
-    app.insert_str(text);
+    if app.insert_pasted_text(text) {
+        app.notice(format!(
+            "pasted {} chars as a text block · Backspace removes it",
+            text.chars().count()
+        ));
+    }
 }
 
 fn paste_clipboard(app: &mut App) {

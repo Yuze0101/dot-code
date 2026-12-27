@@ -3,7 +3,7 @@ use crate::core::images::ImageSummary;
 use crate::core::metrics::{format_duration, progress_bar, sparkline};
 use crate::tui::markdown::render_markdown;
 use crate::tui::state::{
-    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion,
+    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion, Composer,
     ComposerHitLine, ComposerPiece, Item, ListOverlay, OverlayKind, SlashCommand, TurnView,
     WorkItem, image_summary_key,
 };
@@ -1449,6 +1449,31 @@ mod tests {
         app.backspace();
         assert!(app.composer.attachments.is_empty());
         assert_eq!(app.composer_text().trim(), "look");
+    }
+
+    #[test]
+    fn composer_large_pasted_text_renders_as_a_text_block_token() {
+        let mut app = test_app();
+        let big = (0..10)
+            .map(|index| format!("secret line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(app.insert_pasted_text(&big));
+        let rows = render_rows(&mut app, 100, 24);
+        let composer_row = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("[Text1"))
+            .expect("text block token in composer");
+        assert!(composer_row.contains("10 lines"), "{composer_row:?}");
+        assert!(composer_row.contains("chars"), "{composer_row:?}");
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("secret line")),
+            "large pasted text is collapsed in the composer"
+        );
+        app.backspace();
+        assert!(app.composer.text_blocks.is_empty());
+        assert_eq!(app.composer_text(), "");
     }
 
     #[test]

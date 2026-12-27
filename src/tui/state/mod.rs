@@ -239,6 +239,23 @@ impl ListOverlay {
 pub enum ComposerPiece {
     Char(char),
     Image(u64),
+    TextBlock(u64),
+}
+
+/// A pasted large text kept as one atomic composer token; expanded on submit.
+#[derive(Clone, Debug)]
+pub struct ComposerTextBlock {
+    pub id: u64,
+    pub text: String,
+}
+
+/// Pasted text at or above either limit becomes a block token in the composer.
+pub const PASTED_TEXT_BLOCK_CHARS: usize = 600;
+pub const PASTED_TEXT_BLOCK_LINES: usize = 8;
+
+pub fn should_block_pasted_text(text: &str) -> bool {
+    text.chars().count() >= PASTED_TEXT_BLOCK_CHARS
+        || text.lines().count() >= PASTED_TEXT_BLOCK_LINES
 }
 
 #[derive(Clone, Debug)]
@@ -969,7 +986,9 @@ pub struct Composer {
     pub pieces: Vec<ComposerPiece>,
     pub cursor: usize,
     pub attachments: Vec<ComposerImage>,
+    pub text_blocks: Vec<ComposerTextBlock>,
     pub next_image: u64,
+    pub next_text_block: u64,
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub history_draft: String,
@@ -982,7 +1001,9 @@ impl Default for Composer {
             pieces: Vec::new(),
             cursor: 0,
             attachments: Vec::new(),
+            text_blocks: Vec::new(),
             next_image: 0,
+            next_text_block: 0,
             history: Vec::new(),
             history_index: None,
             history_draft: String::new(),
@@ -1182,20 +1203,31 @@ impl App {
     }
 
     pub fn composer_text(&self) -> String {
-        self.composer
-            .pieces
-            .iter()
-            .filter_map(|piece| match piece {
-                ComposerPiece::Char(ch) => Some(*ch),
-                ComposerPiece::Image(_) => None,
-            })
-            .collect()
+        let mut text = String::new();
+        for piece in &self.composer.pieces {
+            match piece {
+                ComposerPiece::Char(ch) => text.push(*ch),
+                ComposerPiece::Image(_) => {}
+                ComposerPiece::TextBlock(id) => {
+                    if let Some(block) = self
+                        .composer
+                        .text_blocks
+                        .iter()
+                        .find(|block| block.id == *id)
+                    {
+                        text.push_str(&block.text);
+                    }
+                }
+            }
+        }
+        text
     }
 
     pub fn clear_composer(&mut self) {
         self.composer.pieces.clear();
         self.composer.cursor = 0;
         self.composer.attachments.clear();
+        self.composer.text_blocks.clear();
         self.slash_selected = 0;
         self.composer.history_index = None;
     }
@@ -1237,6 +1269,51 @@ impl App {
         Ok(())
     }
 
+    /// Insert a large pasted text as one atomic block token; returns true when
+    /// the text became a block.
+    pub fn insert_pasted_text(&mut self, text: &str) -> bool {
+        if should_block_pasted_text(text) {
+            self.attach_text_block(text.to_string());
+            true
+        } else {
+            self.insert_str(text);
+            false
+        }
+    }
+
+    pub fn attach_text_block(&mut self, text: String) -> u64 {
+        self.composer.next_text_block = self.composer.next_text_block.wrapping_add(1).max(1);
+        let id = self.composer.next_text_block;
+        self.composer
+            .text_blocks
+            .push(ComposerTextBlock { id, text });
+        let at = self.composer.cursor.min(self.composer.pieces.len());
+        let prev_needs_space = at > 0
+            && !matches!(
+                self.composer.pieces[at - 1],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let next_needs_space = at < self.composer.pieces.len()
+            && !matches!(
+                self.composer.pieces[at],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let mut inserted = Vec::new();
+        if prev_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        inserted.push(ComposerPiece::TextBlock(id));
+        if next_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        let count = inserted.len();
+        self.composer.pieces.splice(at..at, inserted);
+        self.composer.cursor = at + count;
+        self.slash_selected = 0;
+        self.composer.history_index = None;
+        id
+    }
+
     pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
         let ids: Vec<u64> = self
             .composer
@@ -1244,7 +1321,7 @@ impl App {
             .iter()
             .filter_map(|piece| match piece {
                 ComposerPiece::Image(id) => Some(*id),
-                ComposerPiece::Char(_) => None,
+                _ => None,
             })
             .collect();
         let attachments = std::mem::take(&mut self.composer.attachments);
@@ -1256,7 +1333,13 @@ impl App {
     }
 
     pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
-        self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        self.composer.pieces.clear();
+        self.composer.text_blocks.clear();
+        if should_block_pasted_text(text) {
+            self.attach_text_block(text.to_string());
+        } else {
+            self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        }
         self.composer.attachments = images;
         for image in &self.composer.attachments {
             self.composer.next_image = self.composer.next_image.max(image.id);
@@ -1334,9 +1417,13 @@ impl App {
         true
     }
 
-    fn remove_composer_piece_image(&mut self, piece: ComposerPiece) {
-        if let ComposerPiece::Image(id) = piece {
-            self.composer.attachments.retain(|image| image.id != id);
+    fn remove_composer_piece(&mut self, piece: ComposerPiece) {
+        match piece {
+            ComposerPiece::Image(id) => self.composer.attachments.retain(|image| image.id != id),
+            ComposerPiece::TextBlock(id) => {
+                self.composer.text_blocks.retain(|block| block.id != id)
+            }
+            ComposerPiece::Char(_) => {}
         }
     }
 
@@ -1362,7 +1449,7 @@ impl App {
         if self.composer.cursor > 0 && !self.composer.pieces.is_empty() {
             self.composer.cursor -= 1;
             let piece = self.composer.pieces.remove(self.composer.cursor);
-            self.remove_composer_piece_image(piece);
+            self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
         }
@@ -1371,7 +1458,7 @@ impl App {
     pub fn delete(&mut self) {
         if self.composer.cursor < self.composer.pieces.len() {
             let piece = self.composer.pieces.remove(self.composer.cursor);
-            self.remove_composer_piece_image(piece);
+            self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
         }
@@ -1393,15 +1480,15 @@ impl App {
     }
 
     pub fn set_composer_text(&mut self, text: &str) {
-        let images: Vec<ComposerPiece> = self
+        let tokens: Vec<ComposerPiece> = self
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .filter(|piece| matches!(piece, ComposerPiece::Image(_) | ComposerPiece::TextBlock(_)))
             .cloned()
             .collect();
         self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
-        self.composer.pieces.extend(images);
+        self.composer.pieces.extend(tokens);
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
@@ -1454,10 +1541,10 @@ impl App {
                     self.composer.cursor -= 1;
                     self.composer.pieces.remove(self.composer.cursor);
                 }
-                ComposerPiece::Image(_) => {
+                ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) => {
                     self.composer.cursor -= 1;
                     let piece = self.composer.pieces.remove(self.composer.cursor);
-                    self.remove_composer_piece_image(piece);
+                    self.remove_composer_piece(piece);
                     break;
                 }
                 ComposerPiece::Char(_) => break,
@@ -1694,11 +1781,11 @@ impl App {
     }
 
     pub fn complete_slash_command(&mut self, command: &SlashCommand) {
-        let images: Vec<ComposerPiece> = self
+        let tokens: Vec<ComposerPiece> = self
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .filter(|piece| matches!(piece, ComposerPiece::Image(_) | ComposerPiece::TextBlock(_)))
             .cloned()
             .collect();
         self.composer.pieces = format!("/{}", command.name)
@@ -1708,7 +1795,7 @@ impl App {
         if command.takes_arg {
             self.composer.pieces.push(ComposerPiece::Char(' '));
         }
-        self.composer.pieces.extend(images);
+        self.composer.pieces.extend(tokens);
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
@@ -3552,6 +3639,33 @@ mod slash_tests {
             "backspace removes a token atomically"
         );
         assert_eq!(second.composer_text(), "hi ");
+    }
+
+    #[test]
+    fn large_pasted_text_becomes_an_atomic_text_block() {
+        let mut large = app();
+        let big = (0..12)
+            .map(|index| format!("line {index}: {}", "x".repeat(80)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(large.insert_pasted_text(&big));
+        assert_eq!(large.composer.text_blocks.len(), 1);
+        assert!(
+            large
+                .composer
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, ComposerPiece::TextBlock(_)))
+        );
+        assert_eq!(large.composer_text(), big);
+        large.backspace();
+        assert!(large.composer.text_blocks.is_empty());
+        assert_eq!(large.composer_text(), "");
+
+        let mut small = app();
+        assert!(!small.insert_pasted_text("short pasted text"));
+        assert!(small.composer.text_blocks.is_empty());
+        assert_eq!(small.composer_text(), "short pasted text");
     }
 
     #[test]

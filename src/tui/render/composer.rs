@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct ComposerGlyph {
     text: String,
-    image: bool,
+    token: bool,
     cursor_before: usize,
     width: usize,
 }
@@ -38,12 +38,46 @@ pub(super) fn composer_image_ordinals(
     ordinals
 }
 
-pub(super) fn composer_layout(
+pub(super) fn composer_text_block_ordinals(
     pieces: &[ComposerPiece],
-    wrap_width: usize,
-) -> Vec<ComposerLayoutLine> {
+) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::TextBlock(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
+fn format_text_block_chars(chars: usize) -> String {
+    if chars < 1000 {
+        chars.to_string()
+    } else {
+        format!("{:.1}k", chars as f64 / 1000.0)
+    }
+}
+
+pub(super) fn text_block_label(ordinal: usize, text: &str) -> String {
+    let chars = text.chars().count();
+    let lines = text.lines().count().max(1);
+    if lines > 1 {
+        format!(
+            "[Text{ordinal} · {lines} lines · {} chars]",
+            format_text_block_chars(chars)
+        )
+    } else {
+        format!("[Text{ordinal} · {} chars]", format_text_block_chars(chars))
+    }
+}
+
+pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<ComposerLayoutLine> {
+    let pieces = &composer.pieces;
     let wrap_width = wrap_width.max(1);
     let ordinals = composer_image_ordinals(pieces);
+    let text_ordinals = composer_text_block_ordinals(pieces);
     let mut lines: Vec<ComposerLayoutLine> = Vec::new();
     let mut glyphs: Vec<ComposerGlyph> = Vec::new();
     let mut width = 0usize;
@@ -72,14 +106,14 @@ pub(super) fn composer_layout(
                 }
                 glyphs.push(ComposerGlyph {
                     text: ch.to_string(),
-                    image: false,
+                    token: false,
                     cursor_before: index,
                     width: ch_width,
                 });
                 width += ch_width;
             }
             ComposerPiece::Image(id) => {
-                let ordinal = ordinals.get(id).copied().unwrap_or(1);
+                let ordinal = ordinals.get(&id).copied().unwrap_or(1);
                 let label = format!("[Image{ordinal}]");
                 let label_width = UnicodeWidthStr::width(label.as_str());
                 if width + label_width > wrap_width && !glyphs.is_empty() {
@@ -93,7 +127,33 @@ pub(super) fn composer_layout(
                 }
                 glyphs.push(ComposerGlyph {
                     text: label,
-                    image: true,
+                    token: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+            ComposerPiece::TextBlock(id) => {
+                let ordinal = text_ordinals.get(&id).copied().unwrap_or(1);
+                let label = composer
+                    .text_blocks
+                    .iter()
+                    .find(|block| block.id == *id)
+                    .map(|block| text_block_label(ordinal, &block.text))
+                    .unwrap_or_else(|| format!("[Text{ordinal}]"));
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    token: true,
                     cursor_before: index,
                     width: label_width,
                 });
@@ -139,7 +199,7 @@ pub(super) fn composer_cursor_position(
 }
 
 pub(super) fn composer_height_for(app: &App, width: u16, terminal_height: u16) -> u16 {
-    let lines = composer_layout(&app.composer.pieces, composer_wrap_width(width))
+    let lines = composer_layout(&app.composer, composer_wrap_width(width))
         .len()
         .max(1);
     let pending = pending_input_height(app, width);
@@ -280,7 +340,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     let height = area.height as usize;
     let hpad = composer_hpad(area.width);
     let wrap_width = composer_wrap_width(area.width);
-    let layout = composer_layout(&app.composer.pieces, wrap_width);
+    let layout = composer_layout(&app.composer, wrap_width);
     let visible_rows = height.saturating_sub(2).max(1);
     let cursor_line = composer_cursor_position(&layout, app.composer.cursor).0;
     let start = if layout.len() <= visible_rows {
@@ -330,7 +390,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
                 ),
             ];
             for glyph in &line.glyphs {
-                let style = if glyph.image {
+                let style = if glyph.token {
                     accent_style()
                 } else {
                     Style::default()
