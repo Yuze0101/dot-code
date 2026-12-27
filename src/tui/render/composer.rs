@@ -691,7 +691,7 @@ pub(super) fn draw_slash_palette(
     matches: &[&'static SlashCommand],
 ) {
     let available_height = composer_area.y.saturating_sub(area.y.saturating_add(2)) as usize;
-    let height = (matches.len() + 2).min(10).min(available_height);
+    let height = (matches.len() + 2).min(available_height);
     if height < 3 {
         return;
     }

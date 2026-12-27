@@ -1312,6 +1312,103 @@ mod tests {
     }
 
     #[test]
+    fn peers_overlay_height_accounts_for_long_two_line_items() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let items: Vec<OverlayItem> = (0..8)
+            .map(|index| OverlayItem {
+                section: "Messages",
+                label: format!("message-{index}"),
+                detail: format!("detail {index}"),
+                badge: "unread".into(),
+                summary: format!("long summary line for message {index}"),
+                timestamp_ms: None,
+                peer_online: None,
+            })
+            .collect();
+        let mut overlay = ListOverlay::new(OverlayKind::Peers, items);
+        overlay.select_last();
+        let mut app = test_app();
+        app.peers_overlay = Some(overlay);
+        let rows = render_rows(&mut app, 100, 24);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Peers · events"))
+            .expect("peers overlay visible");
+        assert!(
+            title_y < 10,
+            "two-line items should expand the sheet: title at y={title_y}"
+        );
+        assert!(rows.iter().any(|(row, _)| row.contains("message-7")));
+        assert!(
+            rows.iter()
+                .any(|(row, _)| row.contains("long summary line for message 7")),
+            "selected two-line item must stay visible"
+        );
+    }
+
+    #[test]
+    fn peers_overlay_expands_for_long_selected_detail() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let detail = (1..=20)
+            .map(|line| format!("detail line {line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let overlay = ListOverlay::new(
+            OverlayKind::Peers,
+            vec![OverlayItem {
+                section: "Messages",
+                label: "long-message".into(),
+                detail,
+                badge: String::new(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            }],
+        );
+        let mut app = test_app();
+        app.peers_overlay = Some(overlay);
+        let rows = render_rows(&mut app, 100, 40);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Peers · events"))
+            .expect("peers overlay visible");
+        assert!(
+            title_y <= 18,
+            "long detail should expand the sheet up to the available height: y={title_y}"
+        );
+        assert!(
+            rows.iter().any(|(row, _)| row.contains("detail line 20")),
+            "long detail should be visible without scrolling when the terminal is tall"
+        );
+    }
+
+    #[test]
+    fn picker_height_uses_available_terminal_space() {
+        use crate::tui::state::{Picker, PickerItem, PickerKind};
+
+        let items: Vec<PickerItem> = (0..20)
+            .map(|index| PickerItem {
+                value: index.to_string(),
+                label: format!("item-{index}"),
+                detail: "detail".into(),
+            })
+            .collect();
+        let mut app = test_app();
+        app.picker = Some(Picker::new(PickerKind::Model, items, None));
+        let rows = render_rows(&mut app, 100, 30);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Select model"))
+            .expect("picker visible");
+        assert!(
+            title_y <= 8,
+            "picker should grow past the old 12-row cap: y={title_y}"
+        );
+    }
+
+    #[test]
     fn thinking_hover_tints_the_whole_block_background() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
