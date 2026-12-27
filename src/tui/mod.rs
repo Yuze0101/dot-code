@@ -295,23 +295,10 @@ fn event_loop(
         if can_wake
             && let Some(message) = app.next_peer_wake()
         {
-            let from = if message.from_name.trim().is_empty() {
-                message.from.chars().take(8).collect::<String>()
-            } else {
-                message.from_name.clone()
-            };
+            let from = crate::tui::state::peer_message_label(&message);
             let agent_text = format!("[peer message from {from}]\n{}", message.text);
             app.notice(format!("peer message from {from} · starting next turn"));
-            start_turn_with_item(
-                app,
-                agent_text,
-                Some(Item::PeerMessage {
-                    from,
-                    text: message.text,
-                }),
-                Vec::new(),
-                Vec::new(),
-            );
+            start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new());
             dirty = true;
         }
         if app.should_quit {

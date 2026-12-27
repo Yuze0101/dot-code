@@ -537,6 +537,14 @@ pub enum Item {
     },
 }
 
+pub fn peer_message_label(message: &Message) -> String {
+    if message.from_name.trim().is_empty() {
+        message.from.chars().take(8).collect()
+    } else {
+        message.from_name.trim().to_string()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ActiveInfo {
     pub session_id: String,
@@ -1099,6 +1107,8 @@ pub struct App {
     pub peer_alerts: Vec<String>,
     /// Peer message ids that already auto-woke this TUI session.
     pub peer_wake_seen: BTreeSet<String>,
+    /// Peer message ids already shown as transcript items.
+    pub peer_displayed: BTreeSet<String>,
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
     pub search: Option<SearchState>,
@@ -1181,6 +1191,7 @@ impl App {
             messages: Vec::new(),
             peer_alerts: Vec::new(),
             peer_wake_seen: BTreeSet::new(),
+            peer_displayed: BTreeSet::new(),
             peers_overlay: None,
             stats_overlay: None,
             search: None,
@@ -1718,6 +1729,19 @@ impl App {
             .cloned()
             .collect::<Vec<_>>();
         self.swarm = handle.peer.is_some();
+        if reload_history {
+            let seen = crate::peering::read_seen(&handle.session.dir);
+            let inbox = crate::peering::read_inbox(
+                self.home.root(),
+                std::path::Path::new(&meta.cwd),
+                &meta.id,
+            );
+            self.peer_displayed = inbox
+                .into_iter()
+                .filter(|message| seen.message_read.contains(&message.id))
+                .map(|message| message.id)
+                .collect();
+        }
         self.active = Some(handle);
         self.refresh_context();
         if reload_history {
@@ -2732,9 +2756,27 @@ last edit: {}",
             self.messages.clear();
             return;
         };
-        let root = peers_root(self.home.root(), &info.cwd);
+        let cwd = info.cwd.clone();
+        let session_id = info.session_id.clone();
+        let root = peers_root(self.home.root(), &cwd);
         self.peers = read_members_in(&root);
-        self.messages = read_inbox(self.home.root(), &info.cwd, &info.session_id);
+        self.messages = read_inbox(self.home.root(), &cwd, &session_id);
+        if self.swarm_enabled() {
+            let new_messages: Vec<Message> = self
+                .messages
+                .iter()
+                .filter(|message| !self.peer_displayed.contains(&message.id))
+                .cloned()
+                .collect();
+            for message in new_messages {
+                self.peer_displayed.insert(message.id.clone());
+                self.items.push(Item::PeerMessage {
+                    from: peer_message_label(&message),
+                    text: message.text.clone(),
+                });
+                self.view.auto_scroll = true;
+            }
+        }
         self.last_peer_refresh = Instant::now();
     }
 

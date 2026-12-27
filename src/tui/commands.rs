@@ -1004,4 +1004,56 @@ mod tests {
         app.messages.push(message("m3"));
         assert!(app.next_peer_wake().is_none());
     }
+    #[test]
+    fn new_peer_messages_render_once_even_while_running() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, Item};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            Session::create(&home, temp.path(), Some("tui"), Some("bash"), None).unwrap();
+        let session_id = session.meta.id.clone();
+        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        crate::peering::send_message(
+            home.root(),
+            temp.path(),
+            "peer-x",
+            &session_id,
+            "hello there",
+        )
+        .unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer: Some(peer),
+            },
+            true,
+        )
+        .unwrap();
+        let count = |app: &App| {
+            app.items
+                .iter()
+                .filter(|item| matches!(item, Item::PeerMessage { .. }))
+                .count()
+        };
+        assert_eq!(count(&app), 1);
+        app.refresh_peers();
+        assert_eq!(count(&app), 1);
+        let _ = app.next_peer_wake();
+        assert_eq!(count(&app), 1);
+    }
 }
