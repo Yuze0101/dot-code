@@ -240,6 +240,7 @@ pub enum ComposerPiece {
     Char(char),
     Image(u64),
     TextBlock(u64),
+    File(u64),
 }
 
 /// A pasted large text kept as one atomic composer token; expanded on submit.
@@ -247,6 +248,13 @@ pub enum ComposerPiece {
 pub struct ComposerTextBlock {
     pub id: u64,
     pub text: String,
+}
+
+/// A pasted non-image file path kept as an atomic token; expanded to its path on submit.
+#[derive(Clone, Debug)]
+pub struct ComposerFile {
+    pub id: u64,
+    pub path: PathBuf,
 }
 
 /// Pasted text at or above either limit becomes a block token in the composer.
@@ -987,8 +995,10 @@ pub struct Composer {
     pub cursor: usize,
     pub attachments: Vec<ComposerImage>,
     pub text_blocks: Vec<ComposerTextBlock>,
+    pub files: Vec<ComposerFile>,
     pub next_image: u64,
     pub next_text_block: u64,
+    pub next_file: u64,
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub history_draft: String,
@@ -1002,8 +1012,10 @@ impl Default for Composer {
             cursor: 0,
             attachments: Vec::new(),
             text_blocks: Vec::new(),
+            files: Vec::new(),
             next_image: 0,
             next_text_block: 0,
+            next_file: 0,
             history: Vec::new(),
             history_index: None,
             history_draft: String::new(),
@@ -1218,6 +1230,11 @@ impl App {
                         text.push_str(&block.text);
                     }
                 }
+                ComposerPiece::File(id) => {
+                    if let Some(file) = self.composer.files.iter().find(|file| file.id == *id) {
+                        text.push_str(&file.path.display().to_string());
+                    }
+                }
             }
         }
         text
@@ -1228,6 +1245,7 @@ impl App {
         self.composer.cursor = 0;
         self.composer.attachments.clear();
         self.composer.text_blocks.clear();
+        self.composer.files.clear();
         self.slash_selected = 0;
         self.composer.history_index = None;
     }
@@ -1242,6 +1260,11 @@ impl App {
         self.composer
             .attachments
             .push(ComposerImage { id, name, prepared });
+        self.insert_composer_token(ComposerPiece::Image(id));
+        Ok(())
+    }
+
+    fn insert_composer_token(&mut self, piece: ComposerPiece) {
         let at = self.composer.cursor.min(self.composer.pieces.len());
         let prev_needs_space = at > 0
             && !matches!(
@@ -1257,7 +1280,7 @@ impl App {
         if prev_needs_space {
             inserted.push(ComposerPiece::Char(' '));
         }
-        inserted.push(ComposerPiece::Image(id));
+        inserted.push(piece);
         if next_needs_space {
             inserted.push(ComposerPiece::Char(' '));
         }
@@ -1266,7 +1289,15 @@ impl App {
         self.composer.cursor = at + count;
         self.slash_selected = 0;
         self.composer.history_index = None;
-        Ok(())
+    }
+
+    /// Attach a pasted non-image file path as an atomic [FileN] token.
+    pub fn attach_file(&mut self, path: PathBuf) -> u64 {
+        self.composer.next_file = self.composer.next_file.wrapping_add(1).max(1);
+        let id = self.composer.next_file;
+        self.composer.files.push(ComposerFile { id, path });
+        self.insert_composer_token(ComposerPiece::File(id));
+        id
     }
 
     /// Insert a large pasted text as one atomic block token; returns true when
@@ -1287,30 +1318,7 @@ impl App {
         self.composer
             .text_blocks
             .push(ComposerTextBlock { id, text });
-        let at = self.composer.cursor.min(self.composer.pieces.len());
-        let prev_needs_space = at > 0
-            && !matches!(
-                self.composer.pieces[at - 1],
-                ComposerPiece::Char(ch) if ch.is_whitespace()
-            );
-        let next_needs_space = at < self.composer.pieces.len()
-            && !matches!(
-                self.composer.pieces[at],
-                ComposerPiece::Char(ch) if ch.is_whitespace()
-            );
-        let mut inserted = Vec::new();
-        if prev_needs_space {
-            inserted.push(ComposerPiece::Char(' '));
-        }
-        inserted.push(ComposerPiece::TextBlock(id));
-        if next_needs_space {
-            inserted.push(ComposerPiece::Char(' '));
-        }
-        let count = inserted.len();
-        self.composer.pieces.splice(at..at, inserted);
-        self.composer.cursor = at + count;
-        self.slash_selected = 0;
-        self.composer.history_index = None;
+        self.insert_composer_token(ComposerPiece::TextBlock(id));
         id
     }
 
@@ -1335,6 +1343,7 @@ impl App {
     pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
         self.composer.pieces.clear();
         self.composer.text_blocks.clear();
+        self.composer.files.clear();
         if should_block_pasted_text(text) {
             self.attach_text_block(text.to_string());
         } else {
@@ -1423,6 +1432,7 @@ impl App {
             ComposerPiece::TextBlock(id) => {
                 self.composer.text_blocks.retain(|block| block.id != id)
             }
+            ComposerPiece::File(id) => self.composer.files.retain(|file| file.id != id),
             ComposerPiece::Char(_) => {}
         }
     }
@@ -1484,7 +1494,12 @@ impl App {
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_) | ComposerPiece::TextBlock(_)))
+            .filter(|piece| {
+                matches!(
+                    piece,
+                    ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_)
+                )
+            })
             .cloned()
             .collect();
         self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
@@ -1541,7 +1556,7 @@ impl App {
                     self.composer.cursor -= 1;
                     self.composer.pieces.remove(self.composer.cursor);
                 }
-                ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) => {
+                ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_) => {
                     self.composer.cursor -= 1;
                     let piece = self.composer.pieces.remove(self.composer.cursor);
                     self.remove_composer_piece(piece);
@@ -1785,7 +1800,12 @@ impl App {
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_) | ComposerPiece::TextBlock(_)))
+            .filter(|piece| {
+                matches!(
+                    piece,
+                    ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_)
+                )
+            })
             .cloned()
             .collect();
         self.composer.pieces = format!("/{}", command.name)
@@ -3666,6 +3686,24 @@ mod slash_tests {
         assert!(!small.insert_pasted_text("short pasted text"));
         assert!(small.composer.text_blocks.is_empty());
         assert_eq!(small.composer_text(), "short pasted text");
+    }
+
+    #[test]
+    fn attached_files_become_atomic_path_tokens() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("/tmp/data.csv");
+        app.attach_file(path.clone());
+        assert_eq!(app.composer.files.len(), 1);
+        assert!(
+            app.composer
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, ComposerPiece::File(_)))
+        );
+        assert_eq!(app.composer_text(), path.display().to_string());
+        app.backspace();
+        assert!(app.composer.files.is_empty());
+        assert_eq!(app.composer_text(), "");
     }
 
     #[test]

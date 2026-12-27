@@ -1476,6 +1476,28 @@ mod tests {
     }
 
     #[test]
+    fn composer_file_tokens_render_and_expand_to_the_path() {
+        let mut app = test_app();
+        let path = std::path::PathBuf::from("/tmp/quarterly.csv");
+        app.attach_file(path.clone());
+        let rows = render_rows(&mut app, 100, 24);
+        let composer_row = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("[File1]"))
+            .expect("file token in composer");
+        assert!(composer_row.contains("[File1]"), "{composer_row:?}");
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("quarterly.csv")),
+            "the path is collapsed in the composer"
+        );
+        assert_eq!(app.composer_text(), path.display().to_string());
+        app.backspace();
+        assert!(app.composer.files.is_empty());
+        assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
     fn composer_click_positions_cursor_after_word() {
         let mut app = test_app();
         app.insert_str("hello world");

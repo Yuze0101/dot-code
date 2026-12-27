@@ -1391,16 +1391,40 @@ fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
 }
 
 fn handle_pasted_text(app: &mut App, text: &str) {
-    let files = clipboard::images_from_pasted_text(text);
-    if !files.is_empty() {
-        for (name, bytes) in files {
-            attach_image(app, name, &bytes);
+    if let Some(files) = clipboard::pasted_files(text) {
+        let mut attached_files = 0usize;
+        let mut attached_images = 0usize;
+        for file in files {
+            match file {
+                clipboard::PastedFile::Image { name, bytes } => {
+                    attach_image(app, name, &bytes);
+                    attached_images += 1;
+                }
+                clipboard::PastedFile::File { path, .. } => {
+                    app.attach_file(path);
+                    attached_files += 1;
+                }
+            }
+        }
+        if attached_files > 0 {
+            let suffix = if attached_files == 1 { "" } else { "s" };
+            let detail = if attached_images > 0 {
+                format!(
+                    " and {attached_images} image{}",
+                    if attached_images == 1 { "" } else { "s" }
+                )
+            } else {
+                String::new()
+            };
+            app.notice(format!(
+                "attached {attached_files} file{suffix}{detail} · Backspace removes the last token"
+            ));
         }
         return;
     }
     if app.insert_pasted_text(text) {
         app.notice(format!(
-            "pasted {} chars as a text block · Backspace removes it",
+            "pasted {} chars as a [Block] token · Backspace removes it",
             text.chars().count()
         ));
     }

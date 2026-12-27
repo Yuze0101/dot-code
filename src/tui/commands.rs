@@ -719,7 +719,7 @@ fn help_text() -> String {
         "",
         "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
         "      ↑/↓ input history when the composer is empty · Alt/Ctrl+↑↓ anywhere · PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
-        "      Ctrl+V paste image/text · large pastes become [BlockN] tokens · Backspace removes the last image/block · Ctrl+U clear line · Ctrl+W delete word",
+        "      Ctrl+V paste image/text/files · files become [FileN] path tokens · large text becomes [BlockN] · Backspace removes the last token · Ctrl+U clear line · Ctrl+W delete word",
         "      Ctrl+F find · Ctrl+R reasoning",
         "      F2 model · F3 effort · F4 tool · F5 refresh",
         "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",

@@ -38,6 +38,20 @@ pub(super) fn composer_image_ordinals(
     ordinals
 }
 
+pub(super) fn composer_file_ordinals(
+    pieces: &[ComposerPiece],
+) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::File(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
 pub(super) fn composer_text_block_ordinals(
     pieces: &[ComposerPiece],
 ) -> std::collections::HashMap<u64, usize> {
@@ -61,6 +75,7 @@ pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<Com
     let wrap_width = wrap_width.max(1);
     let ordinals = composer_image_ordinals(pieces);
     let text_ordinals = composer_text_block_ordinals(pieces);
+    let file_ordinals = composer_file_ordinals(pieces);
     let mut lines: Vec<ComposerLayoutLine> = Vec::new();
     let mut glyphs: Vec<ComposerGlyph> = Vec::new();
     let mut width = 0usize;
@@ -123,6 +138,27 @@ pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<Com
                 } else {
                     format!("[Block{ordinal}]")
                 };
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    token: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+            ComposerPiece::File(id) => {
+                let ordinal = file_ordinals.get(&id).copied().unwrap_or(1);
+                let label = format!("[File{ordinal}]");
                 let label_width = UnicodeWidthStr::width(label.as_str());
                 if width + label_width > wrap_width && !glyphs.is_empty() {
                     lines.push(ComposerLayoutLine {
