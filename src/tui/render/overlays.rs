@@ -119,7 +119,7 @@ pub(super) fn draw_list_overlay_inner(
     overlay: &ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let show_sections = overlay.kind == OverlayKind::Peers;
+    let show_sections = matches!(overlay.kind, OverlayKind::Peers | OverlayKind::Stats);
     let content_rows = overlay_list_content_rows(overlay, show_sections)
         .clamp(4, usize::from(u16::MAX).saturating_sub(4));
     let inner_width = area.width.saturating_sub(4) as usize;
@@ -216,30 +216,40 @@ pub(super) fn draw_list_overlay_inner(
     let mut body = Rect::new(inner.x, cursor_y, inner.width, body_height);
 
     if overlay.kind == OverlayKind::Stats {
-        if let Some(summary) = &overlay.stats {
+        let selected_summary = overlay
+            .filtered
+            .get(overlay.selected)
+            .and_then(|&index| overlay.item_stats.get(index))
+            .and_then(Option::as_ref)
+            .or(overlay.stats.as_ref());
+        if let Some(summary) = selected_summary {
             if body.height >= 17 {
                 let cards = Rect::new(body.x, body.y, body.width, 4);
                 draw_kpi_cards(frame, cards, summary);
                 let charts = Rect::new(body.x, body.y + 4, body.width, 6);
-                draw_stats_charts(frame, charts, overlay, summary);
+                draw_stats_charts(frame, charts, summary);
                 let list_top = body.y + 10;
                 let remaining = hint_rect.y.saturating_sub(list_top);
                 if remaining >= 4 {
                     let list_body = Rect::new(body.x, list_top, body.width, remaining);
                     let (list_area, _separator, detail_area) = split_list_detail(list_body, 42);
-                    draw_overlay_list(frame, list_area, overlay, click_regions, false);
+                    draw_overlay_list(frame, list_area, overlay, click_regions, true);
                     draw_overlay_detail(frame, detail_area, overlay);
                     return;
                 }
             } else if body.height >= 6 {
                 let kpi = format!(
-                    " turns {} · time {} · tokens {} · requests {} · calls {} · conflicts {}",
-                    summary.turns,
+                    " time {} · tokens {} · requests {} · calls {} · conflicts {} · cost {}",
                     format_duration(summary.duration_ms),
                     format_tokens(summary.input_tokens + summary.output_tokens),
                     summary.model_requests,
                     summary.tool_calls,
-                    summary.stale_conflicts + summary.posthoc_conflicts
+                    summary.stale_conflicts + summary.posthoc_conflicts,
+                    if summary.priced_turns > 0 {
+                        format!("${:.4}", summary.cost_usd)
+                    } else {
+                        "n/a".to_string()
+                    },
                 );
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(
@@ -298,20 +308,12 @@ pub(super) fn draw_kpi_cards(
     }
     let cards = [
         (
-            "turns",
-            summary.turns.to_string(),
-            format!(
-                "ok {} · cancel {} · err {}",
-                summary.completed, summary.cancelled, summary.errors
-            ),
-        ),
-        (
             "time",
             format_duration(summary.duration_ms),
             format!(
-                "avg {} · {:.1} tok/s",
-                format_duration(summary.avg_turn_ms.round() as u64),
-                summary.output_tokens_per_sec
+                "model {} · tools {}",
+                format_duration(summary.model_request_ms),
+                format_duration(summary.tool_time_ms)
             ),
         ),
         (
@@ -330,6 +332,19 @@ pub(super) fn draw_kpi_cards(
         (
             "requests",
             summary.model_requests.to_string(),
+            format!(
+                "avg {} · retries {}",
+                format_duration(summary.avg_request_ms.round() as u64),
+                summary.provider_retries
+            ),
+        ),
+        (
+            "cost",
+            if summary.priced_turns > 0 {
+                format!("${:.4}", summary.cost_usd)
+            } else {
+                "n/a".to_string()
+            },
             format!(
                 "calls {} · conflicts {}",
                 summary.tool_calls,
@@ -372,7 +387,6 @@ pub(super) fn category_style(category: &str) -> Style {
 pub(super) fn draw_stats_charts(
     frame: &mut Frame,
     area: Rect,
-    overlay: &ListOverlay,
     summary: &crate::core::metrics::StatsSummary,
 ) {
     if area.height < 3 || area.width < 30 {
@@ -447,13 +461,6 @@ pub(super) fn draw_stats_charts(
             (format!(" {:>4}", stats.calls), Style::default()),
         ];
         right_lines.push(Line::from(fit_spans(parts, right_panel_width)));
-    }
-    if !overlay.sparkline.is_empty() && right_lines.len() < area.height as usize {
-        let width = cols[2].width.saturating_sub(17) as usize;
-        right_lines.push(Line::from(vec![
-            Span::styled(" turn time ", dim_style()),
-            Span::styled(sparkline(&overlay.sparkline, width), accent_style()),
-        ]));
     }
     frame.render_widget(Paragraph::new(Text::from(right_lines)), cols[2]);
 }

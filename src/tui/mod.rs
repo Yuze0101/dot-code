@@ -95,7 +95,11 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     }
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
     let runtime = session.runtime(&options.extra_dirs)?;
-    let peer = session.open_peer(&home)?;
+    let peer = if session.meta.swarm {
+        Some(session.open_peer(&home)?)
+    } else {
+        None
+    };
     let handle = Handle {
         session,
         runtime,
@@ -282,6 +286,34 @@ fn event_loop(
             app.refresh_peers();
             dirty = true;
         }
+        let can_wake = app.running.is_none()
+            && app.active.is_some()
+            && app.picker.is_none()
+            && app.active_overlay().is_none()
+            && app.search.is_none()
+            && !app.should_quit;
+        if can_wake
+            && let Some(message) = app.next_peer_wake()
+        {
+            let from = if message.from_name.trim().is_empty() {
+                message.from.chars().take(8).collect::<String>()
+            } else {
+                message.from_name.clone()
+            };
+            let agent_text = format!("[peer message from {from}]\n{}", message.text);
+            app.notice(format!("peer message from {from} · starting next turn"));
+            start_turn_with_item(
+                app,
+                agent_text,
+                Some(Item::PeerMessage {
+                    from,
+                    text: message.text,
+                }),
+                Vec::new(),
+                Vec::new(),
+            );
+            dirty = true;
+        }
         if app.should_quit {
             break;
         }
@@ -444,6 +476,20 @@ fn start_turn_prepared(
     run_images: Vec<PreparedImage>,
     pending_steers: Vec<SteerMessage>,
 ) {
+    let display = Item::User {
+        text: text.clone(),
+        images: summaries,
+    };
+    start_turn_with_item(app, text, Some(display), run_images, pending_steers);
+}
+
+fn start_turn_with_item(
+    app: &mut App,
+    text: String,
+    display: Option<Item>,
+    run_images: Vec<PreparedImage>,
+    pending_steers: Vec<SteerMessage>,
+) {
     let Some(handle) = app.active.take() else {
         app.notice("No active session");
         return;
@@ -463,11 +509,10 @@ fn start_turn_prepared(
     let tx = app.tx.clone();
     let home = app.home.clone();
     let config = app.config.clone();
-    let user_text = text.clone();
-    app.items.push(Item::User {
-        text,
-        images: summaries,
-    });
+    let user_text = text;
+    if let Some(item) = display {
+        app.items.push(item);
+    }
     app.view.auto_scroll = true;
     app.status = "thinking".to_string();
     app.ticket = 0;
@@ -485,7 +530,7 @@ fn start_turn_prepared(
         let result = session.run_turn(
             &home,
             &mut runtime,
-            Some(&mut peer),
+            peer.as_mut(),
             &config,
             model_override.as_deref(),
             &user_text,

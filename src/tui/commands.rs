@@ -3,9 +3,11 @@
 use super::{require_idle, resolve_session_id};
 use crate::core::cancel::CancelToken;
 use crate::core::code_mode::{CellAction, CellArgs};
-use crate::core::metrics::{aggregate, format_summary, read_session_metrics};
 use crate::host::Session;
-use crate::tui::state::{App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage};
+use crate::tui::state::{
+    App, CellView, Handle, Item, PickerKind, RunningState, TuiMessage, collect_stats_scopes,
+    stats_scope_detail,
+};
 use std::time::Instant;
 
 pub fn handle_command(app: &mut App, line: &str) {
@@ -36,6 +38,7 @@ pub fn handle_command(app: &mut App, line: &str) {
         "stats" => cmd_stats(app, rest),
         "find" => cmd_find(app, rest),
         "queue" => cmd_queue(app, rest),
+        "swarm" => cmd_swarm(app, rest),
         "peers" => cmd_peers(app, rest),
         "plan" | "outbox" => cmd_plan(app, rest),
         "say" => cmd_say(app, rest),
@@ -73,6 +76,7 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
                 .clone()
                 .unwrap_or_else(|| "auto".to_string())
         });
+    let swarm = app.swarm_enabled();
     let mut session = Session::create(
         &app.home,
         &cwd,
@@ -81,15 +85,24 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
         current_model.as_deref(),
     )
     .map_err(|error| format!("cannot create session: {error}"))?;
+    if !swarm {
+        let _ = session.set_swarm(false);
+    }
     if let Some(effort) = app.current_effort() {
         let _ = session.set_reasoning_effort(Some(&effort));
     }
     let runtime = session
         .runtime(&app.extra_dirs)
         .map_err(|error| format!("cannot start runtime: {error}"))?;
-    let peer = session
-        .open_peer(&app.home)
-        .map_err(|error| format!("cannot join peers: {error}"))?;
+    let peer = if swarm {
+        Some(
+            session
+                .open_peer(&app.home)
+                .map_err(|error| format!("cannot join peers: {error}"))?,
+        )
+    } else {
+        None
+    };
     let id = session.meta.id.clone();
     app.items.clear();
     app.install_session(
@@ -152,12 +165,16 @@ fn cmd_resume(app: &mut App, rest: &str) {
             return;
         }
     };
-    let peer = match session.open_peer(&app.home) {
-        Ok(peer) => peer,
-        Err(error) => {
-            app.notice(format!("cannot join peers: {error}"));
-            return;
+    let peer = if session.meta.swarm {
+        match session.open_peer(&app.home) {
+            Ok(peer) => Some(peer),
+            Err(error) => {
+                app.notice(format!("cannot join peers: {error}"));
+                return;
+            }
         }
+    } else {
+        None
     };
     if let Err(error) = app.install_session(
         Handle {
@@ -464,7 +481,11 @@ fn cmd_drop(app: &mut App, rest: &str) {
         app.notice(format!("drop failed: {error}"));
         if let Ok(session) = Session::open(&app.home, &old_id) {
             let runtime = session.runtime(&app.extra_dirs);
-            let peer = session.open_peer(&app.home);
+            let peer = if session.meta.swarm {
+                session.open_peer(&app.home).map(Some)
+            } else {
+                Ok(None)
+            };
             if let (Ok(runtime), Ok(peer)) = (runtime, peer) {
                 let _ = app.install_session(
                     Handle {
@@ -626,14 +647,26 @@ fn cmd_stats(app: &mut App, rest: &str) {
             app.notice("No active session");
             return;
         };
-        let records = read_session_metrics(&info.dir);
-        if records.is_empty() {
-            app.notice("No harness metrics recorded yet for this session");
-        } else {
-            let summary = format_summary(&aggregate(&records));
-            app.items.push(Item::Notice(summary));
-            app.view.auto_scroll = true;
+        let (all_summary, scopes) =
+            collect_stats_scopes(&app.home, &info.session_id, &info.title, &info.dir);
+        if scopes.is_empty() {
+            app.notice("No harness metrics recorded yet");
+            return;
         }
+        let mut out = String::new();
+        if let Some(current) = scopes.iter().find(|scope| scope.is_current) {
+            out.push_str(&stats_scope_detail("this session", &current.summary, None));
+        } else {
+            out.push_str("scope    this session\n  no metrics recorded\n");
+        }
+        out.push('\n');
+        out.push_str(&stats_scope_detail(
+            "all sessions",
+            &all_summary,
+            Some(&scopes),
+        ));
+        app.items.push(Item::Notice(out.trim_end().to_string()));
+        app.view.auto_scroll = true;
     } else if let Err(error) = app.open_stats_overlay() {
         app.notice(error);
     }
@@ -649,7 +682,35 @@ fn cmd_queue(app: &mut App, _rest: &str) {
     }
 }
 
+fn cmd_swarm(app: &mut App, rest: &str) {
+    if !require_idle(app) {
+        return;
+    }
+    let arg = rest.trim().to_ascii_lowercase();
+    match arg.as_str() {
+        "" => {
+            let state = if app.swarm_enabled() { "on" } else { "off" };
+            app.notice(format!("swarm is {state}; usage: /swarm on|off"));
+        }
+        "on" | "enable" | "true" | "1" => match app.set_swarm(true) {
+            Ok(message) => app.notice(message),
+            Err(error) => app.notice(error),
+        },
+        "off" | "disable" | "false" | "0" => match app.set_swarm(false) {
+            Ok(message) => app.notice(message),
+            Err(error) => app.notice(error),
+        },
+        other => app.notice(format!(
+            "Unknown swarm setting {other}; usage: /swarm on|off"
+        )),
+    }
+}
+
 fn cmd_peers(app: &mut App, _rest: &str) {
+    if !app.swarm_enabled() {
+        app.notice("swarm is off; use /swarm on");
+        return;
+    }
     if let Err(error) = app.open_peers_overlay() {
         app.notice(error);
     }
@@ -659,10 +720,18 @@ fn cmd_plan(app: &mut App, rest: &str) {
     if !require_idle(app) {
         return;
     }
+    if !app.swarm_enabled() {
+        app.notice("swarm is off; use /swarm on");
+        return;
+    }
     let Some(handle) = app.active.as_mut() else {
         return;
     };
-    match handle.peer.write_plan(rest) {
+    let Some(peer) = handle.peer.as_mut() else {
+        app.notice("swarm is off; use /swarm on");
+        return;
+    };
+    match peer.write_plan(rest) {
         Ok(()) => {
             app.notice("updated outbox plan");
             app.refresh_peers();
@@ -672,6 +741,10 @@ fn cmd_plan(app: &mut App, rest: &str) {
 }
 
 fn cmd_say(app: &mut App, rest: &str) {
+    if !app.swarm_enabled() {
+        app.notice("swarm is off; use /swarm on");
+        return;
+    }
     let Some(info) = app.info.clone() else {
         app.notice("No active session");
         return;
@@ -718,6 +791,7 @@ fn help_text() -> String {
         "/stats · open harness metrics overlay (/stats text prints summary)",
         "/find <text> · search transcript (Ctrl+F opens the search bar)",
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
+        "/swarm on|off · toggle shared-field/swarm mode for this session (default on)",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
         "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
@@ -793,7 +867,7 @@ mod tests {
             Handle {
                 session,
                 runtime,
-                peer,
+                peer: Some(peer),
             },
             true,
         )
@@ -815,5 +889,119 @@ mod tests {
         assert!(app.items.is_empty());
         assert!(app.active.is_some());
         assert!(!app.sessions.iter().any(|meta| meta.id == old_id));
+    }
+    #[test]
+    fn swarm_command_toggles_peer_participation_and_persists() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            Session::create(&home, temp.path(), Some("swarm"), Some("bash"), None).unwrap();
+        let id = session.meta.id.clone();
+        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer: Some(peer),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(app.swarm_enabled());
+
+        let meta_path = home.session_dir(&id).join("meta.json");
+        handle_command(&mut app, "/swarm off");
+        assert!(!app.swarm_enabled());
+        assert!(app.active.as_ref().unwrap().peer.is_none());
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert_eq!(meta["swarm"], false);
+
+        handle_command(&mut app, "/swarm on");
+        assert!(app.swarm_enabled());
+        assert!(app.active.as_ref().unwrap().peer.is_some());
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert_eq!(meta["swarm"], true);
+
+        handle_command(&mut app, "/swarm");
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("swarm is on")),
+            "{:?}",
+            app.notices.last()
+        );
+    }
+    #[test]
+    fn peer_message_wake_is_deduped_and_skips_seen_messages() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::peering::Message;
+        use crate::tui::state::{App, Handle};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            Session::create(&home, temp.path(), Some("wake"), Some("bash"), None).unwrap();
+        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer: Some(peer),
+            },
+            true,
+        )
+        .unwrap();
+        assert!(app.swarm_enabled());
+        let message = |id: &str| Message {
+            id: id.to_string(),
+            from: "peer".to_string(),
+            from_name: "scout".to_string(),
+            to: "*".to_string(),
+            text: "hello".to_string(),
+            timestamp_ms: 0,
+        };
+        app.messages.push(message("m1"));
+        assert!(app.next_peer_wake().is_some());
+        assert!(app.next_peer_wake().is_none());
+
+        let dir = app.info.as_ref().unwrap().dir.clone();
+        crate::peering::mark_messages_read(&dir, &["m1".to_string()]).unwrap();
+        app.peer_wake_seen.clear();
+        assert!(app.next_peer_wake().is_none());
+
+        app.messages.push(message("m2"));
+        assert!(app.next_peer_wake().is_some());
+        app.swarm = false;
+        app.messages.push(message("m3"));
+        assert!(app.next_peer_wake().is_none());
     }
 }

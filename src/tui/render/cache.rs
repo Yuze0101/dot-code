@@ -126,6 +126,11 @@ pub(super) fn item_key(item: &Item, spinner: &str) -> u64 {
             6u8.hash(&mut hasher);
             text.hash(&mut hasher);
         }
+        Item::PeerMessage { from, text } => {
+            9u8.hash(&mut hasher);
+            from.hash(&mut hasher);
+            text.hash(&mut hasher);
+        }
         Item::ContextEdited { accepted, text } => {
             7u8.hash(&mut hasher);
             accepted.hash(&mut hasher);

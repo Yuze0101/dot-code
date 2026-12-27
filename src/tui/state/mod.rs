@@ -6,7 +6,7 @@ use crate::core::edits::{
     FileEdit, edit_totals, merge_file_edits, parse_diff_edits, read_session_edits,
 };
 use crate::core::images::{self, ImageSummary, PreparedImage};
-use crate::core::metrics::{aggregate, read_session_metrics};
+use crate::core::metrics::{StatsSummary, aggregate, format_duration, read_session_metrics};
 use crate::core::provider::ModelInfo;
 use crate::core::session::TranscriptStore;
 use crate::core::steer::{SteerMessage, SteerQueue};
@@ -32,7 +32,7 @@ use self::adapter::*;
 pub struct Handle {
     pub session: Session,
     pub runtime: CodeModeRuntime,
-    pub peer: PeerSession,
+    pub peer: Option<PeerSession>,
 }
 
 pub enum TuiMessage {
@@ -148,8 +148,8 @@ pub struct ListOverlay {
     pub items: Vec<OverlayItem>,
     pub filtered: Vec<usize>,
     pub selected: usize,
-    pub stats: Option<crate::core::metrics::StatsSummary>,
-    pub sparkline: Vec<u64>,
+    pub stats: Option<StatsSummary>,
+    pub item_stats: Vec<Option<StatsSummary>>,
     pub detail_scroll: usize,
 }
 
@@ -162,7 +162,7 @@ impl ListOverlay {
             filtered: Vec::new(),
             selected: 0,
             stats: None,
-            sparkline: Vec::new(),
+            item_stats: Vec::new(),
             detail_scroll: 0,
         };
         overlay.refilter();
@@ -527,6 +527,10 @@ pub enum Item {
     Notice(String),
     Error(String),
     PeerConflict(String),
+    PeerMessage {
+        from: String,
+        text: String,
+    },
     ContextEdited {
         accepted: bool,
         text: String,
@@ -705,6 +709,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         usage: "/queue",
         description: "manage queued follow-up messages",
         takes_arg: false,
+    },
+    SlashCommand {
+        name: "swarm",
+        usage: "/swarm on|off",
+        description: "toggle shared-field/swarm mode for this session",
+        takes_arg: true,
     },
     SlashCommand {
         name: "peers",
@@ -1070,6 +1080,8 @@ pub struct App {
     pub extra_dirs: Vec<PathBuf>,
     pub tx: Sender<TuiMessage>,
     pub active: Option<Handle>,
+    /// Whether this session currently participates in the shared field/swarm.
+    pub swarm: bool,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
     pub items: ItemList,
@@ -1085,6 +1097,8 @@ pub struct App {
     pub peers: Vec<MemberInfo>,
     pub messages: Vec<Message>,
     pub peer_alerts: Vec<String>,
+    /// Peer message ids that already auto-woke this TUI session.
+    pub peer_wake_seen: BTreeSet<String>,
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
     pub search: Option<SearchState>,
@@ -1150,6 +1164,7 @@ impl App {
             extra_dirs,
             tx,
             active: None,
+            swarm: true,
             info: None,
             running: None,
             items: ItemList::default(),
@@ -1165,6 +1180,7 @@ impl App {
             peers: Vec::new(),
             messages: Vec::new(),
             peer_alerts: Vec::new(),
+            peer_wake_seen: BTreeSet::new(),
             peers_overlay: None,
             stats_overlay: None,
             search: None,
@@ -1701,6 +1717,7 @@ impl App {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
+        self.swarm = handle.peer.is_some();
         self.active = Some(handle);
         self.refresh_context();
         if reload_history {
@@ -2224,176 +2241,57 @@ last edit: {}",
         let Some(info) = self.info.as_ref() else {
             return Err("No active session".to_string());
         };
-        let records = read_session_metrics(&info.dir);
-        if records.is_empty() {
-            return Err("No harness metrics recorded yet for this session".to_string());
+        let (all_summary, scopes) =
+            collect_stats_scopes(&self.home, &info.session_id, &info.title, &info.dir);
+        if scopes.is_empty() {
+            return Err("No harness metrics recorded yet".to_string());
         }
-        let summary = aggregate(&records);
         let mut items = Vec::new();
-        for record in records.iter().rev() {
-            let label = format!(
-                "{} · {} steps · {:.2}s · {} calls",
-                record.status,
-                record.steps,
-                record.duration_ms as f64 / 1000.0,
-                record.tool_calls.len()
-            );
-            let mut detail = String::new();
-            detail.push_str("session\n");
-            detail.push_str(&format!("  id      {}\n", record.session_id));
-            detail.push_str(&format!("  model   {}\n", record.model));
-            detail.push_str(&format!(
-                "  modes   {} ({})\n",
-                record.tools_enabled.join(", "),
-                if record.auto_tools { "auto" } else { "fixed" }
-            ));
-            detail.push_str(&format!(
-                "  effort  {}\n",
-                record.effort.as_deref().unwrap_or("auto")
-            ));
-            detail.push_str(&format!(
-                "  time    {:.2}s · {} steps\n\n",
-                record.duration_ms as f64 / 1000.0,
-                record.steps
-            ));
-
-            detail.push_str("usage\n");
-            detail.push_str(&format!(
-                "  tokens  in {} · out {} · cached {}\n",
-                compact_count(record.usage.input_tokens),
-                compact_count(record.usage.output_tokens),
-                compact_count(record.usage.cached_tokens)
-            ));
-            let cache_rate = if record.usage.input_tokens > 0 {
-                record.usage.cached_tokens as f64 / record.usage.input_tokens as f64 * 100.0
-            } else {
-                0.0
-            };
-            let request_ms: u64 = record
-                .requests
-                .iter()
-                .map(|request| request.duration_ms)
-                .sum();
-            let token_rate = if request_ms > 0 {
-                record.usage.output_tokens as f64 / (request_ms as f64 / 1000.0)
-            } else {
-                0.0
-            };
-            detail.push_str(&format!(
-                "  cache   {:.1}% · speed {:.1} tok/s\n",
-                cache_rate, token_rate
-            ));
-            detail.push_str(&format!(
-                "  cost    {}\n\n",
-                record
-                    .cost_usd
-                    .map(|cost| format!("${cost:.4}"))
-                    .unwrap_or_else(|| "n/a".to_string())
-            ));
-
-            detail.push_str("conflicts\n");
-            detail.push_str(&format!(
-                "  stale {} · posthoc {}\n",
-                record.stale_conflicts, record.posthoc_conflicts
-            ));
-            detail.push_str(&format!(
-                "  retries {} · provider errors {}\n",
-                record.provider_retries, record.provider_errors
-            ));
-            detail.push_str(&format!(
-                "  context reloads {} · rollbacks {} · effort changes {}\n\n",
-                record.context_reloads, record.context_rollbacks, record.effort_changes
-            ));
-            if record.edited_files > 0 || record.lines_added > 0 || record.lines_removed > 0 {
-                detail.push_str(&format!(
-                    "edited files {} · +{} -{}\n\n",
-                    record.edited_files, record.lines_added, record.lines_removed
-                ));
-            }
-
-            detail.push_str(&format!("requests ({})\n", record.requests.len()));
-            for request in &record.requests {
-                let first = request
-                    .first_delta_ms
-                    .map(|ms| format!("{:.2}s", ms as f64 / 1000.0))
-                    .unwrap_or_else(|| "-".to_string());
-                let speed = request.output_tokens_per_sec();
-                detail.push_str(&format!(
-                    "  step {} · {:.2}s · {:.1} tok/s · first {}\n",
-                    request.step,
-                    request.duration_ms as f64 / 1000.0,
-                    speed,
-                    first
-                ));
-                detail.push_str(&format!(
-                    "    calls {} · in {} · out {} · cached {}\n",
-                    request.tool_calls,
-                    compact_count(request.input_tokens),
-                    compact_count(request.output_tokens),
-                    compact_count(request.cached_tokens)
-                ));
-                detail.push_str(&format!(
-                    "    text {}c · reasoning {}c\n",
-                    request.text_chars, request.reasoning_chars
-                ));
-            }
-            detail.push('\n');
-            detail.push_str(&format!("tools ({})\n", record.tool_calls.len()));
-            for call in &record.tool_calls {
-                let ok = call.status == 0 && !call.conflict;
-                detail.push_str(&format!("  {}:{}\n", call.tool, call.action));
-                detail.push_str(&format!(
-                    "    {} · {:.0}ms\n",
-                    if ok { "ok" } else { "failed" },
-                    call.duration_ms
-                ));
-                if !call.description.is_empty() {
-                    detail.push_str(&format!("    desc {}\n", call.description));
-                }
-                detail.push_str(&format!(
-                    "    code {}c/{}l · out {}c · edit {}\n",
-                    call.code_chars, call.code_lines, call.output_chars, call.editing_count
-                ));
-                if call.files_edited > 0 || call.lines_added > 0 || call.lines_removed > 0 {
-                    detail.push_str(&format!(
-                        "    files {} · +{} -{}\n",
-                        call.files_edited, call.lines_added, call.lines_removed
-                    ));
-                }
-                let mut flags = Vec::new();
-                if let Some(timeout) = call.timeout_s {
-                    flags.push(format!("timeout {timeout}s"));
-                }
-                if call.conflict {
-                    flags.push("stale-rejected".to_string());
-                }
-                if call.posthoc_conflict {
-                    flags.push("posthoc".to_string());
-                }
-                if call.bindings_count > 0 {
-                    flags.push(format!("bindings {}", call.bindings_count));
-                }
-                if call.has_table {
-                    flags.push("table".to_string());
-                }
-                if !flags.is_empty() {
-                    detail.push_str(&format!("    {}\n", flags.join(" · ")));
-                }
-            }
+        let mut item_stats = Vec::new();
+        items.push(OverlayItem {
+            section: "Scope",
+            label: "all sessions".to_string(),
+            detail: stats_scope_detail("all sessions", &all_summary, Some(&scopes)),
+            badge: format!("{} sessions", scopes.len()),
+            summary: stats_item_summary(&all_summary),
+            timestamp_ms: None,
+            peer_online: None,
+        });
+        item_stats.push(Some(all_summary.clone()));
+        let mut current_index = None;
+        for scope in &scopes {
+            let index = items.len();
+            let short: String = scope.id.chars().take(8).collect();
             items.push(OverlayItem {
-                section: "Turns",
-                label,
-                detail,
-                badge: format!("turn #{}", record.turn),
-                summary: String::new(),
-                timestamp_ms: Some(record.started_at_ms),
+                section: "Sessions",
+                label: format!("{short} · {}", scope.title),
+                detail: stats_scope_detail(
+                    &format!("session {short} · {}", scope.title),
+                    &scope.summary,
+                    None,
+                ),
+                badge: if scope.is_current {
+                    "current".to_string()
+                } else {
+                    String::new()
+                },
+                summary: stats_item_summary(&scope.summary),
+                timestamp_ms: None,
                 peer_online: None,
             });
+            item_stats.push(Some(scope.summary.clone()));
+            if scope.is_current {
+                current_index = Some(index);
+            }
         }
-        let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
         let mut overlay = ListOverlay::new(OverlayKind::Stats, items);
-        overlay.stats = Some(summary);
-        overlay.sparkline = durations;
+        overlay.stats = Some(all_summary);
+        overlay.item_stats = item_stats;
+        if let Some(index) = current_index
+            && let Some(position) = overlay.filtered.iter().position(|&item| item == index)
+        {
+            overlay.selected = position;
+        }
         self.stats_overlay = Some(overlay);
         Ok(())
     }
@@ -2715,9 +2613,15 @@ last edit: {}",
                 let runtime = session
                     .runtime(&self.extra_dirs)
                     .map_err(|error| format!("cannot start runtime: {error}"))?;
-                let peer = session
-                    .open_peer(&self.home)
-                    .map_err(|error| format!("cannot join peers: {error}"))?;
+                let peer = if session.meta.swarm {
+                    Some(
+                        session
+                            .open_peer(&self.home)
+                            .map_err(|error| format!("cannot join peers: {error}"))?,
+                    )
+                } else {
+                    None
+                };
                 let title = session.meta.title.clone();
                 self.install_session(
                     Handle {
@@ -2755,6 +2659,71 @@ last edit: {}",
                 self.models.clear();
             }
         }
+    }
+
+    pub fn swarm_enabled(&self) -> bool {
+        self.swarm
+    }
+
+    /// Newest unread peer message that has not yet auto-woken this session.
+    /// Each message wakes at most once; failed/cancelled turns keep it unread
+    /// for manual handling but do not loop forever.
+    pub fn next_peer_wake(&mut self) -> Option<Message> {
+        if self.running.is_some() || !self.swarm_enabled() {
+            return None;
+        }
+        let dir = self.info.as_ref()?.dir.clone();
+        let seen = crate::peering::read_seen(&dir);
+        let message = self
+            .messages
+            .iter()
+            .rev()
+            .find(|message| {
+                !seen.message_read.contains(&message.id)
+                    && !self.peer_wake_seen.contains(&message.id)
+            })?
+            .clone();
+        self.peer_wake_seen.insert(message.id.clone());
+        Some(message)
+    }
+
+    pub fn set_swarm(&mut self, enabled: bool) -> Result<String, String> {
+        let Some(handle) = self.active.as_mut() else {
+            return Err("No active session".to_string());
+        };
+        if enabled == handle.peer.is_some() {
+            self.swarm = enabled;
+            return Ok(if enabled {
+                "swarm is already on".to_string()
+            } else {
+                "swarm is already off".to_string()
+            });
+        }
+        if enabled {
+            let peer = handle
+                .session
+                .open_peer(&self.home)
+                .map_err(|error| format!("cannot join shared field: {error}"))?;
+            handle
+                .session
+                .set_swarm(true)
+                .map_err(|error| format!("cannot save session: {error}"))?;
+            handle.peer = Some(peer);
+        } else {
+            handle
+                .session
+                .set_swarm(false)
+                .map_err(|error| format!("cannot save session: {error}"))?;
+            let peer = handle.peer.take();
+            drop(peer);
+        }
+        self.swarm = enabled;
+        self.refresh_peers();
+        Ok(if enabled {
+            "swarm on · joined workspace shared field".to_string()
+        } else {
+            "swarm off · no shared-field snapshot, peers or conflicts".to_string()
+        })
     }
 
     pub fn refresh_peers(&mut self) {
@@ -3010,7 +2979,7 @@ last edit: {}",
                             cell.status = status;
                             cell.duration_ms = duration_ms;
                             cell.output_path = output_path;
-                            cell.output = output_preview;
+                            cell.output = conflict_ui_output(&output_preview);
                             cell.bindings = bindings;
                             cell.table = table;
                             cell.conflict = conflict;
@@ -3072,11 +3041,12 @@ last edit: {}",
                 self.refresh_context();
             }
             AgentEvent::PeerConflict { message } => {
-                self.peer_alerts.push(message.clone());
+                // Conflict guidance is model-facing tool output; keep it in the
+                // transcript for the model, but do not show it in the UI.
+                self.peer_alerts.push(conflict_ui_alert(&message));
                 if self.peer_alerts.len() > 20 {
                     self.peer_alerts.remove(0);
                 }
-                self.items.push(Item::PeerConflict(message));
                 self.refresh_peers();
             }
             AgentEvent::Notice { message } => {
@@ -3201,6 +3171,200 @@ last edit: {}",
         Ok(())
     }
 }
+pub(super) struct StatsScope {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) is_current: bool,
+    pub(super) summary: StatsSummary,
+}
+
+/// Gather per-session metric scopes (current session first) and the aggregate
+/// across every session that has recorded metrics.
+pub(super) fn collect_stats_scopes(
+    home: &Home,
+    current_id: &str,
+    current_title: &str,
+    current_dir: &std::path::Path,
+) -> (StatsSummary, Vec<StatsScope>) {
+    let mut sessions: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+    let mut seen_current = false;
+    for meta in Session::list(home).unwrap_or_default() {
+        let dir = if meta.id == current_id {
+            seen_current = true;
+            current_dir.to_path_buf()
+        } else {
+            home.session_dir(&meta.id)
+        };
+        sessions.push((meta.id, meta.title, dir));
+    }
+    if !seen_current {
+        sessions.insert(
+            0,
+            (
+                current_id.to_string(),
+                current_title.to_string(),
+                current_dir.to_path_buf(),
+            ),
+        );
+    }
+    let mut all_records = Vec::new();
+    let mut scopes: Vec<StatsScope> = Vec::new();
+    for (id, title, dir) in sessions {
+        let records = read_session_metrics(&dir);
+        if records.is_empty() {
+            continue;
+        }
+        all_records.extend(records.iter().cloned());
+        scopes.push(StatsScope {
+            is_current: id == current_id,
+            summary: aggregate(&records),
+            id,
+            title,
+        });
+    }
+    scopes.sort_by(|a, b| b.is_current.cmp(&a.is_current));
+    (aggregate(&all_records), scopes)
+}
+
+fn stats_item_summary(summary: &StatsSummary) -> String {
+    format!(
+        "tokens {} · cost {} · time {}",
+        compact_count(summary.input_tokens + summary.output_tokens),
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        },
+        format_duration(summary.duration_ms),
+    )
+}
+
+/// Session-level stats detail shared by the stats overlay and /stats text.
+/// Deliberately omits per-turn breakdowns; all numbers are aggregated per scope.
+pub(super) fn stats_scope_detail(
+    scope: &str,
+    summary: &StatsSummary,
+    sessions: Option<&[StatsScope]>,
+) -> String {
+    let mut detail = String::new();
+    detail.push_str(&format!("scope    {scope}\n"));
+    if let Some(sessions) = sessions {
+        detail.push_str(&format!("sessions {}\n", sessions.len()));
+    }
+    if !summary.by_model.is_empty() {
+        detail.push_str("models\n");
+        for (model, stats) in &summary.by_model {
+            detail.push_str(&format!(
+                "  {} · requests {} · tokens {} / {} · {}\n",
+                model,
+                stats.requests,
+                compact_count(stats.input_tokens),
+                compact_count(stats.output_tokens),
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    detail.push_str(&format!(
+        "time     total {} · model {} · tools {}\n",
+        format_duration(summary.duration_ms),
+        format_duration(summary.model_request_ms),
+        format_duration(summary.tool_time_ms),
+    ));
+    detail.push_str(&format!(
+        "tokens   in {} · out {} · cached {} ({:.1}%) · {:.1} tok/s · cost {}\n",
+        compact_count(summary.input_tokens),
+        compact_count(summary.output_tokens),
+        compact_count(summary.cached_tokens),
+        summary.cache_hit_rate * 100.0,
+        summary.output_tokens_per_sec,
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        },
+    ));
+    detail.push_str(&format!(
+        "requests {} · avg {}{} · retries {} · provider errors {}\n",
+        summary.model_requests,
+        format_duration(summary.avg_request_ms.round() as u64),
+        summary
+            .avg_first_delta_ms
+            .map(|first| format!(" · first delta {}", format_duration(first.round() as u64)))
+            .unwrap_or_default(),
+        summary.provider_retries,
+        summary.provider_errors,
+    ));
+    detail.push_str(&format!(
+        "calls    {} · conflicts stale {} · posthoc {}\n",
+        summary.tool_calls, summary.stale_conflicts, summary.posthoc_conflicts,
+    ));
+    detail.push_str(&format!(
+        "context  reloads {} · rollbacks {} · effort changes {}\n",
+        summary.context_reloads, summary.context_rollbacks, summary.effort_changes,
+    ));
+    if summary.edited_files > 0 || summary.lines_added > 0 || summary.lines_removed > 0 {
+        detail.push_str(&format!(
+            "edited   {} files · +{} -{}\n",
+            summary.edited_files, summary.lines_added, summary.lines_removed,
+        ));
+    }
+    if !summary.by_action_category.is_empty() {
+        detail.push_str("\nactions\n");
+        for (category, stats) in &summary.by_action_category {
+            detail.push_str(&format!(
+                "  {:<9} {} calls · {} ok · {} failed · {}\n",
+                category,
+                stats.calls,
+                stats.ok,
+                stats.failed,
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    if !summary.by_tool.is_empty() {
+        detail.push_str("\ntools\n");
+        for (tool, stats) in &summary.by_tool {
+            detail.push_str(&format!(
+                "  {:<10} {} calls · {} ok · {} failed · {} conflict · {}\n",
+                tool,
+                stats.calls,
+                stats.ok,
+                stats.failed,
+                stats.conflicts,
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    if !summary.by_tool_action.is_empty() {
+        detail.push_str("\ntool actions\n");
+        for (key, stats) in &summary.by_tool_action {
+            detail.push_str(&format!(
+                "  {} · {} calls · {} ok · {} failed · {} conflict\n",
+                key, stats.calls, stats.ok, stats.failed, stats.conflicts,
+            ));
+        }
+    }
+    if let Some(sessions) = sessions {
+        detail.push_str("\nsessions\n");
+        for scope in sessions {
+            let short: String = scope.id.chars().take(8).collect();
+            detail.push_str(&format!(
+                "  {} {} · tokens {} · cost {} · {}\n",
+                short,
+                scope.title,
+                compact_count(scope.summary.input_tokens + scope.summary.output_tokens),
+                if scope.summary.priced_turns > 0 {
+                    format!("${:.4}", scope.summary.cost_usd)
+                } else {
+                    "n/a".to_string()
+                },
+                format_duration(scope.summary.duration_ms),
+            ));
+        }
+    }
+    detail
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3380,6 +3544,24 @@ mod slash_tests {
             ..Default::default()
         };
         crate::core::metrics::append_turn_metrics(&dir, &mut record).unwrap();
+        let other = Session::create(
+            &home,
+            temp.path(),
+            Some("other"),
+            Some("bash"),
+            Some("other-model"),
+        )
+        .unwrap();
+        let other_dir = other.dir.clone();
+        drop(other);
+        let mut other_record = crate::core::metrics::TurnMetrics {
+            version: 1,
+            model: "other-model".into(),
+            status: "completed".into(),
+            duration_ms: 800,
+            ..Default::default()
+        };
+        crate::core::metrics::append_turn_metrics(&other_dir, &mut other_record).unwrap();
         let (tx, _rx) = channel();
         let mut app = App::new(
             home,
@@ -3402,11 +3584,33 @@ mod slash_tests {
         });
         app.open_stats_overlay().unwrap();
         let overlay = app.stats_overlay.as_ref().unwrap();
-        assert_eq!(overlay.items.len(), 1);
+        assert_eq!(overlay.items.len(), 3, "all sessions + two single sessions");
+        assert_eq!(overlay.items[0].label, "all sessions");
+        assert!(
+            overlay.items[0].detail.contains("sessions 2"),
+            "all-sessions scope aggregates every session"
+        );
+        assert_eq!(overlay.items[0].section, "Scope");
+        assert!(
+            overlay
+                .items
+                .iter()
+                .all(|item| !item.label.to_lowercase().contains("turn")),
+            "stats must not expose a turn-level list"
+        );
+        assert!(
+            overlay
+                .items
+                .iter()
+                .all(|item| !item.detail.to_lowercase().contains("turn")),
+            "stats detail is session-level"
+        );
+        assert_eq!(overlay.selected_item().unwrap().badge, "current");
         let detail = &overlay.selected_item().unwrap().detail;
-        assert!(detail.contains("model   fake-model"));
+        assert!(detail.contains("fake-model"));
         assert!(detail.contains("bash:eval"));
-        assert!(detail.contains("test run"));
+        assert!(!detail.contains("test run"));
+        assert!(overlay.item_stats.iter().all(Option::is_some));
         let overlay = app.stats_overlay.as_mut().unwrap();
         overlay.push_char('z');
         overlay.push_char('z');
@@ -3415,7 +3619,7 @@ mod slash_tests {
         overlay.backspace();
         overlay.backspace();
         overlay.backspace();
-        assert_eq!(overlay.filtered.len(), 1);
+        assert_eq!(overlay.filtered.len(), 3);
     }
 
     #[test]
@@ -3439,7 +3643,7 @@ mod slash_tests {
             Handle {
                 session,
                 runtime,
-                peer,
+                peer: Some(peer),
             },
             true,
         )
@@ -3819,6 +4023,83 @@ mod slash_tests {
             _ => panic!("expected activity"),
         };
         assert!(activity.expanded);
+    }
+
+    #[test]
+    fn conflict_guidance_is_hidden_from_the_transcript_ui() {
+        let guidance = "[conflict] Changed on disk since you last saw them: src/tui/state/mod.rs. Re-read before editing.";
+        assert_eq!(conflict_ui_output(guidance), "");
+        let with_diff = format!("{guidance}\n@@ -1 +1 @@\n-old\n+new");
+        assert_eq!(conflict_ui_output(&with_diff), "@@ -1 +1 @@\n-old\n+new");
+        assert_eq!(
+            conflict_ui_alert(guidance),
+            "edit conflict: src/tui/state/mod.rs"
+        );
+        assert!(
+            !conflict_ui_alert(
+                "[peer conflict] Peer a also changed x.rs. Re-read the current file."
+            )
+            .contains("Re-read")
+        );
+
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "javascript".into(),
+            action: "eval".into(),
+            description: "edit".into(),
+            code: "edit()".into(),
+            editing: vec!["src/tui/state/mod.rs".into()],
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "javascript".into(),
+            action: "eval".into(),
+            status: 1,
+            duration_ms: 0,
+            output_path: String::new(),
+            output_preview: guidance.into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: true,
+            edits: Vec::new(),
+        });
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            other => panic!("expected turn, got {other:?}"),
+        };
+        let cells = cells_of_turn(turn);
+        assert!(cells[0].conflict);
+        assert!(
+            !cells[0].output.contains("Re-read") && !cells[0].output.contains("Changed on disk"),
+            "conflict guidance must not be rendered in the tool cell: {:?}",
+            cells[0].output
+        );
+
+        let before = app.items.len();
+        app.apply_event(AgentEvent::PeerConflict {
+            message: guidance.into(),
+        });
+        assert_eq!(
+            app.items.len(),
+            before,
+            "conflict guidance must not become a transcript item"
+        );
+        assert!(
+            app.peer_alerts
+                .iter()
+                .all(|alert| !alert.contains("Re-read before editing.")),
+            "conflict alerts must not expose retry instructions"
+        );
+        assert!(
+            app.peer_alerts
+                .iter()
+                .any(|alert| alert == "edit conflict: src/tui/state/mod.rs")
+        );
     }
 
     #[test]
@@ -4253,7 +4534,7 @@ mod slash_tests {
             Handle {
                 session,
                 runtime,
-                peer,
+                peer: Some(peer),
             },
             true,
         )

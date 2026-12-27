@@ -22,6 +22,54 @@ pub(super) fn session_manager_items(
         .collect()
 }
 
+/// Conflict tool output carries model-directed guidance ("Re-read before
+/// editing."). Keep only the diff tail (if any) for UI display; the full
+/// message stays in transcript.json for the model.
+pub(super) fn conflict_ui_output(output: &str) -> String {
+    if !output.starts_with("[conflict]") {
+        return output.to_string();
+    }
+    output
+        .lines()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
+/// Compact conflict text for diagnostics such as /peers alerts, without the
+/// model-directed retry guidance.
+pub(super) fn conflict_ui_alert(message: &str) -> String {
+    let first = message.lines().next().unwrap_or("");
+    let mut paths: Vec<&str> = Vec::new();
+    if let Some(rest) = first.strip_prefix("[conflict] ") {
+        if let Some(rest) = rest.strip_prefix("Changed on disk since you last saw them: ")
+            && let Some((list, _)) = rest.split_once(". Re-read before editing.")
+        {
+            paths.extend(list.split(", "));
+        }
+        if let Some(rest) = rest.split("A peer changed ").nth(1)
+            && let Some((list, _)) = rest.split_once(". Re-read before editing.")
+        {
+            paths.extend(list.split(", "));
+        }
+    }
+    if !paths.is_empty() {
+        return format!("edit conflict: {}", paths.join(", "));
+    }
+    first
+        .replace("[conflict]", "")
+        .replace("[peer conflict]", "")
+        .replace("Re-read before editing.", "")
+        .replace("Re-read the current file.", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
+}
+
 pub(super) fn context_picker_items(context_items: &[serde_json::Value]) -> Vec<PickerItem> {
     context_items
         .iter()
@@ -203,8 +251,24 @@ pub(super) enum ParsedEntry {
         text: String,
         images: Vec<ImageSummary>,
     },
+    PeerMessage {
+        from: String,
+        text: String,
+    },
     Assistant(String),
     Cell(CellView),
+}
+
+const PEER_PROMPT_PREFIX: &str = "[peer message from ";
+
+pub(super) fn parse_peer_prompt(text: &str) -> Option<(String, String)> {
+    let rest = text.strip_prefix(PEER_PROMPT_PREFIX)?;
+    let (from, body) = rest.split_once("]\n")?;
+    let from = from.trim();
+    if from.is_empty() {
+        return None;
+    }
+    Some((from.to_string(), body.to_string()))
 }
 
 pub fn history_from_session(session: &Session) -> Vec<Item> {
@@ -233,7 +297,11 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                 let text = context::item_text(item);
                 let images = user_message_images(item);
                 if role == "user" && (!text.trim().is_empty() || !images.is_empty()) {
-                    entries.push(ParsedEntry::User { text, images });
+                    if let Some((from, body)) = parse_peer_prompt(&text) {
+                        entries.push(ParsedEntry::PeerMessage { from, text: body });
+                    } else {
+                        entries.push(ParsedEntry::User { text, images });
+                    }
                 } else if role == "assistant" && !text.trim().is_empty() {
                     if let Some(ParsedEntry::Assistant(existing)) = entries.last_mut() {
                         existing.push_str(&text);
@@ -318,16 +386,17 @@ pub fn history_from_session(session: &Session) -> Vec<Item> {
                     .and_then(|value| value.as_str())
                     .unwrap_or("")
                     .to_string();
+                let conflict = output.starts_with("[conflict]");
                 let failed = output.starts_with("[exit status")
-                    || output.starts_with("[conflict]")
+                    || conflict
                     || output.starts_with("[worker error]")
                     || output.starts_with("[invalid editing paths]");
                 if let Some(ParsedEntry::Cell(cell)) = entries.iter_mut().rev().find(
                     |entry| matches!(entry, ParsedEntry::Cell(cell) if cell.call_id == call_id),
                 ) {
                     cell.status = if failed { 1 } else { 0 };
-                    cell.output = output;
-                    cell.conflict = cell.output.starts_with("[conflict]");
+                    cell.output = conflict_ui_output(&output);
+                    cell.conflict = conflict;
                     cell.edits = edits_map
                         .get(call_id)
                         .cloned()
@@ -352,16 +421,32 @@ pub(super) fn build_history_items(
     let mut metric_index = 0usize;
     let mut index = 0usize;
     while index < entries.len() {
-        if let ParsedEntry::User { text, images } = &entries[index] {
-            items.push(Item::User {
-                text: text.clone(),
-                images: images.clone(),
-            });
-            index += 1;
-            continue;
+        match &entries[index] {
+            ParsedEntry::User { text, images } => {
+                items.push(Item::User {
+                    text: text.clone(),
+                    images: images.clone(),
+                });
+                index += 1;
+                continue;
+            }
+            ParsedEntry::PeerMessage { from, text } => {
+                items.push(Item::PeerMessage {
+                    from: from.clone(),
+                    text: text.clone(),
+                });
+                index += 1;
+                continue;
+            }
+            _ => {}
         }
         let start = index;
-        while index < entries.len() && !matches!(entries[index], ParsedEntry::User { .. }) {
+        while index < entries.len()
+            && !matches!(
+                entries[index],
+                ParsedEntry::User { .. } | ParsedEntry::PeerMessage { .. }
+            )
+        {
             index += 1;
         }
         let segment = &entries[start..index];
@@ -410,7 +495,7 @@ pub(super) fn build_history_items(
                     turn.push_cell(cell.clone());
                     cells_seen += 1;
                 }
-                ParsedEntry::User { .. } => {}
+                ParsedEntry::User { .. } | ParsedEntry::PeerMessage { .. } => {}
             }
         }
         while block_index < blocks.len() {
@@ -431,4 +516,18 @@ pub(super) fn build_history_items(
         items.push(Item::Turn(turn));
     }
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_peer_prompt;
+
+    #[test]
+    fn peer_prompt_prefix_parses_from_and_body() {
+        let (from, body) = parse_peer_prompt("[peer message from scout]\nhello\nworld").unwrap();
+        assert_eq!(from, "scout");
+        assert_eq!(body, "hello\nworld");
+        assert!(parse_peer_prompt("normal user text").is_none());
+        assert!(parse_peer_prompt("[peer message from ]\nbody").is_none());
+    }
 }

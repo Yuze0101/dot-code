@@ -1,6 +1,6 @@
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
-use crate::core::metrics::{format_duration, progress_bar, sparkline};
+use crate::core::metrics::{format_duration, progress_bar};
 use crate::tui::markdown::render_markdown;
 use crate::tui::state::{
     ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion, Composer,
