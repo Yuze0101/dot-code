@@ -56,10 +56,7 @@ fn cmd_quit(app: &mut App, _rest: &str) {
     app.should_quit = true;
 }
 
-fn cmd_new(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
+fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, String> {
     let cwd = app
         .info
         .as_ref()
@@ -76,55 +73,45 @@ fn cmd_new(app: &mut App, rest: &str) {
                 .clone()
                 .unwrap_or_else(|| "auto".to_string())
         });
-    let title = (!rest.is_empty()).then_some(rest);
-    let mut session = match Session::create(
+    let mut session = Session::create(
         &app.home,
         &cwd,
         title,
         Some(&tool),
         current_model.as_deref(),
-    ) {
-        Ok(session) => session,
-        Err(error) => {
-            app.notice(format!("cannot create session: {error}"));
-            return;
-        }
-    };
+    )
+    .map_err(|error| format!("cannot create session: {error}"))?;
     if let Some(effort) = app.current_effort() {
         let _ = session.set_reasoning_effort(Some(&effort));
     }
-    let runtime = match session.runtime(&app.extra_dirs) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            app.notice(format!("cannot start runtime: {error}"));
-            return;
-        }
-    };
-    let peer = match session.open_peer(&app.home) {
-        Ok(peer) => peer,
-        Err(error) => {
-            app.notice(format!("cannot join peers: {error}"));
-            return;
-        }
-    };
+    let runtime = session
+        .runtime(&app.extra_dirs)
+        .map_err(|error| format!("cannot start runtime: {error}"))?;
+    let peer = session
+        .open_peer(&app.home)
+        .map_err(|error| format!("cannot join peers: {error}"))?;
+    let id = session.meta.id.clone();
     app.items.clear();
-    if let Err(error) = app.install_session(
+    app.install_session(
         Handle {
             session,
             runtime,
             peer,
         },
         true,
-    ) {
-        app.notice(error);
+    )?;
+    Ok(id)
+}
+
+fn cmd_new(app: &mut App, rest: &str) {
+    if !require_idle(app) {
+        return;
     }
-    app.notice(format!(
-        "new session {}",
-        app.info
-            .as_ref()
-            .map(|info| info.session_id.clone())
-            .unwrap_or_default()
-    ));
+    let title = (!rest.is_empty()).then_some(rest);
+    match start_new_session(app, title) {
+        Ok(id) => app.notice(format!("new session {id}")),
+        Err(error) => app.notice(error),
+    }
 }
 
 fn cmd_sessions(app: &mut App, _rest: &str) {
@@ -464,12 +451,37 @@ fn cmd_drop(app: &mut App, rest: &str) {
     if !require_idle(app) {
         return;
     }
-    match rest.parse::<usize>() {
-        Ok(number) if number >= 1 => match app.drop_context_item(number - 1) {
-            Ok(()) => app.notice(format!("removed transcript item {number}")),
-            Err(error) => app.notice(format!("drop failed: {error}")),
-        },
-        _ => app.notice("Usage: /drop <1-based transcript item index>"),
+    let Some(info) = app.info.clone() else {
+        app.notice("No active session");
+        return;
+    };
+    let old_id = info.session_id;
+    let old_short: String = old_id.chars().take(8).collect();
+    // Release the session lock and peering lease before deleting the session
+    // directory; Session::remove also clears the deleted session's member entry.
+    drop(app.active.take());
+    if let Err(error) = Session::remove(&app.home, &old_id) {
+        app.notice(format!("drop failed: {error}"));
+        if let Ok(session) = Session::open(&app.home, &old_id) {
+            let runtime = session.runtime(&app.extra_dirs);
+            let peer = session.open_peer(&app.home);
+            if let (Ok(runtime), Ok(peer)) = (runtime, peer) {
+                let _ = app.install_session(
+                    Handle {
+                        session,
+                        runtime,
+                        peer,
+                    },
+                    false,
+                );
+            }
+        }
+        return;
+    }
+    let title = (!rest.is_empty()).then_some(rest);
+    match start_new_session(app, title) {
+        Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
+        Err(error) => app.notice(format!("dropped session {old_short}, but {error}")),
     }
 }
 
@@ -702,7 +714,7 @@ fn help_text() -> String {
         "/window <size|off> · override context window for the meter/UI (e.g. 200k, 1m)",
         "/run <tool> <code> · run a cell directly in the live notebook",
         "/context · browse transcript items; Ctrl+D/Delete removes one",
-        "/drop <n> · remove transcript item n · /restore · restore last_good.json",
+        "/drop [title] · delete current session and start a new one · /restore · restore last_good.json",
         "/stats · open harness metrics overlay (/stats text prints summary)",
         "/find <text> · search transcript (Ctrl+F opens the search bar)",
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
@@ -731,7 +743,7 @@ fn help_text() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_window_size;
+    use super::{handle_command, parse_window_size};
 
     #[test]
     fn window_sizes_support_plain_k_and_m_suffixes() {
@@ -752,5 +764,56 @@ mod tests {
         assert_eq!(parse_window_size("1.2.3m"), None);
         assert_eq!(parse_window_size("abc"), None);
         assert_eq!(parse_window_size("1e5"), None);
+    }
+
+    #[test]
+    fn drop_command_deletes_current_session_and_starts_a_new_one() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, Item};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session = Session::create(&home, temp.path(), Some("old"), Some("bash"), None).unwrap();
+        let old_id = session.meta.id.clone();
+        let old_dir = session.dir.clone();
+        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home,
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        app.items.push(Item::User {
+            text: "old transcript".into(),
+            images: Vec::new(),
+        });
+
+        handle_command(&mut app, "/drop");
+
+        assert!(
+            !old_dir.exists(),
+            "dropped session directory should be removed"
+        );
+        let info = app.info.as_ref().expect("active new session");
+        assert_ne!(info.session_id, old_id);
+        assert!(info.dir.is_dir());
+        assert!(app.items.is_empty());
+        assert!(app.active.is_some());
+        assert!(!app.sessions.iter().any(|meta| meta.id == old_id));
     }
 }

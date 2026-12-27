@@ -672,9 +672,9 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "drop",
-        usage: "/drop <n>",
-        description: "remove transcript item n from transcript.json",
-        takes_arg: true,
+        usage: "/drop [title]",
+        description: "delete this session and start a new one",
+        takes_arg: false,
     },
     SlashCommand {
         name: "clear",

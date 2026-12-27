@@ -129,7 +129,7 @@ is available. Disable it with `"check_updates": false` in `~/.dot-code/config.js
 
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`,
-`/drop <n>`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,
+`/drop [title]`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,
 `/say <id> <text>`, `/refresh`, `/quit`.
 
 ## ACP v1
