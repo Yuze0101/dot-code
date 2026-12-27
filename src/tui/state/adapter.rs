@@ -142,4 +142,3 @@ pub(super) fn truncate_inline(text: &str, max_chars: usize) -> String {
         out
     }
 }
-

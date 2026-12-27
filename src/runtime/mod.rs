@@ -15,10 +15,10 @@ use crate::peering::{
 };
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Instant;
+use std::time::SystemTime;
 
 pub struct Handle {
     pub session: Session,
@@ -41,7 +41,6 @@ pub enum WorkerEvent {
     },
 }
 
-
 pub struct TurnTask {
     pub cancel: CancelToken,
     pub steer: Option<SteerQueue>,
@@ -49,7 +48,6 @@ pub struct TurnTask {
     pub started: Instant,
     pub _join: std::thread::JoinHandle<()>,
 }
-
 
 fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
     let meta = std::fs::metadata(path).ok()?;
@@ -84,11 +82,7 @@ impl PeerInbox {
     /// not replay old history.
     pub fn seed_session(home: &Home, session: &Session) -> Self {
         let seen = read_seen(&session.dir);
-        let inbox = read_inbox(
-            home.root(),
-            Path::new(&session.meta.cwd),
-            &session.meta.id,
-        );
+        let inbox = read_inbox(home.root(), Path::new(&session.meta.cwd), &session.meta.id);
         let displayed = inbox
             .into_iter()
             .filter(|message| seen.message_read.contains(&message.id))
@@ -121,8 +115,11 @@ impl PeerInbox {
                 .iter()
                 .map(|message| message.id.clone())
                 .collect();
-            self.messages
-                .extend(batch.into_iter().filter(|message| !known.contains(&message.id)));
+            self.messages.extend(
+                batch
+                    .into_iter()
+                    .filter(|message| !known.contains(&message.id)),
+            );
         }
         self.cursor = cursor;
         let mut new_messages = Vec::new();
@@ -164,8 +161,7 @@ impl PeerInbox {
             .iter()
             .rev()
             .find(|message| {
-                !self.seen_read.contains(&message.id)
-                    && !self.wake_seen.contains(&message.id)
+                !self.seen_read.contains(&message.id) && !self.wake_seen.contains(&message.id)
             })?
             .clone();
         self.wake_seen.insert(message.id.clone());

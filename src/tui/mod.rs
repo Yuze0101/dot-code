@@ -9,16 +9,16 @@ mod widgets;
 #[cfg(test)]
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
+use crate::core::steer::SteerMessage;
 #[cfg(test)]
 use crate::core::steer::SteerQueue;
-use crate::core::steer::SteerMessage;
 use crate::host::{Config, Home, Session};
 use crate::tui::commands::handle_command;
+#[cfg(test)]
+use crate::tui::state::RunningState;
 use crate::tui::state::{
     App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
 };
-#[cfg(test)]
-use crate::tui::state::RunningState;
 use anyhow::Result;
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -322,14 +322,7 @@ fn event_loop(
                 let from = crate::tui::state::peer_message_label(&message);
                 let agent_text = format!("[peer message from {from}]\n{}", message.text);
                 app.notice(format!("peer message from {from} · starting next turn"));
-                start_turn_with_item(
-                    app,
-                    agent_text,
-                    None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                );
+                start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new(), Vec::new());
                 dirty = true;
             }
         }
@@ -350,7 +343,11 @@ fn event_loop(
                 app.last_notice_at = None;
             }
             let welcome_animating = app.items.is_empty();
-            if !pending_stream.is_empty() || app.running.is_some() || notice_expired || welcome_animating {
+            if !pending_stream.is_empty()
+                || app.running.is_some()
+                || notice_expired
+                || welcome_animating
+            {
                 flush_stream_deltas(app, &mut pending_stream);
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
@@ -397,9 +394,11 @@ fn rewind_cancelled_submission(app: &mut App) -> bool {
     if !submission.displayed {
         return false;
     }
-    if let Some(user_index) = app.items.iter().rposition(
-        |item| matches!(item, Item::User { text, .. } if *text == submission.text),
-    ) {
+    if let Some(user_index) = app
+        .items
+        .iter()
+        .rposition(|item| matches!(item, Item::User { text, .. } if *text == submission.text))
+    {
         // Remove the turn item created for this submission (immediately after
         // the user bubble), never an earlier completed turn.
         let turn_index = app.items[user_index + 1..]
@@ -1574,7 +1573,8 @@ mod tests {
             text: "my message".into(),
             images: Vec::new(),
         });
-        app.items.push(Item::Turn(crate::tui::state::TurnView::new(0, false)));
+        app.items
+            .push(Item::Turn(crate::tui::state::TurnView::new(0, false)));
         app.turn_submission = Some(crate::tui::state::TurnSubmission {
             text: "my message".into(),
             images: Vec::new(),

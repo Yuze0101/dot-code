@@ -66,10 +66,8 @@ pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
             sink.set_status("thinking".to_string());
             sink.set_ticket(0);
             let expanded = sink.expand_all_reasoning();
-            sink.items().push(Item::Turn(TurnView::new(
-                started_at_ms as i64,
-                expanded,
-            )));
+            sink.items()
+                .push(Item::Turn(TurnView::new(started_at_ms as i64, expanded)));
         }
         AgentEvent::UserMessage { .. } => {}
         AgentEvent::Steer { text, images } => {

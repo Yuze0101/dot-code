@@ -45,7 +45,10 @@ pub(crate) fn read_inbox_since(
             from: None,
         },
     );
-    let cursor = events.last().map(|event| event.id.clone()).or_else(|| since.map(ToString::to_string));
+    let cursor = events
+        .last()
+        .map(|event| event.id.clone())
+        .or_else(|| since.map(ToString::to_string));
     let mut messages: Vec<Message> = events
         .into_iter()
         .filter(|event| event.from != session_id)

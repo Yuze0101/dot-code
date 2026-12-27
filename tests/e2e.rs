@@ -880,7 +880,10 @@ fn field_cli_appends_reads_searches_and_waits() {
         String::from_utf8_lossy(&first.stderr)
     );
     let cursor = String::from_utf8_lossy(&first.stdout).trim().to_string();
-    assert!(!cursor.is_empty(), "field append should print the entry cursor");
+    assert!(
+        !cursor.is_empty(),
+        "field append should print the entry cursor"
+    );
 
     let second = env.run(&["field", "append", "found: tests pass"]);
     assert!(

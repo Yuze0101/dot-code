@@ -56,7 +56,6 @@ pub fn conflict_ui_alert(message: &str) -> String {
         .to_string()
 }
 
-
 pub fn user_message_images(item: &serde_json::Value) -> Vec<ImageSummary> {
     let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
         return Vec::new();
@@ -399,4 +398,3 @@ mod tests {
         assert!(parse_peer_prompt("[peer message from ]\nbody").is_none());
     }
 }
-

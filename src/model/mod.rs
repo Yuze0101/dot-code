@@ -33,7 +33,6 @@ pub struct CellView {
     pub expanded_diffs: BTreeSet<String>,
 }
 
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayKind {
     Peers,
@@ -144,7 +143,6 @@ impl ListOverlay {
             .and_then(|&index| self.items.get(index))
     }
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityKind {
@@ -310,7 +308,6 @@ impl TurnView {
     }
 }
 
-
 #[derive(Clone, Debug)]
 pub enum Item {
     User {
@@ -353,7 +350,6 @@ pub struct ActiveInfo {
     pub context_window_override: Option<u64>,
     pub dir: PathBuf,
 }
-
 
 /// Live output-token throughput for the running turn.
 ///
@@ -418,7 +414,6 @@ impl TokenRateTracker {
         live as f64 / elapsed
     }
 }
-
 
 /// `Vec<Item>` wrapper that tracks a per-item render stamp. Targeted mutations
 /// (push, get_mut, active-turn updates) stamp only the touched item so the

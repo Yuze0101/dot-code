@@ -3,9 +3,9 @@ use crate::core::context::{self, ContextFile};
 use crate::core::images::{self, ImageSummary, PreparedImage};
 use crate::core::metrics::{StatsSummary, aggregate, format_duration, read_session_metrics};
 use crate::core::provider::ModelInfo;
-use crate::core::usage::Usage;
 use crate::core::session::TranscriptStore;
 use crate::core::steer::SteerMessage;
+use crate::core::usage::Usage;
 use crate::host::{Config, Home, Session, SessionMeta};
 use crate::peering::{MemberInfo, Message, PeerSession, peers_root};
 use base64::Engine as _;
@@ -1311,7 +1311,11 @@ impl App {
             .map(String::as_str)
     }
 
-    pub fn install_session(&mut self, mut handle: Handle, reload_history: bool) -> Result<(), String> {
+    pub fn install_session(
+        &mut self,
+        mut handle: Handle,
+        reload_history: bool,
+    ) -> Result<(), String> {
         if let Some(model) = self.pending_session_model.take() {
             if let Err(error) = handle.session.set_model(model.as_deref()) {
                 self.notice(format!("pending model change failed: {error}"));

@@ -152,9 +152,8 @@ impl PeerSession {
                             // Never acknowledge a message whose full text did
                             // not reach the model; keep it unread for retry.
                             let marker = " … [truncated; run: peer inbox --all]";
-                            let available = remaining.saturating_sub(
-                                prefix.chars().count() + marker.chars().count(),
-                            );
+                            let available = remaining
+                                .saturating_sub(prefix.chars().count() + marker.chars().count());
                             if available >= 24 {
                                 let snippet: String = text.chars().take(available).collect();
                                 let line = format!("{prefix}{snippet}{marker}");

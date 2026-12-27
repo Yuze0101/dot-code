@@ -55,12 +55,7 @@ pub fn read_field(
 }
 
 /// Search field entries (summary + text) for a case-insensitive substring.
-pub fn search_field(
-    root: &Path,
-    since: Option<&str>,
-    query: &str,
-    limit: usize,
-) -> Vec<Event> {
+pub fn search_field(root: &Path, since: Option<&str>, query: &str, limit: usize) -> Vec<Event> {
     let needle = query.trim().to_lowercase();
     if needle.is_empty() {
         return Vec::new();

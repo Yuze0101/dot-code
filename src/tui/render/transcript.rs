@@ -1063,8 +1063,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             // spinner glyph, so re-render just those items when it changes.
             let stamp = app.items.stamp(index);
             let spinner_stale = item_has_running_work(item) && cache_spinner != spinner;
-            let stamp_hit =
-                !spinner_stale && old_stamps.get(index).copied() == Some(stamp);
+            let stamp_hit = !spinner_stale && old_stamps.get(index).copied() == Some(stamp);
             let reused = if stamp_hit {
                 old_slots.get_mut(index).and_then(|slot| slot.take())
             } else {

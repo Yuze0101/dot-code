@@ -10,7 +10,7 @@ pub mod core;
 pub mod host;
 pub mod model;
 pub mod peering;
-pub mod runtime;
 pub mod protocol;
+pub mod runtime;
 pub mod tui;
 pub mod workers;

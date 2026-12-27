@@ -1274,11 +1274,7 @@ fn rollback_user_turn(
     transcript: &mut ContextFile,
     user_item: &Value,
 ) -> Result<bool, String> {
-    let Some(index) = transcript
-        .items
-        .iter()
-        .rposition(|item| item == user_item)
-    else {
+    let Some(index) = transcript.items.iter().rposition(|item| item == user_item) else {
         return Ok(false);
     };
     // Later user messages (steers/queued follow-ups) are separate user
@@ -1565,7 +1561,10 @@ mod tests {
         };
         drop(agent);
         assert!(outcome.cancelled);
-        assert!(outcome.rewound_user_message, "user message should be rewound");
+        assert!(
+            outcome.rewound_user_message,
+            "user message should be rewound"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(store.load().unwrap().items.is_empty());
     }

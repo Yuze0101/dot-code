@@ -951,8 +951,7 @@ mod tests {
 
         let temp = tempfile::tempdir().unwrap();
         let home = Home::at(temp.path().join("home"));
-        let session =
-            Session::create(&home, temp.path(), Some("tui"), Some("bash"), None).unwrap();
+        let session = Session::create(&home, temp.path(), Some("tui"), Some("bash"), None).unwrap();
         let session_id = session.meta.id.clone();
         let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
         let peer = session.open_peer(&home).unwrap();
@@ -1076,10 +1075,7 @@ mod tests {
         assert_eq!(app.context_window, Some(200_000));
         assert_eq!(app.pending_session_window, Some(Some(200_000)));
         handle_command(&mut app, "/effort high");
-        assert_eq!(
-            app.pending_session_effort,
-            Some(Some("high".to_string()))
-        );
+        assert_eq!(app.pending_session_effort, Some(Some("high".to_string())));
         assert_eq!(app.current_effort().as_deref(), Some("high"));
         handle_command(&mut app, "/swarm 做一件事");
         assert_eq!(app.followups.len(), 1);

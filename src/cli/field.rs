@@ -146,11 +146,7 @@ fn entry_line(event: &Event) -> String {
 
 pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
     match args.command {
-        FieldCommand::Append {
-            session,
-            cwd,
-            text,
-        } => {
+        FieldCommand::Append { session, cwd, text } => {
             let (from, workspace, dir) = field_context(&home, session.as_deref(), cwd)?;
             let root = peers_root(home.root(), &workspace);
             let name = author_name(&from, dir.as_deref());
@@ -382,11 +378,11 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
                     workspace.display(),
                     log_path.display()
                 );
-            }            Ok(0)
+            }
+            Ok(0)
         }
     }
 }
-
 
 fn pid_alive(pid: u32) -> bool {
     if pid == 0 {

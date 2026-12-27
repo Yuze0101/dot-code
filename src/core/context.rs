@@ -475,7 +475,9 @@ pub fn estimate_tokens(items: &[Value]) -> u64 {
         counter.push_value(item);
     }
     counter.push_char(']');
-    counter.tokens().saturating_add(image_tokens(counter.images))
+    counter
+        .tokens()
+        .saturating_add(image_tokens(counter.images))
 }
 
 pub fn estimate_text_tokens(text: &str) -> u64 {
@@ -499,8 +501,7 @@ pub fn classify_item_tokens(items: &[Value]) -> (u64, u64, u64) {
         let mut counter = SerializedCounter::default();
         counter.push_value(item);
         let tokens = counter.tokens();
-        image_tokens_total =
-            image_tokens_total.saturating_add(image_tokens(counter.images));
+        image_tokens_total = image_tokens_total.saturating_add(image_tokens(counter.images));
         if matches!(
             item.get("type").and_then(Value::as_str),
             Some("function_call" | "function_call_output")
@@ -786,5 +787,4 @@ mod tests {
         assert_eq!(messages, estimate_text_tokens(&serialized_item));
         assert_eq!(image_tokens, images::IMAGE_TOKENS_ESTIMATE * image_total);
     }
-
 }
