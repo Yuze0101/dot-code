@@ -227,7 +227,7 @@ fn pasted_path(line: &str) -> Option<PathBuf> {
 #[derive(Clone, Debug)]
 pub enum PastedFile {
     Image { name: String, bytes: Vec<u8> },
-    File { path: PathBuf, name: String },
+    File { path: PathBuf },
 }
 
 fn pasted_file_paths(text: &str) -> Option<Vec<PathBuf>> {
@@ -257,38 +257,23 @@ pub fn pasted_files(text: &str) -> Option<Vec<PastedFile>> {
     let paths = pasted_file_paths(text)?;
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("file")
-            .to_string();
         let metadata = fs::metadata(&path).ok()?;
         if metadata.len() as usize <= images::MAX_INPUT_BYTES
             && let Ok(bytes) = fs::read(&path)
             && images::mime_from_bytes(&bytes).is_some()
         {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("image")
+                .to_string();
             files.push(PastedFile::Image { name, bytes });
             continue;
         }
-        files.push(PastedFile::File { path, name });
+        files.push(PastedFile::File { path });
     }
     Some(files)
-}
-
-/// Backwards-compatible helper returning only the image payloads.
-pub fn images_from_pasted_text(text: &str) -> Vec<(String, Vec<u8>)> {
-    pasted_files(text)
-        .map(|files| {
-            files
-                .into_iter()
-                .filter_map(|file| match file {
-                    PastedFile::Image { name, bytes } => Some((name, bytes)),
-                    PastedFile::File { .. } => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 pub fn selection_text(cells: &[Vec<String>], anchor: (u16, u16), cursor: (u16, u16)) -> String {
@@ -479,22 +464,29 @@ mod tests {
         let path = temp.path().join("shot one.png");
         fs::write(&path, &png).unwrap();
 
+        let image_payload = |text: &str| -> Option<(String, Vec<u8>)> {
+            pasted_files(text).and_then(|files| {
+                files.into_iter().find_map(|file| match file {
+                    PastedFile::Image { name, bytes } => Some((name, bytes)),
+                    PastedFile::File { .. } => None,
+                })
+            })
+        };
         let plain = path.display().to_string();
-        let files = images_from_pasted_text(&plain);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].0, "shot one.png");
-        assert_eq!(files[0].1, png);
+        let (name, bytes) = image_payload(&plain).unwrap();
+        assert_eq!(name, "shot one.png");
+        assert_eq!(bytes, png);
 
         let quoted = format!("\"{plain}\"");
-        assert_eq!(images_from_pasted_text(&quoted).len(), 1);
+        assert!(image_payload(&quoted).is_some());
         let file_uri = format!("file://{}", plain.replace(' ', "%20"));
-        assert_eq!(images_from_pasted_text(&file_uri).len(), 1);
+        assert!(image_payload(&file_uri).is_some());
 
         let text_file = temp.path().join("notes.txt");
         fs::write(&text_file, "hello").unwrap();
-        assert!(images_from_pasted_text(&text_file.display().to_string()).is_empty());
-        assert!(images_from_pasted_text("just some text").is_empty());
-        assert!(images_from_pasted_text("").is_empty());
+        assert!(image_payload(&text_file.display().to_string()).is_none());
+        assert!(pasted_files("just some text").is_none());
+        assert!(pasted_files("").is_none());
     }
 
     #[test]
@@ -505,9 +497,8 @@ mod tests {
         let files = pasted_files(&csv.display().to_string()).unwrap();
         assert_eq!(files.len(), 1);
         match &files[0] {
-            PastedFile::File { path, name } => {
+            PastedFile::File { path } => {
                 assert_eq!(path, &csv);
-                assert_eq!(name, "data.csv");
             }
             PastedFile::Image { .. } => panic!("csv must be a file token"),
         }
