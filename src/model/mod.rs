@@ -494,6 +494,16 @@ impl ItemList {
         self.touch(index);
         self.items.get_mut(index)
     }
+
+    /// Remove one item (used when a cancelled turn is returned to the composer).
+    pub fn remove(&mut self, index: usize) -> Option<Item> {
+        if index >= self.items.len() {
+            return None;
+        }
+        self.stamps.remove(index);
+        self.generation = self.generation.wrapping_add(1);
+        Some(self.items.remove(index))
+    }
 }
 
 impl Deref for ItemList {

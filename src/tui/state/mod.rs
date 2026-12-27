@@ -159,6 +159,14 @@ pub struct QueuedMessage {
     pub images: Vec<ComposerImage>,
 }
 
+/// User message submitted for the current turn, kept so a cancellation before
+/// any tool ran can put it back into the composer.
+pub struct TurnSubmission {
+    pub text: String,
+    pub images: Vec<ComposerImage>,
+    pub displayed: bool,
+}
+
 impl QueuedMessage {
     pub fn to_steer_message(&self) -> SteerMessage {
         SteerMessage {
@@ -642,6 +650,7 @@ pub struct App {
     pub git_branch: Option<String>,
     pub git_branch_cwd: Option<PathBuf>,
     pub git_branch_at: Instant,
+    pub turn_submission: Option<TurnSubmission>,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
@@ -814,6 +823,7 @@ impl App {
             git_branch: None,
             git_branch_cwd: None,
             git_branch_at: Instant::now(),
+            turn_submission: None,
             picker: None,
             pending_delete: None,
             ctrl_c_at: None,
@@ -986,6 +996,25 @@ impl App {
         }
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
+    }
+
+    /// Put a cancelled-before-tools user message back into the composer.
+    /// Existing drafts are preserved; the restored message goes first.
+    pub fn restore_turn_submission(&mut self, submission: TurnSubmission) {
+        let existing = self.composer_text();
+        let had_attachments = !self.composer.attachments.is_empty();
+        if existing.trim().is_empty() && !had_attachments {
+            self.set_composer_draft(&submission.text, submission.images);
+            return;
+        }
+        let mut images = submission.images;
+        images.extend(std::mem::take(&mut self.composer.attachments));
+        let text = if existing.trim().is_empty() {
+            submission.text
+        } else {
+            format!("{}\n{existing}", submission.text.trim_end())
+        };
+        self.set_composer_draft(&text, images);
     }
 
     pub fn image_protocol_for(

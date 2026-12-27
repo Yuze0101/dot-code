@@ -19,6 +19,7 @@ use crate::core::usage::Usage;
 use crate::peering::{
     PeerSession, capture_declared_baseline, collect_declared_edits, publish_declared_changes,
 };
+use serde_json::Value;
 use std::time::{Duration, Instant};
 
 const PROMPT_TEMPLATE: &str = include_str!("prompt.txt");
@@ -135,6 +136,9 @@ pub struct TurnOutcome {
     pub steps: usize,
     pub tool_calls: usize,
     pub cancelled: bool,
+    /// True when cancellation happened before any tool ran, so the user
+    /// message was removed from the transcript and can return to the composer.
+    pub rewound_user_message: bool,
 }
 
 struct ThinkingRecorder {
@@ -367,6 +371,11 @@ impl<'a> Agent<'a> {
 
         for step in 1..=self.config.max_steps.max(1) {
             if cancel.is_cancelled() {
+                if outcome.tool_calls == 0
+                    && rollback_user_turn(&mut *self.store, &mut transcript, &user_item)?
+                {
+                    outcome.rewound_user_message = true;
+                }
                 self.runtime.finish_turn();
                 outcome.cancelled = true;
                 outcome.steps = step - 1;
@@ -521,6 +530,16 @@ impl<'a> Agent<'a> {
                                 request_items = transcript.items.clone();
                                 attempt = attempt.saturating_sub(1);
                                 continue;
+                            }
+                            if cancel.is_cancelled()
+                                && outcome.tool_calls == 0
+                                && rollback_user_turn(
+                                    &mut *self.store,
+                                    &mut transcript,
+                                    &user_item,
+                                )?
+                            {
+                                outcome.rewound_user_message = true;
                             }
                             self.runtime.finish_turn();
                             outcome.cancelled = true;
@@ -695,14 +714,20 @@ impl<'a> Agent<'a> {
 
             for (index, call) in calls.iter().enumerate() {
                 if cancel.is_cancelled() {
-                    for remaining in &calls[index..] {
-                        transcript.items.push(context::function_call_output(
-                            &remaining.call_id,
-                            "[interrupted before this tool call finished]",
-                        ));
+                    if outcome.tool_calls == 0
+                        && rollback_user_turn(&mut *self.store, &mut transcript, &user_item)?
+                    {
+                        outcome.rewound_user_message = true;
+                    } else {
+                        for remaining in &calls[index..] {
+                            transcript.items.push(context::function_call_output(
+                                &remaining.call_id,
+                                "[interrupted before this tool call finished]",
+                            ));
+                        }
+                        self.store.clear_pending()?;
+                        self.store.save(&transcript)?;
                     }
-                    self.store.clear_pending()?;
-                    self.store.save(&transcript)?;
                     self.runtime.finish_turn();
                     if let Some(session) = peers.as_deref_mut() {
                         let _ = session.set_status("idle");
@@ -1241,6 +1266,36 @@ fn context_pressure_hint(tokens: u64, context_window: Option<u64>) -> Option<Str
     ))
 }
 
+/// Remove the current turn's user message (and any model output appended
+/// after it) from the transcript when cancellation happens before any tool
+/// call has run. Returns true when the user message was found and removed.
+fn rollback_user_turn(
+    store: &mut dyn crate::core::session::TranscriptStore,
+    transcript: &mut ContextFile,
+    user_item: &Value,
+) -> Result<bool, String> {
+    let Some(index) = transcript
+        .items
+        .iter()
+        .rposition(|item| item == user_item)
+    else {
+        return Ok(false);
+    };
+    // Later user messages (steers/queued follow-ups) are separate user
+    // intent; keep the transcript intact in that case.
+    let has_later_user = transcript.items[index + 1..].iter().any(|item| {
+        item.get("type").and_then(Value::as_str) == Some("message")
+            && item.get("role").and_then(Value::as_str) == Some("user")
+    });
+    if has_later_user {
+        return Ok(false);
+    }
+    transcript.items.truncate(index);
+    store.clear_pending()?;
+    store.save_external(transcript)?;
+    Ok(true)
+}
+
 fn append_meter(
     transcript: &mut ContextFile,
     step: usize,
@@ -1467,6 +1522,52 @@ mod tests {
         drop(agent);
         let items = store.load().unwrap().items;
         (outcome, events, calls.load(Ordering::SeqCst), items)
+    }
+
+    #[test]
+    fn cancel_before_tool_rewinds_user_message_from_transcript() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let mut store = FileTranscriptStore::new(temp.path());
+        let mut runtime =
+            CodeModeRuntime::new(temp.path(), &session_dir, Default::default()).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = ScriptedProvider {
+            calls: calls.clone(),
+            steer: None,
+            queue: None,
+            mode: "reply",
+        };
+        let config = AgentConfig {
+            connection: Connection::new(ProviderKind::Responses, "http://127.0.0.1:1", "mock"),
+            tools: Vec::new(),
+            auto: false,
+            max_steps: 4,
+            context_window_override: None,
+        };
+        let mut agent = Agent {
+            store: &mut store,
+            runtime: &mut runtime,
+            config,
+            provider: Box::new(provider),
+            base_effort: None,
+            applied_effort: None,
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let mut events = Vec::new();
+        let outcome = {
+            let mut emit = |event: AgentEvent| events.push(event);
+            agent
+                .run_turn("my message", &[], &cancel, None, None, None, &mut emit)
+                .unwrap()
+        };
+        drop(agent);
+        assert!(outcome.cancelled);
+        assert!(outcome.rewound_user_message, "user message should be rewound");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(store.load().unwrap().items.is_empty());
     }
 
     #[test]

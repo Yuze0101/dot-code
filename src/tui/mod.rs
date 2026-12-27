@@ -322,7 +322,14 @@ fn event_loop(
                 let from = crate::tui::state::peer_message_label(&message);
                 let agent_text = format!("[peer message from {from}]\n{}", message.text);
                 app.notice(format!("peer message from {from} · starting next turn"));
-                start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new());
+                start_turn_with_item(
+                    app,
+                    agent_text,
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
                 dirty = true;
             }
         }
@@ -380,6 +387,39 @@ fn event_loop(
     Ok(())
 }
 
+/// A cancelled turn that never ran a tool has had its user message removed
+/// from the transcript by the agent. Drop the matching UI items and put the
+/// message back into the composer.
+fn rewind_cancelled_submission(app: &mut App) -> bool {
+    let Some(submission) = app.turn_submission.take() else {
+        return false;
+    };
+    if !submission.displayed {
+        return false;
+    }
+    if let Some(user_index) = app.items.iter().rposition(
+        |item| matches!(item, Item::User { text, .. } if *text == submission.text),
+    ) {
+        // Remove the turn item created for this submission (immediately after
+        // the user bubble), never an earlier completed turn.
+        let turn_index = app.items[user_index + 1..]
+            .iter()
+            .position(|item| matches!(item, Item::Turn(_)))
+            .map(|offset| user_index + 1 + offset);
+        if let Some(index) = turn_index {
+            app.items.remove(index);
+        }
+        app.items.remove(user_index);
+    }
+    let restored_text = submission.text.clone();
+    app.restore_turn_submission(submission);
+    app.view.auto_scroll = true;
+    app.notice(format!(
+        "turn cancelled · message returned to composer: {restored_text}"
+    ));
+    true
+}
+
 fn handle_message(app: &mut App, message: TuiMessage) {
     match message {
         TuiMessage::Agent(event) => app.apply_event(event),
@@ -394,6 +434,15 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 Ok(_) => "completed",
                 Err(_) => "error",
             };
+            let rewound = matches!(
+                &result,
+                Ok(outcome) if outcome.cancelled && outcome.rewound_user_message
+            );
+            if rewound && rewind_cancelled_submission(app) {
+                // handled by helper
+            } else {
+                app.turn_submission = None;
+            }
             app.token_rate.end_request();
             app.finish_active_turn(status);
             let handle = *handle;
@@ -404,7 +453,9 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 Ok(outcome) => {
                     if outcome.cancelled {
                         app.status = "cancelled".to_string();
-                        app.notice("turn cancelled");
+                        if !rewound {
+                            app.notice("turn cancelled");
+                        }
                     } else {
                         app.status = "idle".to_string();
                     }
@@ -418,13 +469,17 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             app.refresh_peers();
             if let Some(first) = pending_steers.first().cloned() {
                 let rest = pending_steers[1..].to_vec();
-                let images: Vec<ImageSummary> = first
+                let images: Vec<ComposerImage> = first
                     .images
                     .iter()
                     .enumerate()
-                    .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+                    .map(|(index, image)| ComposerImage {
+                        id: index as u64 + 1,
+                        name: format!("image-{}", index + 1),
+                        prepared: image.clone(),
+                    })
                     .collect();
-                start_turn_prepared(app, first.text, images, first.images, rest);
+                start_turn_prepared(app, first.text, images, rest);
             } else if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);
                 start_turn(app, next.text, next.images);
@@ -476,23 +531,22 @@ fn handle_message(app: &mut App, message: TuiMessage) {
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
     app.peer_inbox.reset_wake_budget();
-    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
-    let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
-    start_turn_prepared(app, text, summaries, prepared, Vec::new());
+    start_turn_prepared(app, text, images, Vec::new());
 }
 
 fn start_turn_prepared(
     app: &mut App,
     text: String,
-    summaries: Vec<ImageSummary>,
-    run_images: Vec<PreparedImage>,
+    images: Vec<ComposerImage>,
     pending_steers: Vec<SteerMessage>,
 ) {
+    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
+    let prepared: Vec<PreparedImage> = images.iter().map(|image| image.prepared.clone()).collect();
     let display = Item::User {
         text: text.clone(),
         images: summaries,
     };
-    start_turn_with_item(app, text, Some(display), run_images, pending_steers);
+    start_turn_with_item(app, text, Some(display), prepared, pending_steers, images);
 }
 
 fn start_turn_with_item(
@@ -501,6 +555,7 @@ fn start_turn_with_item(
     display: Option<Item>,
     run_images: Vec<PreparedImage>,
     pending_steers: Vec<SteerMessage>,
+    submission_images: Vec<ComposerImage>,
 ) {
     let Some(handle) = app.active.take() else {
         app.notice("No active session");
@@ -513,6 +568,13 @@ fn start_turn_with_item(
         .collect();
     if let Some(item) = display {
         app.items.push(item);
+        app.turn_submission = Some(crate::tui::state::TurnSubmission {
+            text: text.clone(),
+            images: submission_images,
+            displayed: true,
+        });
+    } else {
+        app.turn_submission = None;
     }
     app.view.auto_scroll = true;
     app.status = "thinking".to_string();
@@ -1493,6 +1555,36 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_submission_returns_to_composer_and_removes_items() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.items.push(Item::User {
+            text: "draft".into(),
+            images: Vec::new(),
+        });
+        app.items.push(Item::User {
+            text: "my message".into(),
+            images: Vec::new(),
+        });
+        app.items.push(Item::Turn(crate::tui::state::TurnView::new(0, false)));
+        app.turn_submission = Some(crate::tui::state::TurnSubmission {
+            text: "my message".into(),
+            images: Vec::new(),
+            displayed: true,
+        });
+        assert!(rewind_cancelled_submission(&mut app));
+        assert_eq!(app.composer_text(), "my message");
+        assert!(app.turn_submission.is_none());
+        assert_eq!(app.items.len(), 1, "only the earlier user item remains");
+    }
 
     #[test]
     fn plain_up_down_recalls_history_from_an_empty_composer() {
