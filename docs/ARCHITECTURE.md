@@ -135,13 +135,23 @@ probes the worker's `Prompt` exchange once and caches instructions (+ jobs text)
   match the manifest. Fatal `Error` frames become cell failures (no replay).
 - `execute` sends `Execute {action, code, description, output, table_path?, env: []}` and drains
   output from the supplied file (bounded read, ANSI-cleaned via `protocol::clean`). While waiting
-  for `Completed`, worker `Job` requests are served by `JobManager` (up to 8 jobs, output file
-  per job, process group kill on cancel/timeout, `Spawned/Finished/Collected/Cancelled/Error`
-  replies).
-- `CodeModeRuntime` owns per-session live workers (persistent modes only) and a `JobManager`.
+  for `Completed`, worker `Job` requests are served by a session-level `JobSupervisor` thread
+  (`src/core/code_mode/jobs.rs`) via `JobHandle` (up to 8 running jobs, output file per job,
+  process group kill on cancel/timeout; `Spawned/Finished/Collected/Pending/Jobs/Tail/Cancelled/Error`
+  replies; `Spawn{.., lifetime}`, `Await{.., timeout_ms?}`, `List`, `Tail`).
+- Managed jobs have a lifetime: `turn` (default, cancelled by `finish_turn`) or `session`
+  (suspended after turn end, owned by the session until cancelled, timed out or session close).
+  Each job writes `$SESSION/jobs/jNNNN.json` (atomic record) and `$SESSION/jobs/jNNNN.out` output
+  plus `$SESSION/jobs/events.jsonl` (started/exited/timed_out/cancelled/lost). On session open
+  running records are reconciled by PID/start-time (alive → adopted as foreign, dead → lost).
+  `seen.json` tracks which events the model has seen; a bounded wire-only `<jobs>` block (running
+  jobs + unacknowledged terminal events, 1000 chars / 8 lines) is appended to `wire_context` and
+  acknowledged only after a successful provider response. JS helpers: `spawn(..., lifetime)`,
+  `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`.
+- `CodeModeRuntime` owns per-session live workers (persistent modes only) and a `JobHandle`.
   `eval`/`stack`/`pop` reuse the live worker; `inspect` and non-persistent modes always use a
   disposable worker. Worker errors/timeouts remove the live worker for that mode.
-- `outputs/cNNNN-<mode>.txt` holds full cell output; `outputs/jobs/job-N.out` holds job output;
+- `outputs/cNNNN-<mode>.txt` holds full cell output; `jobs/jNNNN.out` holds job output;
   `<table cache>` NDJSON path is passed when the manifest declares `table_cache` and it is a live
   eval.
 

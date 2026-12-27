@@ -72,6 +72,7 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
 
 ## Progress
 
+- Managed jobs v2 (session-scoped/suspended jobs): `JobManager` replaced by a session-level `JobSupervisor` thread + `JobHandle` (`src/core/code_mode/jobs.rs`); jobs have `lifetime: turn|session` (turn end/cancellation cancels turn jobs only, session jobs stay suspended until cancel/timeout/session close); atomic records `$SESSION/jobs/jNNNN.json`, output `jobs/jNNNN.out`, `events.jsonl`, `seen.json`; restart reconciliation by PID/start time (alive adopted, dead marked lost); protocol adds `JobLifetime`, `Await.timeout_ms`, `List`, `Tail`, `Pending`; JS helpers `spawn(..., lifetime)`, `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`; bounded wire-only `<jobs>` digest (1000 chars/8 lines) appended to `wire_context` and acked after successful responses; unit + agent + JS protocol tests; docs updated.
 - 2026-12-24: Goal locked.
 - 2026-12-24: M0–M5 implemented and verified on Linux.
   - Ported Freehands protocol v1 + Bash/JavaScript/SQL workers (Cargo only, V8/oxc 0.163,

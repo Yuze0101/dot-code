@@ -1,5 +1,5 @@
 //! Helpers shared by native executable providers, never the host process.
-use crate::protocol::{self as wire, Host, Reply, Request, Worker};
+use crate::protocol::{self as wire, Host, JobInfo, JobLifetime, Reply, Request, Worker};
 use anyhow::{Context, Result, bail, ensure};
 use memchr::{memchr_iter, memmem::Finder, memrchr};
 use std::io;
@@ -120,11 +120,22 @@ impl<R: io::Read, W: io::Write> JobClient<R, W> {
     }
 
     pub fn spawn(&mut self, program: &str, args: Vec<String>, timeout_s: u64) -> Result<u64> {
+        self.spawn_with_lifetime(program, args, timeout_s, JobLifetime::Turn)
+    }
+
+    pub fn spawn_with_lifetime(
+        &mut self,
+        program: &str,
+        args: Vec<String>,
+        timeout_s: u64,
+        lifetime: JobLifetime,
+    ) -> Result<u64> {
         let (program, args) = resolve(program, args)?;
         match self.request(Request::Spawn {
             program,
             args,
             timeout_s,
+            lifetime,
         })? {
             Reply::Spawned(id) => Ok(id),
             _ => bail!("Expected job ID"),
@@ -139,9 +150,38 @@ impl<R: io::Read, W: io::Write> JobClient<R, W> {
     }
 
     pub fn wait(&mut self, id: u64) -> Result<(i32, String)> {
-        match self.request(Request::Await { id })? {
+        match self.request(Request::Await {
+            id,
+            timeout_ms: None,
+        })? {
             Reply::Collected { code, output } => Ok((code, output)),
             _ => bail!("Expected job output"),
+        }
+    }
+
+    /// Wait up to `timeout_ms` for a job. `Ok(None)` means it is still running.
+    pub fn wait_timeout(&mut self, id: u64, timeout_ms: u64) -> Result<Option<(i32, String)>> {
+        match self.request(Request::Await {
+            id,
+            timeout_ms: Some(timeout_ms),
+        })? {
+            Reply::Collected { code, output } => Ok(Some((code, output))),
+            Reply::Pending { pending: true } => Ok(None),
+            _ => bail!("Expected job output"),
+        }
+    }
+
+    pub fn list(&mut self) -> Result<Vec<JobInfo>> {
+        match self.request(Request::List)? {
+            Reply::Jobs(jobs) => Ok(jobs),
+            _ => bail!("Expected job list"),
+        }
+    }
+
+    pub fn tail(&mut self, id: u64, lines: Option<u64>) -> Result<(String, bool)> {
+        match self.request(Request::Tail { id, lines })? {
+            Reply::Tail { text, truncated } => Ok((text, truncated)),
+            _ => bail!("Expected job output tail"),
         }
     }
 

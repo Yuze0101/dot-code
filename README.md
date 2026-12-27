@@ -68,7 +68,8 @@ transcript.json   editable working transcript — the source of truth
 last_good.json    last provider-accepted transcript (rollback)
 pending.json      crash checkpoint
 journal.jsonl     append-only audit events
-outputs/          full cell outputs and job logs
+outputs/          full cell outputs
+jobs/             managed job records, events and job logs
 outbox.md         plan source of truth for peers
 metrics/          per-turn harness telemetry (turns.jsonl)
 edits.json        declared-edit summaries/diffs for TUI history
