@@ -40,6 +40,7 @@ pub use member::{
     resolve_member, set_label, update_plan,
 };
 pub use messages::{mark_messages_read, read_inbox, send_message};
+pub(crate) use messages::read_inbox_since;
 pub use model::{
     ChangeRecord, EditData, FileStamp, MemberInfo, Message, PathChange, PeerCapture, PeerConflict,
     Profile, SeenState, Watermark, summarize_event,

@@ -635,6 +635,7 @@ pub struct App {
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
+    pub last_wake_check: Instant,
     pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
@@ -803,6 +804,7 @@ impl App {
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
+            last_wake_check: Instant::now(),
             last_models_refresh: None,
             picker: None,
             pending_delete: None,
@@ -2335,15 +2337,15 @@ last edit: {}",
         )
     }
 
-    pub fn refresh_peers(&mut self) {
+    pub fn refresh_peers(&mut self) -> bool {
         let Some(info) = &self.info else {
             self.peer_inbox.members.clear();
             self.peer_inbox.messages.clear();
-            return;
+            return false;
         };
         let cwd = info.cwd.clone();
         let session_id = info.session_id.clone();
-        let new_messages = self.peer_inbox.refresh(&self.home, &cwd, &session_id);
+        let (new_messages, changed) = self.peer_inbox.refresh(&self.home, &cwd, &session_id);
         for message in new_messages {
             self.items.push(Item::PeerMessage {
                 from: peer_message_label(&message),
@@ -2352,6 +2354,7 @@ last edit: {}",
             self.view.auto_scroll = true;
         }
         self.last_peer_refresh = Instant::now();
+        changed
     }
 
     pub fn refresh_sessions(&mut self) {

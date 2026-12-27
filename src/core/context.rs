@@ -53,6 +53,12 @@ impl ContextFile {
         Ok(bytes)
     }
 
+    /// Compact JSON for internal checkpoint files that are never hand-edited.
+    pub fn to_compact_bytes(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        serde_json::to_vec(self).map_err(|error| error.to_string())
+    }
+
     pub fn tokens_estimate(&self) -> u64 {
         estimate_tokens(&self.items)
     }
@@ -372,52 +378,104 @@ pub fn function_calls(items: &[Value]) -> Vec<ToolCall> {
         .collect()
 }
 
-fn strip_images(value: &Value, images: &mut u64) -> Value {
-    match value {
-        Value::Object(map) => {
-            if map.get("type").and_then(Value::as_str) == Some("input_image") {
-                *images += 1;
-                return json!({"type": "input_image"});
-            }
-            Value::Object(
-                map.iter()
-                    .map(|(key, item)| (key.clone(), strip_images(item, images)))
-                    .collect(),
-            )
-        }
-        Value::Array(values) => Value::Array(
-            values
-                .iter()
-                .map(|item| strip_images(item, images))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
-}
-
 fn image_tokens(images: u64) -> u64 {
     images.saturating_mul(images::IMAGE_TOKENS_ESTIMATE)
 }
 
-fn stripped_text_tokens(stripped: &Value) -> u64 {
-    serde_json::to_string(stripped)
-        .map(|text| estimate_text_tokens(&text))
-        .unwrap_or(0)
+/// Count the serialized length of the image-stripped JSON value without
+/// allocating a stripped copy or a serialized string. `serde_json::to_string`
+/// emits non-ASCII characters verbatim and escapes only quotes, backslashes
+/// and control characters, so the token estimate only needs the ASCII/non-ASCII
+/// character counts of that serialization.
+#[derive(Default)]
+struct SerializedCounter {
+    ascii: u64,
+    non_ascii: u64,
+    images: u64,
 }
 
-fn image_aware_tokens(stripped: &Value, images: u64) -> u64 {
-    stripped_text_tokens(stripped).saturating_add(image_tokens(images))
+impl SerializedCounter {
+    fn push_char(&mut self, ch: char) {
+        if ch.is_ascii() {
+            self.ascii += 1;
+        } else {
+            self.non_ascii += 1;
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        for ch in text.chars() {
+            self.push_char(ch);
+        }
+    }
+
+    fn push_ascii(&mut self, len: u64) {
+        self.ascii += len;
+    }
+
+    fn push_string(&mut self, text: &str) {
+        self.push_ascii(1); // opening quote
+        for ch in text.chars() {
+            match ch {
+                '"' | '\\' => self.push_ascii(2),
+                '\u{08}' | '\u{0c}' | '\n' | '\r' | '\t' => self.push_ascii(2),
+                '\u{0}'..='\u{1f}' => self.push_ascii(6), // \u00XX
+                other => self.push_char(other),
+            }
+        }
+        self.push_ascii(1); // closing quote
+    }
+
+    fn push_value(&mut self, value: &Value) {
+        match value {
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str) == Some("input_image") {
+                    self.images += 1;
+                    self.push_str("{\"type\":\"input_image\"}");
+                    return;
+                }
+                self.push_char('{');
+                for (index, (key, item)) in map.iter().enumerate() {
+                    if index > 0 {
+                        self.push_char(',');
+                    }
+                    self.push_string(key);
+                    self.push_char(':');
+                    self.push_value(item);
+                }
+                self.push_char('}');
+            }
+            Value::Array(values) => {
+                self.push_char('[');
+                for (index, item) in values.iter().enumerate() {
+                    if index > 0 {
+                        self.push_char(',');
+                    }
+                    self.push_value(item);
+                }
+                self.push_char(']');
+            }
+            Value::String(text) => self.push_string(text),
+            other => self.push_str(&other.to_string()),
+        }
+    }
+
+    fn tokens(&self) -> u64 {
+        self.ascii.div_ceil(4) + self.non_ascii
+    }
 }
 
 pub fn estimate_tokens(items: &[Value]) -> u64 {
-    let mut image_total = 0u64;
-    let stripped = Value::Array(
-        items
-            .iter()
-            .map(|item| strip_images(item, &mut image_total))
-            .collect(),
-    );
-    image_aware_tokens(&stripped, image_total)
+    let mut counter = SerializedCounter::default();
+    counter.push_char('[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            counter.push_char(',');
+        }
+        counter.push_value(item);
+    }
+    counter.push_char(']');
+    counter.tokens().saturating_add(image_tokens(counter.images))
 }
 
 pub fn estimate_text_tokens(text: &str) -> u64 {
@@ -438,10 +496,11 @@ pub fn classify_item_tokens(items: &[Value]) -> (u64, u64, u64) {
     let mut message_tokens = 0_u64;
     let mut image_tokens_total = 0_u64;
     for item in items {
-        let mut image_total = 0_u64;
-        let stripped = strip_images(item, &mut image_total);
-        let tokens = stripped_text_tokens(&stripped);
-        image_tokens_total = image_tokens_total.saturating_add(image_tokens(image_total));
+        let mut counter = SerializedCounter::default();
+        counter.push_value(item);
+        let tokens = counter.tokens();
+        image_tokens_total =
+            image_tokens_total.saturating_add(image_tokens(counter.images));
         if matches!(
             item.get("type").and_then(Value::as_str),
             Some("function_call" | "function_call_output")
@@ -683,4 +742,49 @@ mod tests {
         assert!(messages < 100);
         assert_eq!(image_tokens, images::IMAGE_TOKENS_ESTIMATE);
     }
+
+    #[test]
+    fn streaming_token_estimate_matches_serialized_reference() {
+        fn reference(value: &Value, images: &mut u64) -> String {
+            fn strip(value: &Value, images: &mut u64) -> Value {
+                match value {
+                    Value::Object(map) => {
+                        if map.get("type").and_then(Value::as_str) == Some("input_image") {
+                            *images += 1;
+                            return json!({"type": "input_image"});
+                        }
+                        Value::Object(
+                            map.iter()
+                                .map(|(key, item)| (key.clone(), strip(item, images)))
+                                .collect(),
+                        )
+                    }
+                    Value::Array(values) => {
+                        Value::Array(values.iter().map(|item| strip(item, images)).collect())
+                    }
+                    other => other.clone(),
+                }
+            }
+            serde_json::to_string(&strip(value, images)).unwrap()
+        }
+        let samples = vec![
+            user_message("hello"),
+            user_message("中文 \"quoted\" \\ back\nline\tfeed\u{7f}del"),
+            function_call("one", "bash", r#"{"command":"pwd"}"#),
+            function_call_output("one", "work"),
+            user_message_with_images("look", &[PNG_DATA_URL.to_string()]),
+        ];
+        let mut images = 0;
+        let serialized = reference(&Value::Array(samples.clone()), &mut images);
+        assert_eq!(
+            estimate_tokens(&samples),
+            estimate_text_tokens(&serialized) + images::IMAGE_TOKENS_ESTIMATE * images
+        );
+        let mut image_total = 0;
+        let serialized_item = reference(&samples[4], &mut image_total);
+        let (_, messages, image_tokens) = classify_item_tokens(&samples[4..5]);
+        assert_eq!(messages, estimate_text_tokens(&serialized_item));
+        assert_eq!(image_tokens, images::IMAGE_TOKENS_ESTIMATE * image_total);
+    }
+
 }

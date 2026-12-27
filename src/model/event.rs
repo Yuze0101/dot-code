@@ -204,7 +204,6 @@ pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
                     turn.recompute_stats();
                 }
             }
-            sink.on_context_edited();
             sink.token_rate().begin_request(Instant::now());
             sink.set_status("thinking".to_string());
         }

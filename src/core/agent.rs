@@ -630,17 +630,14 @@ impl<'a> Agent<'a> {
                     message: format!("Provider response truncated: {truncated}"),
                 });
             }
+            let context_tokens = context::estimate_tokens(&transcript.items);
             emit(AgentEvent::UsageUpdated {
                 usage: total_usage,
-                context_tokens: context::estimate_tokens(&transcript.items),
+                context_tokens,
                 context_window,
                 cost_usd,
             });
-            recorder.set_context(
-                cost_usd,
-                context::estimate_tokens(&transcript.items),
-                context_window,
-            );
+            recorder.set_context(cost_usd, context_tokens, context_window);
 
             if calls.is_empty() {
                 let steered = apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
@@ -656,17 +653,14 @@ impl<'a> Agent<'a> {
                     );
                     self.store.clear_pending()?;
                     self.store.save(&transcript)?;
+                    let context_tokens = context::estimate_tokens(&transcript.items);
                     emit(AgentEvent::UsageUpdated {
                         usage: total_usage,
-                        context_tokens: context::estimate_tokens(&transcript.items),
+                        context_tokens,
                         context_window,
                         cost_usd,
                     });
-                    recorder.set_context(
-                        cost_usd,
-                        context::estimate_tokens(&transcript.items),
-                        context_window,
-                    );
+                    recorder.set_context(cost_usd, context_tokens, context_window);
                     continue;
                 }
                 outcome.final_text = output.text.clone();
@@ -1133,17 +1127,14 @@ impl<'a> Agent<'a> {
             );
             self.store.clear_pending()?;
             self.store.save(&transcript)?;
+            let context_tokens = context::estimate_tokens(&transcript.items);
             emit(AgentEvent::UsageUpdated {
                 usage: total_usage,
-                context_tokens: context::estimate_tokens(&transcript.items),
+                context_tokens,
                 context_window,
                 cost_usd,
             });
-            recorder.set_context(
-                cost_usd,
-                context::estimate_tokens(&transcript.items),
-                context_window,
-            );
+            recorder.set_context(cost_usd, context_tokens, context_window);
             if let Some(session) = peers.as_deref_mut() {
                 let _ = session.set_status("thinking");
             }

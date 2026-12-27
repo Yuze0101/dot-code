@@ -282,8 +282,9 @@ fn event_loop(
             dirty = true;
         }
         if app.last_peer_refresh.elapsed() > Duration::from_millis(500) {
-            app.refresh_peers();
-            dirty = true;
+            if app.refresh_peers() {
+                dirty = true;
+            }
         }
         let can_wake = app.running.is_none()
             && app.active.is_some()
@@ -291,14 +292,15 @@ fn event_loop(
             && app.active_overlay().is_none()
             && app.search.is_none()
             && !app.should_quit;
-        if can_wake
-            && let Some(message) = app.next_peer_wake()
-        {
-            let from = crate::tui::state::peer_message_label(&message);
-            let agent_text = format!("[peer message from {from}]\n{}", message.text);
-            app.notice(format!("peer message from {from} · starting next turn"));
-            start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new());
-            dirty = true;
+        if can_wake && app.last_wake_check.elapsed() > Duration::from_millis(250) {
+            app.last_wake_check = Instant::now();
+            if let Some(message) = app.next_peer_wake() {
+                let from = crate::tui::state::peer_message_label(&message);
+                let agent_text = format!("[peer message from {from}]\n{}", message.text);
+                app.notice(format!("peer message from {from} · starting next turn"));
+                start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new());
+                dirty = true;
+            }
         }
         if app.should_quit {
             break;
@@ -388,7 +390,6 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                     app.notice(format!("turn failed: {error}"));
                 }
             }
-            app.refresh_context();
             app.refresh_peers();
             if let Some(first) = pending_steers.first().cloned() {
                 let rest = pending_steers[1..].to_vec();
@@ -439,7 +440,6 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             } else {
                 app.notice(format!("user cell {tool} finished with status {status}"));
             }
-            app.refresh_context();
             app.refresh_peers();
             if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);

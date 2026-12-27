@@ -20,7 +20,7 @@ pub struct PathChange {
 
 /// Legacy/display change record kept in the bounded member projection. The
 /// immutable event field is the source of truth for edit history.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeRecord {
     pub generation: u64,
     pub timestamp_ms: u64,
@@ -53,7 +53,7 @@ pub struct EditData {
 
 /// Owner-written member projection. `changes` is a bounded recent-edit cache
 /// for display, not the edit history source of truth (that is the event field).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MemberInfo {
     pub session_id: String,
     #[serde(default)]

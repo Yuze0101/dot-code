@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use uuid::Uuid;
 
 /// Persistence boundary used by the agent loop. Host implements it with a
@@ -55,6 +56,45 @@ pub struct FileTranscriptStore {
     /// by the agent), so later saves in the same step extend it rather than
     /// dropping it.
     external: Option<ContextFile>,
+    /// (len, mtime, ctime) of transcript.json after this store's last
+    /// read/write. Matching metadata proves nobody else touched the file, so
+    /// saves can skip the full read+parse used for external-edit detection.
+    transcript_stamp: Option<FileStamp>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(stamp_from_metadata(&meta))
+}
+
+fn stamp_from_metadata(meta: &fs::Metadata) -> FileStamp {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            ctime: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
 }
 
 impl FileTranscriptStore {
@@ -68,7 +108,16 @@ impl FileTranscriptStore {
             baseline: None,
             written: None,
             external: None,
+            transcript_stamp: None,
         }
+    }
+
+    fn disk_stamp(&self) -> Option<FileStamp> {
+        file_stamp(&self.transcript)
+    }
+
+    fn stamp_matches(&self) -> bool {
+        self.transcript_stamp.is_some() && self.transcript_stamp == self.disk_stamp()
     }
 
     pub fn transcript_path(&self) -> &Path {
@@ -121,11 +170,12 @@ impl FileTranscriptStore {
     /// appended since the last load. Memory is normally an append-only
     /// extension of the baseline; when the file on disk diverged, the external
     /// version wins as the prefix and the appended items are replayed on top.
-    fn merge_for_save(&mut self, transcript: &ContextFile) -> ContextFile {
+    /// Returns `None` when the caller can write `transcript` unchanged.
+    fn merge_for_save(&mut self, transcript: &ContextFile) -> Option<ContextFile> {
         let Some(base) = self.baseline.clone() else {
             self.baseline = Some(transcript.clone());
             self.external = None;
-            return transcript.clone();
+            return None;
         };
         let append_only = transcript.version == base.version
             && transcript.items.len() >= base.items.len()
@@ -133,7 +183,21 @@ impl FileTranscriptStore {
         if !append_only {
             self.baseline = Some(transcript.clone());
             self.external = None;
-            return transcript.clone();
+            return None;
+        }
+        // If transcript.json's metadata is exactly what this store last
+        // read/wrote, disk equals `written` and there is no external edit to
+        // merge; skip reading and parsing the file.
+        if self.stamp_matches() && self.written.is_some() {
+            return match &self.external {
+                Some(external) => {
+                    let delta = transcript.items[base.items.len()..].to_vec();
+                    let mut merged = external.clone();
+                    merged.items.extend(delta);
+                    Some(merged)
+                }
+                None => None,
+            };
         }
         let disk = match Self::read_context(&self.transcript_path()) {
             Ok(Some(disk)) => disk,
@@ -141,7 +205,7 @@ impl FileTranscriptStore {
                 // Missing or unreadable file: keep the old overwrite behavior.
                 self.baseline = Some(transcript.clone());
                 self.external = None;
-                return transcript.clone();
+                return None;
             }
         };
         let delta: Vec<Value> = transcript.items[base.items.len()..].to_vec();
@@ -161,14 +225,15 @@ impl FileTranscriptStore {
                 }
             }
             self.external = Some(prefix);
+            self.transcript_stamp = self.disk_stamp();
         }
         match &self.external {
             Some(external) => {
                 let mut merged = external.clone();
                 merged.items.extend(delta);
-                merged
+                Some(merged)
             }
-            None => transcript.clone(),
+            None => None,
         }
     }
 }
@@ -201,29 +266,34 @@ impl TranscriptStore for FileTranscriptStore {
         self.baseline = Some(transcript.clone());
         self.written = Some(transcript.clone());
         self.external = None;
+        self.transcript_stamp = self.disk_stamp();
         Ok(transcript)
     }
 
     fn save(&mut self, transcript: &ContextFile) -> Result<(), String> {
         let merged = self.merge_for_save(transcript);
-        let bytes = merged.to_bytes()?;
+        let source = merged.as_ref().unwrap_or(transcript);
+        let bytes = source.to_bytes()?;
         write_atomic(&self.transcript_path(), &bytes)?;
+        self.transcript_stamp = self.disk_stamp();
         write_atomic(&self.last_good_path(), &bytes)?;
-        self.last_good = Some(merged.clone());
-        self.written = Some(merged);
+        self.last_good = Some(source.clone());
+        self.written = Some(source.clone());
         Ok(())
     }
 
     fn save_external(&mut self, transcript: &ContextFile) -> Result<(), String> {
         let merged = self.merge_for_save(transcript);
-        let bytes = merged.to_bytes()?;
+        let source = merged.as_ref().unwrap_or(transcript);
+        let bytes = source.to_bytes()?;
         write_atomic(&self.transcript_path(), &bytes)?;
-        self.written = Some(merged);
+        self.transcript_stamp = self.disk_stamp();
+        self.written = Some(source.clone());
         Ok(())
     }
 
     fn write_pending(&mut self, transcript: &ContextFile) -> Result<(), String> {
-        let bytes = transcript.to_bytes()?;
+        let bytes = transcript.to_compact_bytes()?;
         write_atomic(&self.pending_path(), &bytes)
     }
 
@@ -245,6 +315,7 @@ impl TranscriptStore for FileTranscriptStore {
         };
         let bytes = restored.to_bytes()?;
         write_atomic(&self.transcript_path(), &bytes)?;
+        self.transcript_stamp = self.disk_stamp();
         self.last_good = Some(restored.clone());
         self.baseline = Some(restored.clone());
         self.written = Some(restored.clone());

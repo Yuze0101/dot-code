@@ -10,10 +10,12 @@ use crate::core::steer::{SteerMessage, SteerQueue};
 use crate::host::{Config, Home, Session};
 use crate::model::CellView;
 use crate::peering::{
-    MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in, read_seen,
+    MemberInfo, Message, PeerSession, peers_root, read_inbox, read_inbox_since, read_members_in,
+    read_seen,
 };
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Instant;
@@ -49,6 +51,15 @@ pub struct TurnTask {
 }
 
 
+fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
+fn members_changed(old: &[MemberInfo], new: &[MemberInfo]) -> bool {
+    old != new
+}
+
 /// UI-agnostic peer inbox/wake-tracker state for one live session.
 #[derive(Default)]
 pub struct PeerInbox {
@@ -60,6 +71,12 @@ pub struct PeerInbox {
     pub wake_turns: u32,
     /// Peer message ids already reported for display.
     pub displayed: BTreeSet<String>,
+    /// Event cursor for incremental message reads (newest scanned message id).
+    cursor: Option<String>,
+    /// Cached `seen.json` content, refreshed only when the file stamp changes.
+    seen_dir: Option<PathBuf>,
+    seen_stamp: Option<(u64, Option<SystemTime>)>,
+    seen_read: HashSet<String>,
 }
 
 impl PeerInbox {
@@ -83,16 +100,31 @@ impl PeerInbox {
         }
     }
 
-    /// Refresh members + inbox; return newly arrived messages for display.
+    /// Refresh members + inbox; return newly arrived messages for display and
+    /// whether any visible peer state changed.
     pub fn refresh(
         &mut self,
         home: &Home,
         workspace: &Path,
         session_id: &str,
-    ) -> Vec<Message> {
+    ) -> (Vec<Message>, bool) {
         let root = peers_root(home.root(), workspace);
-        self.members = read_members_in(&root);
-        self.messages = read_inbox(home.root(), workspace, session_id);
+        let members = read_members_in(&root);
+        let members_differ = members_changed(&self.members, &members);
+        self.members = members;
+        let (batch, cursor) = read_inbox_since(&root, session_id, self.cursor.as_deref());
+        if self.cursor.is_none() {
+            self.messages = batch;
+        } else {
+            let known: BTreeSet<String> = self
+                .messages
+                .iter()
+                .map(|message| message.id.clone())
+                .collect();
+            self.messages
+                .extend(batch.into_iter().filter(|message| !known.contains(&message.id)));
+        }
+        self.cursor = cursor;
         let mut new_messages = Vec::new();
         for message in &self.messages {
             if !self.displayed.contains(&message.id) {
@@ -100,7 +132,19 @@ impl PeerInbox {
                 new_messages.push(message.clone());
             }
         }
-        new_messages
+        let changed = members_differ || !new_messages.is_empty();
+        (new_messages, changed)
+    }
+
+    fn refresh_seen_cache(&mut self, session_dir: &Path) {
+        let stamp = file_stamp(&session_dir.join("peer").join("seen.json"));
+        if self.seen_dir.as_deref() == Some(session_dir) && self.seen_stamp == stamp {
+            return;
+        }
+        let seen = read_seen(session_dir);
+        self.seen_dir = Some(session_dir.to_path_buf());
+        self.seen_stamp = stamp;
+        self.seen_read = seen.message_read;
     }
 
     /// Newest unread message that should auto-wake the session, respecting
@@ -111,16 +155,16 @@ impl PeerInbox {
         max_turns: u32,
         session_dir: &Path,
     ) -> Option<Message> {
-        if running || max_turns == 0 || self.wake_turns >= max_turns {
+        if running || max_turns == 0 || self.wake_turns >= max_turns || self.messages.is_empty() {
             return None;
         }
-        let seen = read_seen(session_dir);
+        self.refresh_seen_cache(session_dir);
         let message = self
             .messages
             .iter()
             .rev()
             .find(|message| {
-                !seen.message_read.contains(&message.id)
+                !self.seen_read.contains(&message.id)
                     && !self.wake_seen.contains(&message.id)
             })?
             .clone();
@@ -198,5 +242,49 @@ pub fn spawn_turn(
         queue: Some(queue),
         started,
         _join: join,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::{Home, Session};
+    use crate::peering::send_message;
+
+    #[test]
+    fn incremental_inbox_refresh_keeps_one_copy_and_reports_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            Session::create(&home, temp.path(), Some("inbox"), Some("bash"), None).unwrap();
+        let workspace = PathBuf::from(&session.meta.cwd);
+        let session_id = session.meta.id.clone();
+        let mut inbox = PeerInbox::seed_session(&home, &session);
+
+        let (new, changed) = inbox.refresh(&home, &workspace, &session_id);
+        assert!(new.is_empty());
+        assert!(!changed, "no peers/events means no redraw needed");
+
+        send_message(home.root(), &workspace, "peer-a", &session_id, "first").unwrap();
+        let (new, changed) = inbox.refresh(&home, &workspace, &session_id);
+        assert_eq!(new.len(), 1);
+        assert!(changed);
+        assert_eq!(inbox.messages.len(), 1);
+
+        // A second refresh with no new events returns nothing and does not
+        // duplicate already-known messages even though the scan uses a cursor.
+        let (new, changed) = inbox.refresh(&home, &workspace, &session_id);
+        assert!(new.is_empty());
+        assert!(!changed);
+        assert_eq!(inbox.messages.len(), 1);
+
+        send_message(home.root(), &workspace, "peer-b", "*", "broadcast").unwrap();
+        let (new, changed) = inbox.refresh(&home, &workspace, &session_id);
+        assert_eq!(new.len(), 1);
+        assert_eq!(new[0].text, "broadcast");
+        assert!(changed);
+        assert_eq!(inbox.messages.len(), 2);
+        let texts: Vec<&str> = inbox.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["first", "broadcast"]);
     }
 }
