@@ -72,6 +72,7 @@ code modes and peering, with a Claude-Code-style TUI and no legacy UI stack.
 
 ## Progress
 
+- TUI `/jobs` overlay (running/finished sections, filter, tail detail, Delete cancels running; 500ms refresh, selection preserved; `/jobs`/`/refresh`/help wired) and fixed jobs strip between transcript and composer (1–3 rows when jobs exist, summary on narrow/short terminals, click opens `/jobs` preselected, running→terminal toasts 8s + idle footer notice, no layout cost when no jobs; App refresh detects transitions from `$SESSION/jobs/`); model/render/state tests; docs updated.
 - Managed jobs v2 (session-scoped/suspended jobs): `JobManager` replaced by a session-level `JobSupervisor` thread + `JobHandle` (`src/core/code_mode/jobs.rs`); jobs have `lifetime: turn|session` (turn end/cancellation cancels turn jobs only, session jobs stay suspended until cancel/timeout/session close); atomic records `$SESSION/jobs/jNNNN.json`, output `jobs/jNNNN.out`, `events.jsonl`, `seen.json`; restart reconciliation by PID/start time (alive adopted, dead marked lost); protocol adds `JobLifetime`, `Await.timeout_ms`, `List`, `Tail`, `Pending`; JS helpers `spawn(..., lifetime)`, `wait(id, timeout_ms)`, `jobs()`, `tail(id, lines)`; bounded wire-only `<jobs>` digest (1000 chars/8 lines) appended to `wire_context` and acked after successful responses; unit + agent + JS protocol tests; docs updated.
 - 2026-12-24: Goal locked.
 - 2026-12-24: M0–M5 implemented and verified on Linux.

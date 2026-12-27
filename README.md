@@ -109,6 +109,11 @@ the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/cont
 `/peers`, `/jobs`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
+A fixed jobs strip sits between the transcript and the composer whenever managed jobs exist:
+`● j0004 · session · pnpm dev · 32s` rows (click to open `/jobs` preselected, `Delete` cancels
+running jobs there); finished jobs fade as short-lived toasts in the strip, and an idle session
+also gets a 4s footer notice. Without jobs the strip is the same blank separator row as before.
+
 Typing while a turn is running queues a follow-up: it is shown above the composer (with the
 actual queued text and shortcuts), then injected before the next tool call (skipping tool calls
 that have not started yet) and before the next model step, so the running turn sees it without

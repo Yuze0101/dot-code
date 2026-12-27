@@ -1020,6 +1020,7 @@ pub struct JobView {
     pub exit_code: Option<i32>,
     pub pid: u32,
     pub elapsed_s: u64,
+    pub finished_at_ms: Option<u64>,
     pub output_path: PathBuf,
 }
 
@@ -1050,6 +1051,7 @@ pub fn list_jobs(session_dir: &Path) -> Vec<JobView> {
             exit_code: record.exit_code,
             pid: record.pid,
             elapsed_s: end.saturating_sub(record.started_ms) / 1000,
+            finished_at_ms: record.finished_ms,
             output_path: dir.join(record.output),
         });
     }

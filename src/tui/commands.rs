@@ -705,6 +705,7 @@ fn cmd_refresh(app: &mut App, _rest: &str) {
     app.refresh_peers();
     app.refresh_sessions();
     app.refresh_context();
+    app.refresh_jobs_panel();
     app.refresh_jobs_overlay();
     app.notice("refreshed models, peers and sessions");
 }
@@ -724,7 +725,7 @@ fn help_sections() -> Vec<(&'static str, String)> {
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
         "/swarm <task> · 提交 swarm 任务；模型按难度决定是否拆子 Worker（同一 worktree，共享场协调）",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
-        "/jobs · managed jobs overlay (running/suspended, output tail; Delete cancels running)",
+        "/jobs · managed jobs overlay (the strip above the composer is clickable; Delete cancels running)",
         "/say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
         "/resume · pick a non-archived session to resume (/resume <id> also works)",

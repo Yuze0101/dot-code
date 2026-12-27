@@ -22,11 +22,13 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod cache;
 mod composer;
+mod jobs;
 mod overlays;
 mod transcript;
 
 use self::cache::*;
 use self::composer::*;
+use self::jobs::*;
 use self::overlays::*;
 use self::transcript::*;
 
@@ -283,10 +285,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.view.click_regions.clear();
     let pending_height = pending_input_height(app, area.width);
     let composer_height = composer_height_for(app, area.width, area.height);
+    let jobs_max = max_strip_lines(area.height);
+    let jobs_lines = strip_lines(app, area.width, jobs_max);
+    let jobs_height = if jobs_lines.is_empty() {
+        1
+    } else {
+        let fixed = 2u16
+            .saturating_add(pending_height)
+            .saturating_add(composer_height)
+            .saturating_add(2);
+        let available = area.height.saturating_sub(fixed.saturating_add(3));
+        (jobs_lines.len() as u16).min(available.max(1))
+    };
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(3),
-        Constraint::Length(1),
+        Constraint::Length(jobs_height),
         Constraint::Length(pending_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
@@ -296,7 +310,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header(frame, chunks[0], app);
     draw_transcript(frame, chunks[1], app);
     draw_transcript_overlays(frame, chunks[1], app);
-    // One blank row keeps the running/thinking overlay off the composer slab.
+    // Fixed jobs strip (or the existing blank separator row when empty).
+    if !jobs_lines.is_empty() {
+        let shown: Vec<StripLine> = jobs_lines.into_iter().take(jobs_height as usize).collect();
+        draw_jobs_strip(frame, chunks[2], app, shown);
+    }
     draw_pending_input(frame, chunks[3], app);
     draw_composer(frame, chunks[4], app);
     draw_info_line(frame, chunks[5], app);
@@ -2190,6 +2208,130 @@ mod tests {
         assert_eq!(format_tokens(1500), "1.5k");
         assert_eq!(format_tokens(1_000_000), "1M");
         assert_eq!(format_tokens(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn jobs_strip_renders_running_rows_and_click_regions() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+
+        let view = |id: u64, elapsed_s: u64| JobView {
+            id,
+            command: format!("cmd {id}"),
+            state: "running",
+            lifetime: JobLifetime::Session,
+            exit_code: None,
+            pid: 100 + id as u32,
+            elapsed_s,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from(format!("/tmp/j{id:04}.out")),
+        };
+        let mut app = test_app();
+        app.jobs_running = vec![view(4, 32), view(5, 12)];
+        let rows = render_rows(&mut app, 100, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("j0004"), "{screen}");
+        assert!(screen.contains("session"), "{screen}");
+        assert!(screen.contains("32s"), "{screen}");
+        assert!(screen.contains("j0005"), "{screen}");
+        assert!(screen.contains("/jobs"), "{screen}");
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(Some(4))))
+        );
+        assert!(
+            app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(Some(5))))
+        );
+    }
+
+    #[test]
+    fn jobs_strip_narrow_short_and_toast_behavior() {
+        use crate::core::code_mode::jobs::JobView;
+        use crate::protocol::JobLifetime;
+        use crate::tui::state::JobToast;
+
+        let running = |id: u64, elapsed_s: u64| JobView {
+            id,
+            command: format!("cmd {id}"),
+            state: "running",
+            lifetime: JobLifetime::Turn,
+            exit_code: None,
+            pid: 100 + id as u32,
+            elapsed_s,
+            finished_at_ms: None,
+            output_path: std::path::PathBuf::from(format!("/tmp/j{id:04}.out")),
+        };
+        // Narrow: one compact summary row.
+        let mut app = test_app();
+        app.jobs_running = vec![running(1, 3), running(2, 4), running(3, 5)];
+        let rows = render_rows(&mut app, 60, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("3 running"), "{screen}");
+        assert!(screen.contains("j0001"), "{screen}");
+        assert!(screen.contains("+2"), "{screen}");
+        assert!(screen.contains("/jobs"), "{screen}");
+        assert!(!screen.contains("j0003"), "{screen}");
+
+        // Short terminal: max one strip row, first job inline.
+        let mut app = test_app();
+        app.jobs_running = vec![running(1, 3), running(2, 4)];
+        let rows = render_rows(&mut app, 100, 14);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("2 running"), "{screen}");
+        assert!(screen.contains("j0001"), "{screen}");
+        assert!(!screen.contains("j0002"), "{screen}");
+
+        // Toast row appears for a recently finished job.
+        let mut app = test_app();
+        app.jobs_toasts = vec![JobToast {
+            job: JobView {
+                id: 5,
+                command: "echo hi".into(),
+                state: "exited",
+                lifetime: JobLifetime::Session,
+                exit_code: Some(0),
+                pid: 105,
+                elapsed_s: 15,
+                finished_at_ms: None,
+                output_path: std::path::PathBuf::from("/tmp/j0005.out"),
+            },
+            at: std::time::Instant::now(),
+        }];
+        let rows = render_rows(&mut app, 100, 30);
+        let screen = rows
+            .iter()
+            .map(|(row, _)| row.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("j0005"), "{screen}");
+        assert!(screen.contains("exited(0)"), "{screen}");
+
+        // No jobs: the strip stays empty and adds no click regions.
+        let mut app = test_app();
+        let _ = render_rows(&mut app, 100, 30);
+        assert!(
+            !app.view
+                .click_regions
+                .iter()
+                .any(|region| matches!(region.action, ClickAction::OpenJobsOverlay(_)))
+        );
     }
 
     #[test]

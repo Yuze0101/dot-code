@@ -318,8 +318,11 @@ calls via a linked cancel token (SSE lines are read on a worker thread so the ag
 cancellation every 50 ms); leftover messages start the next turn after `Done` restores the
 handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Layout is five vertical bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
-`permissions: unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`),
+Layout bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
+`permissions: unrestricted`), transcript, a fixed jobs strip (1–3 rows between transcript and
+composer when managed jobs exist — running jobs with lifetime/elapsed plus short-lived finished
+toasts; otherwise the existing one-row blank separator — clickable to open `/jobs` preselected),
+pending follow-ups, a full-width dark composer slab (`3 + attachment lines`),
 a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
 `Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
 auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below

@@ -49,6 +49,7 @@ pub enum ClickAction {
     ToggleDiff { cell: String, path: String },
     PickerRow(usize),
     OverlayRow(usize),
+    OpenJobsOverlay(Option<u64>),
     FollowBottom,
 }
 
@@ -593,6 +594,14 @@ impl Default for ViewState {
 }
 
 /// Mouse selection, drag state and hover feedback.
+pub const JOB_TOAST_TTL: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[derive(Clone, Debug)]
+pub struct JobToast {
+    pub job: crate::core::code_mode::jobs::JobView,
+    pub at: Instant,
+}
+
 #[derive(Default)]
 pub struct PointerState {
     pub range: Option<Selection>,
@@ -632,6 +641,12 @@ pub struct App {
     pub jobs_overlay: Option<ListOverlay>,
     /// Cloneable job control kept across turns while the Handle is in a turn thread.
     pub jobs_control: Option<crate::core::code_mode::jobs::JobControl>,
+    /// Running jobs shown by the fixed strip above the composer.
+    pub jobs_running: Vec<crate::core::code_mode::jobs::JobView>,
+    /// Recently finished jobs shown briefly as strip toasts.
+    pub jobs_toasts: Vec<JobToast>,
+    /// Last observed state per job id, used to detect running -> terminal transitions.
+    pub jobs_known: std::collections::HashMap<u64, String>,
     pub search: Option<SearchState>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
@@ -809,6 +824,9 @@ impl App {
             help_overlay: None,
             jobs_overlay: None,
             jobs_control: None,
+            jobs_running: Vec::new(),
+            jobs_toasts: Vec::new(),
+            jobs_known: std::collections::HashMap::new(),
             search: None,
             sessions: Vec::new(),
             context_items: Vec::new(),
@@ -1354,6 +1372,7 @@ impl App {
                 }));
             }
         }
+        let previous_dir = self.info.as_ref().map(|info| info.dir.clone());
         let meta = handle.session.meta.clone();
         let profile = crate::peering::read_profile(&handle.session.dir);
         self.info = Some(ActiveInfo {
@@ -1369,6 +1388,12 @@ impl App {
             dir: handle.session.dir.clone(),
         });
         self.cwd_for_new = PathBuf::from(&meta.cwd);
+        if reload_history || previous_dir.as_ref() != Some(&handle.session.dir) {
+            self.jobs_running.clear();
+            self.jobs_toasts.clear();
+            self.jobs_known.clear();
+            self.jobs_overlay = None;
+        }
         if reload_history {
             self.items.replace(history_from_session(&handle.session));
             seed_history(&mut self.composer.history, &self.items);
@@ -1405,6 +1430,8 @@ impl App {
         self.jobs_control = Some(handle.runtime.jobs_control());
         self.active = Some(handle);
         self.refresh_context();
+        self.refresh_jobs_panel();
+        self.last_jobs_refresh = Instant::now();
         if reload_history {
             self.restore_usage_from_active();
         }
@@ -1993,6 +2020,123 @@ last edit: {}",
         }
         self.jobs_overlay = Some(overlay);
         true
+    }
+
+    /// Open the `/jobs` overlay and optionally preselect one job id.
+    pub fn open_jobs_overlay_select(&mut self, id: Option<u64>) -> Result<(), String> {
+        self.open_jobs_overlay()?;
+        if let Some(id) = id {
+            self.select_job_in_overlay(id);
+        }
+        Ok(())
+    }
+
+    pub fn select_job_in_overlay(&mut self, id: u64) {
+        let prefix = format!("j{id:04}");
+        if let Some(overlay) = self.jobs_overlay.as_mut()
+            && let Some(position) = overlay
+                .filtered
+                .iter()
+                .position(|&index| overlay.items[index].label.starts_with(&prefix))
+        {
+            overlay.selected = position;
+            overlay.detail_scroll = 0;
+        }
+    }
+
+    /// Refresh the fixed jobs strip state from `$SESSION/jobs/`.
+    /// Returns true when the rendered strip changed (caller marks dirty).
+    pub fn refresh_jobs_panel(&mut self) -> bool {
+        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
+            let changed = !self.jobs_running.is_empty() || !self.jobs_toasts.is_empty();
+            self.jobs_running.clear();
+            self.jobs_toasts.clear();
+            self.jobs_known.clear();
+            return changed;
+        };
+        let jobs = crate::core::code_mode::jobs::list_jobs(&dir);
+        let now_ms = crate::peering::now_ms();
+        let now = Instant::now();
+        let mut changed = false;
+        let before_toasts = self.jobs_toasts.len();
+        self.jobs_toasts
+            .retain(|toast| now.duration_since(toast.at) < JOB_TOAST_TTL);
+        if self.jobs_toasts.len() != before_toasts {
+            changed = true;
+        }
+        let mut new_running = Vec::new();
+        let mut newly_finished = Vec::new();
+        let mut known = std::collections::HashMap::new();
+        for job in jobs {
+            known.insert(job.id, job.state.to_string());
+            if job.state == "running" {
+                new_running.push(job);
+            } else {
+                let previous = self.jobs_known.get(&job.id).map(String::as_str);
+                let transition = previous == Some("running");
+                let fresh = previous.is_none()
+                    && job
+                        .finished_at_ms
+                        .is_some_and(|finished| now_ms.saturating_sub(finished) < 2_000);
+                if transition || fresh {
+                    newly_finished.push(job);
+                }
+            }
+        }
+        if self.jobs_running.len() != new_running.len()
+            || self
+                .jobs_running
+                .iter()
+                .zip(&new_running)
+                .any(|(old, new)| {
+                    old.id != new.id
+                        || old.state != new.state
+                        || old.elapsed_s != new.elapsed_s
+                        || old.command != new.command
+                        || old.lifetime != new.lifetime
+                })
+        {
+            changed = true;
+        }
+        self.jobs_running = new_running;
+        self.jobs_known = known;
+        if !newly_finished.is_empty() {
+            changed = true;
+            let mut notices = Vec::new();
+            for job in newly_finished {
+                if !self.jobs_toasts.iter().any(|toast| toast.job.id == job.id) {
+                    self.jobs_toasts.push(JobToast {
+                        job: job.clone(),
+                        at: now,
+                    });
+                }
+                notices.push(format!(
+                    "job j{:04} {} · {}",
+                    job.id,
+                    if job.state == "exited" {
+                        "finished"
+                    } else {
+                        "stopped"
+                    },
+                    crate::model::jobs::job_status_text(&job)
+                ));
+            }
+            if self.jobs_toasts.len() > 4 {
+                let drop_count = self.jobs_toasts.len() - 4;
+                self.jobs_toasts.drain(..drop_count);
+            }
+            if self.running.is_none() {
+                let notice = match notices.len() {
+                    0 => String::new(),
+                    1 => notices.remove(0),
+                    n => format!("{} · {n} jobs finished", notices.remove(0)),
+                };
+                if !notice.is_empty() {
+                    self.notice(notice);
+                }
+            }
+        }
+        changed
     }
 
     /// Cancel the running job selected in the `/jobs` overlay.
@@ -2955,6 +3099,153 @@ mod slash_tests {
             tx,
             PathBuf::from("/tmp"),
         )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn jobs_panel_detects_finished_transitions_notices_and_expires_toasts() {
+        use crate::core::code_mode::jobs::JobHandle;
+        use crate::host::{Config, Home};
+        use crate::protocol::{JobLifetime, Reply, Request};
+
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut handle = JobHandle::start(session_dir.join("jobs"), workspace).unwrap();
+        let id = match handle.handle(
+            Request::Spawn {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "sleep 0.3; exit 0".into()],
+                timeout_s: 0,
+                lifetime: JobLifetime::Turn,
+            },
+            None,
+        ) {
+            Reply::Spawned(id) => id,
+            other => panic!("spawn failed: {other:?}"),
+        };
+        let mut app = App::new(
+            Home::at(temp.path().join("home")),
+            Config::default(),
+            Vec::new(),
+            std::sync::mpsc::channel().0,
+            temp.path().to_path_buf(),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: temp.path().to_path_buf(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: session_dir.clone(),
+        });
+        app.refresh_jobs_panel();
+        assert_eq!(app.jobs_running.len(), 1);
+        assert_eq!(app.jobs_running[0].id, id);
+        match handle.handle(
+            Request::Await {
+                id,
+                timeout_ms: None,
+            },
+            None,
+        ) {
+            Reply::Collected { code, .. } => assert_eq!(code, 0),
+            other => panic!("await failed: {other:?}"),
+        }
+        assert!(app.refresh_jobs_panel());
+        assert!(app.jobs_running.is_empty());
+        assert_eq!(app.jobs_toasts.len(), 1);
+        assert_eq!(app.jobs_toasts[0].job.id, id);
+        let notice = app.notices.last().expect("finish notice").clone();
+        assert!(
+            notice.contains(&format!("j{id:04}")) && notice.contains("exited(0)"),
+            "notice={notice}"
+        );
+        // Expire the toast.
+        app.jobs_toasts[0].at =
+            Instant::now() - JOB_TOAST_TTL - std::time::Duration::from_millis(10);
+        assert!(app.refresh_jobs_panel());
+        assert!(app.jobs_toasts.is_empty());
+        handle.shutdown();
+    }
+
+    #[test]
+    fn jobs_overlay_selects_requested_job() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_dir = temp.path().join("session");
+        let jobs = session_dir.join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        for (id, state, code, finished) in [
+            (1u64, "exited", Some(0i32), Some(4000u64)),
+            (2, "running", None, None),
+        ] {
+            std::fs::write(
+                jobs.join(format!("j{id:04}.json")),
+                serde_json::json!({
+                    "id": id,
+                    "command": format!("cmd {id}"),
+                    "lifetime": "session",
+                    "state": state,
+                    "exit_code": code,
+                    "started_ms": 1000,
+                    "finished_ms": finished,
+                    "timeout_s": 0,
+                    "pid": 100 + id,
+                    "start_ticks": null,
+                    "output": format!("j{id:04}.out")
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let mut app = App::new(
+            Home::at(temp.path().join("home")),
+            Config::default(),
+            Vec::new(),
+            std::sync::mpsc::channel().0,
+            temp.path().to_path_buf(),
+        );
+        app.info = Some(ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: temp.path().to_path_buf(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: session_dir,
+        });
+        app.open_jobs_overlay_select(Some(2)).unwrap();
+        assert_eq!(
+            app.jobs_overlay
+                .as_ref()
+                .unwrap()
+                .selected_item()
+                .unwrap()
+                .label,
+            "j0002 · cmd 2"
+        );
+        app.close_overlays();
+        app.open_jobs_overlay_select(Some(1)).unwrap();
+        assert_eq!(
+            app.jobs_overlay
+                .as_ref()
+                .unwrap()
+                .selected_item()
+                .unwrap()
+                .label,
+            "j0001 · cmd 1"
+        );
+        app.close_overlays();
+        app.open_jobs_overlay_select(None).unwrap();
+        assert_eq!(app.jobs_overlay.as_ref().unwrap().selected, 0);
     }
 
     #[cfg(unix)]

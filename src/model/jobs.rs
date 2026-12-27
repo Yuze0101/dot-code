@@ -16,22 +16,39 @@ fn truncate_inline(text: &str, max: usize) -> String {
     }
 }
 
-fn badge(job: &JobView) -> String {
+/// Human-readable state label shared by overlay badges, strip rows and notices.
+pub fn job_status_text(job: &JobView) -> String {
     match job.state {
-        "running" => "● running".to_string(),
+        "running" => "running".to_string(),
         "exited" => match job.exit_code {
-            Some(0) => "✓ exited(0)".to_string(),
-            Some(code) => format!("✗ exited({code})"),
-            None => "✓ exited".to_string(),
+            Some(code) => format!("exited({code})"),
+            None => "exited".to_string(),
         },
         "timed_out" => match job.exit_code {
-            Some(code) => format!("⏱ timed_out({code})"),
-            None => "⏱ timed_out".to_string(),
+            Some(code) => format!("timed_out({code})"),
+            None => "timed_out".to_string(),
         },
-        "cancelled" => "✗ cancelled".to_string(),
-        "lost" => "? lost".to_string(),
+        "cancelled" => "cancelled".to_string(),
+        "lost" => "lost".to_string(),
         other => other.to_string(),
     }
+}
+
+/// Single-glyph state marker for compact strip rows.
+pub fn job_glyph(job: &JobView) -> &'static str {
+    match job.state {
+        "running" => "●",
+        "exited" if job.exit_code == Some(0) => "✓",
+        "exited" => "✗",
+        "timed_out" => "⏱",
+        "cancelled" => "✗",
+        "lost" => "?",
+        _ => "·",
+    }
+}
+
+fn badge(job: &JobView) -> String {
+    format!("{} {}", job_glyph(job), job_status_text(job))
 }
 
 /// Build the `/jobs` overlay rows: running jobs first, then finished jobs

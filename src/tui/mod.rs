@@ -310,11 +310,11 @@ fn event_loop(
                 dirty = true;
             }
         }
-        if app.jobs_overlay.is_some()
-            && app.last_jobs_refresh.elapsed() > Duration::from_millis(500)
-        {
+        if app.last_jobs_refresh.elapsed() > Duration::from_millis(500) {
             app.last_jobs_refresh = Instant::now();
-            if app.refresh_jobs_overlay() {
+            let panel_changed = app.refresh_jobs_panel();
+            let overlay_changed = app.refresh_jobs_overlay();
+            if panel_changed || overlay_changed {
                 dirty = true;
             }
         }
@@ -649,6 +649,11 @@ fn execute_click_action(app: &mut App, action: ClickAction) {
             {
                 overlay.selected = position;
                 overlay.detail_scroll = 0;
+            }
+        }
+        ClickAction::OpenJobsOverlay(job_id) => {
+            if let Err(error) = app.open_jobs_overlay_select(job_id) {
+                app.notice(error);
             }
         }
     }
