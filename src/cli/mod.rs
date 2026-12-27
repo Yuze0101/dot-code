@@ -380,7 +380,11 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
                     );
                 }
             }
-            AgentEvent::PeerConflict { message } => eprintln!("{message}"),
+            AgentEvent::PeerConflict { message } => {
+                if !message.starts_with("[conflict]") && !message.starts_with("[peer conflict]") {
+                    eprintln!("{message}");
+                }
+            }
             AgentEvent::Error { message } => eprintln!("[error] {message}"),
             AgentEvent::TurnFinished { .. } => {
                 if printed_text || !args.json {

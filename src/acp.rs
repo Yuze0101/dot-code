@@ -715,7 +715,7 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
             }
             output.update(session_id, update);
         }
-        AgentEvent::Notice { message } | AgentEvent::PeerConflict { message } => {
+        AgentEvent::Notice { message } => {
             output.update(
                 session_id,
                 json!({
@@ -724,6 +724,9 @@ fn acp_update(output: &Output, session_id: &str, event: AgentEvent) {
                 }),
             );
         }
+        // Conflict guidance is model-facing tool output; the UI only shows the
+        // tool call's conflict status.
+        AgentEvent::PeerConflict { .. } => {}
         AgentEvent::ContextEdited {
             accepted, error, ..
         } => {

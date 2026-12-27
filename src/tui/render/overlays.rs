@@ -106,7 +106,12 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 pub(super) fn draw_list_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
-    let Some(overlay) = app.peers_overlay.as_ref().or(app.stats_overlay.as_ref()) else {
+    let Some(overlay) = app
+        .peers_overlay
+        .as_ref()
+        .or(app.stats_overlay.as_ref())
+        .or(app.help_overlay.as_ref())
+    else {
         return;
     };
     let click_regions = &mut app.view.click_regions;
@@ -143,7 +148,7 @@ pub(super) fn draw_list_overlay_inner(
     };
     let max_height = area.height.saturating_sub(4).min(area.height);
     let body_rows = match overlay.kind {
-        OverlayKind::Peers => content_body,
+        OverlayKind::Peers | OverlayKind::Help => content_body,
         OverlayKind::Stats => {
             let full_body = (content_body + 10).max(17);
             if full_body.saturating_add(4) <= max_height as usize {
@@ -163,6 +168,7 @@ pub(super) fn draw_list_overlay_inner(
     let title = match overlay.kind {
         OverlayKind::Peers => "Peers · events · messages · alerts",
         OverlayKind::Stats => "Harness stats",
+        OverlayKind::Help => "Help · commands and key bindings",
     };
     frame.render_widget(
         Paragraph::new(sheet_title_line(title, popup.width as usize))
@@ -197,7 +203,7 @@ pub(super) fn draw_list_overlay_inner(
         OverlayKind::Peers => {
             " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
-        OverlayKind::Stats => {
+        OverlayKind::Stats | OverlayKind::Help => {
             " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
     };
