@@ -319,7 +319,7 @@ into 4 rows) redrawn at 20 fps while the transcript is empty. User messages and
 composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages
 also 1-line top/bottom padding, no side margins); attachments render as tokens inside the slab
 (`[ImageN]` for images, and pasted large text at >=600 chars or >=8 lines becomes an atomic
-`[TextN · … lines · … chars]` block that expands to its full text on submit). Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
+`[BlockN]` token that expands to its full text on submit). Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
 there is no permanent scrollbar/info strip/header badge. The info footer shows `model · effort ·
 tool · project · branch · session` (branch read from the repo's `.git/HEAD`, including
 worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`

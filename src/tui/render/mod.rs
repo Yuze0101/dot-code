@@ -1463,10 +1463,9 @@ mod tests {
         let composer_row = rows
             .iter()
             .map(|(row, _)| row)
-            .find(|row| row.contains("[Text1"))
+            .find(|row| row.contains("[Block1]"))
             .expect("text block token in composer");
-        assert!(composer_row.contains("10 lines"), "{composer_row:?}");
-        assert!(composer_row.contains("chars"), "{composer_row:?}");
+        assert!(!composer_row.contains("lines"), "{composer_row:?}");
         assert!(
             rows.iter().all(|(row, _)| !row.contains("secret line")),
             "large pasted text is collapsed in the composer"

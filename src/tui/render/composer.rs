@@ -52,25 +52,8 @@ pub(super) fn composer_text_block_ordinals(
     ordinals
 }
 
-fn format_text_block_chars(chars: usize) -> String {
-    if chars < 1000 {
-        chars.to_string()
-    } else {
-        format!("{:.1}k", chars as f64 / 1000.0)
-    }
-}
-
-pub(super) fn text_block_label(ordinal: usize, text: &str) -> String {
-    let chars = text.chars().count();
-    let lines = text.lines().count().max(1);
-    if lines > 1 {
-        format!(
-            "[Text{ordinal} · {lines} lines · {} chars]",
-            format_text_block_chars(chars)
-        )
-    } else {
-        format!("[Text{ordinal} · {} chars]", format_text_block_chars(chars))
-    }
+pub(super) fn text_block_label(ordinal: usize) -> String {
+    format!("[Block{ordinal}]")
 }
 
 pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<ComposerLayoutLine> {
@@ -135,12 +118,11 @@ pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<Com
             }
             ComposerPiece::TextBlock(id) => {
                 let ordinal = text_ordinals.get(&id).copied().unwrap_or(1);
-                let label = composer
-                    .text_blocks
-                    .iter()
-                    .find(|block| block.id == *id)
-                    .map(|block| text_block_label(ordinal, &block.text))
-                    .unwrap_or_else(|| format!("[Text{ordinal}]"));
+                let label = if composer.text_blocks.iter().any(|block| block.id == *id) {
+                    text_block_label(ordinal)
+                } else {
+                    format!("[Block{ordinal}]")
+                };
                 let label_width = UnicodeWidthStr::width(label.as_str());
                 if width + label_width > wrap_width && !glyphs.is_empty() {
                     lines.push(ComposerLayoutLine {
