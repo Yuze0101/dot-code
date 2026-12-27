@@ -200,6 +200,19 @@ impl<'a> Agent<'a> {
             .collect()
     }
 
+    fn context_window(&self, model: &str) -> Option<u64> {
+        self.config
+            .context_window_override
+            .or_else(|| {
+                self.config
+                    .connection
+                    .model_metadata
+                    .get(model)
+                    .and_then(|metadata| metadata.context_window)
+            })
+            .or(self.config.connection.context_window)
+    }
+
     fn instructions(&mut self, peering_enabled: bool) -> Result<String, String> {
         let manifests = self.manifests();
         let tool_section = if self.config.auto {
@@ -409,7 +422,17 @@ impl<'a> Agent<'a> {
                 None => (String::new(), None, None),
             };
             let instructions = self.instructions(peering_enabled)?;
-            let wire_context = (!peer_digest.trim().is_empty()).then_some(peer_digest.as_str());
+            let context_window = self.context_window(&model);
+            let mut wire_context = peer_digest;
+            if let Some(hint) =
+                context_pressure_hint(context::estimate_tokens(&transcript.items), context_window)
+            {
+                if !wire_context.trim().is_empty() {
+                    wire_context.push_str("\n\n");
+                }
+                wire_context.push_str(&hint);
+            }
+            let wire_context = (!wire_context.trim().is_empty()).then_some(wire_context.as_str());
             let effort_before = self.applied_effort.clone();
             self.apply_effort_knob(emit)?;
             if self.applied_effort != effort_before {
@@ -580,17 +603,7 @@ impl<'a> Agent<'a> {
             };
 
             total_usage.add_assign(output.usage);
-            let context_window = self
-                .config
-                .context_window_override
-                .or_else(|| {
-                    self.config
-                        .connection
-                        .model_metadata
-                        .get(&model)
-                        .and_then(|metadata| metadata.context_window)
-                })
-                .or(self.config.connection.context_window);
+            let context_window = self.context_window(&model);
             let cost_usd =
                 pricing::price_for(&model).map(|price| pricing::estimate_cost(price, total_usage));
             // Append assistant items (text and/or tool calls) to the transcript.
@@ -1217,6 +1230,21 @@ fn provider_error_text(error: &ProviderError) -> String {
     }
 }
 
+fn context_pressure_hint(tokens: u64, context_window: Option<u64>) -> Option<String> {
+    let window = context_window.filter(|window| *window > 0)?;
+    let percent = tokens.saturating_mul(100) / window;
+    let (level, action) = if tokens >= window || percent >= 90 {
+        ("已超过 90%", "请立即先修剪上下文")
+    } else if percent >= 70 {
+        ("已超过 70%", "请尽快修剪上下文")
+    } else {
+        return None;
+    };
+    Some(format!(
+        "[harness] 上下文告警：当前 ~{tokens} / {window} tokens（约 {percent}%），{level}。{action}：编辑 transcript，删除/压缩无关内容，只保留原始目标、活跃约定和最近结果，再继续；不要等到请求被拒绝。"
+    ))
+}
+
 fn append_meter(
     transcript: &mut ContextFile,
     step: usize,
@@ -1371,6 +1399,18 @@ mod tests {
                     truncated: None,
                     refused: None,
                 }),
+                "expect_context_warning" => {
+                    let wire = request.wire_context.unwrap_or("");
+                    assert!(wire.contains("[harness] 上下文告警"), "wire={wire}");
+                    assert!(wire.contains("修剪上下文"), "wire={wire}");
+                    Ok(ProviderOutput {
+                        items: vec![crate::core::context::assistant_message("warning seen")],
+                        text: "warning seen".into(),
+                        usage: Usage::default(),
+                        truncated: None,
+                        refused: None,
+                    })
+                }
                 other => panic!("unknown scripted mode {other}"),
             }
         }
@@ -1547,5 +1587,27 @@ mod tests {
             .find(|text| text.contains("[harness] step 1"))
             .expect("meter line appended");
         assert!(meter.contains(" / 200000 tokens"), "meter={meter}");
+    }
+
+    #[test]
+    fn context_pressure_hint_warns_at_thresholds() {
+        assert!(context_pressure_hint(699, Some(1000)).is_none());
+        let warn = context_pressure_hint(700, Some(1000)).expect("70% warning");
+        assert!(warn.contains("约 70%"), "warn={warn}");
+        assert!(warn.contains("请尽快修剪上下文"), "warn={warn}");
+        let urgent = context_pressure_hint(900, Some(1000)).expect("90% warning");
+        assert!(urgent.contains("约 90%"), "urgent={urgent}");
+        assert!(urgent.contains("请立即先修剪上下文"), "urgent={urgent}");
+        assert!(context_pressure_hint(1200, Some(1000)).is_some());
+        assert!(context_pressure_hint(700, None).is_none());
+        assert!(context_pressure_hint(700, Some(0)).is_none());
+    }
+
+    #[test]
+    fn context_pressure_warning_is_injected_into_wire_context() {
+        let (outcome, _events, calls, _items) =
+            run_scripted_turn_with_window("expect_context_warning", None, None, Some(1));
+        assert_eq!(calls, 1);
+        assert_eq!(outcome.final_text, "warning seen");
     }
 }
