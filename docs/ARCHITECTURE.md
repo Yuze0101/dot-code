@@ -16,6 +16,8 @@ src/workers/sql            persistent DuckDB notebook (Arrow preview, table cach
 src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
 src/host                   home/config, session metadata + lock, magpie discovery, mode choice
 src/peering                immutable workspace event field, member projections, digest, optimistic conflict checks
+src/model                  UI-agnostic view-model types (Item/TurnView/CellView/overlays/ActiveInfo)
+src/runtime                UI-agnostic worker runtime: Handle, WorkerEvent, PeerInbox, turn spawning
 src/acp.rs                 ACP v1 JSON-RPC server over stdio
 src/tui                    Ratatui/Crossterm Claude-style TUI
 src/cli                    `dot-code` command implementation and `rg` fallback
@@ -23,9 +25,21 @@ src/bin                    `dot-code` and `dot-code-{bash,javascript,sql}` binar
 crates/xtask               private staging/release bundle helper (publish = false)
 ```
 
-Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `acp`,
-`tui`, `cli` → host/core/peering. No UI code lives in the engine; the TUI and ACP server both
-call the same `Session::run_turn` → `Agent::run_turn` path.
+Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `model`/`runtime`
+→ core/host/peering; `acp`, `tui`, `cli` → host/core/peering/model/runtime. No UI code lives in
+the engine; the TUI and ACP server both call the same `Session::run_turn` → `Agent::run_turn`
+path.
+
+### Frontend boundary
+
+- `src/model` holds pure view-model data (`Item`, `TurnView`, `CellView`, overlay models,
+  `ActiveInfo`) with no terminal dependencies, shared by TUI and future desktop frontends.
+- `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
+  `WorkerEvent` channel messages, `PeerInbox` polling/auto-wake/budget state and `spawn_turn`
+  thread orchestration.
+- `src/tui` is an adapter: it owns UI state (composer, scroll, pointer, render caches), maps
+  `WorkerEvent`/`AgentEvent` into the view model and renders it. Desktop/ACP fronts can reuse
+  `model` + `runtime` instead of depending on TUI types.
 
 ## Provider layer
 
