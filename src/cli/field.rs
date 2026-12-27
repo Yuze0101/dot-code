@@ -303,11 +303,7 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
                 .open(&log_path)?;
             let log_err = log.try_clone()?;
             let mut command = Command::new(exe);
-            command
-                .arg("exec")
-                .arg("--peer")
-                .arg("--cwd")
-                .arg(&workspace);
+            command.arg("exec").arg("--cwd").arg(&workspace);
             if workers.timeout_secs > 0 {
                 command
                     .arg("--timeout-secs")

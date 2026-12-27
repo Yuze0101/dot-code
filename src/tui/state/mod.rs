@@ -292,21 +292,15 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "swarm",
-        usage: "/swarm [on|off]",
-        description: "pick shared-field/swarm mode (on/off)",
-        takes_arg: false,
+        usage: "/swarm <task>",
+        description: "start a swarm task (model decides how many workers to spawn)",
+        takes_arg: true,
     },
     SlashCommand {
         name: "peers",
         usage: "/peers",
         description: "browse peers, messages and conflict alerts",
         takes_arg: false,
-    },
-    SlashCommand {
-        name: "plan",
-        usage: "/plan <text>",
-        description: "publish your outbox plan to peers",
-        takes_arg: true,
     },
     SlashCommand {
         name: "say",
@@ -379,7 +373,6 @@ pub enum PickerKind {
     Sessions,
     Context,
     Queue,
-    Swarm,
 }
 
 impl PickerKind {
@@ -392,7 +385,6 @@ impl PickerKind {
             Self::Sessions => "Sessions",
             Self::Context => "Context",
             Self::Queue => "Queued messages",
-            Self::Swarm => "Shared field / swarm",
         }
     }
 
@@ -600,8 +592,6 @@ pub struct App {
     pub extra_dirs: Vec<PathBuf>,
     pub tx: Sender<TuiMessage>,
     pub active: Option<Handle>,
-    /// Whether this session currently participates in the shared field/swarm.
-    pub swarm: bool,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
     pub items: ItemList,
@@ -766,7 +756,6 @@ impl App {
             extra_dirs,
             tx,
             active: None,
-            swarm: true,
             info: None,
             running: None,
             items: ItemList::default(),
@@ -1319,7 +1308,6 @@ impl App {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
-        self.swarm = handle.peer.is_some();
         if reload_history {
             self.peer_inbox = PeerInbox::seed_session(&self.home, &handle.session);
         }
@@ -1541,29 +1529,6 @@ impl App {
                     .map(|info| info.tool.clone())
                     .unwrap_or_else(|| "auto".to_string());
                 self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
-                Ok(())
-            }
-            PickerKind::Swarm => {
-                let items = vec![
-                    PickerItem {
-                        value: "on".to_string(),
-                        label: "on".to_string(),
-                        detail: "join the workspace shared field (peers, messages, conflicts)"
-                            .to_string(),
-                    },
-                    PickerItem {
-                        value: "off".to_string(),
-                        label: "off".to_string(),
-                        detail: "stay local: no shared-field snapshot, peers or conflicts"
-                            .to_string(),
-                    },
-                ];
-                let current = if self.swarm_enabled() { "on" } else { "off" };
-                self.picker = Some(Picker::new(
-                    PickerKind::Swarm,
-                    items,
-                    Some(current.to_string()),
-                ));
                 Ok(())
             }
             PickerKind::Session => {
@@ -2248,14 +2213,6 @@ last edit: {}",
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
-            PickerKind::Swarm => {
-                let enabled = match value.trim().to_ascii_lowercase().as_str() {
-                    "on" | "enable" | "true" | "1" => true,
-                    "off" | "disable" | "false" | "0" => false,
-                    other => return Err(format!("Unknown swarm setting {other}")),
-                };
-                self.set_swarm(enabled)
-            }
             PickerKind::Session | PickerKind::Sessions => {
                 if self.active.is_none() {
                     return Err(
@@ -2279,15 +2236,9 @@ last edit: {}",
                 let runtime = session
                     .runtime(&self.extra_dirs)
                     .map_err(|error| format!("cannot start runtime: {error}"))?;
-                let peer = if session.meta.swarm {
-                    Some(
-                        session
-                            .open_peer(&self.home)
-                            .map_err(|error| format!("cannot join peers: {error}"))?,
-                    )
-                } else {
-                    None
-                };
+                let peer = session
+                    .open_peer(&self.home)
+                    .map_err(|error| format!("cannot join peers: {error}"))?;
                 let title = session.meta.title.clone();
                 self.install_session(
                     Handle {
@@ -2327,60 +2278,16 @@ last edit: {}",
         }
     }
 
-    pub fn swarm_enabled(&self) -> bool {
-        self.swarm
-    }
-
     /// Newest unread peer message that has not yet auto-woken this session.
     /// Each message wakes at most once; failed/cancelled turns keep it unread
     /// for manual handling but do not loop forever.
     pub fn next_peer_wake(&mut self) -> Option<Message> {
         let dir = self.info.as_ref()?.dir.clone();
         self.peer_inbox.next_wake(
-            self.swarm_enabled(),
             self.running.is_some(),
             self.config.workers.auto_wake_max_turns,
             &dir,
         )
-    }
-
-    pub fn set_swarm(&mut self, enabled: bool) -> Result<String, String> {
-        let Some(handle) = self.active.as_mut() else {
-            return Err("No active session".to_string());
-        };
-        if enabled == handle.peer.is_some() {
-            self.swarm = enabled;
-            return Ok(if enabled {
-                "swarm is already on".to_string()
-            } else {
-                "swarm is already off".to_string()
-            });
-        }
-        if enabled {
-            let peer = handle
-                .session
-                .open_peer(&self.home)
-                .map_err(|error| format!("cannot join shared field: {error}"))?;
-            handle
-                .session
-                .set_swarm(true)
-                .map_err(|error| format!("cannot save session: {error}"))?;
-            handle.peer = Some(peer);
-        } else {
-            handle
-                .session
-                .set_swarm(false)
-                .map_err(|error| format!("cannot save session: {error}"))?;
-            let peer = handle.peer.take();
-            drop(peer);
-        }
-        self.swarm = enabled;
-        self.refresh_peers();
-        Ok(if enabled {
-            "swarm on · joined workspace shared field".to_string()
-        } else {
-            "swarm off · no shared-field snapshot, peers or conflicts".to_string()
-        })
     }
 
     pub fn refresh_peers(&mut self) {
@@ -2391,9 +2298,7 @@ last edit: {}",
         };
         let cwd = info.cwd.clone();
         let session_id = info.session_id.clone();
-        let new_messages =
-            self.peer_inbox
-                .refresh(&self.home, &cwd, &session_id, self.swarm_enabled());
+        let new_messages = self.peer_inbox.refresh(&self.home, &cwd, &session_id);
         for message in new_messages {
             self.items.push(Item::PeerMessage {
                 from: peer_message_label(&message),
@@ -2790,7 +2695,6 @@ pub(super) fn stats_scope_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::history::{conflict_ui_alert, conflict_ui_output};
 
     fn picker() -> Picker {
         Picker::new(
@@ -3067,7 +2971,7 @@ mod slash_tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )
@@ -3958,7 +3862,7 @@ mod slash_tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )

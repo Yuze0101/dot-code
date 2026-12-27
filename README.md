@@ -129,8 +129,12 @@ is available. Disable it with `"check_updates": false` in `~/.dot-code/config.js
 
 Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
 `/unarchive`, `/model`, `/effort`, `/tool`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`,
-`/drop [title]`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/plan <text>`,
+`/drop [title]`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/swarm <task>`,
 `/say <id> <text>`, `/refresh`, `/quit`.
+
+Swarm/shared-field mode is always on: every session joins the worktree field in the same
+checkout. `/swarm <task>` submits a task with swarm guidance; the model assesses difficulty and
+decides whether to split it across sub-workers (`field spawn`) in the same worktree.
 
 ## ACP v1
 

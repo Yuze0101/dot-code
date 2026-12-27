@@ -98,11 +98,7 @@ pub fn run(home: Home, config: Config, options: TuiOptions) -> Result<()> {
     }
     let mode_warnings = crate::host::available_modes(&options.extra_dirs).warnings;
     let runtime = session.runtime(&options.extra_dirs)?;
-    let peer = if session.meta.swarm {
-        Some(session.open_peer(&home)?)
-    } else {
-        None
-    };
+    let peer = session.open_peer(&home)?;
     let handle = Handle {
         session,
         runtime,

@@ -363,7 +363,7 @@ expose magpie models and effort levels; no MCP bridge/images/replay.
 ### CLI (`src/cli`)
 
 Clap subcommands: `tui` (default, `--name/--role`), `exec` (text or `--json` event lines,
-`--peer`, `--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
+`--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
 (list/show/rename/rm/export/archive/unarchive), `stats` (aggregate harness metrics by model,
 code mode, action, time/tokens), `peer` (`help`, `whoami`, `list`, `show`, `log`,
 `inbox`, `say`, `label`, `plan`; `--session` defaults from `DOT_CODE_SESSION_ID`, `--cwd` from

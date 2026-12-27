@@ -38,9 +38,6 @@ pub struct SessionMeta {
     /// User-set context window override; replaces the model window in the meter and UI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window_override: Option<u64>,
-    /// Whether this session joins the workspace shared field / peering swarm.
-    #[serde(default = "default_swarm")]
-    pub swarm: bool,
     #[serde(default)]
     pub turns: u32,
     #[serde(default)]
@@ -54,10 +51,6 @@ pub struct SessionMeta {
 
 fn default_tool() -> String {
     "auto".to_string()
-}
-
-fn default_swarm() -> bool {
-    true
 }
 
 pub struct Session {
@@ -130,7 +123,6 @@ impl Session {
             model: model.map(ToString::to_string),
             reasoning_effort: None,
             context_window_override: None,
-            swarm: true,
             turns: 0,
             calls: 0,
             archived: false,
@@ -275,11 +267,6 @@ impl Session {
 
     pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<()> {
         self.meta.context_window_override = window;
-        self.save_meta()
-    }
-
-    pub fn set_swarm(&mut self, enabled: bool) -> Result<()> {
-        self.meta.swarm = enabled;
         self.save_meta()
     }
 
@@ -528,22 +515,5 @@ mod tests {
         drop(session);
         let reopened = Session::open(&home, &id).unwrap();
         assert_eq!(reopened.meta.context_window_override, Some(204_800));
-    }
-    #[test]
-    fn swarm_defaults_true_for_old_meta_and_persists_toggle() {
-        let meta: SessionMeta =
-            serde_json::from_str(r#"{"id":"s","title":"t","cwd":"/tmp","tool":"auto"}"#).unwrap();
-        assert!(meta.swarm);
-
-        let home_dir = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let home = Home::at(home_dir.path());
-        let mut session = Session::create(&home, work.path(), None, None, None).unwrap();
-        assert!(session.meta.swarm);
-        session.set_swarm(false).unwrap();
-        let id = session.meta.id.clone();
-        drop(session);
-        let reopened = Session::open(&home, &id).unwrap();
-        assert!(!reopened.meta.swarm);
     }
 }

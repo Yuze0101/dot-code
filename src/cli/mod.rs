@@ -141,8 +141,6 @@ struct ExecArgs {
     #[arg(long = "timeout-secs")]
     timeout_secs: Option<u64>,
     #[arg(long)]
-    peer: bool,
-    #[arg(long)]
     json: bool,
     #[arg(long = "code-modes-dir")]
     code_modes_dir: Vec<PathBuf>,
@@ -299,11 +297,7 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         session.set_reasoning_effort(Some(effort))?;
     }
     let mut runtime = session.runtime(&args.code_modes_dir)?;
-    let mut peer = if args.peer {
-        Some(session.open_peer(&home)?)
-    } else {
-        None
-    };
+    let mut peer = Some(session.open_peer(&home)?);
     let cancel = CancelToken::new();
     let cancel_handler = cancel.clone();
     let _ = ctrlc::set_handler(move || cancel_handler.cancel());

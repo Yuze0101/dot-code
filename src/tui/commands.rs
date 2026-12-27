@@ -40,7 +40,6 @@ pub fn handle_command(app: &mut App, line: &str) {
         "queue" => cmd_queue(app, rest),
         "swarm" => cmd_swarm(app, rest),
         "peers" => cmd_peers(app, rest),
-        "plan" | "outbox" => cmd_plan(app, rest),
         "say" => cmd_say(app, rest),
         "refresh" => cmd_refresh(app, rest),
         other => app.notice(format!("Unknown command /{other}; try /help")),
@@ -77,8 +76,7 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
                 .clone()
                 .unwrap_or_else(|| "auto".to_string())
         });
-    let swarm = app.swarm_enabled();
-    let mut session = Session::create(
+    let session = Session::create(
         &app.home,
         &cwd,
         title,
@@ -86,24 +84,16 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
         current_model.as_deref(),
     )
     .map_err(|error| format!("cannot create session: {error}"))?;
-    if !swarm {
-        let _ = session.set_swarm(false);
-    }
+    let mut session = session;
     if let Some(effort) = app.current_effort() {
         let _ = session.set_reasoning_effort(Some(&effort));
     }
     let runtime = session
         .runtime(&app.extra_dirs)
         .map_err(|error| format!("cannot start runtime: {error}"))?;
-    let peer = if swarm {
-        Some(
-            session
-                .open_peer(&app.home)
-                .map_err(|error| format!("cannot join peers: {error}"))?,
-        )
-    } else {
-        None
-    };
+    let peer = session
+        .open_peer(&app.home)
+        .map_err(|error| format!("cannot join peers: {error}"))?;
     let id = session.meta.id.clone();
     app.items.clear();
     app.install_session(
@@ -166,16 +156,12 @@ fn cmd_resume(app: &mut App, rest: &str) {
             return;
         }
     };
-    let peer = if session.meta.swarm {
-        match session.open_peer(&app.home) {
-            Ok(peer) => Some(peer),
-            Err(error) => {
-                app.notice(format!("cannot join peers: {error}"));
-                return;
-            }
+    let peer = match session.open_peer(&app.home) {
+        Ok(peer) => peer,
+        Err(error) => {
+            app.notice(format!("cannot join peers: {error}"));
+            return;
         }
-    } else {
-        None
     };
     if let Err(error) = app.install_session(
         Handle {
@@ -482,11 +468,7 @@ fn cmd_drop(app: &mut App, rest: &str) {
         app.notice(format!("drop failed: {error}"));
         if let Ok(session) = Session::open(&app.home, &old_id) {
             let runtime = session.runtime(&app.extra_dirs);
-            let peer = if session.meta.swarm {
-                session.open_peer(&app.home).map(Some)
-            } else {
-                Ok(None)
-            };
+            let peer = session.open_peer(&app.home);
             if let (Ok(runtime), Ok(peer)) = (runtime, peer) {
                 let _ = app.install_session(
                     Handle {
@@ -683,71 +665,32 @@ fn cmd_queue(app: &mut App, _rest: &str) {
     }
 }
 
+fn swarm_task_prompt(task: &str) -> String {
+    format!(
+        "[/swarm] {task}\n\n这是用户交给你的 swarm 任务。先理解任务与仓库现状，评估复杂度：简单任务直接完成；复杂任务按可独立并行的子问题用 \"$DOT_CODE_EXE\" field spawn --name <name> --role <role> \"<明确子任务>\" 拆分子 Worker（遵守 workers 预算），所有 Worker 在同一 worktree 共享同一共享场。用 field append/read/wait 同步目标、claim、约定、发现和结果；不要为了拆而拆，最后汇总并验证。"
+    )
+}
+
 fn cmd_swarm(app: &mut App, rest: &str) {
+    let task = rest.trim();
+    if task.is_empty() {
+        app.notice("Usage: /swarm <task> — 提交一个 swarm 任务（模型按难度决定是否拆子 Worker）");
+        return;
+    }
     if !require_idle(app) {
         return;
     }
-    let arg = rest.trim().to_ascii_lowercase();
-    if arg.is_empty() {
-        if let Err(error) = app.open_picker(PickerKind::Swarm) {
-            app.notice(error);
-        }
-        return;
-    }
-    match arg.as_str() {
-        "on" | "enable" | "true" | "1" => match app.set_swarm(true) {
-            Ok(message) => app.notice(message),
-            Err(error) => app.notice(error),
-        },
-        "off" | "disable" | "false" | "0" => match app.set_swarm(false) {
-            Ok(message) => app.notice(message),
-            Err(error) => app.notice(error),
-        },
-        other => app.notice(format!(
-            "Unknown swarm setting {other}; use /swarm to pick on/off"
-        )),
-    }
+    let text = swarm_task_prompt(task);
+    super::start_turn(app, text, Vec::new());
 }
 
 fn cmd_peers(app: &mut App, _rest: &str) {
-    if !app.swarm_enabled() {
-        app.notice("swarm is off; use /swarm on");
-        return;
-    }
     if let Err(error) = app.open_peers_overlay() {
         app.notice(error);
     }
 }
 
-fn cmd_plan(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
-    if !app.swarm_enabled() {
-        app.notice("swarm is off; use /swarm on");
-        return;
-    }
-    let Some(handle) = app.active.as_mut() else {
-        return;
-    };
-    let Some(peer) = handle.peer.as_mut() else {
-        app.notice("swarm is off; use /swarm on");
-        return;
-    };
-    match peer.write_plan(rest) {
-        Ok(()) => {
-            app.notice("updated outbox plan");
-            app.refresh_peers();
-        }
-        Err(error) => app.notice(format!("plan update failed: {error}")),
-    }
-}
-
 fn cmd_say(app: &mut App, rest: &str) {
-    if !app.swarm_enabled() {
-        app.notice("swarm is off; use /swarm on");
-        return;
-    }
     let Some(info) = app.info.clone() else {
         app.notice("No active session");
         return;
@@ -793,9 +736,9 @@ fn help_sections() -> Vec<(&'static str, String)> {
         "/stats · open harness metrics overlay (/stats text prints summary)",
         "/find <text> · search transcript (Ctrl+F opens the search bar)",
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
-        "/swarm [on|off] · pick shared-field/swarm mode for this session (default on)",
+        "/swarm <task> · 提交 swarm 任务；模型按难度决定是否拆子 Worker（同一 worktree，共享场协调）",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
-        "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
+        "/say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
         "/resume · pick a non-archived session to resume (/resume <id> also works)",
         "/archive [id] · archive current or named session",
@@ -882,7 +825,7 @@ mod tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )
@@ -938,67 +881,32 @@ mod tests {
     }
 
     #[test]
-    fn swarm_command_toggles_peer_participation_and_persists() {
-        use crate::core::code_mode::CodeModeRuntime;
-        use crate::host::{Config, Home, Session};
-        use crate::tui::state::{App, Handle, PickerKind};
-        use std::collections::BTreeMap;
+    fn swarm_command_requires_task_and_wraps_prompt() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
         use std::sync::mpsc::channel;
 
+        let prompt = super::swarm_task_prompt("重构 parser 并补测试");
+        assert!(prompt.contains("重构 parser 并补测试"));
+        assert!(prompt.contains("field spawn"));
+        assert!(prompt.contains("worktree"));
         let temp = tempfile::tempdir().unwrap();
-        let home = Home::at(temp.path().join("home"));
-        let session =
-            Session::create(&home, temp.path(), Some("swarm"), Some("bash"), None).unwrap();
-        let id = session.meta.id.clone();
-        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
-        let peer = session.open_peer(&home).unwrap();
         let (tx, _rx) = channel();
         let mut app = App::new(
-            home.clone(),
+            Home::at(temp.path()),
             Config::default(),
             Vec::new(),
             tx,
             temp.path().to_path_buf(),
         );
-        app.install_session(
-            Handle {
-                session,
-                runtime,
-                peer: Some(peer),
-            },
-            true,
-        )
-        .unwrap();
-        assert!(app.swarm_enabled());
-
-        let meta_path = home.session_dir(&id).join("meta.json");
-        handle_command(&mut app, "/swarm off");
-        assert!(!app.swarm_enabled());
-        assert!(app.active.as_ref().unwrap().peer.is_none());
-        let meta: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
-        assert_eq!(meta["swarm"], false);
-
-        handle_command(&mut app, "/swarm on");
-        assert!(app.swarm_enabled());
-        assert!(app.active.as_ref().unwrap().peer.is_some());
-        let meta: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&meta_path).unwrap()).unwrap();
-        assert_eq!(meta["swarm"], true);
-
         handle_command(&mut app, "/swarm");
-        let picker = app.picker.as_ref().expect("swarm picker opens");
-        assert_eq!(picker.kind, PickerKind::Swarm);
-        assert_eq!(picker.items.len(), 2, "on/off choices");
-        assert_eq!(
-            picker.selected_item().map(|item| item.value.as_str()),
-            Some("on")
+        assert!(
+            app.notices
+                .last()
+                .is_some_and(|notice| notice.contains("Usage: /swarm")),
+            "{:?}",
+            app.notices.last()
         );
-        app.picker = None;
-        let message = app.apply_picker_value(PickerKind::Swarm, "off").unwrap();
-        assert!(message.contains("swarm off"));
-        assert!(!app.swarm_enabled());
-        assert!(app.active.as_ref().unwrap().peer.is_none());
     }
     #[test]
     fn peer_message_wake_is_deduped_and_skips_seen_messages() {
@@ -1027,12 +935,11 @@ mod tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )
         .unwrap();
-        assert!(app.swarm_enabled());
         let message = |id: &str| Message {
             id: id.to_string(),
             from: "peer".to_string(),
@@ -1052,7 +959,7 @@ mod tests {
 
         app.peer_inbox.messages.push(message("m2"));
         assert!(app.next_peer_wake().is_some());
-        app.swarm = false;
+        app.config.workers.auto_wake_max_turns = 0;
         app.peer_inbox.messages.push(message("m3"));
         assert!(app.next_peer_wake().is_none());
     }
@@ -1091,7 +998,7 @@ mod tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )
@@ -1135,7 +1042,7 @@ mod tests {
             Handle {
                 session,
                 runtime,
-                peer: Some(peer),
+                peer,
             },
             true,
         )

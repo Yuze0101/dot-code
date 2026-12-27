@@ -215,7 +215,6 @@ fn peering_rejects_stale_edit_and_agent_replans() {
     let session_b = env
         .command(&[
             "exec",
-            "--peer",
             "--model",
             "fake-model",
             "--tool",
@@ -231,7 +230,6 @@ fn peering_rejects_stale_edit_and_agent_replans() {
     // Session A edits shared.txt while B is thinking.
     let session_a = env.run(&[
         "exec",
-        "--peer",
         "--model",
         "fake-model",
         "--tool",
@@ -489,7 +487,6 @@ fn peer_environment_cli_and_worker_env_work_from_a_cell() {
     let env = TestEnv::new(&provider);
     let run = env.run(&[
         "exec",
-        "--peer",
         "--name",
         "initial",
         "--role",
@@ -737,7 +734,6 @@ fn deleting_a_session_removes_its_peer_member_record() {
     let env = TestEnv::new(&provider);
     let run = env.run(&[
         "exec",
-        "--peer",
         "--name",
         "ephemeral",
         "--model",

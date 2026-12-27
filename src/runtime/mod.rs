@@ -21,7 +21,7 @@ use std::time::Instant;
 pub struct Handle {
     pub session: Session,
     pub runtime: CodeModeRuntime,
-    pub peer: Option<PeerSession>,
+    pub peer: PeerSession,
 }
 
 pub enum WorkerEvent {
@@ -89,18 +89,15 @@ impl PeerInbox {
         home: &Home,
         workspace: &Path,
         session_id: &str,
-        swarm: bool,
     ) -> Vec<Message> {
         let root = peers_root(home.root(), workspace);
         self.members = read_members_in(&root);
         self.messages = read_inbox(home.root(), workspace, session_id);
         let mut new_messages = Vec::new();
-        if swarm {
-            for message in &self.messages {
-                if !self.displayed.contains(&message.id) {
-                    self.displayed.insert(message.id.clone());
-                    new_messages.push(message.clone());
-                }
+        for message in &self.messages {
+            if !self.displayed.contains(&message.id) {
+                self.displayed.insert(message.id.clone());
+                new_messages.push(message.clone());
             }
         }
         new_messages
@@ -110,12 +107,11 @@ impl PeerInbox {
     /// the turn budget and one-wake-per-message dedupe.
     pub fn next_wake(
         &mut self,
-        swarm: bool,
         running: bool,
         max_turns: u32,
         session_dir: &Path,
     ) -> Option<Message> {
-        if running || !swarm || max_turns == 0 || self.wake_turns >= max_turns {
+        if running || max_turns == 0 || self.wake_turns >= max_turns {
             return None;
         }
         let seen = read_seen(session_dir);
@@ -177,7 +173,7 @@ pub fn spawn_turn(
         let result = session.run_turn(
             &home,
             &mut runtime,
-            peer.as_mut(),
+            Some(&mut peer),
             &config,
             model_override.as_deref(),
             &user_text,
