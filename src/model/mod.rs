@@ -420,22 +420,79 @@ impl TokenRateTracker {
 }
 
 
-/// `Vec<Item>` wrapper that bumps a render generation on mutable access so
-/// cached renders can be reused without re-hashing every item each frame.
+/// `Vec<Item>` wrapper that tracks a per-item render stamp. Targeted mutations
+/// (push, get_mut, active-turn updates) stamp only the touched item so the
+/// renderer can reuse every other cached item without re-hashing the whole
+/// transcript each frame. Bulk/raw `&mut` access bumps a generation that
+/// invalidates all stamps.
 #[derive(Default)]
 pub struct ItemList {
     items: Vec<Item>,
-    version: u64,
+    stamps: Vec<u64>,
+    next_stamp: u64,
+    generation: u64,
 }
 
 impl ItemList {
-    pub fn version(&self) -> u64 {
-        self.version
+    /// Bulk-mutation generation: changes whenever the list is mutated through
+    /// raw `&mut` access instead of a targeted method.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Render stamp for one item. Equal stamps mean the item has not changed
+    /// since its cached render was produced.
+    pub fn stamp(&self, index: usize) -> u64 {
+        self.stamps.get(index).copied().unwrap_or(0)
+    }
+
+    pub fn stamps(&self) -> &[u64] {
+        &self.stamps
+    }
+
+    fn fresh_stamp(&mut self) -> u64 {
+        self.next_stamp = self.next_stamp.wrapping_add(1).max(1);
+        self.next_stamp
+    }
+
+    fn invalidate_all(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        let stamp = self.fresh_stamp();
+        self.stamps.clear();
+        self.stamps.resize(self.items.len(), stamp);
+    }
+
+    /// Bump one item's render stamp. No-op for out-of-range indexes.
+    pub fn touch(&mut self, index: usize) {
+        let stamp = self.fresh_stamp();
+        if let Some(slot) = self.stamps.get_mut(index) {
+            *slot = stamp;
+        }
+    }
+
+    /// Push an item and stamp only that item.
+    pub fn push(&mut self, item: Item) {
+        let stamp = self.fresh_stamp();
+        self.stamps.push(stamp);
+        self.items.push(item);
     }
 
     pub fn replace(&mut self, items: Vec<Item>) {
         self.items = items;
-        self.version = self.version.wrapping_add(1);
+        self.invalidate_all();
+    }
+
+    /// Clear all items and render stamps.
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.stamps.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Mutable access to one item: stamps only that item.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Item> {
+        self.touch(index);
+        self.items.get_mut(index)
     }
 }
 
@@ -449,7 +506,7 @@ impl Deref for ItemList {
 
 impl DerefMut for ItemList {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.version = self.version.wrapping_add(1);
+        self.invalidate_all();
         &mut self.items
     }
 }
@@ -468,7 +525,7 @@ impl<'a> IntoIterator for &'a mut ItemList {
     type IntoIter = std::slice::IterMut<'a, Item>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.version = self.version.wrapping_add(1);
+        self.invalidate_all();
         self.items.iter_mut()
     }
 }
@@ -482,3 +539,50 @@ impl IntoIterator for ItemList {
     }
 }
 
+#[cfg(test)]
+mod item_list_stamp_tests {
+    use super::*;
+
+    fn user(text: &str) -> Item {
+        Item::User {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn push_and_get_mut_stamp_only_the_touched_item() {
+        let mut items = ItemList::default();
+        items.push(user("one"));
+        items.push(user("two"));
+        let first = items.stamp(0);
+        let second = items.stamp(1);
+        assert_ne!(first, second);
+        let generation = items.generation();
+
+        items.get_mut(1).unwrap();
+        assert_eq!(items.stamp(0), first, "untouched item keeps its stamp");
+        assert_ne!(items.stamp(1), second, "touched item gets a new stamp");
+        assert_eq!(items.generation(), generation);
+
+        items.push(user("three"));
+        assert_eq!(items.stamp(0), first);
+        assert_eq!(items.stamps()[0], first);
+    }
+
+    #[test]
+    fn raw_mutable_access_invalidates_every_item() {
+        let mut items = ItemList::default();
+        items.push(user("one"));
+        items.push(user("two"));
+        let first = items.stamp(0);
+        let second = items.stamp(1);
+        let generation = items.generation();
+
+        items[0] = user("one");
+        assert_ne!(items.generation(), generation);
+        assert_ne!(items.stamp(0), first);
+        assert_ne!(items.stamp(1), second);
+        assert_eq!(items.stamp(0), items.stamp(1));
+    }
+}

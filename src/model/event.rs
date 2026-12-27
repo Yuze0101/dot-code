@@ -32,19 +32,24 @@ pub trait EventSink {
     fn finish_turn(&mut self, status: &str);
 }
 
+pub fn active_turn_index(items: &ItemList) -> Option<usize> {
+    items
+        .iter()
+        .rposition(|item| matches!(item, Item::Turn(turn) if turn.running))
+}
+
 pub fn active_turn_mut(items: &mut ItemList) -> Option<&mut TurnView> {
-    items.iter_mut().rev().find_map(|item| match item {
-        Item::Turn(turn) if turn.running => Some(turn),
+    let index = active_turn_index(items)?;
+    // Targeted `get_mut` stamps only the active turn, leaving every other
+    // item's cached render valid.
+    match items.get_mut(index)? {
+        Item::Turn(turn) => Some(turn),
         _ => None,
-    })
+    }
 }
 
 pub fn ensure_turn_mut(items: &mut ItemList, expand_reasoning: bool) -> &mut TurnView {
-    if !items
-        .iter()
-        .rev()
-        .any(|item| matches!(item, Item::Turn(turn) if turn.running))
-    {
+    if active_turn_index(items).is_none() {
         items.push(Item::Turn(TurnView::new(
             crate::peering::now_ms() as i64,
             expand_reasoning,

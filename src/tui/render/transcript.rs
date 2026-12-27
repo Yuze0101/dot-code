@@ -1036,16 +1036,20 @@ pub(super) fn render_transcript_images(
 pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
     let spinner = SPINNER[(app.tick as usize / 2) % SPINNER.len()];
-    let items_version = app.items.version();
+    let items_version = app.items.generation();
     let running = app.items.iter().any(item_has_running_work);
+    let cache_spinner = app.view.cache.spinner;
     let reuse_all = app.view.cache.width == width
         && app.view.cache.items_version == items_version
         && app.view.cache.entries.len() == app.items.len()
-        && (!running || app.view.cache.spinner == spinner);
+        && app.view.cache.stamps == app.items.stamps()
+        && (!running || cache_spinner == spinner);
 
     let mut old_entries = std::mem::take(&mut app.view.cache.entries);
+    let mut old_stamps = std::mem::take(&mut app.view.cache.stamps);
     if app.view.cache.width != width {
         old_entries.clear();
+        old_stamps.clear();
         app.view.cache.width = width;
     }
     let entries: Vec<CachedRender> = if reuse_all {
@@ -1054,14 +1058,26 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
         let mut old_slots: Vec<Option<CachedRender>> = old_entries.into_iter().map(Some).collect();
         let mut entries: Vec<CachedRender> = Vec::with_capacity(app.items.len());
         for (index, item) in app.items.iter().enumerate() {
-            let key = item_key(item, spinner);
-            let reused = old_slots
-                .get_mut(index)
-                .and_then(|slot| slot.take())
-                .filter(|entry| entry.key == key);
+            // Per-item stamp: untouched items reuse their cached render without
+            // recomputing a content hash. Running work also depends on the
+            // spinner glyph, so re-render just those items when it changes.
+            let stamp = app.items.stamp(index);
+            let spinner_stale = item_has_running_work(item) && cache_spinner != spinner;
+            let stamp_hit =
+                !spinner_stale && old_stamps.get(index).copied() == Some(stamp);
+            let reused = if stamp_hit {
+                old_slots.get_mut(index).and_then(|slot| slot.take())
+            } else {
+                let key = item_key(item, spinner);
+                old_slots
+                    .get_mut(index)
+                    .and_then(|slot| slot.take())
+                    .filter(|entry| entry.key == key)
+            };
             let entry = match reused {
                 Some(entry) => entry,
                 None => {
+                    let key = item_key(item, spinner);
                     let mut lines = Vec::new();
                     let mut cell_headers = Vec::new();
                     let mut image_block = render_item_at(
@@ -1227,6 +1243,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     app.view.cache.entries = entries;
     app.view.cache.items_version = items_version;
+    app.view.cache.stamps = app.items.stamps().to_vec();
     app.view.cache.spinner = spinner;
 }
 

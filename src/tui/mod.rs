@@ -263,6 +263,22 @@ fn kitty_graphics_hint(term_program: &str, term: &str, kitty_window: bool) -> bo
         || term.contains("ghostty")
 }
 
+fn is_stream_delta(message: &TuiMessage) -> bool {
+    matches!(
+        message,
+        TuiMessage::Agent(
+            crate::core::agent::AgentEvent::TextDelta { .. }
+                | crate::core::agent::AgentEvent::ReasoningDelta { .. }
+        )
+    )
+}
+
+fn flush_stream_deltas(app: &mut App, pending: &mut Vec<TuiMessage>) {
+    for message in pending.drain(..) {
+        handle_message(app, message);
+    }
+}
+
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
@@ -270,6 +286,9 @@ fn event_loop(
 ) -> Result<()> {
     let mut dirty = true;
     let mut last_tick = Instant::now();
+    // Streaming deltas are coalesced and applied on the draw tick: re-rendering
+    // the active turn on every token made wheel scrolling while thinking janky.
+    let mut pending_stream: Vec<TuiMessage> = Vec::new();
     // Paint the welcome first so the capability query and its reply-drain window are not
     // visible as startup latency.
     terminal.draw(|frame| render::draw(frame, app))?;
@@ -278,8 +297,13 @@ fn event_loop(
     drain_terminal_replies();
     loop {
         while let Ok(message) = rx.try_recv() {
-            handle_message(app, message);
-            dirty = true;
+            if is_stream_delta(&message) {
+                pending_stream.push(message);
+            } else {
+                flush_stream_deltas(app, &mut pending_stream);
+                handle_message(app, message);
+                dirty = true;
+            }
         }
         if app.last_peer_refresh.elapsed() > Duration::from_millis(500) {
             if app.refresh_peers() {
@@ -319,7 +343,8 @@ fn event_loop(
                 app.last_notice_at = None;
             }
             let welcome_animating = app.items.is_empty();
-            if app.running.is_some() || notice_expired || welcome_animating {
+            if !pending_stream.is_empty() || app.running.is_some() || notice_expired || welcome_animating {
+                flush_stream_deltas(app, &mut pending_stream);
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }

@@ -76,6 +76,7 @@ pub struct RenderCache {
     pub width: usize,
     pub entries: Vec<CachedRender>,
     pub items_version: u64,
+    pub stamps: Vec<u64>,
     pub spinner: &'static str,
 }
 
@@ -637,6 +638,10 @@ pub struct App {
     pub last_peer_refresh: Instant,
     pub last_wake_check: Instant,
     pub last_models_refresh: Option<Instant>,
+    /// Cached git branch for the active cwd (info footer is drawn every frame).
+    pub git_branch: Option<String>,
+    pub git_branch_cwd: Option<PathBuf>,
+    pub git_branch_at: Instant,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
@@ -806,6 +811,9 @@ impl App {
             last_peer_refresh: Instant::now(),
             last_wake_check: Instant::now(),
             last_models_refresh: None,
+            git_branch: None,
+            git_branch_cwd: None,
+            git_branch_at: Instant::now(),
             picker: None,
             pending_delete: None,
             ctrl_c_at: None,
@@ -2070,11 +2078,12 @@ last edit: {}",
             .as_ref()
             .map(|running| running.started.elapsed().as_millis() as u64)
             .unwrap_or(0);
-        if let Some(Item::Turn(turn)) = self
+        let active = self
             .items
-            .iter_mut()
-            .rev()
-            .find(|item| matches!(item, Item::Turn(turn) if turn.running))
+            .iter()
+            .rposition(|item| matches!(item, Item::Turn(turn) if turn.running));
+        if let Some(index) = active
+            && let Some(Item::Turn(turn)) = self.items.get_mut(index)
         {
             turn.finish(status, duration_ms);
         }
@@ -3582,6 +3591,32 @@ mod slash_tests {
             WorkItem::Activity(activity) => assert!(activity.expanded),
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn streaming_delta_only_stamps_the_active_turn() {
+        let mut app = app();
+        app.items.push(Item::User {
+            text: "earlier".into(),
+            images: Vec::new(),
+        });
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        let active_index = app.items.len() - 1;
+        let cold_stamp = app.items.stamp(0);
+        let active_stamp = app.items.stamp(active_index);
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "hello".into(),
+        });
+        assert_eq!(app.items.stamp(0), cold_stamp, "earlier items stay valid");
+        assert_ne!(
+            app.items.stamp(active_index),
+            active_stamp,
+            "active turn is re-rendered for the new text"
+        );
+        app.apply_event(AgentEvent::ReasoningDelta {
+            delta: "thinking".into(),
+        });
+        assert_eq!(app.items.stamp(0), cold_stamp);
     }
 
     #[test]

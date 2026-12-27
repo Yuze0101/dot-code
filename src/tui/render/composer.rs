@@ -1,6 +1,7 @@
 //! Render helpers.
 
 use super::*;
+use std::time::{Duration, Instant};
 
 pub(super) struct ComposerGlyph {
     text: String,
@@ -513,7 +514,7 @@ fn branch_from_git_dir(git_dir: &std::path::Path) -> Option<String> {
     None
 }
 
-pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
+pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
     let dim = dim_style();
     let model = app
@@ -540,7 +541,17 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     parts.push((" · ".to_string(), dim));
     let cwd_path = std::path::Path::new(&cwd);
     parts.push((project_name(cwd_path), success_style()));
-    if let Some(branch) = git_branch(cwd_path) {
+    let branch = if app.git_branch_cwd.as_deref() != Some(cwd_path)
+        || app.git_branch_at.elapsed() > Duration::from_secs(5)
+    {
+        app.git_branch = git_branch(cwd_path);
+        app.git_branch_cwd = Some(cwd_path.to_path_buf());
+        app.git_branch_at = Instant::now();
+        app.git_branch.clone()
+    } else {
+        app.git_branch.clone()
+    };
+    if let Some(branch) = branch {
         parts.push((" · ".to_string(), dim));
         parts.push((branch, Style::default()));
     }
