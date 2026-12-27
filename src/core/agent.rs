@@ -400,14 +400,15 @@ impl<'a> Agent<'a> {
             apply_steers(&mut *self.store, steer, &mut transcript, emit)?;
             apply_queued(&mut *self.store, queue, &mut transcript, emit)?;
 
-            let (peer_digest, mut watermark) = match peers.as_deref_mut() {
+            let (peer_digest, mut watermark, mut pending_ack) = match peers.as_deref_mut() {
                 Some(session) => {
                     let capture = session.capture();
-                    session.ack_capture(&capture);
                     let _ = session.set_status("thinking");
-                    (capture.digest, Some(capture.watermark))
+                    let digest = capture.digest.clone();
+                    let watermark = capture.watermark.clone();
+                    (digest, Some(watermark), Some(capture))
                 }
-                None => (String::new(), None),
+                None => (String::new(), None, None),
             };
             let instructions = self.instructions(peering_enabled)?;
             let wire_context = (!peer_digest.trim().is_empty()).then_some(peer_digest.as_str());
@@ -460,6 +461,14 @@ impl<'a> Agent<'a> {
                 drop(on_event);
                 match result {
                     Ok(output) => {
+                        // Only acknowledge the wire snapshot after a successful
+                        // response; a cancelled/failed request keeps unread
+                        // messages for the next turn.
+                        if let (Some(session), Some(capture)) =
+                            (peers.as_deref_mut(), pending_ack.take())
+                        {
+                            session.ack_capture(&capture);
+                        }
                         if !request_reasoning.trim().is_empty() {
                             thinking.blocks.push(ThinkingBlock {
                                 after_calls: calls_before,
