@@ -961,3 +961,147 @@ fn field_cli_spawn_starts_isomorphic_worker_in_same_workspace() {
         "hello-from-bash\n"
     );
 }
+
+fn write_workers_config(env: &TestEnv, workers: serde_json::Value) {
+    fs::write(
+        env.home.join("config.json"),
+        serde_json::json!({ "workers": workers }).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn field_spawn_enforces_workers_budget_settings() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+
+    write_workers_config(&env, serde_json::json!({"spawn_enabled": false}));
+    let disabled = env.run(&[
+        "field",
+        "spawn",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(!disabled.status.success());
+    let stderr = String::from_utf8_lossy(&disabled.stderr);
+    assert!(stderr.contains("spawn_enabled"), "{stderr}");
+
+    write_workers_config(&env, serde_json::json!({"max_depth": 0}));
+    let depth_zero = env.run(&[
+        "field",
+        "spawn",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(!depth_zero.status.success());
+    let stderr = String::from_utf8_lossy(&depth_zero.stderr);
+    assert!(stderr.contains("max_depth"), "{stderr}");
+
+    write_workers_config(&env, serde_json::json!({"max_depth": 2}));
+    let nested = env
+        .command(&[
+            "field",
+            "spawn",
+            "--tool",
+            "bash",
+            "--model",
+            "fake-model",
+            "bash task",
+        ])
+        .env("DOT_CODE_SPAWN_DEPTH", "2")
+        .output()
+        .unwrap();
+    assert!(!nested.status.success());
+    let stderr = String::from_utf8_lossy(&nested.stderr);
+    assert!(stderr.contains("max_depth"), "{stderr}");
+
+    write_workers_config(&env, serde_json::json!({"max_concurrent": 0}));
+    let concurrent = env.run(&[
+        "field",
+        "spawn",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(!concurrent.status.success());
+    let stderr = String::from_utf8_lossy(&concurrent.stderr);
+    assert!(stderr.contains("max_concurrent"), "{stderr}");
+
+    write_workers_config(&env, serde_json::json!({"max_children": 1}));
+    let first = env.run(&[
+        "field",
+        "spawn",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(
+        first.status.success(),
+        "first spawn failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = env.run(&[
+        "field",
+        "spawn",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(!second.status.success());
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("max_children"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn field_spawn_timeout_cancels_spawned_worker() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+    write_workers_config(&env, serde_json::json!({"timeout_secs": 1}));
+    let spawn = env.run(&[
+        "field",
+        "spawn",
+        "--json",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "cancel task",
+    ]);
+    assert!(
+        spawn.status.success(),
+        "field spawn failed: {}",
+        String::from_utf8_lossy(&spawn.stderr)
+    );
+    let info: Value = serde_json::from_slice(&spawn.stdout).unwrap();
+    assert_eq!(info["depth"], 1);
+
+    let started = std::time::Instant::now();
+    let mut cancelled = false;
+    while started.elapsed() < Duration::from_secs(4) {
+        if let Some(dir) = env.sessions().pop()
+            && let Ok(journal) = fs::read_to_string(dir.join("journal.jsonl"))
+            && journal.contains("\"cancelled\"")
+        {
+            cancelled = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        cancelled,
+        "spawned worker was not cancelled by workers.timeout_secs"
+    );
+}

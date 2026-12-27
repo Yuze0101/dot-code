@@ -176,6 +176,16 @@ pub fn summarize_event(event: &Event) -> String {
             }
         }
         "leave" => "left".to_string(),
+        "spawn" => {
+            let pid = event.data.get("pid").and_then(Value::as_u64).unwrap_or(0);
+            let depth = event.data.get("depth").and_then(Value::as_u64).unwrap_or(0);
+            let prompt = event
+                .data
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("spawned worker pid {pid} (depth {depth}) — {prompt}")
+        }
         "note" => event
             .data
             .get("text")

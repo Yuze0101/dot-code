@@ -137,6 +137,9 @@ struct ExecArgs {
     /// Peer role visible to other sessions.
     #[arg(long)]
     role: Option<String>,
+    /// Wall-clock budget in seconds; cancel this headless turn when exceeded.
+    #[arg(long = "timeout-secs")]
+    timeout_secs: Option<u64>,
     #[arg(long)]
     peer: bool,
     #[arg(long)]
@@ -304,6 +307,13 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
     let cancel = CancelToken::new();
     let cancel_handler = cancel.clone();
     let _ = ctrlc::set_handler(move || cancel_handler.cancel());
+    if let Some(secs) = args.timeout_secs.filter(|secs| *secs > 0) {
+        let budget = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            budget.cancel();
+        });
+    }
 
     let mut printed_text = false;
     let mut streamed = false;

@@ -1,10 +1,10 @@
 //! `dot-code field` CLI: shared field primitives (append/read/wait/search)
 //! plus spawning isomorphic workers into the same workspace field.
 use crate::cli::peer::optional_peer_context;
-use crate::host::Home;
+use crate::host::{Config, Home};
 use crate::peering::{
-    Event, append_field, now_ms, peers_root, read_field, read_profile, search_field,
-    summarize_event, wait_field,
+    Event, EventQuery, append_field, now_ms, peers_root, query_events, read_field, read_profile,
+    search_field, summarize_event, wait_field, write_event,
 };
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
@@ -215,10 +215,84 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
             if text.trim().is_empty() {
                 bail!("A prompt is required; usage: dot-code field spawn \"task\"");
             }
+            let config = Config::load(&home)?;
+            let workers = &config.workers;
+            if !workers.spawn_enabled {
+                bail!("worker spawning is disabled (workers.spawn_enabled = false in config.json)");
+            }
+            let depth: u32 = std::env::var("DOT_CODE_SPAWN_DEPTH")
+                .ok()
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or(0);
+            if depth >= workers.max_depth {
+                bail!(
+                    "spawn budget exhausted: depth {depth} reached workers.max_depth {}",
+                    workers.max_depth
+                );
+            }
             let workspace = match cwd {
                 Some(cwd) => cwd,
                 None => optional_peer_context(&home, None, None)?.1,
             };
+            let from = std::env::var("DOT_CODE_SESSION_ID")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| "user".to_string());
+            let from_name = if from == "user" {
+                "user".to_string()
+            } else {
+                std::env::var("DOT_CODE_SESSION_DIR")
+                    .ok()
+                    .map(PathBuf::from)
+                    .map(|dir| read_profile(&dir).name.unwrap_or_default())
+                    .unwrap_or_default()
+            };
+            let root = peers_root(home.root(), &workspace);
+            let prior_spawns = query_events(
+                &root,
+                &EventQuery {
+                    since: None,
+                    limit: 0,
+                    kind: Some("spawn".to_string()),
+                    from: Some(from.clone()),
+                },
+            );
+            if prior_spawns.len() as u32 >= workers.max_children {
+                bail!(
+                    "spawn budget exhausted: {} direct children reached workers.max_children {}",
+                    prior_spawns.len(),
+                    workers.max_children
+                );
+            }
+            let spawn_events = query_events(
+                &root,
+                &EventQuery {
+                    since: None,
+                    limit: 0,
+                    kind: Some("spawn".to_string()),
+                    from: None,
+                },
+            );
+            let now = now_ms();
+            let live = spawn_events
+                .iter()
+                .filter(|event| {
+                    event
+                        .data
+                        .get("pid")
+                        .and_then(|value| value.as_u64())
+                        .is_some_and(|pid| {
+                            pid_alive(pid as u32)
+                                && (cfg!(unix) || now.saturating_sub(event.ts_ms) < 90_000)
+                        })
+                })
+                .count();
+            if live as u32 >= workers.max_concurrent {
+                bail!(
+                    "spawn budget exhausted: {live} live spawned workers reached workers.max_concurrent {}",
+                    workers.max_concurrent
+                );
+            }
             let exe = std::env::current_exe()?;
             let log_dir = home.root().join("spawn");
             std::fs::create_dir_all(&log_dir)?;
@@ -234,6 +308,11 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
                 .arg("--peer")
                 .arg("--cwd")
                 .arg(&workspace);
+            if workers.timeout_secs > 0 {
+                command
+                    .arg("--timeout-secs")
+                    .arg(workers.timeout_secs.to_string());
+            }
             for (flag, value) in [
                 ("--name", name.as_deref()),
                 ("--role", role.as_deref()),
@@ -254,6 +333,7 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
             ] {
                 command.env_remove(variable);
             }
+            command.env("DOT_CODE_SPAWN_DEPTH", (depth + 1).to_string());
             command
                 .arg("--")
                 .arg(&text)
@@ -267,11 +347,31 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
             }
             let child = command.spawn()?;
             let pid = child.id();
+            let summary: String = text.chars().take(200).collect();
+            let spawn_event = write_event(
+                &root,
+                &from,
+                &from_name,
+                "spawn",
+                None,
+                json!({
+                    "pid": pid,
+                    "depth": depth + 1,
+                    "parent_depth": depth,
+                    "prompt": summary,
+                    "log": log_path.to_string_lossy(),
+                    "name": name,
+                    "role": role,
+                    "timeout_secs": workers.timeout_secs,
+                }),
+            )?;
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
                         "pid": pid,
+                        "depth": depth + 1,
+                        "cursor": spawn_event.id,
                         "workspace": workspace,
                         "log": log_path,
                         "name": name,
@@ -281,13 +381,29 @@ pub fn run(home: Home, args: FieldArgs) -> Result<i32> {
                 );
             } else {
                 println!(
-                    "spawned worker pid {pid} · workspace {} · log {}",
+                    "spawned worker pid {pid} · depth {} · workspace {} · log {}",
+                    depth + 1,
                     workspace.display(),
                     log_path.display()
                 );
-            }
-            Ok(0)
+            }            Ok(0)
         }
     }
 }
 
+
+fn pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let result = unsafe { libc::kill(pid as i32, 0) };
+        result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
