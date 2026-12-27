@@ -157,9 +157,7 @@ impl PeerSession {
             None,
             json!({ "role": effective_role }),
         )?;
-        if session.seen.digest_cursor.is_none() {
-            session.seen.digest_cursor = Some(join.id.clone());
-        }
+        let _ = join;
         save_seen(&session.session_dir, &session.seen)?;
         session.write_state()?;
         session.start_heartbeat();

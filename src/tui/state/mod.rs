@@ -129,6 +129,7 @@ pub struct SearchState {
 pub enum OverlayKind {
     Peers,
     Stats,
+    Help,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -720,9 +721,9 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "swarm",
-        usage: "/swarm on|off",
-        description: "toggle shared-field/swarm mode for this session",
-        takes_arg: true,
+        usage: "/swarm [on|off]",
+        description: "pick shared-field/swarm mode (on/off)",
+        takes_arg: false,
     },
     SlashCommand {
         name: "peers",
@@ -807,6 +808,7 @@ pub enum PickerKind {
     Sessions,
     Context,
     Queue,
+    Swarm,
 }
 
 impl PickerKind {
@@ -819,6 +821,7 @@ impl PickerKind {
             Self::Sessions => "Sessions",
             Self::Context => "Context",
             Self::Queue => "Queued messages",
+            Self::Swarm => "Shared field / swarm",
         }
     }
 
@@ -1107,10 +1110,13 @@ pub struct App {
     pub peer_alerts: Vec<String>,
     /// Peer message ids that already auto-woke this TUI session.
     pub peer_wake_seen: BTreeSet<String>,
+    /// Auto-woken turns started since the last user input.
+    pub peer_wake_turns: u32,
     /// Peer message ids already shown as transcript items.
     pub peer_displayed: BTreeSet<String>,
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
+    pub help_overlay: Option<ListOverlay>,
     pub search: Option<SearchState>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
@@ -1191,9 +1197,11 @@ impl App {
             messages: Vec::new(),
             peer_alerts: Vec::new(),
             peer_wake_seen: BTreeSet::new(),
+            peer_wake_turns: 0,
             peer_displayed: BTreeSet::new(),
             peers_overlay: None,
             stats_overlay: None,
+            help_overlay: None,
             search: None,
             sessions: Vec::new(),
             context_items: Vec::new(),
@@ -1712,6 +1720,7 @@ impl App {
             self.view.cache = RenderCache::default();
             self.peers_overlay = None;
             self.stats_overlay = None;
+            self.help_overlay = None;
             self.search = None;
             self.pointer.range = None;
             self.context_tokens = 0;
@@ -1962,6 +1971,29 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
                 Ok(())
             }
+            PickerKind::Swarm => {
+                let items = vec![
+                    PickerItem {
+                        value: "on".to_string(),
+                        label: "on".to_string(),
+                        detail: "join the workspace shared field (peers, messages, conflicts)"
+                            .to_string(),
+                    },
+                    PickerItem {
+                        value: "off".to_string(),
+                        label: "off".to_string(),
+                        detail: "stay local: no shared-field snapshot, peers or conflicts"
+                            .to_string(),
+                    },
+                ];
+                let current = if self.swarm_enabled() { "on" } else { "off" };
+                self.picker = Some(Picker::new(
+                    PickerKind::Swarm,
+                    items,
+                    Some(current.to_string()),
+                ));
+                Ok(())
+            }
             PickerKind::Session => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
@@ -2076,20 +2108,49 @@ impl App {
     }
 
     pub fn active_overlay(&self) -> Option<&ListOverlay> {
-        self.peers_overlay.as_ref().or(self.stats_overlay.as_ref())
+        self.peers_overlay
+            .as_ref()
+            .or(self.stats_overlay.as_ref())
+            .or(self.help_overlay.as_ref())
     }
 
     pub fn active_overlay_mut(&mut self) -> Option<&mut ListOverlay> {
         if self.peers_overlay.is_some() {
             self.peers_overlay.as_mut()
-        } else {
+        } else if self.stats_overlay.is_some() {
             self.stats_overlay.as_mut()
+        } else {
+            self.help_overlay.as_mut()
         }
     }
 
     pub fn close_overlays(&mut self) {
         self.peers_overlay = None;
         self.stats_overlay = None;
+        self.help_overlay = None;
+    }
+
+    pub fn open_help_overlay(
+        &mut self,
+        sections: Vec<(&'static str, String)>,
+    ) -> Result<(), String> {
+        if sections.is_empty() {
+            return Err("No help available".to_string());
+        }
+        let items = sections
+            .into_iter()
+            .map(|(title, detail)| OverlayItem {
+                section: "Help",
+                label: title.to_string(),
+                detail,
+                badge: String::new(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            })
+            .collect();
+        self.help_overlay = Some(ListOverlay::new(OverlayKind::Help, items));
+        Ok(())
     }
 
     pub fn open_peers_overlay(&mut self) -> Result<(), String> {
@@ -2614,6 +2675,14 @@ last edit: {}",
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
+            PickerKind::Swarm => {
+                let enabled = match value.trim().to_ascii_lowercase().as_str() {
+                    "on" | "enable" | "true" | "1" => true,
+                    "off" | "disable" | "false" | "0" => false,
+                    other => return Err(format!("Unknown swarm setting {other}")),
+                };
+                self.set_swarm(enabled)
+            }
             PickerKind::Session | PickerKind::Sessions => {
                 if self.active.is_none() {
                     return Err(
@@ -2696,6 +2765,10 @@ last edit: {}",
         if self.running.is_some() || !self.swarm_enabled() {
             return None;
         }
+        let budget = self.config.workers.auto_wake_max_turns;
+        if budget == 0 || self.peer_wake_turns >= budget {
+            return None;
+        }
         let dir = self.info.as_ref()?.dir.clone();
         let seen = crate::peering::read_seen(&dir);
         let message = self
@@ -2708,6 +2781,7 @@ last edit: {}",
             })?
             .clone();
         self.peer_wake_seen.insert(message.id.clone());
+        self.peer_wake_turns = self.peer_wake_turns.saturating_add(1);
         Some(message)
     }
 
@@ -3207,6 +3281,7 @@ last edit: {}",
         self.view.cache = RenderCache::default();
         self.peers_overlay = None;
         self.stats_overlay = None;
+        self.help_overlay = None;
         self.search = None;
         self.pointer.range = None;
         self.refresh_context();

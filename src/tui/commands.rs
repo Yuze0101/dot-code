@@ -48,8 +48,9 @@ pub fn handle_command(app: &mut App, line: &str) {
 }
 
 fn cmd_help(app: &mut App, _rest: &str) {
-    app.items.push(Item::Notice(help_text()));
-    app.view.auto_scroll = true;
+    if let Err(error) = app.open_help_overlay(help_sections()) {
+        app.notice(error);
+    }
 }
 
 fn cmd_quit(app: &mut App, _rest: &str) {
@@ -687,11 +688,13 @@ fn cmd_swarm(app: &mut App, rest: &str) {
         return;
     }
     let arg = rest.trim().to_ascii_lowercase();
-    match arg.as_str() {
-        "" => {
-            let state = if app.swarm_enabled() { "on" } else { "off" };
-            app.notice(format!("swarm is {state}; usage: /swarm on|off"));
+    if arg.is_empty() {
+        if let Err(error) = app.open_picker(PickerKind::Swarm) {
+            app.notice(error);
         }
+        return;
+    }
+    match arg.as_str() {
         "on" | "enable" | "true" | "1" => match app.set_swarm(true) {
             Ok(message) => app.notice(message),
             Err(error) => app.notice(error),
@@ -701,7 +704,7 @@ fn cmd_swarm(app: &mut App, rest: &str) {
             Err(error) => app.notice(error),
         },
         other => app.notice(format!(
-            "Unknown swarm setting {other}; usage: /swarm on|off"
+            "Unknown swarm setting {other}; use /swarm to pick on/off"
         )),
     }
 }
@@ -777,10 +780,9 @@ fn cmd_refresh(app: &mut App, _rest: &str) {
     app.notice("refreshed models, peers and sessions");
 }
 
-fn help_text() -> String {
-    [
-        "Commands (type / in the composer for the live palette):",
-        "/help · show this help and key bindings",
+fn help_sections() -> Vec<(&'static str, String)> {
+    let commands = [
+        "/help · open this help overlay",
         "/model · pick a magpie model (also F2)",
         "/effort · pick reasoning effort (also F3)",
         "/tool · pick code mode (also F4)",
@@ -791,7 +793,7 @@ fn help_text() -> String {
         "/stats · open harness metrics overlay (/stats text prints summary)",
         "/find <text> · search transcript (Ctrl+F opens the search bar)",
         "/queue · manage queued follow-up messages (Enter edit, Ctrl+Enter steer now, Alt+↑↓ reorder, Delete remove)",
-        "/swarm on|off · toggle shared-field/swarm mode for this session (default on)",
+        "/swarm [on|off] · pick shared-field/swarm mode for this session (default on)",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
         "/plan <text> · publish outbox plan · /say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
@@ -802,17 +804,30 @@ fn help_text() -> String {
         "/new [title] · start a new session · /rename <title> · rename current",
         "/refresh · refresh models, sessions, peers and context",
         "/quit · leave the TUI",
-        "",
-        "Keys: Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
-        "      ↑/↓ input history when the composer is empty · Alt/Ctrl+↑↓ anywhere · PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
-        "      Ctrl+V paste image/text/files · files become [FileN] path tokens · large text becomes [BlockN] · Backspace removes the last token · Ctrl+U clear line · Ctrl+W delete word",
-        "      Ctrl+F find · Ctrl+R reasoning",
-        "      F2 model · F3 effort · F4 tool · F5 refresh",
-        "      Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
-        "Mouse: click Worked/activity/cell headers to toggle · wheel scrolls transcript · click picker/overlay rows.",
+    ];
+    let keys = [
+        "Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
+        "↑/↓ input history when the composer is empty · Alt/Ctrl+↑↓ anywhere · PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
+        "Ctrl+V paste image/text/files · files become [FileN] path tokens · large text becomes [BlockN] · Backspace removes the last token · Ctrl+U clear line · Ctrl+W delete word",
+        "Ctrl+F find · Ctrl+R reasoning",
+        "F2 model · F3 effort · F4 tool · F5 refresh",
+        "Ctrl+C cancel/clear · double Ctrl+C on empty input to quit · Ctrl+Q quit",
+    ];
+    let mouse = [
+        "Click Worked/activity/cell headers to toggle · wheel scrolls transcript · click picker/overlay rows.",
         "Footer shows model, effort, mode, cwd and session; context %, cache and peers live in /stats and /peers.",
+    ];
+    vec![
+        (
+            "Commands",
+            format!(
+                "Type / in the composer for the live palette.\n\n{}",
+                commands.join("\n")
+            ),
+        ),
+        ("Keys", keys.join("\n")),
+        ("Mouse & footer", mouse.join("\n")),
     ]
-    .join("\n")
 }
 
 #[cfg(test)]
@@ -891,10 +906,42 @@ mod tests {
         assert!(!app.sessions.iter().any(|meta| meta.id == old_id));
     }
     #[test]
+    fn help_command_opens_a_scrollable_overlay() {
+        use crate::host::{Config, Home};
+        use crate::tui::state::App;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at(temp.path()),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        handle_command(&mut app, "/help");
+        let overlay = app.help_overlay.as_ref().expect("help overlay opens");
+        assert!(overlay.items.len() >= 3);
+        assert!(
+            overlay
+                .items
+                .iter()
+                .any(|item| item.detail.contains("/swarm")),
+            "commands section lists /swarm"
+        );
+        assert!(
+            app.items.is_empty(),
+            "help must not be dumped into the transcript"
+        );
+        assert!(app.active_overlay().is_some());
+    }
+
+    #[test]
     fn swarm_command_toggles_peer_participation_and_persists() {
         use crate::core::code_mode::CodeModeRuntime;
         use crate::host::{Config, Home, Session};
-        use crate::tui::state::{App, Handle};
+        use crate::tui::state::{App, Handle, PickerKind};
         use std::collections::BTreeMap;
         use std::sync::mpsc::channel;
 
@@ -940,13 +987,18 @@ mod tests {
         assert_eq!(meta["swarm"], true);
 
         handle_command(&mut app, "/swarm");
-        assert!(
-            app.notices
-                .last()
-                .is_some_and(|notice| notice.contains("swarm is on")),
-            "{:?}",
-            app.notices.last()
+        let picker = app.picker.as_ref().expect("swarm picker opens");
+        assert_eq!(picker.kind, PickerKind::Swarm);
+        assert_eq!(picker.items.len(), 2, "on/off choices");
+        assert_eq!(
+            picker.selected_item().map(|item| item.value.as_str()),
+            Some("on")
         );
+        app.picker = None;
+        let message = app.apply_picker_value(PickerKind::Swarm, "off").unwrap();
+        assert!(message.contains("swarm off"));
+        assert!(!app.swarm_enabled());
+        assert!(app.active.as_ref().unwrap().peer.is_none());
     }
     #[test]
     fn peer_message_wake_is_deduped_and_skips_seen_messages() {
@@ -1055,5 +1107,59 @@ mod tests {
         assert_eq!(count(&app), 1);
         let _ = app.next_peer_wake();
         assert_eq!(count(&app), 1);
+    }
+    #[test]
+    fn peer_message_auto_wake_respects_turn_budget() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::peering::Message;
+        use crate::tui::state::{App, Handle};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let session =
+            Session::create(&home, temp.path(), Some("wake"), Some("bash"), None).unwrap();
+        let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+        let peer = session.open_peer(&home).unwrap();
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.install_session(
+            Handle {
+                session,
+                runtime,
+                peer: Some(peer),
+            },
+            true,
+        )
+        .unwrap();
+        let message = |id: &str| Message {
+            id: id.to_string(),
+            from: "peer".to_string(),
+            from_name: "scout".to_string(),
+            to: "*".to_string(),
+            text: "hello".to_string(),
+            timestamp_ms: 0,
+        };
+        app.config.workers.auto_wake_max_turns = 1;
+        app.messages.push(message("m1"));
+        let first = app.next_peer_wake().expect("first wake");
+        assert_eq!(first.id, "m1");
+        app.messages.push(message("m2"));
+        assert!(app.next_peer_wake().is_none(), "budget exhausted");
+        assert!(!app.peer_wake_seen.contains("m2"));
+        app.peer_wake_turns = 0; // user message resets the budget
+        let second = app.next_peer_wake().expect("after reset");
+        assert_eq!(second.id, "m2");
+        app.config.workers.auto_wake_max_turns = 0;
+        app.messages.push(message("m3"));
+        assert!(app.next_peer_wake().is_none(), "zero disables auto wake");
     }
 }

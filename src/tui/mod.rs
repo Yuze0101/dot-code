@@ -451,6 +451,7 @@ fn handle_message(app: &mut App, message: TuiMessage) {
 }
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
+    app.peer_wake_turns = 0;
     let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
     let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
     start_turn_prepared(app, text, summaries, prepared, Vec::new());

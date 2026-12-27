@@ -50,6 +50,10 @@ fn default_timeout_secs() -> u64 {
     900
 }
 
+fn default_auto_wake_max_turns() -> u32 {
+    4
+}
+
 /// Budget/convention settings enforced by `dot-code field spawn`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WorkersConfig {
@@ -68,6 +72,9 @@ pub struct WorkersConfig {
     /// Wall-clock budget for one spawned worker in seconds; 0 means unlimited (default 900).
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Maximum consecutive auto-woken TUI turns between user inputs; 0 disables (default 4).
+    #[serde(default = "default_auto_wake_max_turns")]
+    pub auto_wake_max_turns: u32,
 }
 
 impl Default for WorkersConfig {
@@ -78,6 +85,7 @@ impl Default for WorkersConfig {
             max_children: default_max_children(),
             max_concurrent: default_max_concurrent(),
             timeout_secs: default_timeout_secs(),
+            auto_wake_max_turns: default_auto_wake_max_turns(),
         }
     }
 }
@@ -117,6 +125,7 @@ mod tests {
         assert_eq!(config.workers.max_children, 4);
         assert_eq!(config.workers.max_concurrent, 8);
         assert_eq!(config.workers.timeout_secs, 900);
+        assert_eq!(config.workers.auto_wake_max_turns, 4);
 
         let partial: Config =
             serde_json::from_str(r#"{"workers":{"spawn_enabled":false,"max_depth":0}}"#).unwrap();
@@ -124,5 +133,6 @@ mod tests {
         assert_eq!(partial.workers.max_depth, 0);
         assert_eq!(partial.workers.max_children, 4);
         assert_eq!(partial.workers.timeout_secs, 900);
+        assert_eq!(partial.workers.auto_wake_max_turns, 4);
     }
 }

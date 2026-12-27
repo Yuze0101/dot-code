@@ -1,5 +1,6 @@
 use dot_code::peering::{
-    PeerSession, append_field, now_ms, peers_root, read_field, search_field, wait_field,
+    PeerSession, append_field, now_ms, peers_root, read_field, search_field, send_message,
+    wait_field,
 };
 use std::fs;
 use std::thread;
@@ -109,4 +110,72 @@ fn capture_digest_surfaces_shared_field_entries_with_cursor() {
     let next = b.capture();
     assert!(!next.digest.contains("claim: parser.rs is mine"));
     b.ack_capture(&next);
+}
+
+#[test]
+fn new_peer_initial_capture_includes_recent_field_history() {
+    let (temp, home, workspace) = setup();
+    let dirs = temp.path().join("sessions");
+    let a = open_session(&home, &workspace, &dirs, "session-aaaa");
+    append_field(a.root(), "session-aaaa", "one", "claim: existing shared context").unwrap();
+    let mut b = open_session(&home, &workspace, &dirs, "session-bbbb");
+    let capture = b.capture();
+    assert!(
+        capture.digest.contains("claim: existing shared context"),
+        "{}",
+        capture.digest
+    );
+    b.ack_capture(&capture);
+    let next = b.capture();
+    assert!(!next.digest.contains("claim: existing shared context"));
+}
+
+#[test]
+fn long_peer_messages_keep_full_text_and_oversized_stay_unread() {
+    let (temp, home, workspace) = setup();
+    let dirs = temp.path().join("sessions");
+    let _a = open_session(&home, &workspace, &dirs, "session-aaaa");
+    let mut b = open_session(&home, &workspace, &dirs, "session-bbbb");
+    let first = b.capture();
+    b.ack_capture(&first);
+
+    let long = format!("{}TAIL-MARKER", "x".repeat(320));
+    send_message(
+        &home,
+        &workspace,
+        "session-aaaa",
+        "session-bbbb",
+        &long,
+    )
+    .unwrap();
+    let capture = b.capture();
+    assert!(capture.digest.contains("TAIL-MARKER"), "{}", capture.digest);
+    assert!(!capture.digest.contains("[truncated; run: peer inbox --all]"));
+    assert_eq!(capture.message_ids.len(), 1);
+    b.ack_capture(&capture);
+
+    // Larger than the fixed digest budget: show a truncated view but never ack it.
+    let huge = format!("{}HUGE-TAIL", "y".repeat(4000));
+    send_message(
+        &home,
+        &workspace,
+        "session-aaaa",
+        "session-bbbb",
+        &huge,
+    )
+    .unwrap();
+    let capture = b.capture();
+    assert!(
+        capture.message_ids.is_empty(),
+        "oversized message must stay unread"
+    );
+    assert!(
+        capture.digest.contains("truncated; run: peer inbox --all"),
+        "{}",
+        capture.digest
+    );
+    b.ack_capture(&capture);
+    let again = b.capture();
+    assert!(again.message_ids.is_empty());
+    assert!(again.digest.contains("truncated; run: peer inbox --all"));
 }

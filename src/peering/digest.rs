@@ -11,7 +11,6 @@ const MAX_DIGEST_PEERS: usize = 8;
 const MAX_DIGEST_EVENTS: usize = 8;
 const MAX_DIGEST_MESSAGES: usize = 5;
 const MAX_DIGEST_PLAN_CHARS: usize = 140;
-const MAX_DIGEST_MESSAGE_CHARS: usize = 240;
 const DIGEST_EVENT_SCAN_LIMIT: usize = 1000;
 
 fn push_line(body: &mut String, line: &str, budget: usize) -> bool {
@@ -94,10 +93,17 @@ impl PeerSession {
             },
         );
         let scan_truncated = raw_events.len() >= DIGEST_EVENT_SCAN_LIMIT;
-        let new_events: Vec<&Event> = raw_events
+        let initial = self.seen.digest_cursor.is_none();
+        let mut new_events: Vec<&Event> = raw_events
             .iter()
             .filter(|event| event.kind != "message" && event.from != self_id)
             .collect();
+        // A new Worker's first snapshot shows only the newest field entries
+        // instead of replaying its whole workspace history.
+        if initial && new_events.len() > MAX_DIGEST_EVENTS {
+            let keep_from = new_events.len() - MAX_DIGEST_EVENTS;
+            new_events = new_events.split_off(keep_from);
+        }
 
         let mut message_ids: Vec<String> = Vec::new();
         let mut included_events = 0usize;
@@ -134,13 +140,28 @@ impl PeerSession {
                         } else {
                             format!("{} ({})", message.from_name.trim(), short_id(&message.from))
                         };
-                        let text = truncate_line(&message.text, MAX_DIGEST_MESSAGE_CHARS);
-                        let line = format!("- from {from}: {text}");
-                        if !push_line(&mut body, &line, budget) {
+                        let prefix = format!("- from {from}: ");
+                        let text = message.text.trim();
+                        let line = format!("{prefix}{text}");
+                        let remaining = budget.saturating_sub(body.chars().count() + 1);
+                        if line.chars().count() <= remaining {
+                            let _ = push_line(&mut body, &line, budget);
+                            message_ids.push(message.id.clone());
+                            included += 1;
+                        } else {
+                            // Never acknowledge a message whose full text did
+                            // not reach the model; keep it unread for retry.
+                            let marker = " … [truncated; run: peer inbox --all]";
+                            let available = remaining.saturating_sub(
+                                prefix.chars().count() + marker.chars().count(),
+                            );
+                            if available >= 24 {
+                                let snippet: String = text.chars().take(available).collect();
+                                let line = format!("{prefix}{snippet}{marker}");
+                                let _ = push_line(&mut body, &line, budget);
+                            }
                             break;
                         }
-                        message_ids.push(message.id.clone());
-                        included += 1;
                     }
                 }
                 let omitted = unread_messages.len().saturating_sub(included);
@@ -226,7 +247,8 @@ impl PeerSession {
             }
         }
 
-        let all_events_processed = !scan_truncated && included_events == new_events.len();
+        let all_events_processed =
+            included_events == new_events.len() && (initial || !scan_truncated);
         let new_cursor = if all_events_processed {
             request_cursor
                 .clone()
