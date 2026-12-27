@@ -271,9 +271,6 @@ fn cmd_unarchive(app: &mut App, rest: &str) {
 
 fn cmd_model(app: &mut App, rest: &str) {
     if rest.is_empty() || rest == "list" {
-        if !require_idle(app) {
-            return;
-        }
         if let Err(error) = app.open_picker(PickerKind::Model) {
             app.notice(error);
         }
@@ -283,18 +280,12 @@ fn cmd_model(app: &mut App, rest: &str) {
             Some(error) => app.notice(error.clone()),
             None => {
                 app.notice(format!("loaded {} models from magpie", app.models.len()));
-                if !require_idle(app) {
-                    return;
-                }
                 if let Err(error) = app.open_picker(PickerKind::Model) {
                     app.notice(error);
                 }
             }
         }
     } else {
-        if !require_idle(app) {
-            return;
-        }
         if app.models.is_empty() {
             app.refresh_models();
         }
@@ -326,16 +317,10 @@ fn cmd_effort(app: &mut App, rest: &str) {
             ]
         });
     if rest.is_empty() || rest == "list" {
-        if !require_idle(app) {
-            return;
-        }
         if let Err(error) = app.open_picker(PickerKind::Effort) {
             app.notice(error);
         }
     } else {
-        if !require_idle(app) {
-            return;
-        }
         if !supported.iter().any(|level| level == rest) {
             app.notice(format!(
                 "Unsupported effort {rest}; supported: {}",
@@ -352,21 +337,12 @@ fn cmd_effort(app: &mut App, rest: &str) {
 
 fn cmd_tool(app: &mut App, rest: &str) {
     if rest.is_empty() || rest == "list" {
-        if !require_idle(app) {
-            return;
-        }
         if let Err(error) = app.open_picker(PickerKind::Tool) {
             app.notice(error);
         }
     } else {
-        if !require_idle(app) {
-            return;
-        }
         if rest != "auto" {
-            let exists = app
-                .active
-                .as_ref()
-                .is_some_and(|handle| handle.runtime.manifest(rest).is_some());
+            let exists = app.available_tools.iter().any(|name| name == rest);
             if !exists {
                 app.notice(format!("Unknown code mode {rest}; use /tool list"));
                 return;
@@ -380,9 +356,6 @@ fn cmd_tool(app: &mut App, rest: &str) {
 }
 
 fn cmd_window(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     let rest = rest.trim();
     if rest.is_empty() {
         match app.context_window_override() {
@@ -443,9 +416,6 @@ fn parse_window_size(text: &str) -> Option<u64> {
 }
 
 fn cmd_context(app: &mut App, _rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     if let Err(error) = app.open_picker(PickerKind::Context) {
         app.notice(error);
     }
@@ -677,10 +647,18 @@ fn cmd_swarm(app: &mut App, rest: &str) {
         app.notice("Usage: /swarm <task> — 提交一个 swarm 任务（模型按难度决定是否拆子 Worker）");
         return;
     }
-    if !require_idle(app) {
+    let text = swarm_task_prompt(task);
+    if app.running.is_some() {
+        super::enqueue_followup(app, text, Vec::new());
+        app.notice(
+            "queued swarm task for the next tool call (Ctrl+Enter steers now; /queue manages)",
+        );
         return;
     }
-    let text = swarm_task_prompt(task);
+    if app.active.is_none() {
+        app.notice("No active session");
+        return;
+    }
     super::start_turn(app, text, Vec::new());
 }
 
@@ -1068,5 +1046,43 @@ mod tests {
         app.config.workers.auto_wake_max_turns = 0;
         app.peer_inbox.messages.push(message("m3"));
         assert!(app.next_peer_wake().is_none(), "zero disables auto wake");
+    }
+    #[test]
+    fn interactive_slash_commands_apply_immediately_during_turn() {
+        use crate::core::cancel::CancelToken;
+        use crate::host::{Config, Home};
+        use crate::tui::state::{App, RunningState};
+        use std::sync::mpsc::channel;
+        use std::time::Instant;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path());
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home,
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        app.running = Some(RunningState {
+            cancel: CancelToken::new(),
+            steer: None,
+            queue: None,
+            started: Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        handle_command(&mut app, "/window 200k");
+        assert_eq!(app.context_window, Some(200_000));
+        assert_eq!(app.pending_session_window, Some(Some(200_000)));
+        handle_command(&mut app, "/effort high");
+        assert_eq!(
+            app.pending_session_effort,
+            Some(Some("high".to_string()))
+        );
+        assert_eq!(app.current_effort().as_deref(), Some("high"));
+        handle_command(&mut app, "/swarm 做一件事");
+        assert_eq!(app.followups.len(), 1);
+        assert!(app.followups[0].text.contains("做一件事"));
     }
 }

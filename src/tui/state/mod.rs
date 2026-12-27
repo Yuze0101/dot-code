@@ -594,6 +594,11 @@ pub struct App {
     pub active: Option<Handle>,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
+    /// Session meta changes made while a turn owns the Handle; applied when it returns.
+    pub pending_session_model: Option<Option<String>>,
+    pub pending_session_effort: Option<Option<String>>,
+    pub pending_session_tool: Option<String>,
+    pub pending_session_window: Option<Option<u64>>,
     pub items: ItemList,
     pub composer: Composer,
     pub view: ViewState,
@@ -758,6 +763,10 @@ impl App {
             active: None,
             info: None,
             running: None,
+            pending_session_model: None,
+            pending_session_effort: None,
+            pending_session_tool: None,
+            pending_session_window: None,
             items: ItemList::default(),
             composer: Composer::default(),
             view: ViewState::default(),
@@ -1263,7 +1272,32 @@ impl App {
             .map(String::as_str)
     }
 
-    pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
+    pub fn install_session(&mut self, mut handle: Handle, reload_history: bool) -> Result<(), String> {
+        if let Some(model) = self.pending_session_model.take() {
+            if let Err(error) = handle.session.set_model(model.as_deref()) {
+                self.notice(format!("pending model change failed: {error}"));
+            }
+        }
+        if let Some(effort) = self.pending_session_effort.take() {
+            if let Err(error) = handle.session.set_reasoning_effort(effort.as_deref()) {
+                self.notice(format!("pending effort change failed: {error}"));
+            }
+        }
+        if let Some(tool) = self.pending_session_tool.take() {
+            if let Err(error) = handle.session.set_tool(&tool) {
+                self.notice(format!("pending tool change failed: {error}"));
+            }
+        }
+        if let Some(window) = self.pending_session_window.take() {
+            if let Err(error) = handle.session.set_context_window_override(window) {
+                self.notice(format!("pending window change failed: {error}"));
+            } else {
+                handle.session.journal(serde_json::json!({
+                    "event": "context_window_override",
+                    "window": window,
+                }));
+            }
+        }
         let meta = handle.session.meta.clone();
         let profile = crate::peering::read_profile(&handle.session.dir);
         self.info = Some(ActiveInfo {
@@ -2153,14 +2187,16 @@ last edit: {}",
         match kind {
             PickerKind::Model => {
                 let model = value.trim();
-                {
-                    let handle = self.active.as_mut().ok_or_else(|| {
-                        "Wait for the current turn to finish before changing model".to_string()
-                    })?;
+                if let Some(handle) = self.active.as_mut() {
                     handle
                         .session
                         .set_model(Some(model))
                         .map_err(|error| format!("model change failed: {error}"))?;
+                } else {
+                    self.pending_session_model = Some(Some(model.to_string()));
+                    if let Some(info) = self.info.as_mut() {
+                        info.model = Some(model.to_string());
+                    }
                 }
                 let mut config = self.config.clone();
                 config.default_model = Some(model.to_string());
@@ -2177,14 +2213,19 @@ last edit: {}",
                 } else {
                     Some(value.trim())
                 };
-                {
-                    let handle = self.active.as_mut().ok_or_else(|| {
-                        "Wait for the current turn to finish before changing effort".to_string()
-                    })?;
+                if let Some(handle) = self.active.as_mut() {
                     handle
                         .session
                         .set_reasoning_effort(effort)
                         .map_err(|error| format!("effort change failed: {error}"))?;
+                } else {
+                    self.pending_session_effort = Some(effort.map(ToString::to_string));
+                    if let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) {
+                        let _ = std::fs::remove_file(dir.join("effort"));
+                    }
+                    if let Some(info) = self.info.as_mut() {
+                        info.effort = effort.map(ToString::to_string);
+                    }
                 }
                 let mut config = self.config.clone();
                 config.reasoning_effort = effort.map(ToString::to_string);
@@ -2203,13 +2244,17 @@ last edit: {}",
                 if value != "auto" && !self.available_tools.iter().any(|name| name == value) {
                     return Err(format!("Unknown code mode {value}"));
                 }
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing tool".to_string()
-                })?;
-                handle
-                    .session
-                    .set_tool(value)
-                    .map_err(|error| format!("tool change failed: {error}"))?;
+                if let Some(handle) = self.active.as_mut() {
+                    handle
+                        .session
+                        .set_tool(value)
+                        .map_err(|error| format!("tool change failed: {error}"))?;
+                } else {
+                    self.pending_session_tool = Some(value.to_string());
+                    if let Some(info) = self.info.as_mut() {
+                        info.tool = value.to_string();
+                    }
+                }
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
@@ -2366,10 +2411,14 @@ last edit: {}",
     }
 
     pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<String, String> {
-        let message = {
-            let handle = self.active.as_mut().ok_or_else(|| {
-                "Wait for the current turn to finish before changing the context window".to_string()
-            })?;
+        let message = match window {
+            Some(window) => format!(
+                "context window set to {} (manual; shown in the meter and footer)",
+                crate::tui::render::format_tokens(window)
+            ),
+            None => "context window override cleared; using the model window".to_string(),
+        };
+        if let Some(handle) = self.active.as_mut() {
             handle
                 .session
                 .set_context_window_override(window)
@@ -2378,15 +2427,13 @@ last edit: {}",
                 "event": "context_window_override",
                 "window": window,
             }));
-            match window {
-                Some(window) => format!(
-                    "context window set to {} (manual; shown in the meter and footer)",
-                    crate::tui::render::format_tokens(window)
-                ),
-                None => "context window override cleared; using the model window".to_string(),
+            self.sync_info_from_active();
+        } else {
+            self.pending_session_window = Some(window);
+            if let Some(info) = self.info.as_mut() {
+                info.context_window_override = window;
             }
-        };
-        self.sync_info_from_active();
+        }
         self.context_window = window.or_else(|| {
             self.current_model_info()
                 .and_then(|info| info.context_window)

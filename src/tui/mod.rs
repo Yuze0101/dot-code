@@ -862,9 +862,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
 }
 
 fn open_picker_command(app: &mut App, kind: PickerKind) {
-    if !require_idle(app) {
-        return;
-    }
     if let Err(error) = app.open_picker(kind) {
         app.notice(error);
     }
