@@ -29,7 +29,7 @@ The tag push runs `.github/workflows/release.yml`:
 
 | job | what it does |
 |---|---|
-| `bundle` (matrix) | `cargo build --workspace --release --locked` + `xtask bundle`; archives `dot-code-<triple>.tar.gz`. Linux runs on the self-hosted runner `[self-hosted, linux, x64]`; macOS runs on a hosted runner and is `continue-on-error`. Windows bundles are temporarily disabled (DuckDB/V8 MSVC link conflict). |
+| `bundle` (matrix) | `cargo build --workspace --release --locked` + `xtask bundle`; archives `dot-code-<triple>.tar.gz`. Both run on GitHub-hosted runners (`ubuntu-latest` / `macos-latest`); macOS is `continue-on-error`. Windows bundles are temporarily disabled (DuckDB/V8 MSVC link conflict). |
 | `release` | creates/updates the GitHub release and uploads the archives (runs whenever any bundle succeeded). |
 | `publish` | calls the reusable `publish.yml`: sets the npm version from the tag, publishes the `dot-code-cli` crate to crates.io when `CARGO_REGISTRY_TOKEN` is set, and runs `npm publish --access public` in `npm/`. |
 
@@ -58,10 +58,8 @@ switches to the real version when it lands.
 
 ## CI and branch protection
 
-- `ci.yml` runs on pushes/PRs to `main` only: `linux (self-hosted)` on the self-hosted runner
-  (`[self-hosted, linux, x64]`), plus a non-blocking macOS job on a hosted runner. Windows is
-  temporarily excluded from both CI and release bundles.
+- `ci.yml` runs on pushes/PRs to `main` only: `linux` on GitHub-hosted `ubuntu-latest`, plus
+  a non-blocking macOS job on `macos-latest`. Windows is temporarily excluded from both CI and
+  release bundles.
 - `main` protection: pull request required (0 approvals), strict required status check
-  `linux (self-hosted)`, linear history, no force pushes or deletions.
-- Self-hosted runner: `actions-runner/dot-code` registered for this repo (labels
-  `self-hosted, linux, x64`), run as a systemd user unit when installed on a workstation.
+  `linux`, linear history, no force pushes or deletions.

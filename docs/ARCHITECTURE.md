@@ -16,6 +16,8 @@ src/workers/sql            persistent DuckDB notebook (Arrow preview, table cach
 src/core                   agent loop, transcript type, provider clients, code-mode runtime, metrics
 src/host                   home/config, session metadata + lock, magpie discovery, mode choice
 src/peering                immutable workspace event field, member projections, digest, optimistic conflict checks
+src/model                  UI-agnostic view-model types (Item/TurnView/CellView/overlays/ActiveInfo)
+src/runtime                UI-agnostic worker runtime: Handle, WorkerEvent, PeerInbox, turn spawning
 src/acp.rs                 ACP v1 JSON-RPC server over stdio
 src/tui                    Ratatui/Crossterm Claude-style TUI
 src/cli                    `dot-code` command implementation and `rg` fallback
@@ -23,9 +25,23 @@ src/bin                    `dot-code` and `dot-code-{bash,javascript,sql}` binar
 crates/xtask               private staging/release bundle helper (publish = false)
 ```
 
-Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `acp`,
-`tui`, `cli` → host/core/peering. No UI code lives in the engine; the TUI and ACP server both
-call the same `Session::run_turn` → `Agent::run_turn` path.
+Module direction: `protocol` ← workers; `core` → protocol, peering; `host` → core; `model`/`runtime`
+→ core/host/peering; `acp`, `tui`, `cli` → host/core/peering/model/runtime. No UI code lives in
+the engine; the TUI and ACP server both call the same `Session::run_turn` → `Agent::run_turn`
+path.
+
+### Frontend boundary
+
+- `src/model` holds pure view-model data (`Item`, `TurnView`, `CellView`, overlay models,
+  `ActiveInfo`), the `AgentEvent` -> view-model reducer (`model::event`), and session
+  history reconstruction (`model::history`). No terminal dependencies; shared by TUI and
+  future desktop frontends.
+- `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
+  `WorkerEvent` channel messages, `PeerInbox` polling/auto-wake/budget state and `spawn_turn`
+  thread orchestration.
+- `src/tui` is an adapter: it owns UI state (composer, scroll, pointer, render caches), maps
+  `WorkerEvent`/`AgentEvent` into the view model and renders it. Desktop/ACP fronts can reuse
+  `model` + `runtime` instead of depending on TUI types.
 
 ## Provider layer
 
@@ -62,6 +78,8 @@ to 3 attempts, and rolls back once on 400/422/unpaired-tool errors.
    or a level), clamps against the model metadata, rebuilds the provider when it changes, and
    emits `EffortChanged`. Missing file falls back to the user/session effort; a user effort change
    clears the file.
+   The meter/usage window is `session.meta.context_window_override` when set (via
+   `/window <size|off>`), otherwise model metadata/connection config.
 3. Call the provider with the selected tools. Append `output.items` to the transcript
    (`message`, `function_call`, `reasoning` items are carried verbatim).
 4. If there are no tool calls: append the `[harness] step …` meter developer message, save
@@ -290,9 +308,9 @@ calls via a linked cancel token (SSE lines are read on a worker thread so the ag
 cancellation every 50 ms); leftover messages start the next turn after `Done` restores the
 handle. Periodic polling refreshes peers/sessions;
 models are loaded from magpie at startup/F5/`/model refresh` (failure is non-fatal and shown).
-Layout is five vertical bands: a 3-line plain header (`>_ dot-code (v…)`, cwd, `permissions:
-unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`), a one-line
-info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
+Layout is five vertical bands: a 2-line plain header (`>_ dot-code (v…)`, full cwd followed by
+`permissions: unrestricted`), transcript, a full-width dark composer slab (`3 + attachment lines`),
+a one-line info footer and a one-line contextual hint/notice footer. The transcript renders each turn as
 `Item::Turn(TurnView)` after `Item::User`: live turns show work trace directly, completed turns
 auto-collapse work to `▸ Worked for … · calls · files (+A -R) · HH:MM` with final Markdown below
 (failures/conflicts stay expanded; `ToggleTurn` click or `Ctrl+O`). `TurnView` holds `WorkItem`s:
@@ -308,17 +326,21 @@ rebuilds the same `User`/`Turn`/activity structure from transcript + `edits.json
 (duration/clock) plus `thinking.json` reasoning blocks keyed by turn started_at_ms, so resumed
 sessions keep collapsible turns and their thinking blocks without sending reasoning back to the
 provider. A shared visual kit
-(`state::widgets` + metrics helpers) provides shade-density bars, block sparklines, borderless
+(`state::widgets` + metrics helpers) provides Braille dot-matrix bars and sparklines, borderless
 dotted overlays and aligned tables; the empty-session welcome uses a 3D braille
 `dot code` wordmark (`welcome.rs`: 5×7 glyphs at 2× → 86×14 dot grid extruded 4 layers,
 yaw swing `0.42·sin(tick·0.05)`, perspective projection `CAMERA 230 / FOCAL 200`, solid
 lightcyan-bold front faces and Bayer-dithered cyan side faces, packed 2×4 dots per braille cell
 into 4 rows) redrawn at 20 fps while the transcript is empty. User messages and
 composer share the full-width dark slab (`❯` prompt, 2-column horizontal padding; user messages
-also 1-line top/bottom padding, no side margins); attachments render as `◆` chips inside the
-slab. Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
+also 1-line top/bottom padding, no side margins); attachments render as tokens inside the slab
+(`[ImageN]` for images, `[FileN]` for pasted non-image file paths (expanded to the path on
+submit), and pasted large text at >=600 chars or >=8 lines becomes an atomic `[BlockN]` token
+that expands to its full text on submit). Running status and `↓ Back to bottom` are compact overlays on the transcript's bottom row;
 there is no permanent scrollbar/info strip/header badge. The info footer shows `model · effort ·
-tool · cwd · session` plus context warning at >=70%, conflict and queued markers; hint footer is
+tool · project · branch · session` (branch read from the repo's `.git/HEAD`, including
+worktrees and detached heads) plus context warning at >=70% (a manual `/window` override adds `· manual`
+and warning color), conflict and queued markers; hint footer is
 contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Events/Messages/Alerts
 with filter/detail), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
 `/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
@@ -341,7 +363,7 @@ expose magpie models and effort levels; no MCP bridge/images/replay.
 ### CLI (`src/cli`)
 
 Clap subcommands: `tui` (default, `--name/--role`), `exec` (text or `--json` event lines,
-`--peer`, `--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
+`--name/--role`, session resume/create, `ctrlc` cancellation), `sessions`
 (list/show/rename/rm/export/archive/unarchive), `stats` (aggregate harness metrics by model,
 code mode, action, time/tokens), `peer` (`help`, `whoami`, `list`, `show`, `log`,
 `inbox`, `say`, `label`, `plan`; `--session` defaults from `DOT_CODE_SESSION_ID`, `--cwd` from

@@ -223,43 +223,57 @@ fn pasted_path(line: &str) -> Option<PathBuf> {
     Some(PathBuf::from(unquoted))
 }
 
-/// If bracketed paste / drag-and-drop text consists only of image file paths,
-/// return the image payloads to attach instead of inserting the paths as text.
-pub fn images_from_pasted_text(text: &str) -> Vec<(String, Vec<u8>)> {
+/// A pasted path classified as either an image attachment or a file-path token.
+#[derive(Clone, Debug)]
+pub enum PastedFile {
+    Image { name: String, bytes: Vec<u8> },
+    File { path: PathBuf },
+}
+
+fn pasted_file_paths(text: &str) -> Option<Vec<PathBuf>> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return None;
     }
-    let mut files = Vec::new();
+    let mut paths = Vec::new();
     for raw in trimmed.lines() {
         let line = raw.trim();
-        if line.is_empty() {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some(path) = pasted_path(line) else {
-            return Vec::new();
-        };
-        let Ok(metadata) = fs::metadata(&path) else {
-            return Vec::new();
-        };
-        if !metadata.is_file() || metadata.len() as usize > images::MAX_INPUT_BYTES {
-            return Vec::new();
+        let path = pasted_path(line)?;
+        let metadata = fs::metadata(&path).ok()?;
+        if !metadata.is_file() {
+            return None;
         }
-        let Ok(bytes) = fs::read(&path) else {
-            return Vec::new();
-        };
-        if images::mime_from_bytes(&bytes).is_none() {
-            return Vec::new();
-        }
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("image")
-            .to_string();
-        files.push((name, bytes));
+        paths.push(path);
     }
-    files
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// If bracketed paste / drag-and-drop text consists only of existing file paths,
+/// classify each as an image payload or a file-path token.
+pub fn pasted_files(text: &str) -> Option<Vec<PastedFile>> {
+    let paths = pasted_file_paths(text)?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let metadata = fs::metadata(&path).ok()?;
+        if metadata.len() as usize <= images::MAX_INPUT_BYTES
+            && let Ok(bytes) = fs::read(&path)
+            && images::mime_from_bytes(&bytes).is_some()
+        {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("image")
+                .to_string();
+            files.push(PastedFile::Image { name, bytes });
+            continue;
+        }
+        files.push(PastedFile::File { path });
+    }
+    Some(files)
 }
 
 pub fn selection_text(cells: &[Vec<String>], anchor: (u16, u16), cursor: (u16, u16)) -> String {
@@ -450,21 +464,56 @@ mod tests {
         let path = temp.path().join("shot one.png");
         fs::write(&path, &png).unwrap();
 
+        let image_payload = |text: &str| -> Option<(String, Vec<u8>)> {
+            pasted_files(text).and_then(|files| {
+                files.into_iter().find_map(|file| match file {
+                    PastedFile::Image { name, bytes } => Some((name, bytes)),
+                    PastedFile::File { .. } => None,
+                })
+            })
+        };
         let plain = path.display().to_string();
-        let files = images_from_pasted_text(&plain);
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].0, "shot one.png");
-        assert_eq!(files[0].1, png);
+        let (name, bytes) = image_payload(&plain).unwrap();
+        assert_eq!(name, "shot one.png");
+        assert_eq!(bytes, png);
 
         let quoted = format!("\"{plain}\"");
-        assert_eq!(images_from_pasted_text(&quoted).len(), 1);
+        assert!(image_payload(&quoted).is_some());
         let file_uri = format!("file://{}", plain.replace(' ', "%20"));
-        assert_eq!(images_from_pasted_text(&file_uri).len(), 1);
+        assert!(image_payload(&file_uri).is_some());
 
         let text_file = temp.path().join("notes.txt");
         fs::write(&text_file, "hello").unwrap();
-        assert!(images_from_pasted_text(&text_file.display().to_string()).is_empty());
-        assert!(images_from_pasted_text("just some text").is_empty());
-        assert!(images_from_pasted_text("").is_empty());
+        assert!(image_payload(&text_file.display().to_string()).is_none());
+        assert!(pasted_files("just some text").is_none());
+        assert!(pasted_files("").is_none());
+    }
+
+    #[test]
+    fn pasted_non_image_file_paths_are_classified_as_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let csv = temp.path().join("data.csv");
+        fs::write(&csv, "a,b\n1,2\n").unwrap();
+        let files = pasted_files(&csv.display().to_string()).unwrap();
+        assert_eq!(files.len(), 1);
+        match &files[0] {
+            PastedFile::File { path } => {
+                assert_eq!(path, &csv);
+            }
+            PastedFile::Image { .. } => panic!("csv must be a file token"),
+        }
+
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+            .unwrap();
+        let image = temp.path().join("shot.png");
+        fs::write(&image, &png).unwrap();
+        let mixed = format!("{}\n{}", image.display(), csv.display());
+        let files = pasted_files(&mixed).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(matches!(files[0], PastedFile::Image { .. }));
+        assert!(matches!(files[1], PastedFile::File { .. }));
+        assert!(pasted_files("just some text").is_none());
+        assert!(pasted_files("").is_none());
     }
 }

@@ -6,15 +6,18 @@ mod state;
 mod welcome;
 mod widgets;
 
-use crate::core::agent::AgentEvent;
+#[cfg(test)]
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
-use crate::core::steer::{SteerMessage, SteerQueue};
+use crate::core::steer::SteerMessage;
+#[cfg(test)]
+use crate::core::steer::SteerQueue;
 use crate::host::{Config, Home, Session};
 use crate::tui::commands::handle_command;
+#[cfg(test)]
+use crate::tui::state::RunningState;
 use crate::tui::state::{
-    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, RunningState,
-    Selection, TuiMessage,
+    App, ClickAction, ComposerImage, Handle, Item, PickerKind, QueuedMessage, Selection, TuiMessage,
 };
 use anyhow::Result;
 use crossterm::event::{
@@ -260,6 +263,22 @@ fn kitty_graphics_hint(term_program: &str, term: &str, kitty_window: bool) -> bo
         || term.contains("ghostty")
 }
 
+fn is_stream_delta(message: &TuiMessage) -> bool {
+    matches!(
+        message,
+        TuiMessage::Agent(
+            crate::core::agent::AgentEvent::TextDelta { .. }
+                | crate::core::agent::AgentEvent::ReasoningDelta { .. }
+        )
+    )
+}
+
+fn flush_stream_deltas(app: &mut App, pending: &mut Vec<TuiMessage>) {
+    for message in pending.drain(..) {
+        handle_message(app, message);
+    }
+}
+
 fn event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut App,
@@ -267,6 +286,9 @@ fn event_loop(
 ) -> Result<()> {
     let mut dirty = true;
     let mut last_tick = Instant::now();
+    // Streaming deltas are coalesced and applied on the draw tick: re-rendering
+    // the active turn on every token made wheel scrolling while thinking janky.
+    let mut pending_stream: Vec<TuiMessage> = Vec::new();
     // Paint the welcome first so the capability query and its reply-drain window are not
     // visible as startup latency.
     terminal.draw(|frame| render::draw(frame, app))?;
@@ -275,12 +297,34 @@ fn event_loop(
     drain_terminal_replies();
     loop {
         while let Ok(message) = rx.try_recv() {
-            handle_message(app, message);
-            dirty = true;
+            if is_stream_delta(&message) {
+                pending_stream.push(message);
+            } else {
+                flush_stream_deltas(app, &mut pending_stream);
+                handle_message(app, message);
+                dirty = true;
+            }
         }
         if app.last_peer_refresh.elapsed() > Duration::from_millis(500) {
-            app.refresh_peers();
-            dirty = true;
+            if app.refresh_peers() {
+                dirty = true;
+            }
+        }
+        let can_wake = app.running.is_none()
+            && app.active.is_some()
+            && app.picker.is_none()
+            && app.active_overlay().is_none()
+            && app.search.is_none()
+            && !app.should_quit;
+        if can_wake && app.last_wake_check.elapsed() > Duration::from_millis(250) {
+            app.last_wake_check = Instant::now();
+            if let Some(message) = app.next_peer_wake() {
+                let from = crate::tui::state::peer_message_label(&message);
+                let agent_text = format!("[peer message from {from}]\n{}", message.text);
+                app.notice(format!("peer message from {from} · starting next turn"));
+                start_turn_with_item(app, agent_text, None, Vec::new(), Vec::new(), Vec::new());
+                dirty = true;
+            }
         }
         if app.should_quit {
             break;
@@ -299,7 +343,12 @@ fn event_loop(
                 app.last_notice_at = None;
             }
             let welcome_animating = app.items.is_empty();
-            if app.running.is_some() || notice_expired || welcome_animating {
+            if !pending_stream.is_empty()
+                || app.running.is_some()
+                || notice_expired
+                || welcome_animating
+            {
+                flush_stream_deltas(app, &mut pending_stream);
                 terminal.draw(|frame| render::draw(frame, app))?;
             }
         }
@@ -335,6 +384,41 @@ fn event_loop(
     Ok(())
 }
 
+/// A cancelled turn that never ran a tool has had its user message removed
+/// from the transcript by the agent. Drop the matching UI items and put the
+/// message back into the composer.
+fn rewind_cancelled_submission(app: &mut App) -> bool {
+    let Some(submission) = app.turn_submission.take() else {
+        return false;
+    };
+    if !submission.displayed {
+        return false;
+    }
+    if let Some(user_index) = app
+        .items
+        .iter()
+        .rposition(|item| matches!(item, Item::User { text, .. } if *text == submission.text))
+    {
+        // Remove the turn item created for this submission (immediately after
+        // the user bubble), never an earlier completed turn.
+        let turn_index = app.items[user_index + 1..]
+            .iter()
+            .position(|item| matches!(item, Item::Turn(_)))
+            .map(|offset| user_index + 1 + offset);
+        if let Some(index) = turn_index {
+            app.items.remove(index);
+        }
+        app.items.remove(user_index);
+    }
+    let restored_text = submission.text.clone();
+    app.restore_turn_submission(submission);
+    app.view.auto_scroll = true;
+    app.notice(format!(
+        "turn cancelled · message returned to composer: {restored_text}"
+    ));
+    true
+}
+
 fn handle_message(app: &mut App, message: TuiMessage) {
     match message {
         TuiMessage::Agent(event) => app.apply_event(event),
@@ -349,6 +433,15 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 Ok(_) => "completed",
                 Err(_) => "error",
             };
+            let rewound = matches!(
+                &result,
+                Ok(outcome) if outcome.cancelled && outcome.rewound_user_message
+            );
+            if rewound && rewind_cancelled_submission(app) {
+                // handled by helper
+            } else {
+                app.turn_submission = None;
+            }
             app.token_rate.end_request();
             app.finish_active_turn(status);
             let handle = *handle;
@@ -359,7 +452,9 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                 Ok(outcome) => {
                     if outcome.cancelled {
                         app.status = "cancelled".to_string();
-                        app.notice("turn cancelled");
+                        if !rewound {
+                            app.notice("turn cancelled");
+                        }
                     } else {
                         app.status = "idle".to_string();
                     }
@@ -370,17 +465,20 @@ fn handle_message(app: &mut App, message: TuiMessage) {
                     app.notice(format!("turn failed: {error}"));
                 }
             }
-            app.refresh_context();
             app.refresh_peers();
             if let Some(first) = pending_steers.first().cloned() {
                 let rest = pending_steers[1..].to_vec();
-                let images: Vec<ImageSummary> = first
+                let images: Vec<ComposerImage> = first
                     .images
                     .iter()
                     .enumerate()
-                    .map(|(index, image)| image.summary(&format!("image-{}", index + 1)))
+                    .map(|(index, image)| ComposerImage {
+                        id: index as u64 + 1,
+                        name: format!("image-{}", index + 1),
+                        prepared: image.clone(),
+                    })
                     .collect();
-                start_turn_prepared(app, first.text, images, first.images, rest);
+                start_turn_prepared(app, first.text, images, rest);
             } else if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);
                 start_turn(app, next.text, next.images);
@@ -421,7 +519,6 @@ fn handle_message(app: &mut App, message: TuiMessage) {
             } else {
                 app.notice(format!("user cell {tool} finished with status {status}"));
             }
-            app.refresh_context();
             app.refresh_peers();
             if let Some(next) = app.followups.first().cloned() {
                 app.followups.remove(0);
@@ -432,85 +529,67 @@ fn handle_message(app: &mut App, message: TuiMessage) {
 }
 
 fn start_turn(app: &mut App, text: String, images: Vec<ComposerImage>) {
-    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
-    let prepared: Vec<PreparedImage> = images.into_iter().map(|image| image.prepared).collect();
-    start_turn_prepared(app, text, summaries, prepared, Vec::new());
+    app.peer_inbox.reset_wake_budget();
+    start_turn_prepared(app, text, images, Vec::new());
 }
 
 fn start_turn_prepared(
     app: &mut App,
     text: String,
-    summaries: Vec<ImageSummary>,
+    images: Vec<ComposerImage>,
+    pending_steers: Vec<SteerMessage>,
+) {
+    let summaries: Vec<ImageSummary> = images.iter().map(ComposerImage::summary).collect();
+    let prepared: Vec<PreparedImage> = images.iter().map(|image| image.prepared.clone()).collect();
+    let display = Item::User {
+        text: text.clone(),
+        images: summaries,
+    };
+    start_turn_with_item(app, text, Some(display), prepared, pending_steers, images);
+}
+
+fn start_turn_with_item(
+    app: &mut App,
+    text: String,
+    display: Option<Item>,
     run_images: Vec<PreparedImage>,
     pending_steers: Vec<SteerMessage>,
+    submission_images: Vec<ComposerImage>,
 ) {
     let Some(handle) = app.active.take() else {
         app.notice("No active session");
         return;
     };
-    let cancel = CancelToken::new();
-    let cancel_thread = cancel.clone();
-    let steer = SteerQueue::new();
-    for message in pending_steers {
-        steer.push(message);
+    let queued: Vec<SteerMessage> = app
+        .followups
+        .iter()
+        .map(QueuedMessage::to_steer_message)
+        .collect();
+    if let Some(item) = display {
+        app.items.push(item);
+        app.turn_submission = Some(crate::tui::state::TurnSubmission {
+            text: text.clone(),
+            images: submission_images,
+            displayed: true,
+        });
+    } else {
+        app.turn_submission = None;
     }
-    let queue = SteerQueue::new();
-    for queued in &app.followups {
-        queue.push(queued.to_steer_message());
-    }
-    let steer_thread = steer.clone();
-    let queue_thread = queue.clone();
-    let tx = app.tx.clone();
-    let home = app.home.clone();
-    let config = app.config.clone();
-    let user_text = text.clone();
-    app.items.push(Item::User {
-        text,
-        images: summaries,
-    });
     app.view.auto_scroll = true;
     app.status = "thinking".to_string();
     app.ticket = 0;
     app.begin_turn_usage();
-    let join = thread::spawn(move || {
-        let Handle {
-            mut session,
-            mut runtime,
-            mut peer,
-        } = handle;
-        let model_override = session.meta.model.clone();
-        let mut emit = |event: AgentEvent| {
-            let _ = tx.send(TuiMessage::Agent(event));
-        };
-        let result = session.run_turn(
-            &home,
-            &mut runtime,
-            Some(&mut peer),
-            &config,
-            model_override.as_deref(),
-            &user_text,
-            &run_images,
-            &cancel_thread,
-            Some(&steer_thread),
-            Some(&queue_thread),
-            &mut emit,
-        );
-        let _ = tx.send(TuiMessage::Done {
-            handle: Box::new(Handle {
-                session,
-                runtime,
-                peer,
-            }),
-            result,
-        });
-    });
-    app.running = Some(RunningState {
-        cancel,
-        steer: Some(steer),
-        queue: Some(queue),
-        started: Instant::now(),
-        _join: join,
-    });
+    let task = crate::runtime::spawn_turn(
+        handle,
+        app.home.clone(),
+        app.config.clone(),
+        text,
+        run_images,
+        pending_steers,
+        queued,
+        app.tx.clone(),
+    );
+    app.running = Some(task);
 }
 
 fn click_action_at(app: &App, column: u16, row: u16) -> Option<ClickAction> {
@@ -869,9 +948,6 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Result<()> {
 }
 
 fn open_picker_command(app: &mut App, kind: PickerKind) {
-    if !require_idle(app) {
-        return;
-    }
     if let Err(error) = app.open_picker(kind) {
         app.notice(error);
     }
@@ -1391,14 +1467,43 @@ fn attach_image(app: &mut App, name: String, bytes: &[u8]) {
 }
 
 fn handle_pasted_text(app: &mut App, text: &str) {
-    let files = clipboard::images_from_pasted_text(text);
-    if !files.is_empty() {
-        for (name, bytes) in files {
-            attach_image(app, name, &bytes);
+    if let Some(files) = clipboard::pasted_files(text) {
+        let mut attached_files = 0usize;
+        let mut attached_images = 0usize;
+        for file in files {
+            match file {
+                clipboard::PastedFile::Image { name, bytes } => {
+                    attach_image(app, name, &bytes);
+                    attached_images += 1;
+                }
+                clipboard::PastedFile::File { path, .. } => {
+                    app.attach_file(path);
+                    attached_files += 1;
+                }
+            }
+        }
+        if attached_files > 0 {
+            let suffix = if attached_files == 1 { "" } else { "s" };
+            let detail = if attached_images > 0 {
+                format!(
+                    " and {attached_images} image{}",
+                    if attached_images == 1 { "" } else { "s" }
+                )
+            } else {
+                String::new()
+            };
+            app.notice(format!(
+                "attached {attached_files} file{suffix}{detail} · Backspace removes the last token"
+            ));
         }
         return;
     }
-    app.insert_str(text);
+    if app.insert_pasted_text(text) {
+        app.notice(format!(
+            "pasted {} chars as a [Block] token · Backspace removes it",
+            text.chars().count()
+        ));
+    }
 }
 
 fn paste_clipboard(app: &mut App) {
@@ -1449,6 +1554,37 @@ fn resolve_session_id(app: &App, value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_submission_returns_to_composer_and_removes_items() {
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            Home::at("/tmp/unused-dot-code-home"),
+            Config::default(),
+            Vec::new(),
+            tx,
+            PathBuf::from("/tmp"),
+        );
+        app.items.push(Item::User {
+            text: "draft".into(),
+            images: Vec::new(),
+        });
+        app.items.push(Item::User {
+            text: "my message".into(),
+            images: Vec::new(),
+        });
+        app.items
+            .push(Item::Turn(crate::tui::state::TurnView::new(0, false)));
+        app.turn_submission = Some(crate::tui::state::TurnSubmission {
+            text: "my message".into(),
+            images: Vec::new(),
+            displayed: true,
+        });
+        assert!(rewind_cancelled_submission(&mut app));
+        assert_eq!(app.composer_text(), "my message");
+        assert!(app.turn_submission.is_none());
+        assert_eq!(app.items.len(), 1, "only the earlier user item remains");
+    }
 
     #[test]
     fn plain_up_down_recalls_history_from_an_empty_composer() {
@@ -1686,6 +1822,7 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: PathBuf::from("/tmp"),
         });
         assert_eq!(current_session_id(&app), "current-session-id");

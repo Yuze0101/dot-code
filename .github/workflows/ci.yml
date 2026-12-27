@@ -26,11 +26,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux (self-hosted)
-            os: [self-hosted, linux, x64]
+          - name: linux
+            os: ubuntu-latest
             experimental: false
-          # Hosted runners cannot start while the account billing limit is unresolved;
-          # keep the cross-platform jobs non-blocking until the runner/billing is back.
+          # macOS stays non-blocking cross-platform coverage on a hosted runner.
           - name: macos
             os: macos-latest
             experimental: true

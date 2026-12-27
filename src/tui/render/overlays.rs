@@ -7,10 +7,12 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     };
     let click_regions = &mut app.view.click_regions;
-    let list_rows = picker.filtered.len().clamp(1, 7) as u16;
+    let max_height = area.height.saturating_sub(4).min(area.height).max(1);
+    let list_cap = max_height.saturating_sub(5).max(1) as usize;
+    let list_rows = picker.filtered.len().clamp(1, list_cap) as u16;
     let height = (list_rows + 5)
-        .min(area.height.saturating_sub(4))
-        .clamp(6, 12)
+        .min(max_height)
+        .max(6.min(area.height))
         .min(area.height);
     let y = area.y + area.height.saturating_sub(height);
     let popup = Rect::new(area.x, y, area.width, height);
@@ -104,7 +106,12 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 pub(super) fn draw_list_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
-    let Some(overlay) = app.peers_overlay.as_ref().or(app.stats_overlay.as_ref()) else {
+    let Some(overlay) = app
+        .peers_overlay
+        .as_ref()
+        .or(app.stats_overlay.as_ref())
+        .or(app.help_overlay.as_ref())
+    else {
         return;
     };
     let click_regions = &mut app.view.click_regions;
@@ -117,20 +124,51 @@ pub(super) fn draw_list_overlay_inner(
     overlay: &ListOverlay,
     click_regions: &mut Vec<ClickRegion>,
 ) {
-    let item_rows = overlay.filtered.len().clamp(4, 14) as u16;
-    let height = match overlay.kind {
-        OverlayKind::Peers => item_rows + 4,
-        OverlayKind::Stats => 18,
-    }
-    .min(area.height.saturating_sub(4))
-    .min(18)
-    .min(area.height);
+    let show_sections = matches!(overlay.kind, OverlayKind::Peers | OverlayKind::Stats);
+    let content_rows = overlay_list_content_rows(overlay, show_sections)
+        .clamp(4, usize::from(u16::MAX).saturating_sub(4));
+    let inner_width = area.width.saturating_sub(4) as usize;
+    let wide = area.width >= 76;
+    let detail_width = if wide {
+        (inner_width / 2).saturating_sub(1).max(8)
+    } else {
+        inner_width.max(8)
+    };
+    let detail_rows = overlay
+        .selected_item()
+        .map(|item| wrap_words_preserve(&item.detail, detail_width).len())
+        .unwrap_or(0);
+    let list_body_rows = content_rows.max(4);
+    let content_body = if wide {
+        list_body_rows.max(detail_rows)
+    } else if detail_rows > 0 {
+        (list_body_rows + 1 + detail_rows).max(9)
+    } else {
+        list_body_rows
+    };
+    let max_height = area.height.saturating_sub(4).min(area.height);
+    let body_rows = match overlay.kind {
+        OverlayKind::Peers | OverlayKind::Help => content_body,
+        OverlayKind::Stats => {
+            let full_body = (content_body + 10).max(17);
+            if full_body.saturating_add(4) <= max_height as usize {
+                full_body
+            } else {
+                let max_body = max_height.saturating_sub(4) as usize;
+                (content_body + 2).min(16).max(14).min(max_body)
+            }
+        }
+    };
+    let height = (body_rows.saturating_add(4))
+        .min(max_height as usize)
+        .min(usize::from(area.height)) as u16;
     let y = area.y + area.height.saturating_sub(height);
     let popup = Rect::new(area.x, y, area.width, height);
     fill_slab(frame, popup);
     let title = match overlay.kind {
         OverlayKind::Peers => "Peers · events · messages · alerts",
         OverlayKind::Stats => "Harness stats",
+        OverlayKind::Help => "Help · commands and key bindings",
     };
     frame.render_widget(
         Paragraph::new(sheet_title_line(title, popup.width as usize))
@@ -165,7 +203,7 @@ pub(super) fn draw_list_overlay_inner(
         OverlayKind::Peers => {
             " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
-        OverlayKind::Stats => {
+        OverlayKind::Stats | OverlayKind::Help => {
             " type to filter · ↑↓ select · Ctrl+↑↓ scroll detail · click to select · Esc close"
         }
     };
@@ -184,30 +222,40 @@ pub(super) fn draw_list_overlay_inner(
     let mut body = Rect::new(inner.x, cursor_y, inner.width, body_height);
 
     if overlay.kind == OverlayKind::Stats {
-        if let Some(summary) = &overlay.stats {
+        let selected_summary = overlay
+            .filtered
+            .get(overlay.selected)
+            .and_then(|&index| overlay.item_stats.get(index))
+            .and_then(Option::as_ref)
+            .or(overlay.stats.as_ref());
+        if let Some(summary) = selected_summary {
             if body.height >= 17 {
                 let cards = Rect::new(body.x, body.y, body.width, 4);
                 draw_kpi_cards(frame, cards, summary);
                 let charts = Rect::new(body.x, body.y + 4, body.width, 6);
-                draw_stats_charts(frame, charts, overlay, summary);
+                draw_stats_charts(frame, charts, summary);
                 let list_top = body.y + 10;
                 let remaining = hint_rect.y.saturating_sub(list_top);
                 if remaining >= 4 {
                     let list_body = Rect::new(body.x, list_top, body.width, remaining);
                     let (list_area, _separator, detail_area) = split_list_detail(list_body, 42);
-                    draw_overlay_list(frame, list_area, overlay, click_regions, false);
+                    draw_overlay_list(frame, list_area, overlay, click_regions, true);
                     draw_overlay_detail(frame, detail_area, overlay);
                     return;
                 }
             } else if body.height >= 6 {
                 let kpi = format!(
-                    " turns {} · time {} · tokens {} · requests {} · calls {} · conflicts {}",
-                    summary.turns,
+                    " time {} · tokens {} · requests {} · calls {} · conflicts {} · cost {}",
                     format_duration(summary.duration_ms),
                     format_tokens(summary.input_tokens + summary.output_tokens),
                     summary.model_requests,
                     summary.tool_calls,
-                    summary.stale_conflicts + summary.posthoc_conflicts
+                    summary.stale_conflicts + summary.posthoc_conflicts,
+                    if summary.priced_turns > 0 {
+                        format!("${:.4}", summary.cost_usd)
+                    } else {
+                        "n/a".to_string()
+                    },
                 );
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(
@@ -227,7 +275,6 @@ pub(super) fn draw_list_overlay_inner(
     }
 
     let (list_area, _separator, detail_area) = split_list_detail(body, 50);
-    let show_sections = overlay.kind == OverlayKind::Peers;
     draw_overlay_list(frame, list_area, overlay, click_regions, show_sections);
     draw_overlay_detail(frame, detail_area, overlay);
 }
@@ -267,20 +314,12 @@ pub(super) fn draw_kpi_cards(
     }
     let cards = [
         (
-            "turns",
-            summary.turns.to_string(),
-            format!(
-                "ok {} · cancel {} · err {}",
-                summary.completed, summary.cancelled, summary.errors
-            ),
-        ),
-        (
             "time",
             format_duration(summary.duration_ms),
             format!(
-                "avg {} · {:.1} tok/s",
-                format_duration(summary.avg_turn_ms.round() as u64),
-                summary.output_tokens_per_sec
+                "model {} · tools {}",
+                format_duration(summary.model_request_ms),
+                format_duration(summary.tool_time_ms)
             ),
         ),
         (
@@ -299,6 +338,19 @@ pub(super) fn draw_kpi_cards(
         (
             "requests",
             summary.model_requests.to_string(),
+            format!(
+                "avg {} · retries {}",
+                format_duration(summary.avg_request_ms.round() as u64),
+                summary.provider_retries
+            ),
+        ),
+        (
+            "cost",
+            if summary.priced_turns > 0 {
+                format!("${:.4}", summary.cost_usd)
+            } else {
+                "n/a".to_string()
+            },
             format!(
                 "calls {} · conflicts {}",
                 summary.tool_calls,
@@ -341,7 +393,6 @@ pub(super) fn category_style(category: &str) -> Style {
 pub(super) fn draw_stats_charts(
     frame: &mut Frame,
     area: Rect,
-    overlay: &ListOverlay,
     summary: &crate::core::metrics::StatsSummary,
 ) {
     if area.height < 3 || area.width < 30 {
@@ -417,13 +468,6 @@ pub(super) fn draw_stats_charts(
         ];
         right_lines.push(Line::from(fit_spans(parts, right_panel_width)));
     }
-    if !overlay.sparkline.is_empty() && right_lines.len() < area.height as usize {
-        let width = cols[2].width.saturating_sub(17) as usize;
-        right_lines.push(Line::from(vec![
-            Span::styled(" turn time ", dim_style()),
-            Span::styled(sparkline(&overlay.sparkline, width), accent_style()),
-        ]));
-    }
     frame.render_widget(Paragraph::new(Text::from(right_lines)), cols[2]);
 }
 
@@ -456,6 +500,20 @@ pub(super) fn relative_age(timestamp_ms: u64, now: u64) -> String {
     }
 }
 
+pub(super) fn overlay_list_content_rows(overlay: &ListOverlay, show_sections: bool) -> usize {
+    let mut rows = 0usize;
+    let mut last_section: Option<&'static str> = None;
+    for &item_index in &overlay.filtered {
+        let item = &overlay.items[item_index];
+        if show_sections && last_section != Some(item.section) {
+            last_section = Some(item.section);
+            rows += 1;
+        }
+        rows += if item.summary.is_empty() { 1 } else { 2 };
+    }
+    rows
+}
+
 pub(super) fn draw_overlay_list(
     frame: &mut Frame,
     list_area: Rect,
@@ -474,7 +532,6 @@ pub(super) fn draw_overlay_list(
         },
     }
     let mut rows: Vec<Row> = Vec::new();
-    let mut selected_row = 0usize;
     let mut last_section: Option<&'static str> = None;
     for (pos, &item_index) in overlay.filtered.iter().enumerate() {
         let item = &overlay.items[item_index];
@@ -482,40 +539,31 @@ pub(super) fn draw_overlay_list(
             last_section = Some(item.section);
             rows.push(Row::Header(item.section));
         }
-        if pos == overlay.selected {
-            selected_row = rows.len();
-        }
         rows.push(Row::Item {
             item_index,
             filtered_pos: pos,
         });
     }
-    let height = list_area.height as usize;
-    let start_row = selected_row
-        .saturating_sub(height / 2)
-        .min(rows.len().saturating_sub(height));
     let width = list_area.width as usize;
     let now = crate::peering::now_ms();
     let dim = dim_style();
-    let mut y = list_area.y;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut item_ranges: Vec<(usize, usize, usize)> = Vec::new();
+    let mut selected_range = (0usize, 0usize);
+    let mut has_selected = false;
     if overlay.filtered.is_empty() {
         lines.push(Line::from(Span::styled(
             "  no matches — Backspace to edit the filter",
             dim,
         )));
     } else {
-        for row in rows.iter().skip(start_row) {
-            if y >= list_area.y + list_area.height {
-                break;
-            }
+        for row in &rows {
             match row {
                 Row::Header(section) => {
                     lines.push(Line::from(Span::styled(
                         format!(" ─ {section} ─"),
                         accent_style(),
                     )));
-                    y += 1;
                 }
                 Row::Item {
                     item_index,
@@ -524,9 +572,6 @@ pub(super) fn draw_overlay_list(
                     let item = &overlay.items[*item_index];
                     let selected = *filtered_pos == overlay.selected;
                     let row_height = if item.summary.is_empty() { 1 } else { 2 };
-                    if y + row_height > list_area.y + list_area.height {
-                        break;
-                    }
                     let base_style = if selected {
                         selected_style()
                     } else {
@@ -556,12 +601,8 @@ pub(super) fn draw_overlay_list(
                         ));
                     }
                     parts.push((item.label.clone(), base_style));
+                    let start_line = lines.len();
                     lines.push(Line::from(fit_spans(parts, width)));
-                    click_regions.push(ClickRegion {
-                        rect: Rect::new(list_area.x, y, list_area.width, row_height as u16),
-                        action: ClickAction::OverlayRow(*item_index),
-                    });
-                    y += 1;
                     if row_height == 2 {
                         let indent = if item.section == "Events" {
                             "│   "
@@ -576,13 +617,41 @@ pub(super) fn draw_overlay_list(
                             line,
                             if selected { selected_style() } else { dim },
                         )));
-                        y += 1;
+                    }
+                    item_ranges.push((start_line, *item_index, row_height));
+                    if selected {
+                        selected_range = (start_line, start_line + row_height);
+                        has_selected = true;
                     }
                 }
             }
         }
     }
-    frame.render_widget(Paragraph::new(Text::from(lines)), list_area);
+    let height = list_area.height as usize;
+    let total = lines.len();
+    let window_start = if total <= height {
+        0
+    } else if has_selected {
+        let mut start = selected_range.0.saturating_sub(height / 2);
+        if selected_range.1 > start + height {
+            start = selected_range.1.saturating_sub(height);
+        }
+        start.min(total.saturating_sub(height))
+    } else {
+        0
+    };
+    for (start, item_index, row_height) in item_ranges {
+        if start < window_start || start + row_height > window_start + height {
+            continue;
+        }
+        let y = list_area.y + (start - window_start) as u16;
+        click_regions.push(ClickRegion {
+            rect: Rect::new(list_area.x, y, list_area.width, row_height as u16),
+            action: ClickAction::OverlayRow(item_index),
+        });
+    }
+    let visible: Vec<Line<'static>> = lines.into_iter().skip(window_start).take(height).collect();
+    frame.render_widget(Paragraph::new(Text::from(visible)), list_area);
 }
 
 pub(super) fn wrap_words_preserve(text: &str, width: usize) -> Vec<String> {

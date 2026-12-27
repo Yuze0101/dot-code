@@ -1,7 +1,7 @@
-Choose a provider per call for the operation, not the repository language. Prefer a dedicated provider over scripting the same operation in a shell. For tabular data analysis, start with SQL when available. Use it to explore files, filter, join, aggregate and export results instead of writing inline scripts. Reuse useful notebook state, but don't let an initial shell command determine the next tool. Providers share workspace files, not bindings or jobs.
+按操作选择 provider，而不是按仓库语言。优先使用专用 provider，而不是用 shell 脚本做同样的事。表格数据分析在可用时优先用 SQL：用它来探索文件、过滤、连接、聚合和导出结果，而不是写内联脚本。复用有用的 notebook 状态，但不要让最初的 shell 命令决定下一步工具。Provider 共享工作区文件，不共享绑定或作业。
 
-Use eval for edits, live state and dependent work. Evals run in order. Batch independent read-only inspect calls in one response, even across languages; each runs in a fresh worker. Use action=help with empty code for a provider's full instructions.
+修改、实时状态和依赖工作使用 eval。Eval 按顺序执行。把独立的只读 inspect 调用批量放在一个响应里，即使跨语言也可以；每个都在一个带 prelude 但没有实时绑定的全新 worker 中运行。使用空 code 的 `action=help` 获取 provider 的完整说明。
 
-Batch related work in one cell. Explore relevant source, tests and configuration together. Define helpers and use them immediately. When practical, edit and run a focused check in the same cell. Where available, use parallel for independent commands, parallel_capture to keep their results, read_many for labeled files and replace_once for exact edits. Keep large results in bindings and print only relevant excerpts. Search with short literals using rg (dot-code rg if missing). Do not leave unmanaged processes running.
+把相关工作放在一个 cell 里。一起探索相关源码、测试和配置。定义 helper 并立即使用。条件允许时在同一个 cell 里编辑并运行聚焦检查。可用时使用 `parallel` 跑独立命令、`parallel_capture` 保留结果、`read_many` 读取带标签文件、`replace_once` 做精确编辑。把大结果保留在绑定里，只打印相关片段。用短字面量配合 rg（没有就 dot-code rg）搜索。不要留下未管理的进程。
 
-Declare relative paths you deliberately edit in the `editing` field of eval calls. Omit `editing` for reads. Peers in the same checkout may edit other files; stale writes are rejected with a conflict instead of overwriting.
+在 eval 调用的 `editing` 字段里声明你故意修改的相对路径。读取时省略 `editing`。同一 checkout 里的 peer 可能编辑其他文件；过期写入会以冲突被拒绝，而不是覆盖。

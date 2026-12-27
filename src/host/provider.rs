@@ -57,7 +57,7 @@ pub fn resolve_connection(
     Ok(connection)
 }
 
-const SESSION_TITLE_INSTRUCTIONS: &str = "You name coding chat sessions. Reply with only a concise session title of 2-6 words (at most 48 characters) that summarizes the user's request. No quotes, Markdown, explanation, or trailing punctuation.";
+const SESSION_TITLE_INSTRUCTIONS: &str = "你为编码聊天会话命名。只回复一个简洁的会话标题，2-6 个词（最多 48 个字符），概括用户请求。不要引号、Markdown、解释或结尾标点。";
 
 /// Collapse a model-generated title to a single clean line of at most 60 chars.
 pub fn clean_session_title(raw: &str) -> String {
@@ -132,10 +132,7 @@ pub fn generate_session_title(
             .clamp(1_000, 10_000),
     );
     let provider = build_provider(&connection.provider_config()).map_err(|error| error.message)?;
-    let ask = format!(
-        "Summarize this user request as a session title:\n\n{}",
-        prompt.trim()
-    );
+    let ask = format!("把以下用户请求概括为会话标题：\n\n{}", prompt.trim());
     let items = vec![crate::core::context::user_message(&ask)];
     let mut streamed = String::new();
     let mut on_event = |event: StreamEvent| {

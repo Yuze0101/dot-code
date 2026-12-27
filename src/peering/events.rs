@@ -229,6 +229,15 @@ pub fn query_events(root: &Path, query: &EventQuery) -> Vec<Event> {
                 continue;
             }
             for path in event_files(&dir) {
+                // Event file names are `{id}.json`, so the filename stem sorts
+                // and compares exactly like the event id. Skip files at or
+                // before the cursor without reading/parsing them.
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+                    && let Some(since) = query.since.as_deref()
+                    && stem <= since
+                {
+                    continue;
+                }
                 let Some(event) = read_event_file(&path) else {
                     continue;
                 };

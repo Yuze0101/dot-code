@@ -11,6 +11,7 @@
 //!
 //! Module map:
 //! - `events`: immutable event field storage and queries
+//! - `field`: free-form shared field entries (append/read/wait/search)
 //! - `model`: shared data types and event summaries
 //! - `member`: member/profile/seen state, presence, plans and identity
 //! - `messages`: persistent DM/broadcast messages
@@ -19,6 +20,7 @@
 mod conflict;
 mod digest;
 pub mod events;
+pub mod field;
 mod member;
 mod messages;
 mod model;
@@ -32,10 +34,12 @@ pub use events::{
     EVENT_TTL_MS, Event, EventQuery, cleanup_events, events_dir, latest_event_id, query_events,
     write_event, write_event_with_ts,
 };
+pub use field::{FIELD_KIND, append_field, read_field, search_field, wait_field};
 pub use member::{
     list_members, member_label, read_members_in, read_profile, read_seen, remove_member,
     resolve_member, set_label, update_plan,
 };
+pub(crate) use messages::read_inbox_since;
 pub use messages::{mark_messages_read, read_inbox, send_message};
 pub use model::{
     ChangeRecord, EditData, FileStamp, MemberInfo, Message, PathChange, PeerCapture, PeerConflict,
@@ -154,9 +158,7 @@ impl PeerSession {
             None,
             json!({ "role": effective_role }),
         )?;
-        if session.seen.digest_cursor.is_none() {
-            session.seen.digest_cursor = Some(join.id.clone());
-        }
+        let _ = join;
         save_seen(&session.session_dir, &session.seen)?;
         session.write_state()?;
         session.start_heartbeat();

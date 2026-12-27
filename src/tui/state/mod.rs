@@ -1,76 +1,37 @@
-use crate::core::agent::{AgentEvent, TurnOutcome};
-use crate::core::cancel::CancelToken;
-use crate::core::code_mode::CodeModeRuntime;
+use crate::core::agent::AgentEvent;
 use crate::core::context::{self, ContextFile};
-use crate::core::edits::{
-    FileEdit, edit_totals, merge_file_edits, parse_diff_edits, read_session_edits,
-};
 use crate::core::images::{self, ImageSummary, PreparedImage};
-use crate::core::metrics::{aggregate, read_session_metrics};
+use crate::core::metrics::{StatsSummary, aggregate, format_duration, read_session_metrics};
 use crate::core::provider::ModelInfo;
 use crate::core::session::TranscriptStore;
-use crate::core::steer::{SteerMessage, SteerQueue};
-use crate::core::thinking::{ThinkingBlock, read_session_thinking};
+use crate::core::steer::SteerMessage;
+use crate::core::usage::Usage;
 use crate::host::{Config, Home, Session, SessionMeta};
-use crate::peering::{MemberInfo, Message, PeerSession, peers_root, read_inbox, read_members_in};
+use crate::peering::{MemberInfo, Message, PeerSession, peers_root};
 use base64::Engine as _;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui_image::picker::Picker as ImagePicker;
 use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
-use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
-use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 mod adapter;
 
+#[cfg(test)]
+use crate::core::code_mode::CodeModeRuntime;
+#[cfg(test)]
+use crate::core::edits::FileEdit;
+
 use self::adapter::*;
 
-pub struct Handle {
-    pub session: Session,
-    pub runtime: CodeModeRuntime,
-    pub peer: PeerSession,
-}
-
-pub enum TuiMessage {
-    Agent(AgentEvent),
-    Done {
-        handle: Box<Handle>,
-        result: Result<TurnOutcome, String>,
-    },
-    UserCell {
-        handle: Box<Handle>,
-        cell: Box<CellView>,
-    },
-    UpdateAvailable {
-        version: String,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub struct CellView {
-    pub call_id: String,
-    pub tool: String,
-    pub action: String,
-    pub description: String,
-    pub code: String,
-    pub editing: Vec<String>,
-    pub edits: Vec<FileEdit>,
-    pub running: bool,
-    pub status: i32,
-    pub output: String,
-    pub output_path: String,
-    pub duration_ms: u64,
-    pub bindings: Vec<crate::protocol::Binding>,
-    pub table: Option<crate::protocol::TablePreview>,
-    pub conflict: bool,
-    pub expanded: bool,
-    pub output_expanded: bool,
-    pub expanded_diffs: BTreeSet<String>,
-}
+pub use crate::model::{
+    ActiveInfo, ActivityKind, ActivityView, CellView, Item, ItemList, ListOverlay, OverlayItem,
+    OverlayKind, TokenRateTracker, TurnView, WorkItem, peer_message_label,
+};
+pub use crate::runtime::{Handle, PeerInbox, TurnTask as RunningState, WorkerEvent as TuiMessage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
@@ -115,6 +76,7 @@ pub struct RenderCache {
     pub width: usize,
     pub entries: Vec<CachedRender>,
     pub items_version: u64,
+    pub stamps: Vec<u64>,
     pub spinner: &'static str,
 }
 
@@ -125,120 +87,35 @@ pub struct SearchState {
     pub pending_scroll: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverlayKind {
-    Peers,
-    Stats,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct OverlayItem {
-    pub section: &'static str,
-    pub label: String,
-    pub detail: String,
-    pub badge: String,
-    pub summary: String,
-    pub timestamp_ms: Option<u64>,
-    pub peer_online: Option<bool>,
-}
-
-pub struct ListOverlay {
-    pub kind: OverlayKind,
-    pub query: String,
-    pub items: Vec<OverlayItem>,
-    pub filtered: Vec<usize>,
-    pub selected: usize,
-    pub stats: Option<crate::core::metrics::StatsSummary>,
-    pub sparkline: Vec<u64>,
-    pub detail_scroll: usize,
-}
-
-impl ListOverlay {
-    pub fn new(kind: OverlayKind, items: Vec<OverlayItem>) -> Self {
-        let mut overlay = Self {
-            kind,
-            query: String::new(),
-            items,
-            filtered: Vec::new(),
-            selected: 0,
-            stats: None,
-            sparkline: Vec::new(),
-            detail_scroll: 0,
-        };
-        overlay.refilter();
-        overlay
-    }
-
-    pub fn refilter(&mut self) {
-        let needle = self.query.trim().to_lowercase();
-        self.filtered = self
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| {
-                needle.is_empty()
-                    || item.section.to_lowercase().contains(&needle)
-                    || item.label.to_lowercase().contains(&needle)
-                    || item.detail.to_lowercase().contains(&needle)
-                    || item.badge.to_lowercase().contains(&needle)
-                    || item.summary.to_lowercase().contains(&needle)
-            })
-            .map(|(index, _)| index)
-            .collect();
-        self.selected = if self.filtered.is_empty() {
-            0
-        } else if self.query.is_empty() {
-            self.selected.min(self.filtered.len() - 1)
-        } else {
-            0
-        };
-        self.detail_scroll = 0;
-    }
-
-    pub fn push_char(&mut self, ch: char) {
-        if self.query.chars().count() < 128 {
-            self.query.push(ch);
-            self.refilter();
-        }
-    }
-
-    pub fn backspace(&mut self) {
-        if self.query.pop().is_some() {
-            self.refilter();
-        }
-    }
-
-    pub fn move_selection(&mut self, delta: isize) {
-        if self.filtered.is_empty() {
-            self.selected = 0;
-            return;
-        }
-        let max = self.filtered.len() as isize - 1;
-        self.selected = (self.selected as isize + delta).clamp(0, max) as usize;
-        self.detail_scroll = 0;
-    }
-
-    pub fn select_first(&mut self) {
-        self.selected = 0;
-        self.detail_scroll = 0;
-    }
-
-    pub fn select_last(&mut self) {
-        self.selected = self.filtered.len().saturating_sub(1);
-        self.detail_scroll = 0;
-    }
-
-    pub fn selected_item(&self) -> Option<&OverlayItem> {
-        self.filtered
-            .get(self.selected)
-            .and_then(|&index| self.items.get(index))
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposerPiece {
     Char(char),
     Image(u64),
+    TextBlock(u64),
+    File(u64),
+}
+
+/// A pasted large text kept as one atomic composer token; expanded on submit.
+#[derive(Clone, Debug)]
+pub struct ComposerTextBlock {
+    pub id: u64,
+    pub text: String,
+}
+
+/// A pasted non-image file path kept as an atomic token; expanded to its path on submit.
+#[derive(Clone, Debug)]
+pub struct ComposerFile {
+    pub id: u64,
+    pub path: PathBuf,
+}
+
+/// Pasted text at or above either limit becomes a block token in the composer.
+pub const PASTED_TEXT_BLOCK_CHARS: usize = 600;
+pub const PASTED_TEXT_BLOCK_LINES: usize = 8;
+
+pub fn should_block_pasted_text(text: &str) -> bool {
+    text.chars().count() >= PASTED_TEXT_BLOCK_CHARS
+        || text.lines().count() >= PASTED_TEXT_BLOCK_LINES
 }
 
 #[derive(Clone, Debug)]
@@ -280,6 +157,14 @@ pub struct QueuedMessage {
     pub id: u64,
     pub text: String,
     pub images: Vec<ComposerImage>,
+}
+
+/// User message submitted for the current turn, kept so a cancellation before
+/// any tool ran can put it back into the composer.
+pub struct TurnSubmission {
+    pub text: String,
+    pub images: Vec<ComposerImage>,
+    pub displayed: bool,
 }
 
 impl QueuedMessage {
@@ -327,272 +212,6 @@ impl QueuedMessage {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActivityKind {
-    Explore,
-    Commands,
-    Edits,
-    Notebook,
-}
-
-#[derive(Clone, Debug)]
-pub struct ActivityView {
-    pub id: String,
-    pub kind: ActivityKind,
-    pub cells: Vec<CellView>,
-    pub expanded: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum WorkItem {
-    Narration(String),
-    Reasoning {
-        text: String,
-        expanded: bool,
-    },
-    Steer {
-        text: String,
-        images: Vec<ImageSummary>,
-    },
-    Activity(ActivityView),
-}
-
-#[derive(Clone, Debug)]
-pub struct TurnView {
-    pub started_at_ms: i64,
-    pub duration_ms: u64,
-    pub calls: usize,
-    pub probes: usize,
-    pub failures: usize,
-    pub files: Vec<FileEdit>,
-    pub lines_added: usize,
-    pub lines_removed: usize,
-    pub work: Vec<WorkItem>,
-    pub pending_text: String,
-    pub final_text: String,
-    pub collapsed: bool,
-    pub running: bool,
-}
-
-pub fn activity_kind(cell: &CellView) -> ActivityKind {
-    if !cell.edits.is_empty() || !cell.editing.is_empty() {
-        ActivityKind::Edits
-    } else if matches!(cell.action.as_str(), "stack" | "pop" | "help") {
-        ActivityKind::Notebook
-    } else if cell.action == "inspect" {
-        ActivityKind::Explore
-    } else {
-        ActivityKind::Commands
-    }
-}
-
-pub fn push_cell_to_work(work: &mut Vec<WorkItem>, cell: CellView) {
-    let kind = activity_kind(&cell);
-    if let Some(WorkItem::Activity(activity)) = work.last_mut()
-        && activity.kind == kind
-    {
-        activity.cells.push(cell);
-        return;
-    }
-    let id = cell.call_id.clone();
-    work.push(WorkItem::Activity(ActivityView {
-        id,
-        kind,
-        cells: vec![cell],
-        expanded: true,
-    }));
-}
-
-impl TurnView {
-    pub fn new(started_at_ms: i64, expand_reasoning: bool) -> Self {
-        let _ = expand_reasoning;
-        Self {
-            started_at_ms,
-            duration_ms: 0,
-            calls: 0,
-            probes: 0,
-            failures: 0,
-            files: Vec::new(),
-            lines_added: 0,
-            lines_removed: 0,
-            work: Vec::new(),
-            pending_text: String::new(),
-            final_text: String::new(),
-            collapsed: false,
-            running: true,
-        }
-    }
-
-    pub fn flush_narration(&mut self) {
-        let text = std::mem::take(&mut self.pending_text);
-        if !text.trim().is_empty() {
-            self.work.push(WorkItem::Narration(text));
-        }
-    }
-
-    pub fn push_cell(&mut self, cell: CellView) {
-        push_cell_to_work(&mut self.work, cell);
-    }
-
-    pub fn cell_mut(&mut self, call_id: &str) -> Option<&mut CellView> {
-        for item in self.work.iter_mut().rev() {
-            if let WorkItem::Activity(activity) = item {
-                if let Some(cell) = activity
-                    .cells
-                    .iter_mut()
-                    .rev()
-                    .find(|cell| cell.call_id == call_id)
-                {
-                    return Some(cell);
-                }
-            }
-        }
-        None
-    }
-
-    pub fn recompute_stats(&mut self) {
-        let mut calls = 0usize;
-        let mut probes = 0usize;
-        let mut failures = 0usize;
-        let mut edits: Vec<FileEdit> = Vec::new();
-        for item in &self.work {
-            if let WorkItem::Activity(activity) = item {
-                for cell in &activity.cells {
-                    calls += 1;
-                    if cell.action == "inspect" {
-                        probes += 1;
-                    }
-                    if !cell.running && (cell.status != 0 || cell.conflict) {
-                        failures += 1;
-                    }
-                    edits.extend(cell.edits.iter().cloned());
-                }
-            }
-        }
-        self.files = merge_file_edits(edits.iter());
-        let (added, removed) = edit_totals(&self.files);
-        self.lines_added = added;
-        self.lines_removed = removed;
-        self.calls = calls;
-        self.probes = probes;
-        self.failures = failures;
-    }
-
-    pub fn finish(&mut self, status: &str, duration_ms: u64) {
-        if self.final_text.is_empty() && !self.pending_text.trim().is_empty() {
-            self.final_text = std::mem::take(&mut self.pending_text);
-        }
-        self.pending_text.clear();
-        self.recompute_stats();
-        self.duration_ms = duration_ms;
-        self.running = false;
-        let failed = self.failures > 0 || status == "error";
-        self.collapsed = !failed && status == "completed";
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum Item {
-    User {
-        text: String,
-        images: Vec<ImageSummary>,
-    },
-    Turn(TurnView),
-    Cell(CellView),
-    Notice(String),
-    Error(String),
-    PeerConflict(String),
-    ContextEdited {
-        accepted: bool,
-        text: String,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub struct ActiveInfo {
-    pub session_id: String,
-    pub title: String,
-    pub name: Option<String>,
-    pub role: Option<String>,
-    pub cwd: PathBuf,
-    pub tool: String,
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub dir: PathBuf,
-}
-
-/// Live output-token throughput for the running turn.
-///
-/// Only the in-flight model request contributes to the rate: its clock starts
-/// when the request starts (turn start or the last tool completion) and the
-/// numerator counts tokens estimated from the streamed deltas. Waiting for the
-/// first token, running tools, and other idle gaps therefore read 0 tok/s
-/// instead of decaying a previous total over wall-clock time.
-#[derive(Debug, Default)]
-pub struct TokenRateTracker {
-    request_started: Option<Instant>,
-    request_ascii_bytes: u64,
-    request_non_ascii_chars: u64,
-}
-
-impl TokenRateTracker {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn begin_request(&mut self, now: Instant) {
-        self.request_started = Some(now);
-        self.request_ascii_bytes = 0;
-        self.request_non_ascii_chars = 0;
-    }
-
-    pub fn end_request(&mut self) {
-        self.request_started = None;
-        self.request_ascii_bytes = 0;
-        self.request_non_ascii_chars = 0;
-    }
-
-    pub fn add_delta(&mut self, text: &str, now: Instant) {
-        if self.request_started.is_none() {
-            self.request_started = Some(now);
-        }
-        for character in text.chars() {
-            if character.is_ascii() {
-                self.request_ascii_bytes += 1;
-            } else {
-                self.request_non_ascii_chars += 1;
-            }
-        }
-    }
-
-    pub fn live_tokens(&self) -> u64 {
-        self.request_ascii_bytes.div_ceil(4) + self.request_non_ascii_chars
-    }
-
-    pub fn tokens_per_sec(&self, now: Instant) -> f64 {
-        let Some(started) = self.request_started else {
-            return 0.0;
-        };
-        let live = self.live_tokens();
-        if live == 0 {
-            return 0.0;
-        }
-        let elapsed = now.saturating_duration_since(started).as_secs_f64();
-        if elapsed <= 0.0 {
-            return 0.0;
-        }
-        live as f64 / elapsed
-    }
-}
-
-pub struct RunningState {
-    pub cancel: CancelToken,
-    pub steer: Option<SteerQueue>,
-    pub queue: Option<SteerQueue>,
-    pub started: Instant,
-    pub _join: std::thread::JoinHandle<()>,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct SlashCommand {
     pub name: &'static str,
@@ -627,6 +246,12 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: false,
     },
     SlashCommand {
+        name: "window",
+        usage: "/window <size|off>",
+        description: "override context window for the model meter (e.g. 200k, 1m)",
+        takes_arg: true,
+    },
+    SlashCommand {
         name: "run",
         usage: "/run <tool> <code>",
         description: "run a cell directly in the live notebook",
@@ -640,9 +265,9 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "drop",
-        usage: "/drop <n>",
-        description: "remove transcript item n from transcript.json",
-        takes_arg: true,
+        usage: "/drop [title]",
+        description: "delete this session and start a new one",
+        takes_arg: false,
     },
     SlashCommand {
         name: "clear",
@@ -675,16 +300,16 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         takes_arg: false,
     },
     SlashCommand {
+        name: "swarm",
+        usage: "/swarm <task>",
+        description: "start a swarm task (model decides how many workers to spawn)",
+        takes_arg: true,
+    },
+    SlashCommand {
         name: "peers",
         usage: "/peers",
         description: "browse peers, messages and conflict alerts",
         takes_arg: false,
-    },
-    SlashCommand {
-        name: "plan",
-        usage: "/plan <text>",
-        description: "publish your outbox plan to peers",
-        takes_arg: true,
     },
     SlashCommand {
         name: "say",
@@ -895,74 +520,16 @@ impl Picker {
     }
 }
 
-/// `Vec<Item>` wrapper that bumps a render generation on mutable access so
-/// cached renders can be reused without re-hashing every item each frame.
-#[derive(Default)]
-pub struct ItemList {
-    items: Vec<Item>,
-    version: u64,
-}
-
-impl ItemList {
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
-    pub fn replace(&mut self, items: Vec<Item>) {
-        self.items = items;
-        self.version = self.version.wrapping_add(1);
-    }
-}
-
-impl Deref for ItemList {
-    type Target = Vec<Item>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.items
-    }
-}
-
-impl DerefMut for ItemList {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.version = self.version.wrapping_add(1);
-        &mut self.items
-    }
-}
-
-impl<'a> IntoIterator for &'a ItemList {
-    type Item = &'a Item;
-    type IntoIter = std::slice::Iter<'a, Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut ItemList {
-    type Item = &'a mut Item;
-    type IntoIter = std::slice::IterMut<'a, Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.version = self.version.wrapping_add(1);
-        self.items.iter_mut()
-    }
-}
-
-impl IntoIterator for ItemList {
-    type Item = Item;
-    type IntoIter = std::vec::IntoIter<Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
-    }
-}
-
 /// Composer buffer, attachments and input history.
 pub struct Composer {
     pub pieces: Vec<ComposerPiece>,
     pub cursor: usize,
     pub attachments: Vec<ComposerImage>,
+    pub text_blocks: Vec<ComposerTextBlock>,
+    pub files: Vec<ComposerFile>,
     pub next_image: u64,
+    pub next_text_block: u64,
+    pub next_file: u64,
     pub history: Vec<String>,
     pub history_index: Option<usize>,
     pub history_draft: String,
@@ -975,7 +542,11 @@ impl Default for Composer {
             pieces: Vec::new(),
             cursor: 0,
             attachments: Vec::new(),
+            text_blocks: Vec::new(),
+            files: Vec::new(),
             next_image: 0,
+            next_text_block: 0,
+            next_file: 0,
             history: Vec::new(),
             history_index: None,
             history_draft: String::new(),
@@ -1032,6 +603,11 @@ pub struct App {
     pub active: Option<Handle>,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
+    /// Session meta changes made while a turn owns the Handle; applied when it returns.
+    pub pending_session_model: Option<Option<String>>,
+    pub pending_session_effort: Option<Option<String>>,
+    pub pending_session_tool: Option<String>,
+    pub pending_session_window: Option<Option<u64>>,
     pub items: ItemList,
     pub composer: Composer,
     pub view: ViewState,
@@ -1042,11 +618,11 @@ pub struct App {
     pub update_available: Option<String>,
     pub models: Vec<ModelInfo>,
     pub model_error: Option<String>,
-    pub peers: Vec<MemberInfo>,
-    pub messages: Vec<Message>,
+    pub peer_inbox: PeerInbox,
     pub peer_alerts: Vec<String>,
     pub peers_overlay: Option<ListOverlay>,
     pub stats_overlay: Option<ListOverlay>,
+    pub help_overlay: Option<ListOverlay>,
     pub search: Option<SearchState>,
     pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
@@ -1068,7 +644,13 @@ pub struct App {
     pub cost_usd: Option<f64>,
     pub model_effort: Option<String>,
     pub last_peer_refresh: Instant,
+    pub last_wake_check: Instant,
     pub last_models_refresh: Option<Instant>,
+    /// Cached git branch for the active cwd (info footer is drawn every frame).
+    pub git_branch: Option<String>,
+    pub git_branch_cwd: Option<PathBuf>,
+    pub git_branch_at: Instant,
+    pub turn_submission: Option<TurnSubmission>,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
@@ -1096,6 +678,90 @@ fn seed_history(history: &mut Vec<String>, items: &ItemList) {
     }
 }
 
+impl crate::model::event::EventSink for App {
+    fn items(&mut self) -> &mut ItemList {
+        &mut self.items
+    }
+
+    fn token_rate(&mut self) -> &mut TokenRateTracker {
+        &mut self.token_rate
+    }
+
+    fn expand_all_reasoning(&self) -> bool {
+        self.expand_all_reasoning
+    }
+
+    fn expand_all_cells(&self) -> bool {
+        self.expand_all_cells
+    }
+
+    fn reset_turn_usage(&mut self) {
+        self.begin_turn_usage();
+    }
+
+    fn set_status(&mut self, status: String) {
+        self.status = status;
+    }
+
+    fn set_ticket(&mut self, ticket: u64) {
+        self.ticket = ticket;
+    }
+
+    fn set_usage(
+        &mut self,
+        usage: Usage,
+        context_tokens: u64,
+        context_window: Option<u64>,
+        cost_usd: Option<f64>,
+    ) {
+        self.output_tokens = usage.output_tokens;
+        self.input_tokens = usage.input_tokens;
+        self.cached_tokens = usage.cached_tokens;
+        self.context_tokens = context_tokens;
+        self.context_window = context_window;
+        self.cost_usd = cost_usd;
+    }
+
+    fn set_model_effort(&mut self, effort: Option<String>) {
+        self.model_effort = effort;
+    }
+
+    fn push_notice(&mut self, message: String) {
+        self.notice(message);
+    }
+
+    fn on_queued(&mut self, id: Option<u64>) {
+        if let Some(id) = id {
+            self.remove_followup_by_id(id);
+            let query = self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.kind == PickerKind::Queue)
+                .map(|picker| picker.query.clone());
+            if let Some(query) = query {
+                let prefer = self.followups.len().saturating_sub(1);
+                let _ = self.refresh_queue_picker(query, prefer);
+            }
+        }
+    }
+
+    fn on_peer_conflict(&mut self, alert: String) {
+        self.peer_alerts.push(alert);
+        if self.peer_alerts.len() > 20 {
+            self.peer_alerts.remove(0);
+        }
+        self.refresh_peers();
+    }
+
+    fn on_context_edited(&mut self) {
+        self.refresh_context();
+    }
+
+    fn finish_turn(&mut self, status: &str) {
+        self.finish_active_turn(status);
+    }
+}
+
 impl App {
     pub fn new(
         home: Home,
@@ -1112,6 +778,10 @@ impl App {
             active: None,
             info: None,
             running: None,
+            pending_session_model: None,
+            pending_session_effort: None,
+            pending_session_tool: None,
+            pending_session_window: None,
             items: ItemList::default(),
             composer: Composer::default(),
             view: ViewState::default(),
@@ -1122,11 +792,11 @@ impl App {
             update_available: None,
             models: Vec::new(),
             model_error: None,
-            peers: Vec::new(),
-            messages: Vec::new(),
+            peer_inbox: PeerInbox::default(),
             peer_alerts: Vec::new(),
             peers_overlay: None,
             stats_overlay: None,
+            help_overlay: None,
             search: None,
             sessions: Vec::new(),
             context_items: Vec::new(),
@@ -1148,7 +818,12 @@ impl App {
             cost_usd: None,
             model_effort: None,
             last_peer_refresh: Instant::now(),
+            last_wake_check: Instant::now(),
             last_models_refresh: None,
+            git_branch: None,
+            git_branch_cwd: None,
+            git_branch_at: Instant::now(),
+            turn_submission: None,
             picker: None,
             pending_delete: None,
             ctrl_c_at: None,
@@ -1175,20 +850,37 @@ impl App {
     }
 
     pub fn composer_text(&self) -> String {
-        self.composer
-            .pieces
-            .iter()
-            .filter_map(|piece| match piece {
-                ComposerPiece::Char(ch) => Some(*ch),
-                ComposerPiece::Image(_) => None,
-            })
-            .collect()
+        let mut text = String::new();
+        for piece in &self.composer.pieces {
+            match piece {
+                ComposerPiece::Char(ch) => text.push(*ch),
+                ComposerPiece::Image(_) => {}
+                ComposerPiece::TextBlock(id) => {
+                    if let Some(block) = self
+                        .composer
+                        .text_blocks
+                        .iter()
+                        .find(|block| block.id == *id)
+                    {
+                        text.push_str(&block.text);
+                    }
+                }
+                ComposerPiece::File(id) => {
+                    if let Some(file) = self.composer.files.iter().find(|file| file.id == *id) {
+                        text.push_str(&file.path.display().to_string());
+                    }
+                }
+            }
+        }
+        text
     }
 
     pub fn clear_composer(&mut self) {
         self.composer.pieces.clear();
         self.composer.cursor = 0;
         self.composer.attachments.clear();
+        self.composer.text_blocks.clear();
+        self.composer.files.clear();
         self.slash_selected = 0;
         self.composer.history_index = None;
     }
@@ -1203,6 +895,11 @@ impl App {
         self.composer
             .attachments
             .push(ComposerImage { id, name, prepared });
+        self.insert_composer_token(ComposerPiece::Image(id));
+        Ok(())
+    }
+
+    fn insert_composer_token(&mut self, piece: ComposerPiece) {
         let at = self.composer.cursor.min(self.composer.pieces.len());
         let prev_needs_space = at > 0
             && !matches!(
@@ -1218,7 +915,7 @@ impl App {
         if prev_needs_space {
             inserted.push(ComposerPiece::Char(' '));
         }
-        inserted.push(ComposerPiece::Image(id));
+        inserted.push(piece);
         if next_needs_space {
             inserted.push(ComposerPiece::Char(' '));
         }
@@ -1227,7 +924,37 @@ impl App {
         self.composer.cursor = at + count;
         self.slash_selected = 0;
         self.composer.history_index = None;
-        Ok(())
+    }
+
+    /// Attach a pasted non-image file path as an atomic [FileN] token.
+    pub fn attach_file(&mut self, path: PathBuf) -> u64 {
+        self.composer.next_file = self.composer.next_file.wrapping_add(1).max(1);
+        let id = self.composer.next_file;
+        self.composer.files.push(ComposerFile { id, path });
+        self.insert_composer_token(ComposerPiece::File(id));
+        id
+    }
+
+    /// Insert a large pasted text as one atomic block token; returns true when
+    /// the text became a block.
+    pub fn insert_pasted_text(&mut self, text: &str) -> bool {
+        if should_block_pasted_text(text) {
+            self.attach_text_block(text.to_string());
+            true
+        } else {
+            self.insert_str(text);
+            false
+        }
+    }
+
+    pub fn attach_text_block(&mut self, text: String) -> u64 {
+        self.composer.next_text_block = self.composer.next_text_block.wrapping_add(1).max(1);
+        let id = self.composer.next_text_block;
+        self.composer
+            .text_blocks
+            .push(ComposerTextBlock { id, text });
+        self.insert_composer_token(ComposerPiece::TextBlock(id));
+        id
     }
 
     pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
@@ -1237,7 +964,7 @@ impl App {
             .iter()
             .filter_map(|piece| match piece {
                 ComposerPiece::Image(id) => Some(*id),
-                ComposerPiece::Char(_) => None,
+                _ => None,
             })
             .collect();
         let attachments = std::mem::take(&mut self.composer.attachments);
@@ -1249,7 +976,14 @@ impl App {
     }
 
     pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
-        self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        self.composer.pieces.clear();
+        self.composer.text_blocks.clear();
+        self.composer.files.clear();
+        if should_block_pasted_text(text) {
+            self.attach_text_block(text.to_string());
+        } else {
+            self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
+        }
         self.composer.attachments = images;
         for image in &self.composer.attachments {
             self.composer.next_image = self.composer.next_image.max(image.id);
@@ -1262,6 +996,25 @@ impl App {
         }
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
+    }
+
+    /// Put a cancelled-before-tools user message back into the composer.
+    /// Existing drafts are preserved; the restored message goes first.
+    pub fn restore_turn_submission(&mut self, submission: TurnSubmission) {
+        let existing = self.composer_text();
+        let had_attachments = !self.composer.attachments.is_empty();
+        if existing.trim().is_empty() && !had_attachments {
+            self.set_composer_draft(&submission.text, submission.images);
+            return;
+        }
+        let mut images = submission.images;
+        images.extend(std::mem::take(&mut self.composer.attachments));
+        let text = if existing.trim().is_empty() {
+            submission.text
+        } else {
+            format!("{}\n{existing}", submission.text.trim_end())
+        };
+        self.set_composer_draft(&text, images);
     }
 
     pub fn image_protocol_for(
@@ -1327,9 +1080,14 @@ impl App {
         true
     }
 
-    fn remove_composer_piece_image(&mut self, piece: ComposerPiece) {
-        if let ComposerPiece::Image(id) = piece {
-            self.composer.attachments.retain(|image| image.id != id);
+    fn remove_composer_piece(&mut self, piece: ComposerPiece) {
+        match piece {
+            ComposerPiece::Image(id) => self.composer.attachments.retain(|image| image.id != id),
+            ComposerPiece::TextBlock(id) => {
+                self.composer.text_blocks.retain(|block| block.id != id)
+            }
+            ComposerPiece::File(id) => self.composer.files.retain(|file| file.id != id),
+            ComposerPiece::Char(_) => {}
         }
     }
 
@@ -1355,7 +1113,7 @@ impl App {
         if self.composer.cursor > 0 && !self.composer.pieces.is_empty() {
             self.composer.cursor -= 1;
             let piece = self.composer.pieces.remove(self.composer.cursor);
-            self.remove_composer_piece_image(piece);
+            self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
         }
@@ -1364,7 +1122,7 @@ impl App {
     pub fn delete(&mut self) {
         if self.composer.cursor < self.composer.pieces.len() {
             let piece = self.composer.pieces.remove(self.composer.cursor);
-            self.remove_composer_piece_image(piece);
+            self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
         }
@@ -1386,15 +1144,20 @@ impl App {
     }
 
     pub fn set_composer_text(&mut self, text: &str) {
-        let images: Vec<ComposerPiece> = self
+        let tokens: Vec<ComposerPiece> = self
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .filter(|piece| {
+                matches!(
+                    piece,
+                    ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_)
+                )
+            })
             .cloned()
             .collect();
         self.composer.pieces = text.chars().map(ComposerPiece::Char).collect();
-        self.composer.pieces.extend(images);
+        self.composer.pieces.extend(tokens);
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
@@ -1447,10 +1210,10 @@ impl App {
                     self.composer.cursor -= 1;
                     self.composer.pieces.remove(self.composer.cursor);
                 }
-                ComposerPiece::Image(_) => {
+                ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_) => {
                     self.composer.cursor -= 1;
                     let piece = self.composer.pieces.remove(self.composer.cursor);
-                    self.remove_composer_piece_image(piece);
+                    self.remove_composer_piece(piece);
                     break;
                 }
                 ComposerPiece::Char(_) => break,
@@ -1548,7 +1311,36 @@ impl App {
             .map(String::as_str)
     }
 
-    pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
+    pub fn install_session(
+        &mut self,
+        mut handle: Handle,
+        reload_history: bool,
+    ) -> Result<(), String> {
+        if let Some(model) = self.pending_session_model.take() {
+            if let Err(error) = handle.session.set_model(model.as_deref()) {
+                self.notice(format!("pending model change failed: {error}"));
+            }
+        }
+        if let Some(effort) = self.pending_session_effort.take() {
+            if let Err(error) = handle.session.set_reasoning_effort(effort.as_deref()) {
+                self.notice(format!("pending effort change failed: {error}"));
+            }
+        }
+        if let Some(tool) = self.pending_session_tool.take() {
+            if let Err(error) = handle.session.set_tool(&tool) {
+                self.notice(format!("pending tool change failed: {error}"));
+            }
+        }
+        if let Some(window) = self.pending_session_window.take() {
+            if let Err(error) = handle.session.set_context_window_override(window) {
+                self.notice(format!("pending window change failed: {error}"));
+            } else {
+                handle.session.journal(serde_json::json!({
+                    "event": "context_window_override",
+                    "window": window,
+                }));
+            }
+        }
         let meta = handle.session.meta.clone();
         let profile = crate::peering::read_profile(&handle.session.dir);
         self.info = Some(ActiveInfo {
@@ -1560,6 +1352,7 @@ impl App {
             tool: meta.tool.clone(),
             model: meta.model.clone(),
             effort: meta.reasoning_effort.clone(),
+            context_window_override: meta.context_window_override,
             dir: handle.session.dir.clone(),
         });
         self.cwd_for_new = PathBuf::from(&meta.cwd);
@@ -1575,6 +1368,7 @@ impl App {
             self.view.cache = RenderCache::default();
             self.peers_overlay = None;
             self.stats_overlay = None;
+            self.help_overlay = None;
             self.search = None;
             self.pointer.range = None;
             self.context_tokens = 0;
@@ -1591,6 +1385,9 @@ impl App {
             .keys()
             .cloned()
             .collect::<Vec<_>>();
+        if reload_history {
+            self.peer_inbox = PeerInbox::seed_session(&self.home, &handle.session);
+        }
         self.active = Some(handle);
         self.refresh_context();
         if reload_history {
@@ -1637,6 +1434,9 @@ impl App {
                 .current_model_info()
                 .and_then(|info| info.context_window);
         }
+        if let Some(window) = self.context_window_override() {
+            self.context_window = Some(window);
+        }
     }
 
     pub fn sync_info_from_active(&mut self) {
@@ -1652,6 +1452,7 @@ impl App {
                 tool: meta.tool.clone(),
                 model: meta.model.clone(),
                 effort: meta.reasoning_effort.clone(),
+                context_window_override: meta.context_window_override,
                 dir: handle.session.dir.clone(),
             });
         }
@@ -1682,11 +1483,16 @@ impl App {
     }
 
     pub fn complete_slash_command(&mut self, command: &SlashCommand) {
-        let images: Vec<ComposerPiece> = self
+        let tokens: Vec<ComposerPiece> = self
             .composer
             .pieces
             .iter()
-            .filter(|piece| matches!(piece, ComposerPiece::Image(_)))
+            .filter(|piece| {
+                matches!(
+                    piece,
+                    ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_)
+                )
+            })
             .cloned()
             .collect();
         self.composer.pieces = format!("/{}", command.name)
@@ -1696,7 +1502,7 @@ impl App {
         if command.takes_arg {
             self.composer.pieces.push(ComposerPiece::Char(' '));
         }
-        self.composer.pieces.extend(images);
+        self.composer.pieces.extend(tokens);
         self.composer.cursor = self.composer.pieces.len();
         self.slash_selected = 0;
     }
@@ -1916,20 +1722,49 @@ impl App {
     }
 
     pub fn active_overlay(&self) -> Option<&ListOverlay> {
-        self.peers_overlay.as_ref().or(self.stats_overlay.as_ref())
+        self.peers_overlay
+            .as_ref()
+            .or(self.stats_overlay.as_ref())
+            .or(self.help_overlay.as_ref())
     }
 
     pub fn active_overlay_mut(&mut self) -> Option<&mut ListOverlay> {
         if self.peers_overlay.is_some() {
             self.peers_overlay.as_mut()
-        } else {
+        } else if self.stats_overlay.is_some() {
             self.stats_overlay.as_mut()
+        } else {
+            self.help_overlay.as_mut()
         }
     }
 
     pub fn close_overlays(&mut self) {
         self.peers_overlay = None;
         self.stats_overlay = None;
+        self.help_overlay = None;
+    }
+
+    pub fn open_help_overlay(
+        &mut self,
+        sections: Vec<(&'static str, String)>,
+    ) -> Result<(), String> {
+        if sections.is_empty() {
+            return Err("No help available".to_string());
+        }
+        let items = sections
+            .into_iter()
+            .map(|(title, detail)| OverlayItem {
+                section: "Help",
+                label: title.to_string(),
+                detail,
+                badge: String::new(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            })
+            .collect();
+        self.help_overlay = Some(ListOverlay::new(OverlayKind::Help, items));
+        Ok(())
     }
 
     pub fn open_peers_overlay(&mut self) -> Result<(), String> {
@@ -1938,7 +1773,8 @@ impl App {
         let self_id = self.info.as_ref().map(|info| info.session_id.clone());
         let mut items = Vec::new();
         let mut peers: Vec<&MemberInfo> = self
-            .peers
+            .peer_inbox
+            .members
             .iter()
             .filter(|member| Some(&member.session_id) != self_id.as_ref())
             .collect();
@@ -2052,7 +1888,7 @@ last edit: {}",
                 });
             }
             let seen = crate::peering::read_seen(&info.dir);
-            for message in self.messages.iter().rev().take(40) {
+            for message in self.peer_inbox.messages.iter().rev().take(40) {
                 let from = if message.from_name.trim().is_empty() {
                     message.from.chars().take(8).collect::<String>()
                 } else {
@@ -2105,176 +1941,57 @@ last edit: {}",
         let Some(info) = self.info.as_ref() else {
             return Err("No active session".to_string());
         };
-        let records = read_session_metrics(&info.dir);
-        if records.is_empty() {
-            return Err("No harness metrics recorded yet for this session".to_string());
+        let (all_summary, scopes) =
+            collect_stats_scopes(&self.home, &info.session_id, &info.title, &info.dir);
+        if scopes.is_empty() {
+            return Err("No harness metrics recorded yet".to_string());
         }
-        let summary = aggregate(&records);
         let mut items = Vec::new();
-        for record in records.iter().rev() {
-            let label = format!(
-                "{} · {} steps · {:.2}s · {} calls",
-                record.status,
-                record.steps,
-                record.duration_ms as f64 / 1000.0,
-                record.tool_calls.len()
-            );
-            let mut detail = String::new();
-            detail.push_str("session\n");
-            detail.push_str(&format!("  id      {}\n", record.session_id));
-            detail.push_str(&format!("  model   {}\n", record.model));
-            detail.push_str(&format!(
-                "  modes   {} ({})\n",
-                record.tools_enabled.join(", "),
-                if record.auto_tools { "auto" } else { "fixed" }
-            ));
-            detail.push_str(&format!(
-                "  effort  {}\n",
-                record.effort.as_deref().unwrap_or("auto")
-            ));
-            detail.push_str(&format!(
-                "  time    {:.2}s · {} steps\n\n",
-                record.duration_ms as f64 / 1000.0,
-                record.steps
-            ));
-
-            detail.push_str("usage\n");
-            detail.push_str(&format!(
-                "  tokens  in {} · out {} · cached {}\n",
-                compact_count(record.usage.input_tokens),
-                compact_count(record.usage.output_tokens),
-                compact_count(record.usage.cached_tokens)
-            ));
-            let cache_rate = if record.usage.input_tokens > 0 {
-                record.usage.cached_tokens as f64 / record.usage.input_tokens as f64 * 100.0
-            } else {
-                0.0
-            };
-            let request_ms: u64 = record
-                .requests
-                .iter()
-                .map(|request| request.duration_ms)
-                .sum();
-            let token_rate = if request_ms > 0 {
-                record.usage.output_tokens as f64 / (request_ms as f64 / 1000.0)
-            } else {
-                0.0
-            };
-            detail.push_str(&format!(
-                "  cache   {:.1}% · speed {:.1} tok/s\n",
-                cache_rate, token_rate
-            ));
-            detail.push_str(&format!(
-                "  cost    {}\n\n",
-                record
-                    .cost_usd
-                    .map(|cost| format!("${cost:.4}"))
-                    .unwrap_or_else(|| "n/a".to_string())
-            ));
-
-            detail.push_str("conflicts\n");
-            detail.push_str(&format!(
-                "  stale {} · posthoc {}\n",
-                record.stale_conflicts, record.posthoc_conflicts
-            ));
-            detail.push_str(&format!(
-                "  retries {} · provider errors {}\n",
-                record.provider_retries, record.provider_errors
-            ));
-            detail.push_str(&format!(
-                "  context reloads {} · rollbacks {} · effort changes {}\n\n",
-                record.context_reloads, record.context_rollbacks, record.effort_changes
-            ));
-            if record.edited_files > 0 || record.lines_added > 0 || record.lines_removed > 0 {
-                detail.push_str(&format!(
-                    "edited files {} · +{} -{}\n\n",
-                    record.edited_files, record.lines_added, record.lines_removed
-                ));
-            }
-
-            detail.push_str(&format!("requests ({})\n", record.requests.len()));
-            for request in &record.requests {
-                let first = request
-                    .first_delta_ms
-                    .map(|ms| format!("{:.2}s", ms as f64 / 1000.0))
-                    .unwrap_or_else(|| "-".to_string());
-                let speed = request.output_tokens_per_sec();
-                detail.push_str(&format!(
-                    "  step {} · {:.2}s · {:.1} tok/s · first {}\n",
-                    request.step,
-                    request.duration_ms as f64 / 1000.0,
-                    speed,
-                    first
-                ));
-                detail.push_str(&format!(
-                    "    calls {} · in {} · out {} · cached {}\n",
-                    request.tool_calls,
-                    compact_count(request.input_tokens),
-                    compact_count(request.output_tokens),
-                    compact_count(request.cached_tokens)
-                ));
-                detail.push_str(&format!(
-                    "    text {}c · reasoning {}c\n",
-                    request.text_chars, request.reasoning_chars
-                ));
-            }
-            detail.push('\n');
-            detail.push_str(&format!("tools ({})\n", record.tool_calls.len()));
-            for call in &record.tool_calls {
-                let ok = call.status == 0 && !call.conflict;
-                detail.push_str(&format!("  {}:{}\n", call.tool, call.action));
-                detail.push_str(&format!(
-                    "    {} · {:.0}ms\n",
-                    if ok { "ok" } else { "failed" },
-                    call.duration_ms
-                ));
-                if !call.description.is_empty() {
-                    detail.push_str(&format!("    desc {}\n", call.description));
-                }
-                detail.push_str(&format!(
-                    "    code {}c/{}l · out {}c · edit {}\n",
-                    call.code_chars, call.code_lines, call.output_chars, call.editing_count
-                ));
-                if call.files_edited > 0 || call.lines_added > 0 || call.lines_removed > 0 {
-                    detail.push_str(&format!(
-                        "    files {} · +{} -{}\n",
-                        call.files_edited, call.lines_added, call.lines_removed
-                    ));
-                }
-                let mut flags = Vec::new();
-                if let Some(timeout) = call.timeout_s {
-                    flags.push(format!("timeout {timeout}s"));
-                }
-                if call.conflict {
-                    flags.push("stale-rejected".to_string());
-                }
-                if call.posthoc_conflict {
-                    flags.push("posthoc".to_string());
-                }
-                if call.bindings_count > 0 {
-                    flags.push(format!("bindings {}", call.bindings_count));
-                }
-                if call.has_table {
-                    flags.push("table".to_string());
-                }
-                if !flags.is_empty() {
-                    detail.push_str(&format!("    {}\n", flags.join(" · ")));
-                }
-            }
+        let mut item_stats = Vec::new();
+        items.push(OverlayItem {
+            section: "Scope",
+            label: "all sessions".to_string(),
+            detail: stats_scope_detail("all sessions", &all_summary, Some(&scopes)),
+            badge: format!("{} sessions", scopes.len()),
+            summary: stats_item_summary(&all_summary),
+            timestamp_ms: None,
+            peer_online: None,
+        });
+        item_stats.push(Some(all_summary.clone()));
+        let mut current_index = None;
+        for scope in &scopes {
+            let index = items.len();
+            let short: String = scope.id.chars().take(8).collect();
             items.push(OverlayItem {
-                section: "Turns",
-                label,
-                detail,
-                badge: format!("turn #{}", record.turn),
-                summary: String::new(),
-                timestamp_ms: Some(record.started_at_ms),
+                section: "Sessions",
+                label: format!("{short} · {}", scope.title),
+                detail: stats_scope_detail(
+                    &format!("session {short} · {}", scope.title),
+                    &scope.summary,
+                    None,
+                ),
+                badge: if scope.is_current {
+                    "current".to_string()
+                } else {
+                    String::new()
+                },
+                summary: stats_item_summary(&scope.summary),
+                timestamp_ms: None,
                 peer_online: None,
             });
+            item_stats.push(Some(scope.summary.clone()));
+            if scope.is_current {
+                current_index = Some(index);
+            }
         }
-        let durations: Vec<u64> = records.iter().map(|record| record.duration_ms).collect();
         let mut overlay = ListOverlay::new(OverlayKind::Stats, items);
-        overlay.stats = Some(summary);
-        overlay.sparkline = durations;
+        overlay.stats = Some(all_summary);
+        overlay.item_stats = item_stats;
+        if let Some(index) = current_index
+            && let Some(position) = overlay.filtered.iter().position(|&item| item == index)
+        {
+            overlay.selected = position;
+        }
         self.stats_overlay = Some(overlay);
         Ok(())
     }
@@ -2394,11 +2111,12 @@ last edit: {}",
             .as_ref()
             .map(|running| running.started.elapsed().as_millis() as u64)
             .unwrap_or(0);
-        if let Some(Item::Turn(turn)) = self
+        let active = self
             .items
-            .iter_mut()
-            .rev()
-            .find(|item| matches!(item, Item::Turn(turn) if turn.running))
+            .iter()
+            .rposition(|item| matches!(item, Item::Turn(turn) if turn.running));
+        if let Some(index) = active
+            && let Some(Item::Turn(turn)) = self.items.get_mut(index)
         {
             turn.finish(status, duration_ms);
         }
@@ -2513,14 +2231,16 @@ last edit: {}",
         match kind {
             PickerKind::Model => {
                 let model = value.trim();
-                {
-                    let handle = self.active.as_mut().ok_or_else(|| {
-                        "Wait for the current turn to finish before changing model".to_string()
-                    })?;
+                if let Some(handle) = self.active.as_mut() {
                     handle
                         .session
                         .set_model(Some(model))
                         .map_err(|error| format!("model change failed: {error}"))?;
+                } else {
+                    self.pending_session_model = Some(Some(model.to_string()));
+                    if let Some(info) = self.info.as_mut() {
+                        info.model = Some(model.to_string());
+                    }
                 }
                 let mut config = self.config.clone();
                 config.default_model = Some(model.to_string());
@@ -2537,14 +2257,19 @@ last edit: {}",
                 } else {
                     Some(value.trim())
                 };
-                {
-                    let handle = self.active.as_mut().ok_or_else(|| {
-                        "Wait for the current turn to finish before changing effort".to_string()
-                    })?;
+                if let Some(handle) = self.active.as_mut() {
                     handle
                         .session
                         .set_reasoning_effort(effort)
                         .map_err(|error| format!("effort change failed: {error}"))?;
+                } else {
+                    self.pending_session_effort = Some(effort.map(ToString::to_string));
+                    if let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) {
+                        let _ = std::fs::remove_file(dir.join("effort"));
+                    }
+                    if let Some(info) = self.info.as_mut() {
+                        info.effort = effort.map(ToString::to_string);
+                    }
                 }
                 let mut config = self.config.clone();
                 config.reasoning_effort = effort.map(ToString::to_string);
@@ -2563,13 +2288,17 @@ last edit: {}",
                 if value != "auto" && !self.available_tools.iter().any(|name| name == value) {
                     return Err(format!("Unknown code mode {value}"));
                 }
-                let handle = self.active.as_mut().ok_or_else(|| {
-                    "Wait for the current turn to finish before changing tool".to_string()
-                })?;
-                handle
-                    .session
-                    .set_tool(value)
-                    .map_err(|error| format!("tool change failed: {error}"))?;
+                if let Some(handle) = self.active.as_mut() {
+                    handle
+                        .session
+                        .set_tool(value)
+                        .map_err(|error| format!("tool change failed: {error}"))?;
+                } else {
+                    self.pending_session_tool = Some(value.to_string());
+                    if let Some(info) = self.info.as_mut() {
+                        info.tool = value.to_string();
+                    }
+                }
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
@@ -2623,7 +2352,9 @@ last edit: {}",
                 self.models = models;
                 self.model_error = None;
                 self.last_models_refresh = Some(Instant::now());
-                if self.context_window.is_none() {
+                if let Some(window) = self.context_window_override() {
+                    self.context_window = Some(window);
+                } else if self.context_window.is_none() {
                     self.context_window = self
                         .current_model_info()
                         .and_then(|info| info.context_window);
@@ -2636,16 +2367,36 @@ last edit: {}",
         }
     }
 
-    pub fn refresh_peers(&mut self) {
+    /// Newest unread peer message that has not yet auto-woken this session.
+    /// Each message wakes at most once; failed/cancelled turns keep it unread
+    /// for manual handling but do not loop forever.
+    pub fn next_peer_wake(&mut self) -> Option<Message> {
+        let dir = self.info.as_ref()?.dir.clone();
+        self.peer_inbox.next_wake(
+            self.running.is_some(),
+            self.config.workers.auto_wake_max_turns,
+            &dir,
+        )
+    }
+
+    pub fn refresh_peers(&mut self) -> bool {
         let Some(info) = &self.info else {
-            self.peers.clear();
-            self.messages.clear();
-            return;
+            self.peer_inbox.members.clear();
+            self.peer_inbox.messages.clear();
+            return false;
         };
-        let root = peers_root(self.home.root(), &info.cwd);
-        self.peers = read_members_in(&root);
-        self.messages = read_inbox(self.home.root(), &info.cwd, &info.session_id);
+        let cwd = info.cwd.clone();
+        let session_id = info.session_id.clone();
+        let (new_messages, changed) = self.peer_inbox.refresh(&self.home, &cwd, &session_id);
+        for message in new_messages {
+            self.items.push(Item::PeerMessage {
+                from: peer_message_label(&message),
+                text: message.text,
+            });
+            self.view.auto_scroll = true;
+        }
         self.last_peer_refresh = Instant::now();
+        changed
     }
 
     pub fn refresh_sessions(&mut self) {
@@ -2698,252 +2449,45 @@ last edit: {}",
         self.models.iter().find(|info| info.id == model)
     }
 
-    fn active_turn_mut(&mut self) -> Option<&mut TurnView> {
-        self.items.iter_mut().rev().find_map(|item| match item {
-            Item::Turn(turn) if turn.running => Some(turn),
-            _ => None,
-        })
+    pub fn context_window_override(&self) -> Option<u64> {
+        self.info
+            .as_ref()
+            .and_then(|info| info.context_window_override)
     }
 
-    fn ensure_turn_mut(&mut self) -> &mut TurnView {
-        if !self
-            .items
-            .iter()
-            .rev()
-            .any(|item| matches!(item, Item::Turn(turn) if turn.running))
-        {
-            self.items.push(Item::Turn(TurnView::new(
-                crate::peering::now_ms() as i64,
-                self.expand_all_reasoning,
-            )));
+    pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<String, String> {
+        let message = match window {
+            Some(window) => format!(
+                "context window set to {} (manual; shown in the meter and footer)",
+                crate::tui::render::format_tokens(window)
+            ),
+            None => "context window override cleared; using the model window".to_string(),
+        };
+        if let Some(handle) = self.active.as_mut() {
+            handle
+                .session
+                .set_context_window_override(window)
+                .map_err(|error| format!("context window change failed: {error}"))?;
+            handle.session.journal(serde_json::json!({
+                "event": "context_window_override",
+                "window": window,
+            }));
+            self.sync_info_from_active();
+        } else {
+            self.pending_session_window = Some(window);
+            if let Some(info) = self.info.as_mut() {
+                info.context_window_override = window;
+            }
         }
-        self.active_turn_mut().expect("active turn exists")
+        self.context_window = window.or_else(|| {
+            self.current_model_info()
+                .and_then(|info| info.context_window)
+        });
+        Ok(message)
     }
 
     pub fn apply_event(&mut self, event: AgentEvent) {
-        match event {
-            AgentEvent::TurnStarted { started_at_ms } => {
-                self.begin_turn_usage();
-                self.token_rate.begin_request(Instant::now());
-                self.status = "thinking".to_string();
-                self.ticket = 0;
-                self.items.push(Item::Turn(TurnView::new(
-                    started_at_ms as i64,
-                    self.expand_all_reasoning,
-                )));
-            }
-            AgentEvent::UserMessage { .. } => {}
-            AgentEvent::Steer { text, images } => {
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.flush_narration();
-                    turn.work.push(WorkItem::Steer { text, images });
-                } else {
-                    self.items.push(Item::User { text, images });
-                }
-            }
-            AgentEvent::Queued { id, text, images } => {
-                if let Some(id) = id {
-                    self.remove_followup_by_id(id);
-                    let query = self
-                        .picker
-                        .as_ref()
-                        .filter(|picker| picker.kind == PickerKind::Queue)
-                        .map(|picker| picker.query.clone());
-                    if let Some(query) = query {
-                        let prefer = self.followups.len().saturating_sub(1);
-                        let _ = self.refresh_queue_picker(query, prefer);
-                    }
-                }
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.flush_narration();
-                    turn.work.push(WorkItem::Steer { text, images });
-                } else {
-                    self.items.push(Item::User { text, images });
-                }
-            }
-            AgentEvent::TextDelta { delta } => {
-                self.token_rate.add_delta(&delta, Instant::now());
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.pending_text.push_str(&delta);
-                }
-            }
-            AgentEvent::ReasoningDelta { delta } => {
-                self.token_rate.add_delta(&delta, Instant::now());
-                let expanded = self.expand_all_reasoning;
-                if let Some(turn) = self.active_turn_mut() {
-                    if let Some(WorkItem::Reasoning { text, .. }) = turn.work.last_mut() {
-                        text.push_str(&delta);
-                    } else {
-                        turn.work.push(WorkItem::Reasoning {
-                            text: delta,
-                            expanded,
-                        });
-                    }
-                }
-            }
-            AgentEvent::AssistantMessage { text } => {
-                if let Some(turn) = self.active_turn_mut() {
-                    if turn.pending_text.trim().is_empty() {
-                        turn.pending_text = text;
-                    } else if text.starts_with(turn.pending_text.as_str())
-                        && text.len() > turn.pending_text.len()
-                    {
-                        turn.pending_text = text;
-                    }
-                }
-            }
-            AgentEvent::ToolStarted {
-                call_id,
-                tool,
-                action,
-                description,
-                code,
-                editing,
-            } => {
-                self.status = format!("{tool} {action}");
-                self.ticket = 0;
-                let expanded = self.expand_all_cells;
-                let cell = CellView {
-                    call_id,
-                    tool,
-                    action,
-                    description,
-                    code,
-                    editing,
-                    edits: Vec::new(),
-                    running: true,
-                    status: 0,
-                    output: String::new(),
-                    output_path: String::new(),
-                    duration_ms: 0,
-                    bindings: Vec::new(),
-                    table: None,
-                    conflict: false,
-                    expanded,
-                    output_expanded: false,
-                    expanded_diffs: BTreeSet::new(),
-                };
-                let turn = self.ensure_turn_mut();
-                turn.flush_narration();
-                turn.push_cell(cell);
-            }
-            AgentEvent::ToolFinished {
-                call_id,
-                tool,
-                action,
-                status,
-                duration_ms,
-                output_path,
-                output_preview,
-                bindings,
-                table,
-                conflict,
-                edits,
-            } => {
-                let failed = status != 0 || conflict;
-                if let Some(turn) = self.active_turn_mut() {
-                    for work in turn.work.iter_mut().rev() {
-                        if let WorkItem::Activity(activity) = work
-                            && let Some(cell) = activity
-                                .cells
-                                .iter_mut()
-                                .rev()
-                                .find(|cell| cell.call_id == call_id)
-                        {
-                            cell.running = false;
-                            cell.status = status;
-                            cell.duration_ms = duration_ms;
-                            cell.output_path = output_path;
-                            cell.output = output_preview;
-                            cell.bindings = bindings;
-                            cell.table = table;
-                            cell.conflict = conflict;
-                            cell.action = action;
-                            cell.tool = tool;
-                            cell.edits = edits;
-                            if failed || !cell.edits.is_empty() {
-                                cell.expanded = true;
-                            }
-                            if failed {
-                                activity.expanded = true;
-                            }
-                            break;
-                        }
-                    }
-                    turn.recompute_stats();
-                }
-                self.refresh_context();
-                self.token_rate.begin_request(Instant::now());
-                self.status = "thinking".to_string();
-            }
-            AgentEvent::UsageUpdated {
-                usage,
-                context_tokens,
-                context_window,
-                cost_usd,
-            } => {
-                self.token_rate.end_request();
-                self.output_tokens = usage.output_tokens;
-                self.input_tokens = usage.input_tokens;
-                self.cached_tokens = usage.cached_tokens;
-                self.context_tokens = context_tokens;
-                self.context_window = context_window;
-                self.cost_usd = cost_usd;
-            }
-            AgentEvent::ContextEdited {
-                accepted,
-                before_items,
-                after_items,
-                before_tokens,
-                after_tokens,
-                error,
-            } => {
-                let text = if accepted {
-                    format!(
-                        "transcript.json reloaded: {before_items}→{after_items} items, ~{before_tokens}→{after_tokens} tokens"
-                    )
-                } else {
-                    format!(
-                        "transcript edit rejected: {}",
-                        error.unwrap_or_else(|| "invalid transcript".to_string())
-                    )
-                };
-                self.items.push(Item::ContextEdited {
-                    accepted,
-                    text: text.clone(),
-                });
-                self.notice(text);
-                self.refresh_context();
-            }
-            AgentEvent::PeerConflict { message } => {
-                self.peer_alerts.push(message.clone());
-                if self.peer_alerts.len() > 20 {
-                    self.peer_alerts.remove(0);
-                }
-                self.items.push(Item::PeerConflict(message));
-                self.refresh_peers();
-            }
-            AgentEvent::Notice { message } => {
-                self.items.push(Item::Notice(message.clone()));
-                self.notice(message);
-            }
-            AgentEvent::EffortChanged { effort } => {
-                let label = effort.unwrap_or_else(|| "auto".to_string());
-                self.model_effort = Some(label.clone());
-                self.notice(format!(
-                    "model changed reasoning effort to {label} for the next request"
-                ));
-            }
-            AgentEvent::Error { message } => {
-                self.items.push(Item::Error(message.clone()));
-                self.notice(format!("error: {message}"));
-            }
-            AgentEvent::TurnFinished { status } => {
-                self.token_rate.end_request();
-                self.finish_active_turn(&status);
-                self.status = status;
-            }
-        }
+        crate::model::event::apply_event(self, event);
     }
 
     pub fn toggle_cells(&mut self) {
@@ -3039,12 +2583,207 @@ last edit: {}",
         self.view.cache = RenderCache::default();
         self.peers_overlay = None;
         self.stats_overlay = None;
+        self.help_overlay = None;
         self.search = None;
         self.pointer.range = None;
         self.refresh_context();
         Ok(())
     }
 }
+pub(super) struct StatsScope {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) is_current: bool,
+    pub(super) summary: StatsSummary,
+}
+
+/// Gather per-session metric scopes (current session first) and the aggregate
+/// across every session that has recorded metrics.
+pub(super) fn collect_stats_scopes(
+    home: &Home,
+    current_id: &str,
+    current_title: &str,
+    current_dir: &std::path::Path,
+) -> (StatsSummary, Vec<StatsScope>) {
+    let mut sessions: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+    let mut seen_current = false;
+    for meta in Session::list(home).unwrap_or_default() {
+        let dir = if meta.id == current_id {
+            seen_current = true;
+            current_dir.to_path_buf()
+        } else {
+            home.session_dir(&meta.id)
+        };
+        sessions.push((meta.id, meta.title, dir));
+    }
+    if !seen_current {
+        sessions.insert(
+            0,
+            (
+                current_id.to_string(),
+                current_title.to_string(),
+                current_dir.to_path_buf(),
+            ),
+        );
+    }
+    let mut all_records = Vec::new();
+    let mut scopes: Vec<StatsScope> = Vec::new();
+    for (id, title, dir) in sessions {
+        let records = read_session_metrics(&dir);
+        if records.is_empty() {
+            continue;
+        }
+        all_records.extend(records.iter().cloned());
+        scopes.push(StatsScope {
+            is_current: id == current_id,
+            summary: aggregate(&records),
+            id,
+            title,
+        });
+    }
+    scopes.sort_by(|a, b| b.is_current.cmp(&a.is_current));
+    (aggregate(&all_records), scopes)
+}
+
+fn stats_item_summary(summary: &StatsSummary) -> String {
+    format!(
+        "tokens {} · cost {} · time {}",
+        compact_count(summary.input_tokens + summary.output_tokens),
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        },
+        format_duration(summary.duration_ms),
+    )
+}
+
+/// Session-level stats detail shared by the stats overlay and /stats text.
+/// Deliberately omits per-turn breakdowns; all numbers are aggregated per scope.
+pub(super) fn stats_scope_detail(
+    scope: &str,
+    summary: &StatsSummary,
+    sessions: Option<&[StatsScope]>,
+) -> String {
+    let mut detail = String::new();
+    detail.push_str(&format!("scope    {scope}\n"));
+    if let Some(sessions) = sessions {
+        detail.push_str(&format!("sessions {}\n", sessions.len()));
+    }
+    if !summary.by_model.is_empty() {
+        detail.push_str("models\n");
+        for (model, stats) in &summary.by_model {
+            detail.push_str(&format!(
+                "  {} · requests {} · tokens {} / {} · {}\n",
+                model,
+                stats.requests,
+                compact_count(stats.input_tokens),
+                compact_count(stats.output_tokens),
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    detail.push_str(&format!(
+        "time     total {} · model {} · tools {}\n",
+        format_duration(summary.duration_ms),
+        format_duration(summary.model_request_ms),
+        format_duration(summary.tool_time_ms),
+    ));
+    detail.push_str(&format!(
+        "tokens   in {} · out {} · cached {} ({:.1}%) · {:.1} tok/s · cost {}\n",
+        compact_count(summary.input_tokens),
+        compact_count(summary.output_tokens),
+        compact_count(summary.cached_tokens),
+        summary.cache_hit_rate * 100.0,
+        summary.output_tokens_per_sec,
+        if summary.priced_turns > 0 {
+            format!("${:.4}", summary.cost_usd)
+        } else {
+            "n/a".to_string()
+        },
+    ));
+    detail.push_str(&format!(
+        "requests {} · avg {}{} · retries {} · provider errors {}\n",
+        summary.model_requests,
+        format_duration(summary.avg_request_ms.round() as u64),
+        summary
+            .avg_first_delta_ms
+            .map(|first| format!(" · first delta {}", format_duration(first.round() as u64)))
+            .unwrap_or_default(),
+        summary.provider_retries,
+        summary.provider_errors,
+    ));
+    detail.push_str(&format!(
+        "calls    {} · conflicts stale {} · posthoc {}\n",
+        summary.tool_calls, summary.stale_conflicts, summary.posthoc_conflicts,
+    ));
+    detail.push_str(&format!(
+        "context  reloads {} · rollbacks {} · effort changes {}\n",
+        summary.context_reloads, summary.context_rollbacks, summary.effort_changes,
+    ));
+    if summary.edited_files > 0 || summary.lines_added > 0 || summary.lines_removed > 0 {
+        detail.push_str(&format!(
+            "edited   {} files · +{} -{}\n",
+            summary.edited_files, summary.lines_added, summary.lines_removed,
+        ));
+    }
+    if !summary.by_action_category.is_empty() {
+        detail.push_str("\nactions\n");
+        for (category, stats) in &summary.by_action_category {
+            detail.push_str(&format!(
+                "  {:<9} {} calls · {} ok · {} failed · {}\n",
+                category,
+                stats.calls,
+                stats.ok,
+                stats.failed,
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    if !summary.by_tool.is_empty() {
+        detail.push_str("\ntools\n");
+        for (tool, stats) in &summary.by_tool {
+            detail.push_str(&format!(
+                "  {:<10} {} calls · {} ok · {} failed · {} conflict · {}\n",
+                tool,
+                stats.calls,
+                stats.ok,
+                stats.failed,
+                stats.conflicts,
+                format_duration(stats.duration_ms),
+            ));
+        }
+    }
+    if !summary.by_tool_action.is_empty() {
+        detail.push_str("\ntool actions\n");
+        for (key, stats) in &summary.by_tool_action {
+            detail.push_str(&format!(
+                "  {} · {} calls · {} ok · {} failed · {} conflict\n",
+                key, stats.calls, stats.ok, stats.failed, stats.conflicts,
+            ));
+        }
+    }
+    if let Some(sessions) = sessions {
+        detail.push_str("\nsessions\n");
+        for scope in sessions {
+            let short: String = scope.id.chars().take(8).collect();
+            detail.push_str(&format!(
+                "  {} {} · tokens {} · cost {} · {}\n",
+                short,
+                scope.title,
+                compact_count(scope.summary.input_tokens + scope.summary.output_tokens),
+                if scope.summary.priced_turns > 0 {
+                    format!("${:.4}", scope.summary.cost_usd)
+                } else {
+                    "n/a".to_string()
+                },
+                format_duration(scope.summary.duration_ms),
+            ));
+        }
+    }
+    detail
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3113,6 +2852,7 @@ mod tests {
 #[cfg(test)]
 mod slash_tests {
     use super::*;
+    use crate::model::history::{conflict_ui_alert, conflict_ui_output};
     use std::sync::mpsc::channel;
 
     fn app() -> App {
@@ -3224,6 +2964,24 @@ mod slash_tests {
             ..Default::default()
         };
         crate::core::metrics::append_turn_metrics(&dir, &mut record).unwrap();
+        let other = Session::create(
+            &home,
+            temp.path(),
+            Some("other"),
+            Some("bash"),
+            Some("other-model"),
+        )
+        .unwrap();
+        let other_dir = other.dir.clone();
+        drop(other);
+        let mut other_record = crate::core::metrics::TurnMetrics {
+            version: 1,
+            model: "other-model".into(),
+            status: "completed".into(),
+            duration_ms: 800,
+            ..Default::default()
+        };
+        crate::core::metrics::append_turn_metrics(&other_dir, &mut other_record).unwrap();
         let (tx, _rx) = channel();
         let mut app = App::new(
             home,
@@ -3241,15 +2999,38 @@ mod slash_tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir,
         });
         app.open_stats_overlay().unwrap();
         let overlay = app.stats_overlay.as_ref().unwrap();
-        assert_eq!(overlay.items.len(), 1);
+        assert_eq!(overlay.items.len(), 3, "all sessions + two single sessions");
+        assert_eq!(overlay.items[0].label, "all sessions");
+        assert!(
+            overlay.items[0].detail.contains("sessions 2"),
+            "all-sessions scope aggregates every session"
+        );
+        assert_eq!(overlay.items[0].section, "Scope");
+        assert!(
+            overlay
+                .items
+                .iter()
+                .all(|item| !item.label.to_lowercase().contains("turn")),
+            "stats must not expose a turn-level list"
+        );
+        assert!(
+            overlay
+                .items
+                .iter()
+                .all(|item| !item.detail.to_lowercase().contains("turn")),
+            "stats detail is session-level"
+        );
+        assert_eq!(overlay.selected_item().unwrap().badge, "current");
         let detail = &overlay.selected_item().unwrap().detail;
-        assert!(detail.contains("model   fake-model"));
+        assert!(detail.contains("fake-model"));
         assert!(detail.contains("bash:eval"));
-        assert!(detail.contains("test run"));
+        assert!(!detail.contains("test run"));
+        assert!(overlay.item_stats.iter().all(Option::is_some));
         let overlay = app.stats_overlay.as_mut().unwrap();
         overlay.push_char('z');
         overlay.push_char('z');
@@ -3258,7 +3039,7 @@ mod slash_tests {
         overlay.backspace();
         overlay.backspace();
         overlay.backspace();
-        assert_eq!(overlay.filtered.len(), 1);
+        assert_eq!(overlay.filtered.len(), 3);
     }
 
     #[test]
@@ -3505,6 +3286,51 @@ mod slash_tests {
     }
 
     #[test]
+    fn large_pasted_text_becomes_an_atomic_text_block() {
+        let mut large = app();
+        let big = (0..12)
+            .map(|index| format!("line {index}: {}", "x".repeat(80)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(large.insert_pasted_text(&big));
+        assert_eq!(large.composer.text_blocks.len(), 1);
+        assert!(
+            large
+                .composer
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, ComposerPiece::TextBlock(_)))
+        );
+        assert_eq!(large.composer_text(), big);
+        large.backspace();
+        assert!(large.composer.text_blocks.is_empty());
+        assert_eq!(large.composer_text(), "");
+
+        let mut small = app();
+        assert!(!small.insert_pasted_text("short pasted text"));
+        assert!(small.composer.text_blocks.is_empty());
+        assert_eq!(small.composer_text(), "short pasted text");
+    }
+
+    #[test]
+    fn attached_files_become_atomic_path_tokens() {
+        let mut app = app();
+        let path = std::path::PathBuf::from("/tmp/data.csv");
+        app.attach_file(path.clone());
+        assert_eq!(app.composer.files.len(), 1);
+        assert!(
+            app.composer
+                .pieces
+                .iter()
+                .any(|piece| matches!(piece, ComposerPiece::File(_)))
+        );
+        assert_eq!(app.composer_text(), path.display().to_string());
+        app.backspace();
+        assert!(app.composer.files.is_empty());
+        assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
     fn input_history_recalls_previous_entries_and_draft() {
         let mut app = app();
         app.record_history("first prompt");
@@ -3620,6 +3446,83 @@ mod slash_tests {
     }
 
     #[test]
+    fn conflict_guidance_is_hidden_from_the_transcript_ui() {
+        let guidance = "[conflict] Changed on disk since you last saw them: src/tui/state/mod.rs. Re-read before editing.";
+        assert_eq!(conflict_ui_output(guidance), "");
+        let with_diff = format!("{guidance}\n@@ -1 +1 @@\n-old\n+new");
+        assert_eq!(conflict_ui_output(&with_diff), "@@ -1 +1 @@\n-old\n+new");
+        assert_eq!(
+            conflict_ui_alert(guidance),
+            "edit conflict: src/tui/state/mod.rs"
+        );
+        assert!(
+            !conflict_ui_alert(
+                "[peer conflict] Peer a also changed x.rs. Re-read the current file."
+            )
+            .contains("Re-read")
+        );
+
+        let mut app = app();
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        app.apply_event(AgentEvent::ToolStarted {
+            call_id: "c1".into(),
+            tool: "javascript".into(),
+            action: "eval".into(),
+            description: "edit".into(),
+            code: "edit()".into(),
+            editing: vec!["src/tui/state/mod.rs".into()],
+        });
+        app.apply_event(AgentEvent::ToolFinished {
+            call_id: "c1".into(),
+            tool: "javascript".into(),
+            action: "eval".into(),
+            status: 1,
+            duration_ms: 0,
+            output_path: String::new(),
+            output_preview: guidance.into(),
+            bindings: Vec::new(),
+            table: None,
+            conflict: true,
+            edits: Vec::new(),
+        });
+        app.apply_event(AgentEvent::TurnFinished {
+            status: "completed".into(),
+        });
+        let turn = match app.items.last() {
+            Some(Item::Turn(turn)) => turn,
+            other => panic!("expected turn, got {other:?}"),
+        };
+        let cells = cells_of_turn(turn);
+        assert!(cells[0].conflict);
+        assert!(
+            !cells[0].output.contains("Re-read") && !cells[0].output.contains("Changed on disk"),
+            "conflict guidance must not be rendered in the tool cell: {:?}",
+            cells[0].output
+        );
+
+        let before = app.items.len();
+        app.apply_event(AgentEvent::PeerConflict {
+            message: guidance.into(),
+        });
+        assert_eq!(
+            app.items.len(),
+            before,
+            "conflict guidance must not become a transcript item"
+        );
+        assert!(
+            app.peer_alerts
+                .iter()
+                .all(|alert| !alert.contains("Re-read before editing.")),
+            "conflict alerts must not expose retry instructions"
+        );
+        assert!(
+            app.peer_alerts
+                .iter()
+                .any(|alert| alert == "edit conflict: src/tui/state/mod.rs")
+        );
+    }
+
+    #[test]
     fn activity_groups_commands_inspect_and_edits_and_toggles() {
         let mut app = app();
         app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
@@ -3721,6 +3624,32 @@ mod slash_tests {
             WorkItem::Activity(activity) => assert!(activity.expanded),
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn streaming_delta_only_stamps_the_active_turn() {
+        let mut app = app();
+        app.items.push(Item::User {
+            text: "earlier".into(),
+            images: Vec::new(),
+        });
+        app.apply_event(AgentEvent::TurnStarted { started_at_ms: 0 });
+        let active_index = app.items.len() - 1;
+        let cold_stamp = app.items.stamp(0);
+        let active_stamp = app.items.stamp(active_index);
+        app.apply_event(AgentEvent::TextDelta {
+            delta: "hello".into(),
+        });
+        assert_eq!(app.items.stamp(0), cold_stamp, "earlier items stay valid");
+        assert_ne!(
+            app.items.stamp(active_index),
+            active_stamp,
+            "active turn is re-rendered for the new text"
+        );
+        app.apply_event(AgentEvent::ReasoningDelta {
+            delta: "thinking".into(),
+        });
+        assert_eq!(app.items.stamp(0), cold_stamp);
     }
 
     #[test]

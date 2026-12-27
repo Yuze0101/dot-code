@@ -28,16 +28,27 @@ fn event_to_message(event: &Event) -> Message {
     }
 }
 
-pub(crate) fn read_inbox_in(root: &Path, session_id: &str) -> Vec<Message> {
+/// Read message events after `since` (or all when `None`). Returns messages
+/// addressed to `session_id` plus the newest message-event id scanned, which
+/// can be used as the next `since` cursor.
+pub(crate) fn read_inbox_since(
+    root: &Path,
+    session_id: &str,
+    since: Option<&str>,
+) -> (Vec<Message>, Option<String>) {
     let events = query_events(
         root,
         &EventQuery {
-            since: None,
+            since: since.map(ToString::to_string),
             limit: usize::MAX,
             kind: Some("message".to_string()),
             from: None,
         },
     );
+    let cursor = events
+        .last()
+        .map(|event| event.id.clone())
+        .or_else(|| since.map(ToString::to_string));
     let mut messages: Vec<Message> = events
         .into_iter()
         .filter(|event| event.from != session_id)
@@ -50,7 +61,11 @@ pub(crate) fn read_inbox_in(root: &Path, session_id: &str) -> Vec<Message> {
         .map(|event| event_to_message(&event))
         .collect();
     messages.sort_by(|a, b| a.timestamp_ms.cmp(&b.timestamp_ms).then(a.id.cmp(&b.id)));
-    messages
+    (messages, cursor)
+}
+
+pub(crate) fn read_inbox_in(root: &Path, session_id: &str) -> Vec<Message> {
+    read_inbox_since(root, session_id, None).0
 }
 
 /// Read messages addressed to a session (DMs and broadcasts) without opening

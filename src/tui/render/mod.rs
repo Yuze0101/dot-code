@@ -1,9 +1,9 @@
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
-use crate::core::metrics::{format_duration, progress_bar, sparkline};
+use crate::core::metrics::{format_duration, progress_bar};
 use crate::tui::markdown::render_markdown;
 use crate::tui::state::{
-    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion,
+    ActivityKind, ActivityView, App, CachedRender, CellView, ClickAction, ClickRegion, Composer,
     ComposerHitLine, ComposerPiece, Item, ListOverlay, OverlayKind, SlashCommand, TurnView,
     WorkItem, image_summary_key,
 };
@@ -189,7 +189,7 @@ fn fit_spans(parts: Vec<(String, Style)>, max_width: usize) -> Vec<Span<'static>
     spans
 }
 
-fn format_tokens(tokens: u64) -> String {
+pub(super) fn format_tokens(tokens: u64) -> String {
     if tokens < 1000 {
         return tokens.to_string();
     }
@@ -284,7 +284,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let pending_height = pending_input_height(app, area.width);
     let composer_height = composer_height_for(app, area.width, area.height);
     let chunks = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(2),
         Constraint::Min(3),
         Constraint::Length(1),
         Constraint::Length(pending_height),
@@ -455,16 +455,23 @@ fn header_lines(app: &App, width: usize) -> Vec<Line<'static>> {
         .map(|info| info.cwd.display().to_string())
         .unwrap_or_else(|| app.cwd_for_new.display().to_string());
     let version = env!("CARGO_PKG_VERSION");
+    let permissions = "permissions: unrestricted";
+    let separator = "  ·  ";
+    let reserved = UnicodeWidthStr::width(separator) + UnicodeWidthStr::width(permissions);
+    let path_budget = width.saturating_sub(2 + reserved).max(4);
     vec![
         Line::from(vec![
             Span::styled("  >_ ", accent_style()),
             Span::styled(format!("dot-code (v{version})"), accent_style()),
         ]),
-        Line::from(Span::styled(
-            format!("  {}", truncate_display(&cwd, width.saturating_sub(2))),
-            Style::default(),
-        )),
-        Line::from(Span::styled("  permissions: unrestricted", dim_style())),
+        Line::from(vec![
+            Span::styled(
+                format!("  {}", truncate_display(&cwd, path_budget)),
+                Style::default(),
+            ),
+            Span::styled(separator, dim_style()),
+            Span::styled(permissions, dim_style()),
+        ]),
     ]
 }
 
@@ -1305,6 +1312,103 @@ mod tests {
     }
 
     #[test]
+    fn peers_overlay_height_accounts_for_long_two_line_items() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let items: Vec<OverlayItem> = (0..8)
+            .map(|index| OverlayItem {
+                section: "Messages",
+                label: format!("message-{index}"),
+                detail: format!("detail {index}"),
+                badge: "unread".into(),
+                summary: format!("long summary line for message {index}"),
+                timestamp_ms: None,
+                peer_online: None,
+            })
+            .collect();
+        let mut overlay = ListOverlay::new(OverlayKind::Peers, items);
+        overlay.select_last();
+        let mut app = test_app();
+        app.peers_overlay = Some(overlay);
+        let rows = render_rows(&mut app, 100, 24);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Peers · events"))
+            .expect("peers overlay visible");
+        assert!(
+            title_y < 10,
+            "two-line items should expand the sheet: title at y={title_y}"
+        );
+        assert!(rows.iter().any(|(row, _)| row.contains("message-7")));
+        assert!(
+            rows.iter()
+                .any(|(row, _)| row.contains("long summary line for message 7")),
+            "selected two-line item must stay visible"
+        );
+    }
+
+    #[test]
+    fn peers_overlay_expands_for_long_selected_detail() {
+        use crate::tui::state::{ListOverlay, OverlayItem, OverlayKind};
+
+        let detail = (1..=20)
+            .map(|line| format!("detail line {line:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let overlay = ListOverlay::new(
+            OverlayKind::Peers,
+            vec![OverlayItem {
+                section: "Messages",
+                label: "long-message".into(),
+                detail,
+                badge: String::new(),
+                summary: String::new(),
+                timestamp_ms: None,
+                peer_online: None,
+            }],
+        );
+        let mut app = test_app();
+        app.peers_overlay = Some(overlay);
+        let rows = render_rows(&mut app, 100, 40);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Peers · events"))
+            .expect("peers overlay visible");
+        assert!(
+            title_y <= 18,
+            "long detail should expand the sheet up to the available height: y={title_y}"
+        );
+        assert!(
+            rows.iter().any(|(row, _)| row.contains("detail line 20")),
+            "long detail should be visible without scrolling when the terminal is tall"
+        );
+    }
+
+    #[test]
+    fn picker_height_uses_available_terminal_space() {
+        use crate::tui::state::{Picker, PickerItem, PickerKind};
+
+        let items: Vec<PickerItem> = (0..20)
+            .map(|index| PickerItem {
+                value: index.to_string(),
+                label: format!("item-{index}"),
+                detail: "detail".into(),
+            })
+            .collect();
+        let mut app = test_app();
+        app.picker = Some(Picker::new(PickerKind::Model, items, None));
+        let rows = render_rows(&mut app, 100, 30);
+        let title_y = rows
+            .iter()
+            .position(|(row, _)| row.contains("Select model"))
+            .expect("picker visible");
+        assert!(
+            title_y <= 8,
+            "picker should grow past the old 12-row cap: y={title_y}"
+        );
+    }
+
+    #[test]
     fn thinking_hover_tints_the_whole_block_background() {
         use ratatui::Terminal;
         use ratatui::backend::TestBackend;
@@ -1445,6 +1549,52 @@ mod tests {
     }
 
     #[test]
+    fn composer_large_pasted_text_renders_as_a_text_block_token() {
+        let mut app = test_app();
+        let big = (0..10)
+            .map(|index| format!("secret line {index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(app.insert_pasted_text(&big));
+        let rows = render_rows(&mut app, 100, 24);
+        let composer_row = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("[Block1]"))
+            .expect("text block token in composer");
+        assert!(!composer_row.contains("lines"), "{composer_row:?}");
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("secret line")),
+            "large pasted text is collapsed in the composer"
+        );
+        app.backspace();
+        assert!(app.composer.text_blocks.is_empty());
+        assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
+    fn composer_file_tokens_render_and_expand_to_the_path() {
+        let mut app = test_app();
+        let path = std::path::PathBuf::from("/tmp/quarterly.csv");
+        app.attach_file(path.clone());
+        let rows = render_rows(&mut app, 100, 24);
+        let composer_row = rows
+            .iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("[File1]"))
+            .expect("file token in composer");
+        assert!(composer_row.contains("[File1]"), "{composer_row:?}");
+        assert!(
+            rows.iter().all(|(row, _)| !row.contains("quarterly.csv")),
+            "the path is collapsed in the composer"
+        );
+        assert_eq!(app.composer_text(), path.display().to_string());
+        app.backspace();
+        assert!(app.composer.files.is_empty());
+        assert_eq!(app.composer_text(), "");
+    }
+
+    #[test]
     fn composer_click_positions_cursor_after_word() {
         let mut app = test_app();
         app.insert_str("hello world");
@@ -1544,7 +1694,7 @@ mod tests {
     }
 
     #[test]
-    fn header_is_plain_three_line_codex_style() {
+    fn header_is_plain_two_line_codex_style() {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut app = App::new(
             crate::host::Home::at("/tmp/unused-dot-code-home"),
@@ -1562,15 +1712,135 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: std::path::PathBuf::from("/tmp"),
         });
         let lines = header_lines(&app, 100);
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
         let first = line_text(&lines[0]);
         assert!(first.contains(">_ dot-code (v"), "{first}");
-        assert!(line_text(&lines[1]).contains("/home/dev/dot-code"));
-        assert!(line_text(&lines[2]).contains("permissions: unrestricted"));
+        let second = line_text(&lines[1]);
+        assert!(second.contains("/home/dev/dot-code"), "{second}");
+        assert!(second.contains("permissions: unrestricted"), "{second}");
+        assert!(
+            second.find("/home/dev/dot-code") < second.find("permissions: unrestricted"),
+            "permissions follows the full path: {second}"
+        );
         assert!(!first.contains('⠿'));
+    }
+
+    #[test]
+    fn info_line_shows_project_name_and_git_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("dot-code");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/tui-polish\n").unwrap();
+        let mut app = test_app();
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "s".into(),
+            title: "t".into(),
+            name: None,
+            role: None,
+            cwd: repo.clone(),
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: std::path::PathBuf::from("/tmp"),
+        });
+        let rows = render_rows(&mut app, 100, 24);
+        let info = rows
+            .iter()
+            .rev()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("no model"))
+            .expect("info line visible");
+        assert!(info.contains("dot-code"), "{info}");
+        assert!(info.contains("feat/tui-polish"), "{info}");
+        assert!(!info.contains("📁"), "no unicode icon: {info}");
+        assert!(!info.contains("⎇"), "no unicode icon: {info}");
+        assert!(
+            !info.contains(&repo.display().to_string()),
+            "full path is not repeated in the info line: {info}"
+        );
+        let header = render_rows(&mut app, 100, 24)
+            .into_iter()
+            .map(|(row, _)| row)
+            .find(|row| row.contains("permissions: unrestricted"))
+            .expect("header line visible");
+        assert!(header.contains(&repo.display().to_string()), "{header}");
+    }
+
+    #[test]
+    fn info_line_colors_model_and_project_differently() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("dot-code");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let mut app = test_app();
+        app.info = Some(crate::tui::state::ActiveInfo {
+            session_id: "s".into(),
+            title: "".into(),
+            name: None,
+            role: None,
+            cwd: repo,
+            tool: "auto".into(),
+            model: None,
+            effort: None,
+            context_window_override: None,
+            dir: std::path::PathBuf::from("/tmp"),
+        });
+        let backend = TestBackend::new(100, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (row, text) = (0..buffer.area.height)
+            .map(|y| {
+                let row: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                (y, row)
+            })
+            .rev()
+            .find(|(_, row)| row.contains("no model"))
+            .expect("info line visible");
+        let model_x = text.find("no model").unwrap() as u16;
+        let project_x = text.find("dot-code").unwrap() as u16;
+        assert_eq!(buffer[(model_x, row)].fg, Color::Cyan);
+        assert_eq!(buffer[(project_x, row)].fg, Color::Green);
+        assert_ne!(buffer[(model_x, row)].fg, buffer[(project_x, row)].fg);
+    }
+
+    #[test]
+    fn git_branch_supports_worktree_gitdir_files_and_detached_heads() {
+        let temp = tempfile::tempdir().unwrap();
+        let worktree = temp.path().join("worktree");
+        let git_dir = temp.path().join(".git/worktrees/worktree");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            "gitdir: ../.git/worktrees/worktree\n",
+        )
+        .unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/fix/window\n").unwrap();
+        assert_eq!(git_branch(&worktree).as_deref(), Some("fix/window"));
+
+        let detached = temp.path().join("detached");
+        std::fs::create_dir_all(detached.join(".git")).unwrap();
+        std::fs::write(
+            detached.join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(git_branch(&detached).as_deref(), Some("@0123456"));
+
+        let plain = temp.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(git_branch(&plain), None);
     }
 
     #[test]
@@ -1595,6 +1865,7 @@ mod tests {
             tool: "auto".into(),
             model: None,
             effort: None,
+            context_window_override: None,
             dir: std::path::PathBuf::from("/tmp"),
         });
         app.items.push(Item::User {

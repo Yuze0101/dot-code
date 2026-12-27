@@ -46,6 +46,46 @@ fn user_agent() -> String {
     format!("dot-code/{}", env!("CARGO_PKG_VERSION"))
 }
 
+/// Run the blocking request send on a helper thread so cancellation returns
+/// immediately instead of waiting for the connect/write/read timeouts.
+fn send_cancellable(
+    request: ureq::Request,
+    body: &str,
+    cancel: &CancelToken,
+) -> Result<ureq::Response, ProviderError> {
+    let body = body.to_string();
+    let (tx, rx) = mpsc::channel::<Result<ureq::Response, ProviderError>>();
+    std::thread::spawn(move || {
+        let result = request.send_string(&body).map_err(|error| match error {
+            ureq::Error::Status(status, response) => {
+                let retry_after = response.header("retry-after").and_then(parse_retry_after);
+                let text = response.into_string().unwrap_or_default();
+                status_error(status, text, retry_after)
+            }
+            ureq::Error::Transport(error) => ProviderError::new(
+                ProviderErrorKind::Retryable,
+                format!("connection failed: {error}"),
+            ),
+        });
+        let _ = tx.send(result);
+    });
+    loop {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::cancelled());
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(ProviderError::new(
+                    ProviderErrorKind::Retryable,
+                    "connection failed: request thread stopped".to_string(),
+                ));
+            }
+        }
+    }
+}
+
 pub(crate) fn post_sse(
     config: &ProviderConfig,
     url: &str,
@@ -62,20 +102,7 @@ pub(crate) fn post_sse(
         .set("Accept", "text/event-stream")
         .set("User-Agent", &user_agent());
     let request = authorize(request, config);
-    let response = match request.send_string(&body.to_string()) {
-        Ok(response) => response,
-        Err(ureq::Error::Status(status, response)) => {
-            let retry_after = response.header("retry-after").and_then(parse_retry_after);
-            let text = response.into_string().unwrap_or_default();
-            return Err(status_error(status, text, retry_after));
-        }
-        Err(ureq::Error::Transport(error)) => {
-            return Err(ProviderError::new(
-                ProviderErrorKind::Retryable,
-                format!("connection failed: {error}"),
-            ));
-        }
-    };
+    let response = send_cancellable(request, &body.to_string(), cancel)?;
     let reader = BufReader::new(response.into_reader());
     // Read SSE lines on a worker thread so the agent can abort a blocked
     // stream promptly when a steer arrives (a socket read with the full idle
@@ -451,6 +478,76 @@ mod tests {
         }));
         assert!(invalid.in_stream());
         assert!(!invalid.is_retryable());
+    }
+
+    #[test]
+    fn post_sse_cancels_while_waiting_for_response_headers() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let release_server = release.clone();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let mut request_body = String::new();
+            let mut header_done = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                if header_done {
+                    request_body.push_str(&line);
+                    if request_body.contains("\n\n") {
+                        break;
+                    }
+                } else if line == "\r\n" {
+                    header_done = true;
+                }
+            }
+            while !release_server.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = stream;
+        });
+        let config = ProviderConfig {
+            kind: crate::core::provider::ProviderKind::Anthropic,
+            model: "test-model".to_string(),
+            api_base: format!("http://{address}"),
+            api_key: None,
+            headers: Default::default(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+            request_timeout: Duration::from_secs(5),
+            stream_timeout: Duration::from_secs(5),
+            extra: None,
+        };
+        let cancel = CancelToken::new();
+        let cancel_thread = cancel.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancel_thread.cancel();
+        });
+        let started = Instant::now();
+        let error = post_sse(
+            &config,
+            &format!("http://{address}"),
+            &json!({}),
+            &cancel,
+            &mut |_, _| Ok(()),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        stopper.join().unwrap();
+        release.store(true, Ordering::SeqCst);
+        server.join().unwrap();
+        assert_eq!(error.kind, ProviderErrorKind::Cancelled);
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
     }
 
     #[test]

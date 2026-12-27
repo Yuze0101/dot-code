@@ -1,3 +1,4 @@
+mod field;
 mod peer;
 mod rg;
 mod web;
@@ -39,6 +40,8 @@ enum Command {
     Sessions(SessionsArgs),
     /// Show harness usage statistics (models, code modes, actions, steps, time).
     Stats(StatsArgs),
+    /// Read or append to the workspace shared field, or spawn a worker.
+    Field(field::FieldArgs),
     /// Inspect or message peers in this workspace.
     Peer(peer::PeerArgs),
     /// Serve Agent Client Protocol v1 over stdio.
@@ -134,8 +137,9 @@ struct ExecArgs {
     /// Peer role visible to other sessions.
     #[arg(long)]
     role: Option<String>,
-    #[arg(long)]
-    peer: bool,
+    /// Wall-clock budget in seconds; cancel this headless turn when exceeded.
+    #[arg(long = "timeout-secs")]
+    timeout_secs: Option<u64>,
     #[arg(long)]
     json: bool,
     #[arg(long = "code-modes-dir")]
@@ -237,6 +241,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Exec(args) => run_exec(home, config, args),
         Command::Sessions(args) => run_sessions(home, args),
         Command::Stats(args) => run_stats(home, args),
+        Command::Field(args) => field::run(home, args),
         Command::Peer(args) => peer::run(home, args),
         Command::Acp(args) => {
             serve(
@@ -292,14 +297,17 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
         session.set_reasoning_effort(Some(effort))?;
     }
     let mut runtime = session.runtime(&args.code_modes_dir)?;
-    let mut peer = if args.peer {
-        Some(session.open_peer(&home)?)
-    } else {
-        None
-    };
+    let mut peer = Some(session.open_peer(&home)?);
     let cancel = CancelToken::new();
     let cancel_handler = cancel.clone();
     let _ = ctrlc::set_handler(move || cancel_handler.cancel());
+    if let Some(secs) = args.timeout_secs.filter(|secs| *secs > 0) {
+        let budget = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            budget.cancel();
+        });
+    }
 
     let mut printed_text = false;
     let mut streamed = false;
@@ -366,7 +374,11 @@ fn run_exec(home: Home, config: Config, args: ExecArgs) -> Result<i32> {
                     );
                 }
             }
-            AgentEvent::PeerConflict { message } => eprintln!("{message}"),
+            AgentEvent::PeerConflict { message } => {
+                if !message.starts_with("[conflict]") && !message.starts_with("[peer conflict]") {
+                    eprintln!("{message}");
+                }
+            }
             AgentEvent::Error { message } => eprintln!("[error] {message}"),
             AgentEvent::TurnFinished { .. } => {
                 if printed_text || !args.json {
@@ -654,11 +666,11 @@ fn run_code_mode(args: CodeModeArgs) -> Result<i32> {
             let mut failed = false;
             for manifest in selected {
                 let result = (|| -> Result<()> {
-                    let prompt = crate::core::code_mode::probe_prompt(&manifest)?;
+                    let prompt = crate::core::code_mode::probe_prompt(&manifest, None)?;
                     let mut worker = WorkerProcess::spawn(&manifest)
                         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
                     worker
-                        .initialize(&manifest, false)
+                        .initialize(&manifest, false, None)
                         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
                     println!(
                         "ok {} · capabilities {:?} · prompt {} chars",

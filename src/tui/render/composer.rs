@@ -1,10 +1,11 @@
 //! Render helpers.
 
 use super::*;
+use std::time::{Duration, Instant};
 
 pub(super) struct ComposerGlyph {
     text: String,
-    image: bool,
+    token: bool,
     cursor_before: usize,
     width: usize,
 }
@@ -38,12 +39,44 @@ pub(super) fn composer_image_ordinals(
     ordinals
 }
 
-pub(super) fn composer_layout(
+pub(super) fn composer_file_ordinals(
     pieces: &[ComposerPiece],
-    wrap_width: usize,
-) -> Vec<ComposerLayoutLine> {
+) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::File(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
+pub(super) fn composer_text_block_ordinals(
+    pieces: &[ComposerPiece],
+) -> std::collections::HashMap<u64, usize> {
+    let mut ordinals = std::collections::HashMap::new();
+    let mut order = 0usize;
+    for piece in pieces {
+        if let ComposerPiece::TextBlock(id) = piece {
+            order += 1;
+            ordinals.insert(*id, order);
+        }
+    }
+    ordinals
+}
+
+pub(super) fn text_block_label(ordinal: usize) -> String {
+    format!("[Block{ordinal}]")
+}
+
+pub(super) fn composer_layout(composer: &Composer, wrap_width: usize) -> Vec<ComposerLayoutLine> {
+    let pieces = &composer.pieces;
     let wrap_width = wrap_width.max(1);
     let ordinals = composer_image_ordinals(pieces);
+    let text_ordinals = composer_text_block_ordinals(pieces);
+    let file_ordinals = composer_file_ordinals(pieces);
     let mut lines: Vec<ComposerLayoutLine> = Vec::new();
     let mut glyphs: Vec<ComposerGlyph> = Vec::new();
     let mut width = 0usize;
@@ -72,14 +105,14 @@ pub(super) fn composer_layout(
                 }
                 glyphs.push(ComposerGlyph {
                     text: ch.to_string(),
-                    image: false,
+                    token: false,
                     cursor_before: index,
                     width: ch_width,
                 });
                 width += ch_width;
             }
             ComposerPiece::Image(id) => {
-                let ordinal = ordinals.get(id).copied().unwrap_or(1);
+                let ordinal = ordinals.get(&id).copied().unwrap_or(1);
                 let label = format!("[Image{ordinal}]");
                 let label_width = UnicodeWidthStr::width(label.as_str());
                 if width + label_width > wrap_width && !glyphs.is_empty() {
@@ -93,7 +126,53 @@ pub(super) fn composer_layout(
                 }
                 glyphs.push(ComposerGlyph {
                     text: label,
-                    image: true,
+                    token: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+            ComposerPiece::TextBlock(id) => {
+                let ordinal = text_ordinals.get(&id).copied().unwrap_or(1);
+                let label = if composer.text_blocks.iter().any(|block| block.id == *id) {
+                    text_block_label(ordinal)
+                } else {
+                    format!("[Block{ordinal}]")
+                };
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    token: true,
+                    cursor_before: index,
+                    width: label_width,
+                });
+                width += label_width;
+            }
+            ComposerPiece::File(id) => {
+                let ordinal = file_ordinals.get(&id).copied().unwrap_or(1);
+                let label = format!("[File{ordinal}]");
+                let label_width = UnicodeWidthStr::width(label.as_str());
+                if width + label_width > wrap_width && !glyphs.is_empty() {
+                    lines.push(ComposerLayoutLine {
+                        glyphs: std::mem::take(&mut glyphs),
+                        start_cursor,
+                        end_cursor: index,
+                    });
+                    width = 0;
+                    start_cursor = index;
+                }
+                glyphs.push(ComposerGlyph {
+                    text: label,
+                    token: true,
                     cursor_before: index,
                     width: label_width,
                 });
@@ -139,7 +218,7 @@ pub(super) fn composer_cursor_position(
 }
 
 pub(super) fn composer_height_for(app: &App, width: u16, terminal_height: u16) -> u16 {
-    let lines = composer_layout(&app.composer.pieces, composer_wrap_width(width))
+    let lines = composer_layout(&app.composer, composer_wrap_width(width))
         .len()
         .max(1);
     let pending = pending_input_height(app, width);
@@ -280,7 +359,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     let height = area.height as usize;
     let hpad = composer_hpad(area.width);
     let wrap_width = composer_wrap_width(area.width);
-    let layout = composer_layout(&app.composer.pieces, wrap_width);
+    let layout = composer_layout(&app.composer, wrap_width);
     let visible_rows = height.saturating_sub(2).max(1);
     let cursor_line = composer_cursor_position(&layout, app.composer.cursor).0;
     let start = if layout.len() <= visible_rows {
@@ -330,7 +409,7 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
                 ),
             ];
             for glyph in &line.glyphs {
-                let style = if glyph.image {
+                let style = if glyph.token {
                     accent_style()
                 } else {
                     Style::default()
@@ -379,7 +458,63 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
+fn project_name(cwd: &std::path::Path) -> String {
+    cwd.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| cwd.display().to_string())
+}
+
+pub(super) fn git_branch(cwd: &std::path::Path) -> Option<String> {
+    let mut dir = Some(cwd);
+    while let Some(current) = dir {
+        let dot_git = current.join(".git");
+        if dot_git.is_dir() {
+            return branch_from_git_dir(&dot_git);
+        }
+        if dot_git.is_file() {
+            let contents = std::fs::read_to_string(&dot_git).ok()?;
+            let target = contents
+                .lines()
+                .next()?
+                .trim()
+                .strip_prefix("gitdir:")?
+                .trim();
+            let target = std::path::Path::new(target);
+            let git_dir = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                current.join(target)
+            };
+            return branch_from_git_dir(&git_dir);
+        }
+        dir = current.parent();
+    }
+    None
+}
+
+fn branch_from_git_dir(git_dir: &std::path::Path) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    if let Some(reference) = head.strip_prefix("ref:") {
+        let reference = reference.trim();
+        let name = reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| reference.strip_prefix("refs/"))
+            .unwrap_or(reference);
+        if name.is_empty() {
+            return None;
+        }
+        return Some(name.to_string());
+    }
+    if head.len() >= 7 && head.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Some(format!("@{}", &head[..7]));
+    }
+    None
+}
+
+pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width as usize;
     let dim = dim_style();
     let model = app
@@ -396,7 +531,7 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
         .map(|info| info.cwd.display().to_string())
         .unwrap_or_else(|| app.cwd_for_new.display().to_string());
     let mut parts: Vec<(String, Style)> = vec![("  ".to_string(), dim)];
-    parts.push((model, heading_style()));
+    parts.push((model, accent_style()));
     if let Some(effort) = app.current_effort() {
         parts.push((" · ".to_string(), dim));
         parts.push((effort, Style::default()));
@@ -404,7 +539,22 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     parts.push((" · ".to_string(), dim));
     parts.push((tool.to_string(), Style::default()));
     parts.push((" · ".to_string(), dim));
-    parts.push((cwd.clone(), dim));
+    let cwd_path = std::path::Path::new(&cwd);
+    parts.push((project_name(cwd_path), success_style()));
+    let branch = if app.git_branch_cwd.as_deref() != Some(cwd_path)
+        || app.git_branch_at.elapsed() > Duration::from_secs(5)
+    {
+        app.git_branch = git_branch(cwd_path);
+        app.git_branch_cwd = Some(cwd_path.to_path_buf());
+        app.git_branch_at = Instant::now();
+        app.git_branch.clone()
+    } else {
+        app.git_branch.clone()
+    };
+    if let Some(branch) = branch {
+        parts.push((" · ".to_string(), dim));
+        parts.push((branch, Style::default()));
+    }
     if let Some(info) = &app.info {
         let title = info.title.trim();
         let cwd_tail = std::path::Path::new(&cwd)
@@ -445,27 +595,33 @@ pub(super) fn draw_info_line(frame: &mut Frame, area: Rect, app: &App) {
     }
     let mut right: Vec<(String, Style)> = Vec::new();
     if app.context_window.is_some_and(|window| window > 0) || app.context_tokens > 0 {
+        let manual = app.context_window_override().is_some();
+        let manual_suffix = if manual { " · manual" } else { "" };
         let (text, style) = match app.context_window.filter(|window| *window > 0) {
             Some(window) => {
                 let ratio = app.context_tokens as f64 / window as f64;
                 let style = if ratio >= 0.9 {
                     error_style()
-                } else if ratio >= 0.7 {
+                } else if ratio >= 0.7 || manual {
                     warn_style()
                 } else {
                     dim
                 };
                 (
                     format!(
-                        "ctx {}/{} ({:.0}%)",
+                        "ctx {}/{} ({:.0}%){}",
                         format_tokens(app.context_tokens),
                         format_tokens(window),
-                        ratio * 100.0
+                        ratio * 100.0,
+                        manual_suffix
                     ),
                     style,
                 )
             }
-            None => (format!("ctx {}", format_tokens(app.context_tokens)), dim),
+            None => (
+                format!("ctx {}{}", format_tokens(app.context_tokens), manual_suffix),
+                if manual { warn_style() } else { dim },
+            ),
         };
         right.push((text, style));
     }
@@ -546,7 +702,7 @@ pub(super) fn draw_slash_palette(
     matches: &[&'static SlashCommand],
 ) {
     let available_height = composer_area.y.saturating_sub(area.y.saturating_add(2)) as usize;
-    let height = (matches.len() + 2).min(10).min(available_height);
+    let height = (matches.len() + 2).min(available_height);
     if height < 3 {
         return;
     }

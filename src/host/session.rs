@@ -35,6 +35,9 @@ pub struct SessionMeta {
     pub model: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// User-set context window override; replaces the model window in the meter and UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_override: Option<u64>,
     #[serde(default)]
     pub turns: u32,
     #[serde(default)]
@@ -119,6 +122,7 @@ impl Session {
             tool: tool.unwrap_or("auto").to_string(),
             model: model.map(ToString::to_string),
             reasoning_effort: None,
+            context_window_override: None,
             turns: 0,
             calls: 0,
             archived: false,
@@ -261,6 +265,11 @@ impl Session {
         self.save_meta()
     }
 
+    pub fn set_context_window_override(&mut self, window: Option<u64>) -> Result<()> {
+        self.meta.context_window_override = window;
+        self.save_meta()
+    }
+
     pub fn set_archived(&mut self, archived: bool) -> Result<()> {
         self.meta.archived = archived;
         self.save_meta()
@@ -380,7 +389,9 @@ impl Session {
                 Some(&self.meta.tool),
                 config.auto_providers.as_deref(),
             )?;
-            Ok(AgentConfig::new(connection, tools, auto))
+            let mut agent_config = AgentConfig::new(connection, tools, auto);
+            agent_config.context_window_override = self.meta.context_window_override;
+            Ok(agent_config)
         })();
         let result = match setup {
             Ok(agent_config) => match Agent::new(&mut self.store, runtime, agent_config) {
@@ -485,5 +496,24 @@ mod tests {
         let next =
             Session::open_or_create_for_workspace(&home, work.path(), None, None, None).unwrap();
         assert_ne!(next.meta.id, first_id);
+    }
+
+    #[test]
+    fn context_window_override_defaults_for_old_meta_and_persists() {
+        let meta: SessionMeta =
+            serde_json::from_str(r#"{"id":"s","title":"t","cwd":"/tmp","tool":"auto"}"#).unwrap();
+        assert_eq!(meta.context_window_override, None);
+
+        let home_dir = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let home = Home::at(home_dir.path());
+        let mut session = Session::create(&home, work.path(), None, None, None).unwrap();
+        session
+            .set_context_window_override(Some(200 * 1024))
+            .unwrap();
+        let id = session.meta.id.clone();
+        drop(session);
+        let reopened = Session::open(&home, &id).unwrap();
+        assert_eq!(reopened.meta.context_window_override, Some(204_800));
     }
 }
