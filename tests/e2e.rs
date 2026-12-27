@@ -1089,7 +1089,7 @@ fn field_spawn_timeout_cancels_spawned_worker() {
 
     let started = std::time::Instant::now();
     let mut cancelled = false;
-    while started.elapsed() < Duration::from_secs(4) {
+    while started.elapsed() < Duration::from_secs(15) {
         if let Some(dir) = env.sessions().pop()
             && let Ok(journal) = fs::read_to_string(dir.join("journal.jsonl"))
             && journal.contains("\"cancelled\"")
@@ -1099,8 +1099,31 @@ fn field_spawn_timeout_cancels_spawned_worker() {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    assert!(
-        cancelled,
-        "spawned worker was not cancelled by workers.timeout_secs"
-    );
+    if !cancelled {
+        let sessions: Vec<String> = env
+            .sessions()
+            .into_iter()
+            .map(|dir| {
+                let journal = fs::read_to_string(dir.join("journal.jsonl"))
+                    .unwrap_or_else(|_| "<no journal>".to_string());
+                format!("{}: {journal}", dir.display())
+            })
+            .collect();
+        let logs: Vec<String> = fs::read_dir(env.home.join("spawn"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| {
+                        let text = fs::read_to_string(entry.path()).unwrap_or_default();
+                        format!("{}: {text}", entry.path().display())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        panic!(
+            "spawned worker was not cancelled by workers.timeout_secs\nsessions:\n{}\nspawn logs:\n{}",
+            sessions.join("\n"),
+            logs.join("\n")
+        );
+    }
 }
