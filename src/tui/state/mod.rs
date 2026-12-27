@@ -1,12 +1,11 @@
 use crate::core::agent::AgentEvent;
 use crate::core::context::{self, ContextFile};
-use crate::core::edits::{parse_diff_edits, read_session_edits};
 use crate::core::images::{self, ImageSummary, PreparedImage};
 use crate::core::metrics::{StatsSummary, aggregate, format_duration, read_session_metrics};
 use crate::core::provider::ModelInfo;
+use crate::core::usage::Usage;
 use crate::core::session::TranscriptStore;
 use crate::core::steer::SteerMessage;
-use crate::core::thinking::{ThinkingBlock, read_session_thinking};
 use crate::host::{Config, Home, Session, SessionMeta};
 use crate::peering::{MemberInfo, Message, PeerSession, peers_root};
 use base64::Engine as _;
@@ -14,9 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use ratatui_image::picker::Picker as ImagePicker;
 use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
-use std::collections::BTreeSet;
 use std::hash::{Hash, Hasher};
-use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -24,19 +21,15 @@ use std::time::Instant;
 mod adapter;
 
 #[cfg(test)]
-use crate::core::cancel::CancelToken;
-#[cfg(test)]
 use crate::core::code_mode::CodeModeRuntime;
 #[cfg(test)]
 use crate::core::edits::FileEdit;
-#[cfg(test)]
-use crate::core::steer::SteerQueue;
 
 use self::adapter::*;
 
 pub use crate::model::{
-    ActiveInfo, ActivityKind, ActivityView, CellView, Item, ListOverlay, OverlayItem, OverlayKind,
-    TurnView, WorkItem, peer_message_label,
+    ActiveInfo, ActivityKind, ActivityView, CellView, Item, ItemList, ListOverlay, OverlayItem,
+    OverlayKind, TokenRateTracker, TurnView, WorkItem, peer_message_label,
 };
 pub use crate::runtime::{Handle, PeerInbox, TurnTask as RunningState, WorkerEvent as TuiMessage};
 
@@ -207,70 +200,6 @@ impl QueuedMessage {
             .collect::<Vec<_>>()
             .join(", ");
         format!("images: {names}\n{}", self.text)
-    }
-}
-
-/// Live output-token throughput for the running turn.
-///
-/// Only the in-flight model request contributes to the rate: its clock starts
-/// when the request starts (turn start or the last tool completion) and the
-/// numerator counts tokens estimated from the streamed deltas. Waiting for the
-/// first token, running tools, and other idle gaps therefore read 0 tok/s
-/// instead of decaying a previous total over wall-clock time.
-#[derive(Debug, Default)]
-pub struct TokenRateTracker {
-    request_started: Option<Instant>,
-    request_ascii_bytes: u64,
-    request_non_ascii_chars: u64,
-}
-
-impl TokenRateTracker {
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    pub fn begin_request(&mut self, now: Instant) {
-        self.request_started = Some(now);
-        self.request_ascii_bytes = 0;
-        self.request_non_ascii_chars = 0;
-    }
-
-    pub fn end_request(&mut self) {
-        self.request_started = None;
-        self.request_ascii_bytes = 0;
-        self.request_non_ascii_chars = 0;
-    }
-
-    pub fn add_delta(&mut self, text: &str, now: Instant) {
-        if self.request_started.is_none() {
-            self.request_started = Some(now);
-        }
-        for character in text.chars() {
-            if character.is_ascii() {
-                self.request_ascii_bytes += 1;
-            } else {
-                self.request_non_ascii_chars += 1;
-            }
-        }
-    }
-
-    pub fn live_tokens(&self) -> u64 {
-        self.request_ascii_bytes.div_ceil(4) + self.request_non_ascii_chars
-    }
-
-    pub fn tokens_per_sec(&self, now: Instant) -> f64 {
-        let Some(started) = self.request_started else {
-            return 0.0;
-        };
-        let live = self.live_tokens();
-        if live == 0 {
-            return 0.0;
-        }
-        let elapsed = now.saturating_duration_since(started).as_secs_f64();
-        if elapsed <= 0.0 {
-            return 0.0;
-        }
-        live as f64 / elapsed
     }
 }
 
@@ -590,68 +519,6 @@ impl Picker {
     }
 }
 
-/// `Vec<Item>` wrapper that bumps a render generation on mutable access so
-/// cached renders can be reused without re-hashing every item each frame.
-#[derive(Default)]
-pub struct ItemList {
-    items: Vec<Item>,
-    version: u64,
-}
-
-impl ItemList {
-    pub fn version(&self) -> u64 {
-        self.version
-    }
-
-    pub fn replace(&mut self, items: Vec<Item>) {
-        self.items = items;
-        self.version = self.version.wrapping_add(1);
-    }
-}
-
-impl Deref for ItemList {
-    type Target = Vec<Item>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.items
-    }
-}
-
-impl DerefMut for ItemList {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.version = self.version.wrapping_add(1);
-        &mut self.items
-    }
-}
-
-impl<'a> IntoIterator for &'a ItemList {
-    type Item = &'a Item;
-    type IntoIter = std::slice::Iter<'a, Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut ItemList {
-    type Item = &'a mut Item;
-    type IntoIter = std::slice::IterMut<'a, Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.version = self.version.wrapping_add(1);
-        self.items.iter_mut()
-    }
-}
-
-impl IntoIterator for ItemList {
-    type Item = Item;
-    type IntoIter = std::vec::IntoIter<Item>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
-    }
-}
-
 /// Composer buffer, attachments and input history.
 pub struct Composer {
     pub pieces: Vec<ComposerPiece>,
@@ -798,6 +665,90 @@ fn seed_history(history: &mut Vec<String>, items: &ItemList) {
                 history.remove(0);
             }
         }
+    }
+}
+
+impl crate::model::event::EventSink for App {
+    fn items(&mut self) -> &mut ItemList {
+        &mut self.items
+    }
+
+    fn token_rate(&mut self) -> &mut TokenRateTracker {
+        &mut self.token_rate
+    }
+
+    fn expand_all_reasoning(&self) -> bool {
+        self.expand_all_reasoning
+    }
+
+    fn expand_all_cells(&self) -> bool {
+        self.expand_all_cells
+    }
+
+    fn reset_turn_usage(&mut self) {
+        self.begin_turn_usage();
+    }
+
+    fn set_status(&mut self, status: String) {
+        self.status = status;
+    }
+
+    fn set_ticket(&mut self, ticket: u64) {
+        self.ticket = ticket;
+    }
+
+    fn set_usage(
+        &mut self,
+        usage: Usage,
+        context_tokens: u64,
+        context_window: Option<u64>,
+        cost_usd: Option<f64>,
+    ) {
+        self.output_tokens = usage.output_tokens;
+        self.input_tokens = usage.input_tokens;
+        self.cached_tokens = usage.cached_tokens;
+        self.context_tokens = context_tokens;
+        self.context_window = context_window;
+        self.cost_usd = cost_usd;
+    }
+
+    fn set_model_effort(&mut self, effort: Option<String>) {
+        self.model_effort = effort;
+    }
+
+    fn push_notice(&mut self, message: String) {
+        self.notice(message);
+    }
+
+    fn on_queued(&mut self, id: Option<u64>) {
+        if let Some(id) = id {
+            self.remove_followup_by_id(id);
+            let query = self
+                .picker
+                .as_ref()
+                .filter(|picker| picker.kind == PickerKind::Queue)
+                .map(|picker| picker.query.clone());
+            if let Some(query) = query {
+                let prefer = self.followups.len().saturating_sub(1);
+                let _ = self.refresh_queue_picker(query, prefer);
+            }
+        }
+    }
+
+    fn on_peer_conflict(&mut self, alert: String) {
+        self.peer_alerts.push(alert);
+        if self.peer_alerts.len() > 20 {
+            self.peer_alerts.remove(0);
+        }
+        self.refresh_peers();
+    }
+
+    fn on_context_edited(&mut self) {
+        self.refresh_context();
+    }
+
+    fn finish_turn(&mut self, status: &str) {
+        self.finish_active_turn(status);
     }
 }
 
@@ -2538,253 +2489,8 @@ last edit: {}",
         Ok(message)
     }
 
-    fn active_turn_mut(&mut self) -> Option<&mut TurnView> {
-        self.items.iter_mut().rev().find_map(|item| match item {
-            Item::Turn(turn) if turn.running => Some(turn),
-            _ => None,
-        })
-    }
-
-    fn ensure_turn_mut(&mut self) -> &mut TurnView {
-        if !self
-            .items
-            .iter()
-            .rev()
-            .any(|item| matches!(item, Item::Turn(turn) if turn.running))
-        {
-            self.items.push(Item::Turn(TurnView::new(
-                crate::peering::now_ms() as i64,
-                self.expand_all_reasoning,
-            )));
-        }
-        self.active_turn_mut().expect("active turn exists")
-    }
-
     pub fn apply_event(&mut self, event: AgentEvent) {
-        match event {
-            AgentEvent::TurnStarted { started_at_ms } => {
-                self.begin_turn_usage();
-                self.token_rate.begin_request(Instant::now());
-                self.status = "thinking".to_string();
-                self.ticket = 0;
-                self.items.push(Item::Turn(TurnView::new(
-                    started_at_ms as i64,
-                    self.expand_all_reasoning,
-                )));
-            }
-            AgentEvent::UserMessage { .. } => {}
-            AgentEvent::Steer { text, images } => {
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.flush_narration();
-                    turn.work.push(WorkItem::Steer { text, images });
-                } else {
-                    self.items.push(Item::User { text, images });
-                }
-            }
-            AgentEvent::Queued { id, text, images } => {
-                if let Some(id) = id {
-                    self.remove_followup_by_id(id);
-                    let query = self
-                        .picker
-                        .as_ref()
-                        .filter(|picker| picker.kind == PickerKind::Queue)
-                        .map(|picker| picker.query.clone());
-                    if let Some(query) = query {
-                        let prefer = self.followups.len().saturating_sub(1);
-                        let _ = self.refresh_queue_picker(query, prefer);
-                    }
-                }
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.flush_narration();
-                    turn.work.push(WorkItem::Steer { text, images });
-                } else {
-                    self.items.push(Item::User { text, images });
-                }
-            }
-            AgentEvent::TextDelta { delta } => {
-                self.token_rate.add_delta(&delta, Instant::now());
-                if let Some(turn) = self.active_turn_mut() {
-                    turn.pending_text.push_str(&delta);
-                }
-            }
-            AgentEvent::ReasoningDelta { delta } => {
-                self.token_rate.add_delta(&delta, Instant::now());
-                let expanded = self.expand_all_reasoning;
-                if let Some(turn) = self.active_turn_mut() {
-                    if let Some(WorkItem::Reasoning { text, .. }) = turn.work.last_mut() {
-                        text.push_str(&delta);
-                    } else {
-                        turn.work.push(WorkItem::Reasoning {
-                            text: delta,
-                            expanded,
-                        });
-                    }
-                }
-            }
-            AgentEvent::AssistantMessage { text } => {
-                if let Some(turn) = self.active_turn_mut() {
-                    if turn.pending_text.trim().is_empty() {
-                        turn.pending_text = text;
-                    } else if text.starts_with(turn.pending_text.as_str())
-                        && text.len() > turn.pending_text.len()
-                    {
-                        turn.pending_text = text;
-                    }
-                }
-            }
-            AgentEvent::ToolStarted {
-                call_id,
-                tool,
-                action,
-                description,
-                code,
-                editing,
-            } => {
-                self.status = format!("{tool} {action}");
-                self.ticket = 0;
-                let expanded = self.expand_all_cells;
-                let cell = CellView {
-                    call_id,
-                    tool,
-                    action,
-                    description,
-                    code,
-                    editing,
-                    edits: Vec::new(),
-                    running: true,
-                    status: 0,
-                    output: String::new(),
-                    output_path: String::new(),
-                    duration_ms: 0,
-                    bindings: Vec::new(),
-                    table: None,
-                    conflict: false,
-                    expanded,
-                    output_expanded: false,
-                    expanded_diffs: BTreeSet::new(),
-                };
-                let turn = self.ensure_turn_mut();
-                turn.flush_narration();
-                turn.push_cell(cell);
-            }
-            AgentEvent::ToolFinished {
-                call_id,
-                tool,
-                action,
-                status,
-                duration_ms,
-                output_path,
-                output_preview,
-                bindings,
-                table,
-                conflict,
-                edits,
-            } => {
-                let failed = status != 0 || conflict;
-                if let Some(turn) = self.active_turn_mut() {
-                    for work in turn.work.iter_mut().rev() {
-                        if let WorkItem::Activity(activity) = work
-                            && let Some(cell) = activity
-                                .cells
-                                .iter_mut()
-                                .rev()
-                                .find(|cell| cell.call_id == call_id)
-                        {
-                            cell.running = false;
-                            cell.status = status;
-                            cell.duration_ms = duration_ms;
-                            cell.output_path = output_path;
-                            cell.output = conflict_ui_output(&output_preview);
-                            cell.bindings = bindings;
-                            cell.table = table;
-                            cell.conflict = conflict;
-                            cell.action = action;
-                            cell.tool = tool;
-                            cell.edits = edits;
-                            if failed || !cell.edits.is_empty() {
-                                cell.expanded = true;
-                            }
-                            if failed {
-                                activity.expanded = true;
-                            }
-                            break;
-                        }
-                    }
-                    turn.recompute_stats();
-                }
-                self.refresh_context();
-                self.token_rate.begin_request(Instant::now());
-                self.status = "thinking".to_string();
-            }
-            AgentEvent::UsageUpdated {
-                usage,
-                context_tokens,
-                context_window,
-                cost_usd,
-            } => {
-                self.token_rate.end_request();
-                self.output_tokens = usage.output_tokens;
-                self.input_tokens = usage.input_tokens;
-                self.cached_tokens = usage.cached_tokens;
-                self.context_tokens = context_tokens;
-                self.context_window = context_window;
-                self.cost_usd = cost_usd;
-            }
-            AgentEvent::ContextEdited {
-                accepted,
-                before_items,
-                after_items,
-                before_tokens,
-                after_tokens,
-                error,
-            } => {
-                let text = if accepted {
-                    format!(
-                        "transcript.json reloaded: {before_items}→{after_items} items, ~{before_tokens}→{after_tokens} tokens"
-                    )
-                } else {
-                    format!(
-                        "transcript edit rejected: {}",
-                        error.unwrap_or_else(|| "invalid transcript".to_string())
-                    )
-                };
-                self.items.push(Item::ContextEdited {
-                    accepted,
-                    text: text.clone(),
-                });
-                self.notice(text);
-                self.refresh_context();
-            }
-            AgentEvent::PeerConflict { message } => {
-                // Conflict guidance is model-facing tool output; keep it in the
-                // transcript for the model, but do not show it in the UI.
-                self.peer_alerts.push(conflict_ui_alert(&message));
-                if self.peer_alerts.len() > 20 {
-                    self.peer_alerts.remove(0);
-                }
-                self.refresh_peers();
-            }
-            AgentEvent::Notice { message } => {
-                self.items.push(Item::Notice(message.clone()));
-                self.notice(message);
-            }
-            AgentEvent::EffortChanged { effort } => {
-                let label = effort.unwrap_or_else(|| "auto".to_string());
-                self.model_effort = Some(label.clone());
-                self.notice(format!(
-                    "model changed reasoning effort to {label} for the next request"
-                ));
-            }
-            AgentEvent::Error { message } => {
-                self.items.push(Item::Error(message.clone()));
-                self.notice(format!("error: {message}"));
-            }
-            AgentEvent::TurnFinished { status } => {
-                self.token_rate.end_request();
-                self.finish_active_turn(&status);
-                self.status = status;
-            }
-        }
+        crate::model::event::apply_event(self, event);
     }
 
     pub fn toggle_cells(&mut self) {
@@ -3084,6 +2790,7 @@ pub(super) fn stats_scope_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::history::{conflict_ui_alert, conflict_ui_output};
 
     fn picker() -> Picker {
         Picker::new(
@@ -3149,6 +2856,7 @@ mod tests {
 #[cfg(test)]
 mod slash_tests {
     use super::*;
+    use crate::model::history::{conflict_ui_alert, conflict_ui_output};
     use std::sync::mpsc::channel;
 
     fn app() -> App {

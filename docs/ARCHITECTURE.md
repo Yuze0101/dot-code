@@ -33,7 +33,9 @@ path.
 ### Frontend boundary
 
 - `src/model` holds pure view-model data (`Item`, `TurnView`, `CellView`, overlay models,
-  `ActiveInfo`) with no terminal dependencies, shared by TUI and future desktop frontends.
+  `ActiveInfo`), the `AgentEvent` -> view-model reducer (`model::event`), and session
+  history reconstruction (`model::history`). No terminal dependencies; shared by TUI and
+  future desktop frontends.
 - `src/runtime` holds the UI-agnostic `Handle` (session + code-mode runtime + optional peer),
   `WorkerEvent` channel messages, `PeerInbox` polling/auto-wake/budget state and `spawn_turn`
   thread orchestration.

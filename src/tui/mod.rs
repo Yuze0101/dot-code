@@ -7,8 +7,6 @@ mod welcome;
 mod widgets;
 
 #[cfg(test)]
-use crate::core::agent::AgentEvent;
-#[cfg(test)]
 use crate::core::cancel::CancelToken;
 use crate::core::images::{ImageSummary, PreparedImage};
 #[cfg(test)]

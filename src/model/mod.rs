@@ -1,11 +1,15 @@
 //! UI-agnostic view model shared by every frontend (TUI, desktop, ...).
 //! Pure data plus small helpers; no terminal/ratatui/crossterm dependencies.
+pub mod event;
+pub mod history;
 use crate::core::edits::{FileEdit, edit_totals, merge_file_edits};
 use crate::core::images::ImageSummary;
 use crate::core::metrics::StatsSummary;
 use crate::peering::Message;
 use std::collections::BTreeSet;
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
+use std::time::Instant;
 
 #[derive(Clone, Debug)]
 pub struct CellView {
@@ -348,5 +352,133 @@ pub struct ActiveInfo {
     pub effort: Option<String>,
     pub context_window_override: Option<u64>,
     pub dir: PathBuf,
+}
+
+
+/// Live output-token throughput for the running turn.
+///
+/// Only the in-flight model request contributes to the rate: its clock starts
+/// when the request starts (turn start or the last tool completion) and the
+/// numerator counts tokens estimated from the streamed deltas. Waiting for the
+/// first token, running tools, and other idle gaps therefore read 0 tok/s
+/// instead of decaying a previous total over wall-clock time.
+#[derive(Debug, Default)]
+pub struct TokenRateTracker {
+    request_started: Option<Instant>,
+    request_ascii_bytes: u64,
+    request_non_ascii_chars: u64,
+}
+
+impl TokenRateTracker {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn begin_request(&mut self, now: Instant) {
+        self.request_started = Some(now);
+        self.request_ascii_bytes = 0;
+        self.request_non_ascii_chars = 0;
+    }
+
+    pub fn end_request(&mut self) {
+        self.request_started = None;
+        self.request_ascii_bytes = 0;
+        self.request_non_ascii_chars = 0;
+    }
+
+    pub fn add_delta(&mut self, text: &str, now: Instant) {
+        if self.request_started.is_none() {
+            self.request_started = Some(now);
+        }
+        for character in text.chars() {
+            if character.is_ascii() {
+                self.request_ascii_bytes += 1;
+            } else {
+                self.request_non_ascii_chars += 1;
+            }
+        }
+    }
+
+    pub fn live_tokens(&self) -> u64 {
+        self.request_ascii_bytes.div_ceil(4) + self.request_non_ascii_chars
+    }
+
+    pub fn tokens_per_sec(&self, now: Instant) -> f64 {
+        let Some(started) = self.request_started else {
+            return 0.0;
+        };
+        let live = self.live_tokens();
+        if live == 0 {
+            return 0.0;
+        }
+        let elapsed = now.saturating_duration_since(started).as_secs_f64();
+        if elapsed <= 0.0 {
+            return 0.0;
+        }
+        live as f64 / elapsed
+    }
+}
+
+
+/// `Vec<Item>` wrapper that bumps a render generation on mutable access so
+/// cached renders can be reused without re-hashing every item each frame.
+#[derive(Default)]
+pub struct ItemList {
+    items: Vec<Item>,
+    version: u64,
+}
+
+impl ItemList {
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn replace(&mut self, items: Vec<Item>) {
+        self.items = items;
+        self.version = self.version.wrapping_add(1);
+    }
+}
+
+impl Deref for ItemList {
+    type Target = Vec<Item>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
+impl DerefMut for ItemList {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.version = self.version.wrapping_add(1);
+        &mut self.items
+    }
+}
+
+impl<'a> IntoIterator for &'a ItemList {
+    type Item = &'a Item;
+    type IntoIter = std::slice::Iter<'a, Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut ItemList {
+    type Item = &'a mut Item;
+    type IntoIter = std::slice::IterMut<'a, Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.version = self.version.wrapping_add(1);
+        self.items.iter_mut()
+    }
+}
+
+impl IntoIterator for ItemList {
+    type Item = Item;
+    type IntoIter = std::vec::IntoIter<Item>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
 }
 
