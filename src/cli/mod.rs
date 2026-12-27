@@ -1,3 +1,4 @@
+mod field;
 mod peer;
 mod rg;
 mod web;
@@ -39,6 +40,8 @@ enum Command {
     Sessions(SessionsArgs),
     /// Show harness usage statistics (models, code modes, actions, steps, time).
     Stats(StatsArgs),
+    /// Read or append to the workspace shared field, or spawn a worker.
+    Field(field::FieldArgs),
     /// Inspect or message peers in this workspace.
     Peer(peer::PeerArgs),
     /// Serve Agent Client Protocol v1 over stdio.
@@ -237,6 +240,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Exec(args) => run_exec(home, config, args),
         Command::Sessions(args) => run_sessions(home, args),
         Command::Stats(args) => run_stats(home, args),
+        Command::Field(args) => field::run(home, args),
         Command::Peer(args) => peer::run(home, args),
         Command::Acp(args) => {
             serve(

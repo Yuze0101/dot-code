@@ -44,7 +44,7 @@ fn exec_runs_all_three_code_modes_through_magpie_shim() {
                 .is_some_and(|text| text.contains("hello-from-bash"))
     }));
     assert!(!transcript.contains("<environment>"));
-    assert!(!transcript.contains("<peers>"));
+    assert!(!transcript.contains("<field>"));
     let dir = env.sessions().pop().unwrap();
     let journal = fs::read_to_string(dir.join("journal.jsonl")).unwrap();
     assert!(journal.contains("turn_finished"));
@@ -284,7 +284,7 @@ fn peering_rejects_stale_edit_and_agent_replans() {
             .as_str()
             .is_some_and(|text| text.contains("peer say --session"))
     }));
-    // Dynamic peer digest is appended as trailing wire context, not into the
+    // Dynamic shared field snapshot is appended as trailing wire context, not into the
     // stable instructions prefix (keeps prompt caching viable).
     assert!(log.iter().any(|request| {
         request["input"].as_array().is_some_and(|items| {
@@ -295,7 +295,7 @@ fn peering_rejects_stale_edit_and_agent_replans() {
                         parts.iter().any(|part| {
                             part.get("text")
                                 .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains("<peers>"))
+                                .is_some_and(|text| text.contains("<field>"))
                         })
                     })
             })
@@ -305,7 +305,7 @@ fn peering_rejects_stale_edit_and_agent_replans() {
         !request["instructions"]
             .as_str()
             .unwrap_or("")
-            .contains("<peers>")
+            .contains("<field>")
     }));
 }
 
@@ -870,4 +870,94 @@ fn web_fetch_saves_extracted_text_through_javascript_worker() {
     let path = result["path"].as_str().unwrap();
     assert!(std::path::Path::new(path).is_file(), "{path}");
     assert!(path.contains("web"), "{path}");
+}
+
+#[test]
+fn field_cli_appends_reads_searches_and_waits() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+
+    let first = env.run(&["field", "append", "claim: parser.rs is mine"]);
+    assert!(
+        first.status.success(),
+        "field append failed: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let cursor = String::from_utf8_lossy(&first.stdout).trim().to_string();
+    assert!(!cursor.is_empty(), "field append should print the entry cursor");
+
+    let second = env.run(&["field", "append", "found: tests pass"]);
+    assert!(
+        second.status.success(),
+        "field append failed: {}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let cursor2 = String::from_utf8_lossy(&second.stdout).trim().to_string();
+
+    let read = env.run(&["field", "read", "--since", &cursor]);
+    assert!(
+        read.status.success(),
+        "field read failed: {}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    let text = String::from_utf8_lossy(&read.stdout);
+    assert!(text.contains("found: tests pass"), "{text}");
+    assert!(!text.contains("claim: parser.rs is mine"), "{text}");
+
+    let search = env.run(&["field", "search", "parser"]);
+    assert!(search.status.success());
+    let text = String::from_utf8_lossy(&search.stdout);
+    assert!(text.contains("claim: parser.rs is mine"), "{text}");
+
+    let wait = env.run(&["field", "wait", "--since", &cursor2, "--timeout", "0"]);
+    assert!(
+        wait.status.success(),
+        "field wait failed: {}",
+        String::from_utf8_lossy(&wait.stderr)
+    );
+    assert!(String::from_utf8_lossy(&wait.stdout).trim().is_empty());
+}
+
+#[test]
+fn field_cli_spawn_starts_isomorphic_worker_in_same_workspace() {
+    let provider = start_fake_provider();
+    let env = TestEnv::new(&provider);
+
+    let spawn = env.run(&[
+        "field",
+        "spawn",
+        "--name",
+        "scout",
+        "--role",
+        "tester",
+        "--tool",
+        "bash",
+        "--model",
+        "fake-model",
+        "bash task",
+    ]);
+    assert!(
+        spawn.status.success(),
+        "field spawn failed: {}",
+        String::from_utf8_lossy(&spawn.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&spawn.stdout).contains("spawned worker pid"),
+        "{}",
+        String::from_utf8_lossy(&spawn.stdout)
+    );
+
+    let mut spawned = false;
+    for _ in 0..100 {
+        if env.work.join("out.txt").is_file() {
+            spawned = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(spawned, "spawned worker did not run in the same workspace");
+    assert_eq!(
+        fs::read_to_string(env.work.join("out.txt")).unwrap(),
+        "hello-from-bash\n"
+    );
 }
