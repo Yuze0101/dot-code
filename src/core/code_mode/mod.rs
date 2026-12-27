@@ -190,7 +190,7 @@ impl CodeModeRuntime {
         &self.session_dir
     }
 
-    pub fn help(&mut self, tool: &str) -> Result<String, String> {
+    pub fn help(&mut self, tool: &str, cancel: Option<&CancelToken>) -> Result<String, String> {
         if let Some(info) = self.prompt_cache.get(tool) {
             return Ok(format_prompt(info));
         }
@@ -199,13 +199,18 @@ impl CodeModeRuntime {
             .get(tool)
             .ok_or_else(|| format!("Unknown code mode {tool}"))?
             .clone();
-        let info = probe_prompt(&manifest).map_err(|error| format!("{error:#}"))?;
+        let info = probe_prompt(&manifest, cancel).map_err(|error| format!("{error:#}"))?;
         let text = format_prompt(&info);
         self.prompt_cache.insert(tool.to_string(), info);
         Ok(text)
     }
 
-    pub fn check_draft(&self, tool: &str, code: &str) -> Result<Vec<Diagnostic>, String> {
+    pub fn check_draft(
+        &self,
+        tool: &str,
+        code: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<Diagnostic>, String> {
         let manifest = self
             .manifests
             .get(tool)
@@ -216,7 +221,7 @@ impl CodeModeRuntime {
         if code.trim().is_empty() || code.len() > 32 * 1024 {
             return Ok(Vec::new());
         }
-        check_draft(manifest, code).map_err(|error| format!("{error:#}"))
+        check_draft(manifest, code, cancel).map_err(|error| format!("{error:#}"))
     }
 
     fn worker_env(&self) -> WorkerEnv {
@@ -245,7 +250,7 @@ impl CodeModeRuntime {
             return outcome;
         };
         if args.action == CellAction::Help {
-            match self.help(tool) {
+            match self.help(tool, Some(cancel)) {
                 Ok(text) => {
                     outcome.status = 0;
                     outcome.output = text;
@@ -289,17 +294,19 @@ impl CodeModeRuntime {
                     return outcome;
                 }
             };
-            let result = worker.initialize(&manifest, false).and_then(|_| {
-                worker.execute(
-                    args,
-                    &output_path,
-                    table_path.as_deref(),
-                    timeout,
-                    &mut self.jobs,
-                    &self.workspace,
-                    cancel,
-                )
-            });
+            let result = worker
+                .initialize(&manifest, false, Some(cancel))
+                .and_then(|_| {
+                    worker.execute(
+                        args,
+                        &output_path,
+                        table_path.as_deref(),
+                        timeout,
+                        &mut self.jobs,
+                        &self.workspace,
+                        cancel,
+                    )
+                });
             worker.kill();
             result
         } else {
@@ -318,7 +325,8 @@ impl CodeModeRuntime {
                                 return outcome;
                             }
                         };
-                    if let Err(error) = worker.initialize(&manifest_for_spawn, false) {
+                    if let Err(error) = worker.initialize(&manifest_for_spawn, false, Some(cancel))
+                    {
                         outcome.status = 1;
                         outcome.output = error.message().to_string();
                         outcome.duration_ms = start.elapsed().as_millis() as u64;

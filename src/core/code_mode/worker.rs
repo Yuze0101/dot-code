@@ -364,10 +364,6 @@ impl WorkerProcess {
             .map_err(|error| WorkerError::Closed(format!("Cannot write to worker: {error}")))
     }
 
-    fn receive(&mut self, deadline: Instant) -> Result<Worker, WorkerError> {
-        self.receive_cancellable(deadline, None)
-    }
-
     fn receive_cancellable(
         &mut self,
         deadline: Instant,
@@ -440,13 +436,18 @@ impl WorkerProcess {
         }
     }
 
-    pub fn initialize(&mut self, manifest: &Manifest, check_only: bool) -> Result<(), WorkerError> {
+    pub fn initialize(
+        &mut self,
+        manifest: &Manifest,
+        check_only: bool,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), WorkerError> {
         let deadline = Instant::now() + manifest.startup_timeout();
         self.send_host(&Host::Initialize {
             protocol: VERSION,
             check_only,
         })?;
-        match self.receive(deadline)? {
+        match self.receive_cancellable(deadline, cancel)? {
             Worker::Ready {
                 protocol,
                 name,
@@ -477,12 +478,16 @@ impl WorkerProcess {
         }
     }
 
-    pub fn check_draft(&mut self, code: &str) -> Result<Vec<Diagnostic>, WorkerError> {
+    pub fn check_draft(
+        &mut self,
+        code: &str,
+        cancel: Option<&CancelToken>,
+    ) -> Result<Vec<Diagnostic>, WorkerError> {
         let deadline = Instant::now() + CHECK_TIMEOUT;
         self.send_host(&Host::Check {
             code: Cow::Borrowed(code),
         })?;
-        match self.receive(deadline)? {
+        match self.receive_cancellable(deadline, cancel)? {
             Worker::Diagnostics { errors } => Ok(errors),
             other => Err(WorkerError::Protocol(format!(
                 "Unexpected reply to check: {other:?}"
@@ -587,14 +592,14 @@ impl Drop for WorkerProcess {
     }
 }
 
-pub fn probe_prompt(manifest: &Manifest) -> Result<PromptInfo> {
+pub fn probe_prompt(manifest: &Manifest, cancel: Option<&CancelToken>) -> Result<PromptInfo> {
     let mut worker = WorkerProcess::spawn(manifest).map_err(|error| anyhow::anyhow!(error))?;
     let deadline = Instant::now() + PROMPT_TIMEOUT;
     worker
         .send_host(&Host::Prompt { protocol: VERSION })
         .map_err(|error| anyhow::anyhow!(error))?;
     match worker
-        .receive(deadline)
+        .receive_cancellable(deadline, cancel)
         .map_err(|error| anyhow::anyhow!(error))?
     {
         Worker::Prompt {
@@ -619,13 +624,17 @@ pub fn probe_prompt(manifest: &Manifest) -> Result<PromptInfo> {
     }
 }
 
-pub fn check_draft(manifest: &Manifest, code: &str) -> Result<Vec<Diagnostic>> {
+pub fn check_draft(
+    manifest: &Manifest,
+    code: &str,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<Diagnostic>> {
     let mut worker = WorkerProcess::spawn(manifest).map_err(|error| anyhow::anyhow!(error))?;
     worker
-        .initialize(manifest, true)
+        .initialize(manifest, true, cancel)
         .map_err(|error| anyhow::anyhow!(error))?;
     worker
-        .check_draft(code)
+        .check_draft(code, cancel)
         .map_err(|error| anyhow::anyhow!(error))
 }
 
@@ -887,6 +896,34 @@ mod tests {
             },
             editor: Default::default(),
         }
+    }
+
+    #[test]
+    fn initialize_returns_promptly_when_cancelled_during_handshake() {
+        let manifest = Manifest {
+            name: "stall".into(),
+            protocol: crate::protocol::VERSION,
+            command: std::path::PathBuf::from("/bin/sh"),
+            args: vec!["-c".into(), "sleep 30".into()],
+            startup_timeout_s: Some(30),
+            ..bash_manifest()
+        };
+        let cancel = CancelToken::new();
+        let flag = cancel.clone();
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            flag.cancel();
+        });
+        let mut worker = WorkerProcess::spawn(&manifest).unwrap();
+        let started = Instant::now();
+        let error = worker
+            .initialize(&manifest, false, Some(&cancel))
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        stopper.join().unwrap();
+        assert!(error.is_cancelled(), "{error:?}");
+        assert!(elapsed < Duration::from_secs(2), "took {elapsed:?}");
+        assert!(worker.child.is_none(), "cancelled worker should be killed");
     }
 
     #[test]

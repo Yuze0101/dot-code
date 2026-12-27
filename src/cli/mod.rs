@@ -666,11 +666,11 @@ fn run_code_mode(args: CodeModeArgs) -> Result<i32> {
             let mut failed = false;
             for manifest in selected {
                 let result = (|| -> Result<()> {
-                    let prompt = crate::core::code_mode::probe_prompt(&manifest)?;
+                    let prompt = crate::core::code_mode::probe_prompt(&manifest, None)?;
                     let mut worker = WorkerProcess::spawn(&manifest)
                         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
                     worker
-                        .initialize(&manifest, false)
+                        .initialize(&manifest, false, None)
                         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
                     println!(
                         "ok {} · capabilities {:?} · prompt {} chars",

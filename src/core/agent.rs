@@ -213,7 +213,11 @@ impl<'a> Agent<'a> {
             .or(self.config.connection.context_window)
     }
 
-    fn instructions(&mut self, peering_enabled: bool) -> Result<String, String> {
+    fn instructions(
+        &mut self,
+        peering_enabled: bool,
+        cancel: &CancelToken,
+    ) -> Result<String, String> {
         let manifests = self.manifests();
         let tool_section = if self.config.auto {
             let names = manifests
@@ -223,7 +227,7 @@ impl<'a> Agent<'a> {
                 .join(", ");
             format!("可用的 provider：{names}。\n\n{AUTO_PROMPT}")
         } else if manifests.len() == 1 {
-            self.runtime.help(&manifests[0].name)?
+            self.runtime.help(&manifests[0].name, Some(cancel))?
         } else {
             AUTO_PROMPT.to_string()
         };
@@ -421,7 +425,7 @@ impl<'a> Agent<'a> {
                 }
                 None => (String::new(), None, None),
             };
-            let instructions = self.instructions(peering_enabled)?;
+            let instructions = self.instructions(peering_enabled, &operation_cancel)?;
             let context_window = self.context_window(&model);
             let mut wire_context = peer_digest;
             if let Some(hint) =
@@ -821,10 +825,11 @@ impl<'a> Agent<'a> {
                 };
                 if args.action == CellAction::Help {
                     let started_tool = Instant::now();
-                    let (status, text) = match self.runtime.help(&call.name) {
-                        Ok(text) => (0, text),
-                        Err(error) => (1, error),
-                    };
+                    let (status, text) =
+                        match self.runtime.help(&call.name, Some(&operation_cancel)) {
+                            Ok(text) => (0, text),
+                            Err(error) => (1, error),
+                        };
                     emit(AgentEvent::ToolStarted {
                         call_id: call.call_id.clone(),
                         tool: call.name.clone(),
