@@ -104,7 +104,13 @@ session is notified; after-the-fact overlaps are reported too. Worker cells get
 ## TUI
 
 `dot-code` (or `dot-code tui [--session ID] [--cwd PATH] [--tool auto] [--model ID]`) opens the
-Claude-Code-style TUI: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
+Claude-Code-style TUI. Open sessions are kept as tabs in one process: `/sessions`, `/resume` or
+`/new` switch/open tabs without interrupting a running turn in another tab (run turns
+concurrently; each tab keeps its own transcript, composer draft, worker runtime, jobs and peer
+session). `/sessions` annotates open sessions with live status (`tab N ● running / ✓ new / open`)
+and switches to the selected one.
+
+TUI features: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
 `/peers`, `/jobs`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.

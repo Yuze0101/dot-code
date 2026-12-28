@@ -54,8 +54,10 @@ fn cmd_help(app: &mut App, _rest: &str) {
 }
 
 fn cmd_quit(app: &mut App, _rest: &str) {
-    if let Some(running) = &app.running {
-        running.cancel.cancel();
+    for tab in &app.tabs {
+        if let Some(running) = &tab.running {
+            running.cancel.cancel();
+        }
     }
     app.should_quit = true;
 }
@@ -96,8 +98,7 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
         .open_peer(&app.home)
         .map_err(|error| format!("cannot join peers: {error}"))?;
     let id = session.meta.id.clone();
-    app.items.clear();
-    app.install_session(
+    app.open_session_tab(
         Handle {
             session,
             runtime,
@@ -109,9 +110,6 @@ fn start_new_session(app: &mut App, title: Option<&str>) -> Result<String, Strin
 }
 
 fn cmd_new(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
         Ok(id) => app.notice(format!("new session {id}")),
@@ -120,18 +118,12 @@ fn cmd_new(app: &mut App, rest: &str) {
 }
 
 fn cmd_sessions(app: &mut App, _rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     if let Err(error) = app.open_picker(PickerKind::Sessions) {
         app.notice(error);
     }
 }
 
 fn cmd_resume(app: &mut App, rest: &str) {
-    if !require_idle(app) {
-        return;
-    }
     if rest.is_empty() {
         if let Err(error) = app.open_picker(PickerKind::Session) {
             app.notice(error);
@@ -143,38 +135,9 @@ fn cmd_resume(app: &mut App, rest: &str) {
         app.notice(format!("No unique session matches {rest:?}"));
         return;
     };
-    let session = match Session::open(&app.home, &id) {
-        Ok(session) => session,
-        Err(error) => {
-            app.notice(format!("cannot open session: {error}"));
-            return;
-        }
-    };
-    let runtime = match session.runtime(&app.extra_dirs) {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            app.notice(format!("cannot start runtime: {error}"));
-            return;
-        }
-    };
-    let peer = match session.open_peer(&app.home) {
-        Ok(peer) => peer,
-        Err(error) => {
-            app.notice(format!("cannot join peers: {error}"));
-            return;
-        }
-    };
-    if let Err(error) = app.install_session(
-        Handle {
-            session,
-            runtime,
-            peer,
-        },
-        true,
-    ) {
-        app.notice(error);
-    } else {
-        app.notice(format!("resumed {id}"));
+    match app.open_session_by_id(&id) {
+        Ok(message) => app.notice(message),
+        Err(error) => app.notice(error),
     }
 }
 
@@ -277,10 +240,12 @@ fn cmd_model(app: &mut App, rest: &str) {
         }
     } else if rest == "refresh" {
         app.refresh_models();
-        match &app.model_error {
-            Some(error) => app.notice(error.clone()),
+        let model_error = app.model_error.clone();
+        match model_error {
+            Some(error) => app.notice(error),
             None => {
-                app.notice(format!("loaded {} models from magpie", app.models.len()));
+                let count = app.models.len();
+                app.notice(format!("loaded {count} models from magpie"));
                 if let Err(error) = app.open_picker(PickerKind::Model) {
                     app.notice(error);
                 }
@@ -432,9 +397,10 @@ fn cmd_drop(app: &mut App, rest: &str) {
     };
     let old_id = info.session_id;
     let old_short: String = old_id.chars().take(8).collect();
+    let tab_index = app.active_tab;
     // Release the session lock and peering lease before deleting the session
     // directory; Session::remove also clears the deleted session's member entry.
-    drop(app.active.take());
+    drop(app.tabs[tab_index].active.take());
     if let Err(error) = Session::remove(&app.home, &old_id) {
         app.notice(format!("drop failed: {error}"));
         if let Ok(session) = Session::open(&app.home, &old_id) {
@@ -453,6 +419,7 @@ fn cmd_drop(app: &mut App, rest: &str) {
         }
         return;
     }
+    app.remove_tab(tab_index);
     let title = (!rest.is_empty()).then_some(rest);
     match start_new_session(app, title) {
         Ok(id) => app.notice(format!("dropped session {old_short}; new session {id}")),
@@ -585,7 +552,9 @@ fn cmd_run(app: &mut App, rest: &str) {
     }));
     app.view.auto_scroll = true;
     app.status = "running".to_string();
-    app.notice(format!("user cell {tool} running… (Esc/Ctrl+C to cancel)"));
+    app.notice(format!(
+        "user cell {tool} running… (Esc twice / Ctrl+C to cancel)"
+    ));
     app.running = Some(RunningState {
         cancel,
         steer: None,
@@ -726,6 +695,7 @@ fn help_sections() -> Vec<(&'static str, String)> {
         "/swarm <task> · 提交 swarm 任务；模型按难度决定是否拆子 Worker（同一 worktree，共享场协调）",
         "/peers · peers/events/messages/alerts overlay with filter and detail",
         "/jobs · managed jobs overlay (the strip above the composer is clickable; Delete cancels running)",
+        "/sessions · switch/open session tabs (running turns keep going; picker shows tab N ● running / ✓ new / open)",
         "/say <id> <text> · message a peer",
         "/sessions · manage saved sessions (archive/delete/resume)",
         "/resume · pick a non-archived session to resume (/resume <id> also works)",
@@ -737,7 +707,7 @@ fn help_sections() -> Vec<(&'static str, String)> {
         "/quit · leave the TUI",
     ];
     let keys = [
-        "Enter send · Ctrl+J or Alt+Enter newline · Esc interrupt/clear",
+        "Enter send · Ctrl+J or Alt+Enter newline · Esc clears · Esc Esc (2s) cancels running turn · Ctrl+C cancels now",
         "↑/↓ input history when the composer is empty · Alt/Ctrl+↑↓ anywhere · PageUp/PageDown scroll · Ctrl+End follow bottom · Ctrl+O expand work/activities/cells",
         "Ctrl+V paste image/text/files · files become [FileN] path tokens · large text becomes [BlockN] · Backspace removes the last token · Ctrl+U clear line · Ctrl+W delete word",
         "Ctrl+F find · Ctrl+R reasoning",
@@ -1164,5 +1134,72 @@ mod tests {
         // Filtering goes through the shared overlay model.
         app.active_overlay_mut().unwrap().push_char('z');
         assert!(app.active_overlay().unwrap().filtered.is_empty());
+    }
+    #[test]
+    fn sessions_and_resume_switch_open_tabs_while_a_turn_is_running() {
+        use crate::core::cancel::CancelToken;
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, PickerKind, RunningState};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+        use std::time::Instant;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        let first = Session::create(&home, temp.path(), Some("first"), Some("bash"), None).unwrap();
+        let runtime = CodeModeRuntime::new(temp.path(), &first.dir, BTreeMap::new()).unwrap();
+        let peer = first.open_peer(&home).unwrap();
+        app.open_session_tab(
+            Handle {
+                session: first,
+                runtime,
+                peer,
+            },
+            true,
+        )
+        .unwrap();
+        let first_id = app.info.as_ref().unwrap().session_id.clone();
+        // Simulate a running turn in the current tab.
+        let cancel = CancelToken::new();
+        app.running = Some(RunningState {
+            cancel: cancel.clone(),
+            steer: None,
+            queue: None,
+            started: Instant::now(),
+            _join: std::thread::spawn(|| {}),
+        });
+        app.refresh_sessions();
+        // /sessions no longer requires an idle session.
+        handle_command(&mut app, "/sessions");
+        assert_eq!(
+            app.picker.as_ref().map(|picker| picker.kind),
+            Some(PickerKind::Sessions)
+        );
+        app.picker = None;
+        // /resume of another session opens a new tab; the first turn keeps running.
+        let second =
+            Session::create(&home, temp.path(), Some("second"), Some("bash"), None).unwrap();
+        let second_id = second.meta.id.clone();
+        drop(second);
+        app.refresh_sessions();
+        handle_command(&mut app, &format!("/resume {second_id}"));
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.info.as_ref().unwrap().session_id, second_id);
+        assert!(
+            !cancel.is_cancelled(),
+            "switching tabs must not cancel the running turn"
+        );
+        assert!(app.tabs[0].running.is_some(), "the turn stays in its tab");
+        assert_eq!(app.tabs[0].info.as_ref().unwrap().session_id, first_id);
     }
 }

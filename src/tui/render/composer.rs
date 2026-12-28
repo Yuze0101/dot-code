@@ -371,9 +371,9 @@ pub(super) fn draw_composer(frame: &mut Frame, area: Rect, app: &mut App) {
     };
     let placeholder = if app.running.is_some() {
         if !app.followups.is_empty() {
-            "queued · Alt+Enter steer now · Esc/Ctrl+C interrupt"
+            "queued · Alt+Enter steer now · Esc Esc / Ctrl+C interrupt"
         } else {
-            "queue for next tool call… Alt+Enter steer · Esc interrupt"
+            "queue for next tool call… Alt+Enter steer · Esc Esc interrupt"
         }
     } else {
         "Ask dot-code to do anything"
@@ -683,7 +683,7 @@ pub(super) fn draw_hints_line(frame: &mut Frame, area: Rect, app: &App) {
         parts.push((notice.replace('\n', " ⏎ "), accent_style()));
     } else {
         let hints = if app.running.is_some() {
-            "Enter queue · Ctrl+Enter steer now · Esc/Ctrl+C cancel · / commands"
+            "Enter queue · Ctrl+Enter steer now · Esc Esc / Ctrl+C cancel · / commands"
         } else if width >= 110 {
             "Enter send · ↑ history · Ctrl+J newline · / commands · Ctrl+V image · Ctrl+O expand · Ctrl+F find · Ctrl+Q quit"
         } else {

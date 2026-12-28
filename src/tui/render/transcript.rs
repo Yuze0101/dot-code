@@ -1134,6 +1134,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
     app.view.last_total_lines = content_lines;
 
     let mut jump_to = None;
+    let items_empty = app.items.is_empty();
     if let Some(search) = app.search.as_mut() {
         if search.query.trim().is_empty() {
             search.matches.clear();
@@ -1142,7 +1143,7 @@ pub(super) fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
             let needle = search.query.to_ascii_lowercase();
             search.matches.clear();
             let mut line_index = 0usize;
-            if app.items.is_empty() {
+            if items_empty {
                 for line in &intro {
                     if line_text(line).to_ascii_lowercase().contains(&needle) {
                         search.matches.push(line_index);

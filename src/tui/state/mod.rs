@@ -14,6 +14,7 @@ use ratatui::text::Line;
 use ratatui_image::picker::Picker as ImagePicker;
 use ratatui_image::protocol::StatefulProtocol as ImageProtocol;
 use std::hash::{Hash, Hasher};
+use std::ops::{Deref, DerefMut};
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -327,13 +328,13 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "sessions",
         usage: "/sessions",
-        description: "manage saved sessions (archive/delete/resume)",
+        description: "switch/open session tabs or manage saved sessions",
         takes_arg: false,
     },
     SlashCommand {
         name: "new",
         usage: "/new [title]",
-        description: "start a new session in this workspace",
+        description: "open a new session tab in this workspace",
         takes_arg: false,
     },
     SlashCommand {
@@ -610,11 +611,9 @@ pub struct PointerState {
     pub hover: Option<(u16, u16)>,
 }
 
-pub struct App {
-    pub home: Home,
-    pub config: Config,
-    pub extra_dirs: Vec<PathBuf>,
-    pub tx: Sender<TuiMessage>,
+/// Per-session TUI state. `App` derefs to the active tab so existing field
+/// accesses (`app.items`, `app.composer`, ...) keep working unchanged.
+pub struct SessionTab {
     pub active: Option<Handle>,
     pub info: Option<ActiveInfo>,
     pub running: Option<RunningState>,
@@ -630,9 +629,6 @@ pub struct App {
     pub transcript_images: Vec<(u64, Option<ImageProtocol>)>,
     pub followups: Vec<QueuedMessage>,
     pub next_queued_id: u64,
-    pub update_available: Option<String>,
-    pub models: Vec<ModelInfo>,
-    pub model_error: Option<String>,
     pub peer_inbox: PeerInbox,
     pub peer_alerts: Vec<String>,
     pub peers_overlay: Option<ListOverlay>,
@@ -648,17 +644,12 @@ pub struct App {
     /// Last observed state per job id, used to detect running -> terminal transitions.
     pub jobs_known: std::collections::HashMap<u64, String>,
     pub search: Option<SearchState>,
-    pub sessions: Vec<SessionMeta>,
     pub context_items: Vec<serde_json::Value>,
     pub context_error: Option<String>,
     pub notices: Vec<String>,
     pub last_notice_at: Option<Instant>,
     pub status: String,
     pub ticket: u64,
-    pub tick: u64,
-    pub should_quit: bool,
-    pub cwd_for_new: PathBuf,
-    pub available_tools: Vec<String>,
     pub context_tokens: u64,
     pub context_window: Option<u64>,
     pub output_tokens: u64,
@@ -670,18 +661,160 @@ pub struct App {
     pub last_peer_refresh: Instant,
     pub last_jobs_refresh: Instant,
     pub last_wake_check: Instant,
-    pub last_models_refresh: Option<Instant>,
-    /// Cached git branch for the active cwd (info footer is drawn every frame).
+    /// Cached git branch for this tab's cwd (info footer is drawn every frame).
     pub git_branch: Option<String>,
     pub git_branch_cwd: Option<PathBuf>,
     pub git_branch_at: Instant,
     pub turn_submission: Option<TurnSubmission>,
+    pub expand_all_cells: bool,
+    pub expand_all_reasoning: bool,
+    /// A background tab finished a turn or has unseen activity (shown in /sessions).
+    pub attention: bool,
+    pub slash_selected: usize,
+    /// First Esc while a turn runs arms cancellation; a second Esc within 2s cancels.
+    pub esc_cancel_at: Option<Instant>,
+}
+
+impl Default for SessionTab {
+    fn default() -> Self {
+        Self {
+            active: None,
+            info: None,
+            running: None,
+            pending_session_model: None,
+            pending_session_effort: None,
+            pending_session_tool: None,
+            pending_session_window: None,
+            items: ItemList::default(),
+            composer: Composer::default(),
+            view: ViewState::default(),
+            pointer: PointerState::default(),
+            transcript_images: Vec::new(),
+            followups: Vec::new(),
+            next_queued_id: 0,
+            peer_inbox: PeerInbox::default(),
+            peer_alerts: Vec::new(),
+            peers_overlay: None,
+            stats_overlay: None,
+            help_overlay: None,
+            jobs_overlay: None,
+            jobs_control: None,
+            jobs_running: Vec::new(),
+            jobs_toasts: Vec::new(),
+            jobs_known: std::collections::HashMap::new(),
+            search: None,
+            context_items: Vec::new(),
+            context_error: None,
+            notices: Vec::new(),
+            last_notice_at: None,
+            status: "idle".to_string(),
+            ticket: 0,
+            context_tokens: 0,
+            context_window: None,
+            output_tokens: 0,
+            input_tokens: 0,
+            cached_tokens: 0,
+            token_rate: TokenRateTracker::default(),
+            cost_usd: None,
+            model_effort: None,
+            last_peer_refresh: Instant::now(),
+            last_jobs_refresh: Instant::now(),
+            last_wake_check: Instant::now(),
+            git_branch: None,
+            git_branch_cwd: None,
+            git_branch_at: Instant::now(),
+            turn_submission: None,
+            expand_all_cells: false,
+            expand_all_reasoning: false,
+            attention: false,
+            slash_selected: 0,
+            esc_cancel_at: None,
+        }
+    }
+}
+
+impl SessionTab {
+    fn insert_composer_token(&mut self, piece: ComposerPiece) {
+        let at = self.composer.cursor.min(self.composer.pieces.len());
+        let prev_needs_space = at > 0
+            && !matches!(
+                self.composer.pieces[at - 1],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let next_needs_space = at < self.composer.pieces.len()
+            && !matches!(
+                self.composer.pieces[at],
+                ComposerPiece::Char(ch) if ch.is_whitespace()
+            );
+        let mut inserted = Vec::new();
+        if prev_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        inserted.push(piece);
+        if next_needs_space {
+            inserted.push(ComposerPiece::Char(' '));
+        }
+        let count = inserted.len();
+        self.composer.pieces.splice(at..at, inserted);
+        self.composer.cursor = at + count;
+        self.slash_selected = 0;
+        self.composer.history_index = None;
+    }
+
+    pub fn attach_text_block(&mut self, text: String) -> u64 {
+        self.composer.next_text_block = self.composer.next_text_block.wrapping_add(1).max(1);
+        let id = self.composer.next_text_block;
+        self.composer
+            .text_blocks
+            .push(ComposerTextBlock { id, text });
+        self.insert_composer_token(ComposerPiece::TextBlock(id));
+        id
+    }
+
+    pub fn is_placeholder(&self) -> bool {
+        self.info.is_none()
+            && self.active.is_none()
+            && self.running.is_none()
+            && self.items.is_empty()
+    }
+}
+
+pub struct App {
+    pub home: Home,
+    pub config: Config,
+    pub extra_dirs: Vec<PathBuf>,
+    pub tx: Sender<TuiMessage>,
+    /// Open session tabs (the first default tab is an empty placeholder until a
+    /// session is installed). Switching tabs only changes `active_tab`.
+    pub tabs: Vec<SessionTab>,
+    pub active_tab: usize,
+    pub update_available: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub model_error: Option<String>,
+    pub sessions: Vec<SessionMeta>,
+    pub tick: u64,
+    pub should_quit: bool,
+    pub cwd_for_new: PathBuf,
+    pub available_tools: Vec<String>,
+    pub last_models_refresh: Option<Instant>,
     pub picker: Option<Picker>,
     pub pending_delete: Option<String>,
     pub ctrl_c_at: Option<Instant>,
-    pub slash_selected: usize,
-    pub expand_all_cells: bool,
-    pub expand_all_reasoning: bool,
+}
+
+impl Deref for App {
+    type Target = SessionTab;
+
+    fn deref(&self) -> &SessionTab {
+        &self.tabs[self.active_tab.min(self.tabs.len().saturating_sub(1))]
+    }
+}
+
+impl DerefMut for App {
+    fn deref_mut(&mut self) -> &mut SessionTab {
+        let index = self.active_tab.min(self.tabs.len().saturating_sub(1));
+        &mut self.tabs[index]
+    }
 }
 
 fn seed_history(history: &mut Vec<String>, items: &ItemList) {
@@ -703,7 +836,7 @@ fn seed_history(history: &mut Vec<String>, items: &ItemList) {
     }
 }
 
-impl crate::model::event::EventSink for App {
+impl crate::model::event::EventSink for SessionTab {
     fn items(&mut self) -> &mut ItemList {
         &mut self.items
     }
@@ -758,15 +891,6 @@ impl crate::model::event::EventSink for App {
     fn on_queued(&mut self, id: Option<u64>) {
         if let Some(id) = id {
             self.remove_followup_by_id(id);
-            let query = self
-                .picker
-                .as_ref()
-                .filter(|picker| picker.kind == PickerKind::Queue)
-                .map(|picker| picker.query.clone());
-            if let Some(query) = query {
-                let prefer = self.followups.len().saturating_sub(1);
-                let _ = self.refresh_queue_picker(query, prefer);
-            }
         }
     }
 
@@ -775,7 +899,6 @@ impl crate::model::event::EventSink for App {
         if self.peer_alerts.len() > 20 {
             self.peer_alerts.remove(0);
         }
-        self.refresh_peers();
     }
 
     fn on_context_edited(&mut self) {
@@ -787,83 +910,7 @@ impl crate::model::event::EventSink for App {
     }
 }
 
-impl App {
-    pub fn new(
-        home: Home,
-        config: Config,
-        extra_dirs: Vec<PathBuf>,
-        tx: Sender<TuiMessage>,
-        cwd: PathBuf,
-    ) -> Self {
-        Self {
-            home,
-            config,
-            extra_dirs,
-            tx,
-            active: None,
-            info: None,
-            running: None,
-            pending_session_model: None,
-            pending_session_effort: None,
-            pending_session_tool: None,
-            pending_session_window: None,
-            items: ItemList::default(),
-            composer: Composer::default(),
-            view: ViewState::default(),
-            pointer: PointerState::default(),
-            transcript_images: Vec::new(),
-            followups: Vec::new(),
-            next_queued_id: 0,
-            update_available: None,
-            models: Vec::new(),
-            model_error: None,
-            peer_inbox: PeerInbox::default(),
-            peer_alerts: Vec::new(),
-            peers_overlay: None,
-            stats_overlay: None,
-            help_overlay: None,
-            jobs_overlay: None,
-            jobs_control: None,
-            jobs_running: Vec::new(),
-            jobs_toasts: Vec::new(),
-            jobs_known: std::collections::HashMap::new(),
-            search: None,
-            sessions: Vec::new(),
-            context_items: Vec::new(),
-            context_error: None,
-            notices: Vec::new(),
-            last_notice_at: None,
-            status: "idle".to_string(),
-            ticket: 0,
-            tick: 0,
-            should_quit: false,
-            cwd_for_new: cwd,
-            available_tools: Vec::new(),
-            context_tokens: 0,
-            context_window: None,
-            output_tokens: 0,
-            input_tokens: 0,
-            cached_tokens: 0,
-            token_rate: TokenRateTracker::default(),
-            cost_usd: None,
-            model_effort: None,
-            last_peer_refresh: Instant::now(),
-            last_jobs_refresh: Instant::now(),
-            last_wake_check: Instant::now(),
-            last_models_refresh: None,
-            git_branch: None,
-            git_branch_cwd: None,
-            git_branch_at: Instant::now(),
-            turn_submission: None,
-            picker: None,
-            pending_delete: None,
-            ctrl_c_at: None,
-            slash_selected: 0,
-            expand_all_cells: false,
-            expand_all_reasoning: false,
-        }
-    }
-
+impl SessionTab {
     /// Output tokens for the running turn: exact provider usage for completed
     /// requests plus an estimate for the stream still in flight.
     pub fn live_output_tokens(&self) -> u64 {
@@ -906,106 +953,6 @@ impl App {
         text
     }
 
-    pub fn clear_composer(&mut self) {
-        self.composer.pieces.clear();
-        self.composer.cursor = 0;
-        self.composer.attachments.clear();
-        self.composer.text_blocks.clear();
-        self.composer.files.clear();
-        self.slash_selected = 0;
-        self.composer.history_index = None;
-    }
-
-    pub fn attach_image(&mut self, name: String, data: &[u8]) -> Result<(), String> {
-        if self.composer.attachments.len() >= images::MAX_IMAGES {
-            return Err(format!("at most {} images per message", images::MAX_IMAGES));
-        }
-        let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
-        self.composer.next_image = self.composer.next_image.wrapping_add(1).max(1);
-        let id = self.composer.next_image;
-        self.composer
-            .attachments
-            .push(ComposerImage { id, name, prepared });
-        self.insert_composer_token(ComposerPiece::Image(id));
-        Ok(())
-    }
-
-    fn insert_composer_token(&mut self, piece: ComposerPiece) {
-        let at = self.composer.cursor.min(self.composer.pieces.len());
-        let prev_needs_space = at > 0
-            && !matches!(
-                self.composer.pieces[at - 1],
-                ComposerPiece::Char(ch) if ch.is_whitespace()
-            );
-        let next_needs_space = at < self.composer.pieces.len()
-            && !matches!(
-                self.composer.pieces[at],
-                ComposerPiece::Char(ch) if ch.is_whitespace()
-            );
-        let mut inserted = Vec::new();
-        if prev_needs_space {
-            inserted.push(ComposerPiece::Char(' '));
-        }
-        inserted.push(piece);
-        if next_needs_space {
-            inserted.push(ComposerPiece::Char(' '));
-        }
-        let count = inserted.len();
-        self.composer.pieces.splice(at..at, inserted);
-        self.composer.cursor = at + count;
-        self.slash_selected = 0;
-        self.composer.history_index = None;
-    }
-
-    /// Attach a pasted non-image file path as an atomic [FileN] token.
-    pub fn attach_file(&mut self, path: PathBuf) -> u64 {
-        self.composer.next_file = self.composer.next_file.wrapping_add(1).max(1);
-        let id = self.composer.next_file;
-        self.composer.files.push(ComposerFile { id, path });
-        self.insert_composer_token(ComposerPiece::File(id));
-        id
-    }
-
-    /// Insert a large pasted text as one atomic block token; returns true when
-    /// the text became a block.
-    pub fn insert_pasted_text(&mut self, text: &str) -> bool {
-        if should_block_pasted_text(text) {
-            self.attach_text_block(text.to_string());
-            true
-        } else {
-            self.insert_str(text);
-            false
-        }
-    }
-
-    pub fn attach_text_block(&mut self, text: String) -> u64 {
-        self.composer.next_text_block = self.composer.next_text_block.wrapping_add(1).max(1);
-        let id = self.composer.next_text_block;
-        self.composer
-            .text_blocks
-            .push(ComposerTextBlock { id, text });
-        self.insert_composer_token(ComposerPiece::TextBlock(id));
-        id
-    }
-
-    pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
-        let ids: Vec<u64> = self
-            .composer
-            .pieces
-            .iter()
-            .filter_map(|piece| match piece {
-                ComposerPiece::Image(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let attachments = std::mem::take(&mut self.composer.attachments);
-        let mut by_id: std::collections::HashMap<u64, ComposerImage> = attachments
-            .into_iter()
-            .map(|image| (image.id, image))
-            .collect();
-        ids.into_iter().filter_map(|id| by_id.remove(&id)).collect()
-    }
-
     pub fn set_composer_draft(&mut self, text: &str, images: Vec<ComposerImage>) {
         self.composer.pieces.clear();
         self.composer.text_blocks.clear();
@@ -1046,6 +993,388 @@ impl App {
             format!("{}\n{existing}", submission.text.trim_end())
         };
         self.set_composer_draft(&text, images);
+    }
+
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.notices.push(text.into());
+        if self.notices.len() > 50 {
+            self.notices.remove(0);
+        }
+        self.last_notice_at = Some(Instant::now());
+    }
+
+    pub fn active_notice(&self) -> Option<&str> {
+        self.last_notice_at
+            .filter(|at| at.elapsed() < std::time::Duration::from_secs(4))
+            .and_then(|_| self.notices.last())
+            .map(String::as_str)
+    }
+
+    pub fn finish_active_turn(&mut self, status: &str) {
+        self.esc_cancel_at = None;
+        let duration_ms = self
+            .running
+            .as_ref()
+            .map(|running| running.started.elapsed().as_millis() as u64)
+            .unwrap_or(0);
+        let active = self
+            .items
+            .iter()
+            .rposition(|item| matches!(item, Item::Turn(turn) if turn.running));
+        if let Some(index) = active
+            && let Some(Item::Turn(turn)) = self.items.get_mut(index)
+        {
+            turn.finish(status, duration_ms);
+        }
+    }
+
+    pub fn remove_followup_by_id(&mut self, id: u64) -> Option<QueuedMessage> {
+        let index = self.followups.iter().position(|queued| queued.id == id)?;
+        Some(self.followups.remove(index))
+    }
+
+    pub fn refresh_context(&mut self) {
+        let Some(info) = &self.info else {
+            self.context_items.clear();
+            return;
+        };
+        let path = info.dir.join("transcript.json");
+        match std::fs::read(&path)
+            .ok()
+            .map(|bytes| ContextFile::parse(&bytes))
+        {
+            Some(Ok(context)) => {
+                self.context_items = context.items;
+                self.context_error = None;
+            }
+            Some(Err(error)) => {
+                self.context_error = Some(error);
+            }
+            None => {
+                self.context_items.clear();
+                self.context_error = Some("transcript.json has not been written yet".to_string());
+            }
+        }
+    }
+
+    pub fn open_jobs_overlay(&mut self) -> Result<(), String> {
+        let Some(info) = self.info.as_ref() else {
+            return Err("No active session".to_string());
+        };
+        let items = crate::model::jobs::job_overlay_items(&info.dir);
+        if items.is_empty() {
+            return Err("No managed jobs in this session".to_string());
+        }
+        self.jobs_overlay = Some(ListOverlay::new(OverlayKind::Jobs, items));
+        self.last_jobs_refresh = Instant::now();
+        Ok(())
+    }
+
+    /// Rebuild the open `/jobs` overlay from disk, keeping filter and selection.
+    pub fn refresh_jobs_overlay(&mut self) -> bool {
+        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
+            return false;
+        };
+        let Some(existing) = self.jobs_overlay.take() else {
+            return false;
+        };
+        let query = existing.query.clone();
+        let selected_label = existing.selected_item().map(|item| item.label.clone());
+        let items = crate::model::jobs::job_overlay_items(&dir);
+        let mut overlay = ListOverlay::new(OverlayKind::Jobs, items);
+        overlay.query = query;
+        overlay.refilter();
+        if let Some(label) = selected_label
+            && let Some(position) = overlay
+                .filtered
+                .iter()
+                .position(|&index| overlay.items[index].label == label)
+        {
+            overlay.selected = position;
+        }
+        self.jobs_overlay = Some(overlay);
+        true
+    }
+
+    /// Open the `/jobs` overlay and optionally preselect one job id.
+    pub fn open_jobs_overlay_select(&mut self, id: Option<u64>) -> Result<(), String> {
+        self.open_jobs_overlay()?;
+        if let Some(id) = id {
+            self.select_job_in_overlay(id);
+        }
+        Ok(())
+    }
+
+    pub fn select_job_in_overlay(&mut self, id: u64) {
+        let prefix = format!("j{id:04}");
+        if let Some(overlay) = self.jobs_overlay.as_mut()
+            && let Some(position) = overlay
+                .filtered
+                .iter()
+                .position(|&index| overlay.items[index].label.starts_with(&prefix))
+        {
+            overlay.selected = position;
+            overlay.detail_scroll = 0;
+        }
+    }
+
+    /// Refresh the fixed jobs strip state from `$SESSION/jobs/`.
+    /// Returns true when the rendered strip changed (caller marks dirty).
+    pub fn refresh_jobs_panel(&mut self) -> bool {
+        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
+            let changed = !self.jobs_running.is_empty() || !self.jobs_toasts.is_empty();
+            self.jobs_running.clear();
+            self.jobs_toasts.clear();
+            self.jobs_known.clear();
+            return changed;
+        };
+        let jobs = crate::core::code_mode::jobs::list_jobs(&dir);
+        let now_ms = crate::peering::now_ms();
+        let now = Instant::now();
+        let mut changed = false;
+        let before_toasts = self.jobs_toasts.len();
+        self.jobs_toasts
+            .retain(|toast| now.duration_since(toast.at) < JOB_TOAST_TTL);
+        if self.jobs_toasts.len() != before_toasts {
+            changed = true;
+        }
+        let mut new_running = Vec::new();
+        let mut newly_finished = Vec::new();
+        let mut known = std::collections::HashMap::new();
+        for job in jobs {
+            known.insert(job.id, job.state.to_string());
+            if job.state == "running" {
+                new_running.push(job);
+            } else {
+                let previous = self.jobs_known.get(&job.id).map(String::as_str);
+                let transition = previous == Some("running");
+                let fresh = previous.is_none()
+                    && job
+                        .finished_at_ms
+                        .is_some_and(|finished| now_ms.saturating_sub(finished) < 2_000);
+                if transition || fresh {
+                    newly_finished.push(job);
+                }
+            }
+        }
+        if self.jobs_running.len() != new_running.len()
+            || self
+                .jobs_running
+                .iter()
+                .zip(&new_running)
+                .any(|(old, new)| {
+                    old.id != new.id
+                        || old.state != new.state
+                        || old.elapsed_s != new.elapsed_s
+                        || old.command != new.command
+                        || old.lifetime != new.lifetime
+                })
+        {
+            changed = true;
+        }
+        self.jobs_running = new_running;
+        self.jobs_known = known;
+        if !newly_finished.is_empty() {
+            changed = true;
+            let mut notices = Vec::new();
+            for job in newly_finished {
+                if !self.jobs_toasts.iter().any(|toast| toast.job.id == job.id) {
+                    self.jobs_toasts.push(JobToast {
+                        job: job.clone(),
+                        at: now,
+                    });
+                }
+                notices.push(format!(
+                    "job j{:04} {} · {}",
+                    job.id,
+                    if job.state == "exited" {
+                        "finished"
+                    } else {
+                        "stopped"
+                    },
+                    crate::model::jobs::job_status_text(&job)
+                ));
+            }
+            if self.jobs_toasts.len() > 4 {
+                let drop_count = self.jobs_toasts.len() - 4;
+                self.jobs_toasts.drain(..drop_count);
+            }
+            if self.running.is_none() {
+                let notice = match notices.len() {
+                    0 => String::new(),
+                    1 => notices.remove(0),
+                    n => format!("{} · {n} jobs finished", notices.remove(0)),
+                };
+                if !notice.is_empty() {
+                    self.notice(notice);
+                }
+            }
+            self.attention = true;
+        }
+        changed
+    }
+
+    /// Cancel the running job selected in the `/jobs` overlay.
+    pub fn cancel_selected_job(&mut self) -> bool {
+        let Some(item) = self
+            .jobs_overlay
+            .as_ref()
+            .and_then(ListOverlay::selected_item)
+            .cloned()
+        else {
+            return false;
+        };
+        if !item.badge.starts_with('●') {
+            self.notice("Selected job is not running");
+            return false;
+        }
+        let id = item
+            .label
+            .strip_prefix('j')
+            .and_then(|rest| rest.get(..4))
+            .and_then(|digits| digits.parse::<u64>().ok());
+        let Some(id) = id else {
+            return false;
+        };
+        let Some(control) = self.jobs_control.clone() else {
+            self.notice("Job control unavailable");
+            return false;
+        };
+        control.cancel(id);
+        self.notice(format!("cancel requested for job j{id:04}"));
+        self.refresh_jobs_overlay();
+        true
+    }
+
+    pub fn apply_event(&mut self, event: AgentEvent) {
+        crate::model::event::apply_event(self, event);
+    }
+
+    /// Newest unread peer message that has not yet auto-woken this session.
+    /// Each message wakes at most once; failed/cancelled turns keep it unread
+    /// for manual handling but do not loop forever.
+    pub fn next_peer_wake_with(&mut self, max_turns: u32) -> Option<Message> {
+        let dir = self.info.as_ref()?.dir.clone();
+        self.peer_inbox
+            .next_wake(self.running.is_some(), max_turns, &dir)
+    }
+
+    pub fn refresh_peers_with(&mut self, home: &Home) -> bool {
+        let Some(info) = &self.info else {
+            self.peer_inbox.members.clear();
+            self.peer_inbox.messages.clear();
+            return false;
+        };
+        let cwd = info.cwd.clone();
+        let session_id = info.session_id.clone();
+        let (new_messages, changed) = self.peer_inbox.refresh(home, &cwd, &session_id);
+        let has_new_messages = !new_messages.is_empty();
+        for message in new_messages {
+            self.items.push(Item::PeerMessage {
+                from: peer_message_label(&message),
+                text: message.text,
+            });
+            self.view.auto_scroll = true;
+        }
+        self.last_peer_refresh = Instant::now();
+        if has_new_messages {
+            self.attention = true;
+        }
+        changed
+    }
+}
+
+impl App {
+    pub fn new(
+        home: Home,
+        config: Config,
+        extra_dirs: Vec<PathBuf>,
+        tx: Sender<TuiMessage>,
+        cwd: PathBuf,
+    ) -> Self {
+        Self {
+            home,
+            config,
+            extra_dirs,
+            tx,
+            tabs: vec![SessionTab::default()],
+            active_tab: 0,
+            update_available: None,
+            models: Vec::new(),
+            model_error: None,
+            sessions: Vec::new(),
+            tick: 0,
+            should_quit: false,
+            cwd_for_new: cwd,
+            available_tools: Vec::new(),
+            last_models_refresh: None,
+            picker: None,
+            pending_delete: None,
+            ctrl_c_at: None,
+        }
+    }
+
+    pub fn clear_composer(&mut self) {
+        self.composer.pieces.clear();
+        self.composer.cursor = 0;
+        self.composer.attachments.clear();
+        self.composer.text_blocks.clear();
+        self.composer.files.clear();
+        self.slash_selected = 0;
+        self.composer.history_index = None;
+    }
+
+    pub fn attach_image(&mut self, name: String, data: &[u8]) -> Result<(), String> {
+        if self.composer.attachments.len() >= images::MAX_IMAGES {
+            return Err(format!("at most {} images per message", images::MAX_IMAGES));
+        }
+        let prepared = images::prepare(data, images::MAX_OUTPUT_BYTES)?;
+        self.composer.next_image = self.composer.next_image.wrapping_add(1).max(1);
+        let id = self.composer.next_image;
+        self.composer
+            .attachments
+            .push(ComposerImage { id, name, prepared });
+        self.insert_composer_token(ComposerPiece::Image(id));
+        Ok(())
+    }
+
+    /// Attach a pasted non-image file path as an atomic [FileN] token.
+    pub fn attach_file(&mut self, path: PathBuf) -> u64 {
+        self.composer.next_file = self.composer.next_file.wrapping_add(1).max(1);
+        let id = self.composer.next_file;
+        self.composer.files.push(ComposerFile { id, path });
+        self.insert_composer_token(ComposerPiece::File(id));
+        id
+    }
+
+    /// Insert a large pasted text as one atomic block token; returns true when
+    /// the text became a block.
+    pub fn insert_pasted_text(&mut self, text: &str) -> bool {
+        if should_block_pasted_text(text) {
+            self.attach_text_block(text.to_string());
+            true
+        } else {
+            self.insert_str(text);
+            false
+        }
+    }
+
+    pub fn take_composer_images(&mut self) -> Vec<ComposerImage> {
+        let ids: Vec<u64> = self
+            .composer
+            .pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                ComposerPiece::Image(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let attachments = std::mem::take(&mut self.composer.attachments);
+        let mut by_id: std::collections::HashMap<u64, ComposerImage> = attachments
+            .into_iter()
+            .map(|image| (image.id, image))
+            .collect();
+        ids.into_iter().filter_map(|id| by_id.remove(&id)).collect()
     }
 
     pub fn image_protocol_for(
@@ -1143,7 +1472,8 @@ impl App {
     pub fn backspace(&mut self) {
         if self.composer.cursor > 0 && !self.composer.pieces.is_empty() {
             self.composer.cursor -= 1;
-            let piece = self.composer.pieces.remove(self.composer.cursor);
+            let cursor = self.composer.cursor;
+            let piece = self.composer.pieces.remove(cursor);
             self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
@@ -1152,7 +1482,8 @@ impl App {
 
     pub fn delete(&mut self) {
         if self.composer.cursor < self.composer.pieces.len() {
-            let piece = self.composer.pieces.remove(self.composer.cursor);
+            let cursor = self.composer.cursor;
+            let piece = self.composer.pieces.remove(cursor);
             self.remove_composer_piece(piece);
             self.slash_selected = 0;
             self.composer.history_index = None;
@@ -1233,17 +1564,20 @@ impl App {
             )
         {
             self.composer.cursor -= 1;
-            self.composer.pieces.remove(self.composer.cursor);
+            let cursor = self.composer.cursor;
+            self.composer.pieces.remove(cursor);
         }
         while self.composer.cursor > 0 {
             match self.composer.pieces[self.composer.cursor - 1] {
                 ComposerPiece::Char(ch) if !ch.is_whitespace() => {
                     self.composer.cursor -= 1;
-                    self.composer.pieces.remove(self.composer.cursor);
+                    let cursor = self.composer.cursor;
+                    self.composer.pieces.remove(cursor);
                 }
                 ComposerPiece::Image(_) | ComposerPiece::TextBlock(_) | ComposerPiece::File(_) => {
                     self.composer.cursor -= 1;
-                    let piece = self.composer.pieces.remove(self.composer.cursor);
+                    let cursor = self.composer.cursor;
+                    let piece = self.composer.pieces.remove(cursor);
                     self.remove_composer_piece(piece);
                     break;
                 }
@@ -1327,158 +1661,301 @@ impl App {
         }
     }
 
-    pub fn notice(&mut self, text: impl Into<String>) {
-        self.notices.push(text.into());
-        if self.notices.len() > 50 {
-            self.notices.remove(0);
+    pub fn tab_index_by_session(&self, id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.info.as_ref().is_some_and(|info| info.session_id == id))
+    }
+
+    /// Switch the visible tab. Running turns in other tabs keep running; the
+    /// target tab's unseen-activity marker is cleared.
+    pub fn switch_tab(&mut self, index: usize) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        if tab.info.is_none() {
+            return false;
         }
-        self.last_notice_at = Some(Instant::now());
+        self.active_tab = index;
+        self.tabs[index].attention = false;
+        self.tabs[index].esc_cancel_at = None;
+        self.picker = None;
+        self.pending_delete = None;
+        true
     }
 
-    pub fn active_notice(&self) -> Option<&str> {
-        self.last_notice_at
-            .filter(|at| at.elapsed() < std::time::Duration::from_secs(4))
-            .and_then(|_| self.notices.last())
-            .map(String::as_str)
+    pub fn remove_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let mut tab = self.tabs.remove(index);
+        if let Some(running) = tab.running.take() {
+            running.cancel.cancel();
+        }
+        drop(tab);
+        if self.tabs.is_empty() {
+            self.tabs.push(SessionTab::default());
+            self.active_tab = 0;
+        } else if self.active_tab >= self.tabs.len() {
+            self.active_tab = self.tabs.len() - 1;
+        } else if index < self.active_tab {
+            self.active_tab -= 1;
+        }
     }
 
-    pub fn install_session(
+    /// Open a session handle in a tab: switch to an existing tab with the same
+    /// session id, reuse the empty placeholder tab, or push a new tab.
+    pub fn open_session_tab(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
+        let id = handle.session.meta.id.clone();
+        if let Some(index) = self.tab_index_by_session(&id) {
+            drop(handle);
+            self.switch_tab(index);
+            return Ok(());
+        }
+        let reuse_placeholder = self.tabs.len() == 1 && self.tabs[0].is_placeholder();
+        let index = if reuse_placeholder {
+            0
+        } else {
+            self.tabs.push(SessionTab::default());
+            self.tabs.len() - 1
+        };
+        self.install_session_into(index, handle, reload_history)?;
+        self.tabs[index].attention = false;
+        self.active_tab = index;
+        self.picker = None;
+        self.pending_delete = None;
+        Ok(())
+    }
+
+    /// Switch to an open tab for `value`, or open the saved session in a new tab.
+    pub fn open_session_by_id(&mut self, value: &str) -> Result<String, String> {
+        if let Some(index) = self.tab_index_by_session(value) {
+            let title = self.tabs[index]
+                .info
+                .as_ref()
+                .map(|info| info.title.clone())
+                .unwrap_or_default();
+            self.switch_tab(index);
+            return Ok(format!(
+                "switched to {title} ({})",
+                value.chars().take(8).collect::<String>()
+            ));
+        }
+        let mut session = Session::open(&self.home, value)
+            .map_err(|error| format!("cannot open session: {error}"))?;
+        if session.meta.archived {
+            session
+                .set_archived(false)
+                .map_err(|error| format!("unarchive failed: {error}"))?;
+        }
+        let runtime = session
+            .runtime(&self.extra_dirs)
+            .map_err(|error| format!("cannot start runtime: {error}"))?;
+        let peer = session
+            .open_peer(&self.home)
+            .map_err(|error| format!("cannot join peers: {error}"))?;
+        let title = session.meta.title.clone();
+        self.open_session_tab(
+            Handle {
+                session,
+                runtime,
+                peer,
+            },
+            true,
+        )?;
+        Ok(format!(
+            "resumed {title} ({})",
+            value.chars().take(8).collect::<String>()
+        ))
+    }
+
+    pub fn install_session(&mut self, handle: Handle, reload_history: bool) -> Result<(), String> {
+        let index = self.active_tab;
+        self.install_session_into(index, handle, reload_history)
+    }
+
+    pub fn install_session_into(
         &mut self,
+        index: usize,
         mut handle: Handle,
         reload_history: bool,
     ) -> Result<(), String> {
-        if let Some(model) = self.pending_session_model.take() {
-            if let Err(error) = handle.session.set_model(model.as_deref()) {
-                self.notice(format!("pending model change failed: {error}"));
+        let mut notes = Vec::new();
+        {
+            let tab = &mut self.tabs[index];
+            if let Some(model) = tab.pending_session_model.take()
+                && let Err(error) = handle.session.set_model(model.as_deref())
+            {
+                notes.push(format!("pending model change failed: {error}"));
+            }
+            if let Some(effort) = tab.pending_session_effort.take()
+                && let Err(error) = handle.session.set_reasoning_effort(effort.as_deref())
+            {
+                notes.push(format!("pending effort change failed: {error}"));
+            }
+            if let Some(tool) = tab.pending_session_tool.take()
+                && let Err(error) = handle.session.set_tool(&tool)
+            {
+                notes.push(format!("pending tool change failed: {error}"));
+            }
+            if let Some(window) = tab.pending_session_window.take() {
+                if let Err(error) = handle.session.set_context_window_override(window) {
+                    notes.push(format!("pending window change failed: {error}"));
+                } else {
+                    handle.session.journal(serde_json::json!({
+                        "event": "context_window_override",
+                        "window": window,
+                    }));
+                }
             }
         }
-        if let Some(effort) = self.pending_session_effort.take() {
-            if let Err(error) = handle.session.set_reasoning_effort(effort.as_deref()) {
-                self.notice(format!("pending effort change failed: {error}"));
-            }
-        }
-        if let Some(tool) = self.pending_session_tool.take() {
-            if let Err(error) = handle.session.set_tool(&tool) {
-                self.notice(format!("pending tool change failed: {error}"));
-            }
-        }
-        if let Some(window) = self.pending_session_window.take() {
-            if let Err(error) = handle.session.set_context_window_override(window) {
-                self.notice(format!("pending window change failed: {error}"));
-            } else {
-                handle.session.journal(serde_json::json!({
-                    "event": "context_window_override",
-                    "window": window,
-                }));
-            }
-        }
-        let previous_dir = self.info.as_ref().map(|info| info.dir.clone());
+        let home = self.home.clone();
         let meta = handle.session.meta.clone();
         let profile = crate::peering::read_profile(&handle.session.dir);
-        self.info = Some(ActiveInfo {
-            session_id: meta.id.clone(),
-            title: meta.title.clone(),
-            name: profile.name.or_else(|| meta.name.clone()),
-            role: profile.role.or_else(|| meta.role.clone()),
-            cwd: PathBuf::from(&meta.cwd),
-            tool: meta.tool.clone(),
-            model: meta.model.clone(),
-            effort: meta.reasoning_effort.clone(),
-            context_window_override: meta.context_window_override,
-            dir: handle.session.dir.clone(),
-        });
-        self.cwd_for_new = PathBuf::from(&meta.cwd);
-        if reload_history || previous_dir.as_ref() != Some(&handle.session.dir) {
-            self.jobs_running.clear();
-            self.jobs_toasts.clear();
-            self.jobs_known.clear();
-            self.jobs_overlay = None;
+        let session_dir = handle.session.dir.clone();
+        let available_tools: Vec<String> = handle.runtime.manifests().keys().cloned().collect();
+        let jobs_control = handle.runtime.jobs_control();
+        let peer_seed = if reload_history {
+            Some(PeerInbox::seed_session(&home, &handle.session))
+        } else {
+            None
+        };
+        let previous_dir = self.tabs[index].info.as_ref().map(|info| info.dir.clone());
+        {
+            let tab = &mut self.tabs[index];
+            tab.info = Some(ActiveInfo {
+                session_id: meta.id.clone(),
+                title: meta.title.clone(),
+                name: profile.name.or_else(|| meta.name.clone()),
+                role: profile.role.or_else(|| meta.role.clone()),
+                cwd: PathBuf::from(&meta.cwd),
+                tool: meta.tool.clone(),
+                model: meta.model.clone(),
+                effort: meta.reasoning_effort.clone(),
+                context_window_override: meta.context_window_override,
+                dir: session_dir.clone(),
+            });
+            if reload_history || previous_dir.as_ref() != Some(&session_dir) {
+                tab.jobs_running.clear();
+                tab.jobs_toasts.clear();
+                tab.jobs_known.clear();
+                tab.jobs_overlay = None;
+            }
+            if reload_history {
+                tab.items.replace(history_from_session(&handle.session));
+                seed_history(&mut tab.composer.history, &tab.items);
+                tab.composer.history_index = None;
+                tab.composer.history_draft.clear();
+                tab.view.scroll = 0;
+                tab.view.auto_scroll = true;
+                tab.view.unseen_lines = 0;
+                tab.view.last_total_lines = 0;
+                tab.view.cache = RenderCache::default();
+                tab.peers_overlay = None;
+                tab.stats_overlay = None;
+                tab.help_overlay = None;
+                tab.jobs_overlay = None;
+                tab.search = None;
+                tab.pointer.range = None;
+                tab.context_tokens = 0;
+                tab.context_window = None;
+                tab.output_tokens = 0;
+                tab.input_tokens = 0;
+                tab.cached_tokens = 0;
+                tab.token_rate.reset();
+                tab.cost_usd = None;
+            }
+            if let Some(peer_inbox) = peer_seed {
+                tab.peer_inbox = peer_inbox;
+            }
+            tab.jobs_control = Some(jobs_control);
+            tab.active = Some(handle);
         }
+        if index == self.active_tab {
+            self.cwd_for_new = PathBuf::from(&meta.cwd);
+        }
+        self.available_tools = available_tools;
+        for note in notes {
+            self.tabs[index].notice(note);
+        }
+        self.tabs[index].refresh_context();
+        self.tabs[index].refresh_jobs_panel();
+        self.tabs[index].last_jobs_refresh = Instant::now();
         if reload_history {
-            self.items.replace(history_from_session(&handle.session));
-            seed_history(&mut self.composer.history, &self.items);
-            self.composer.history_index = None;
-            self.composer.history_draft.clear();
-            self.view.scroll = 0;
-            self.view.auto_scroll = true;
-            self.view.unseen_lines = 0;
-            self.view.last_total_lines = 0;
-            self.view.cache = RenderCache::default();
-            self.peers_overlay = None;
-            self.stats_overlay = None;
-            self.help_overlay = None;
-            self.jobs_overlay = None;
-            self.search = None;
-            self.pointer.range = None;
-            self.context_tokens = 0;
-            self.context_window = None;
-            self.output_tokens = 0;
-            self.input_tokens = 0;
-            self.cached_tokens = 0;
-            self.token_rate.reset();
-            self.cost_usd = None;
+            self.restore_usage_into(index);
         }
-        self.available_tools = handle
-            .runtime
-            .manifests()
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        if reload_history {
-            self.peer_inbox = PeerInbox::seed_session(&self.home, &handle.session);
+        self.tabs[index].refresh_peers_with(&home);
+        if index == self.active_tab {
+            self.tabs[index].attention = false;
         }
-        self.jobs_control = Some(handle.runtime.jobs_control());
-        self.active = Some(handle);
-        self.refresh_context();
-        self.refresh_jobs_panel();
-        self.last_jobs_refresh = Instant::now();
-        if reload_history {
-            self.restore_usage_from_active();
-        }
-        self.refresh_peers();
         self.refresh_sessions();
         Ok(())
     }
 
-    fn restore_usage_from_active(&mut self) {
-        let Some(dir) = self
+    fn restore_usage_into(&mut self, index: usize) {
+        let Some(dir) = self.tabs[index]
             .active
             .as_ref()
             .map(|handle| handle.session.dir.clone())
         else {
             return;
         };
+        let model = self.tabs[index]
+            .info
+            .as_ref()
+            .and_then(|info| info.model.clone())
+            .or_else(|| self.config.default_model.clone());
+        let model_window = model
+            .as_deref()
+            .and_then(|model| self.models.iter().find(|info| info.id == model))
+            .and_then(|info| info.context_window);
+        let override_window = self.tabs[index]
+            .info
+            .as_ref()
+            .and_then(|info| info.context_window_override);
         let records = read_session_metrics(&dir);
+        let tab = &mut self.tabs[index];
         if let Some(last) = records.last() {
-            self.context_tokens = last.context_tokens;
-            self.context_window = last.context_window;
-            self.output_tokens = last.usage.output_tokens;
-            self.input_tokens = last.usage.input_tokens;
-            self.cached_tokens = last.usage.cached_tokens;
-            self.cost_usd = last.cost_usd;
+            tab.context_tokens = last.context_tokens;
+            tab.context_window = last.context_window;
+            tab.output_tokens = last.usage.output_tokens;
+            tab.input_tokens = last.usage.input_tokens;
+            tab.cached_tokens = last.usage.cached_tokens;
+            tab.cost_usd = last.cost_usd;
         }
-        if self.input_tokens == 0
+        if tab.input_tokens == 0
             && let Some(record) = records
                 .iter()
                 .rev()
                 .find(|record| record.usage.input_tokens > 0)
         {
-            self.output_tokens = record.usage.output_tokens;
-            self.input_tokens = record.usage.input_tokens;
-            self.cached_tokens = record.usage.cached_tokens;
-            self.cost_usd = record.cost_usd;
+            tab.output_tokens = record.usage.output_tokens;
+            tab.input_tokens = record.usage.input_tokens;
+            tab.cached_tokens = record.usage.cached_tokens;
+            tab.cost_usd = record.cost_usd;
         }
-        if self.context_tokens == 0 && !self.context_items.is_empty() {
-            self.context_tokens = context::estimate_tokens(&self.context_items);
+        if tab.context_tokens == 0 && !tab.context_items.is_empty() {
+            tab.context_tokens = context::estimate_tokens(&tab.context_items);
         }
-        if self.context_window.is_none() {
-            self.context_window = self
-                .current_model_info()
-                .and_then(|info| info.context_window);
+        if tab.context_window.is_none() {
+            tab.context_window = model_window;
         }
-        if let Some(window) = self.context_window_override() {
-            self.context_window = Some(window);
+        if let Some(window) = override_window {
+            tab.context_window = Some(window);
         }
+    }
+
+    /// Newest unread peer message for the active tab (test/helper wrapper).
+    pub fn next_peer_wake(&mut self) -> Option<Message> {
+        let max_turns = self.config.workers.auto_wake_max_turns;
+        let index = self.active_tab;
+        self.tabs[index].next_peer_wake_with(max_turns)
+    }
+
+    pub fn refresh_peers(&mut self) -> bool {
+        let home = self.home.clone();
+        let index = self.active_tab;
+        self.tabs[index].refresh_peers_with(&home)
     }
 
     pub fn sync_info_from_active(&mut self) {
@@ -1653,12 +2130,13 @@ impl App {
             PickerKind::Session => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let items: Vec<PickerItem> = self
+                let mut items: Vec<PickerItem> = self
                     .sessions
                     .iter()
                     .filter(|meta| !meta.archived && Some(&meta.id) != current_id.as_ref())
                     .map(|meta| session_picker_item(meta, &self.home))
                     .collect();
+                annotate_session_items(&mut items, &self.tabs, self.active_tab);
                 if items.is_empty() {
                     return Err(
                         "No other saved sessions to resume (use /sessions to manage archived ones)"
@@ -1671,8 +2149,9 @@ impl App {
             PickerKind::Sessions => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let items =
+                let mut items =
                     session_manager_items(&self.sessions, current_id.as_deref(), &self.home);
+                annotate_session_items(&mut items, &self.tabs, self.active_tab);
                 if items.is_empty() {
                     return Err("No saved sessions yet".to_string());
                 }
@@ -1742,11 +2221,6 @@ impl App {
         } else {
             None
         }
-    }
-
-    pub fn remove_followup_by_id(&mut self, id: u64) -> Option<QueuedMessage> {
-        let index = self.followups.iter().position(|queued| queued.id == id)?;
-        Some(self.followups.remove(index))
     }
 
     pub fn move_followup(&mut self, index: usize, delta: isize) -> usize {
@@ -1983,194 +2457,6 @@ last edit: {}",
         Ok(())
     }
 
-    pub fn open_jobs_overlay(&mut self) -> Result<(), String> {
-        let Some(info) = self.info.as_ref() else {
-            return Err("No active session".to_string());
-        };
-        let items = crate::model::jobs::job_overlay_items(&info.dir);
-        if items.is_empty() {
-            return Err("No managed jobs in this session".to_string());
-        }
-        self.jobs_overlay = Some(ListOverlay::new(OverlayKind::Jobs, items));
-        self.last_jobs_refresh = Instant::now();
-        Ok(())
-    }
-
-    /// Rebuild the open `/jobs` overlay from disk, keeping filter and selection.
-    pub fn refresh_jobs_overlay(&mut self) -> bool {
-        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
-            return false;
-        };
-        let Some(existing) = self.jobs_overlay.take() else {
-            return false;
-        };
-        let query = existing.query.clone();
-        let selected_label = existing.selected_item().map(|item| item.label.clone());
-        let items = crate::model::jobs::job_overlay_items(&dir);
-        let mut overlay = ListOverlay::new(OverlayKind::Jobs, items);
-        overlay.query = query;
-        overlay.refilter();
-        if let Some(label) = selected_label
-            && let Some(position) = overlay
-                .filtered
-                .iter()
-                .position(|&index| overlay.items[index].label == label)
-        {
-            overlay.selected = position;
-        }
-        self.jobs_overlay = Some(overlay);
-        true
-    }
-
-    /// Open the `/jobs` overlay and optionally preselect one job id.
-    pub fn open_jobs_overlay_select(&mut self, id: Option<u64>) -> Result<(), String> {
-        self.open_jobs_overlay()?;
-        if let Some(id) = id {
-            self.select_job_in_overlay(id);
-        }
-        Ok(())
-    }
-
-    pub fn select_job_in_overlay(&mut self, id: u64) {
-        let prefix = format!("j{id:04}");
-        if let Some(overlay) = self.jobs_overlay.as_mut()
-            && let Some(position) = overlay
-                .filtered
-                .iter()
-                .position(|&index| overlay.items[index].label.starts_with(&prefix))
-        {
-            overlay.selected = position;
-            overlay.detail_scroll = 0;
-        }
-    }
-
-    /// Refresh the fixed jobs strip state from `$SESSION/jobs/`.
-    /// Returns true when the rendered strip changed (caller marks dirty).
-    pub fn refresh_jobs_panel(&mut self) -> bool {
-        let Some(dir) = self.info.as_ref().map(|info| info.dir.clone()) else {
-            let changed = !self.jobs_running.is_empty() || !self.jobs_toasts.is_empty();
-            self.jobs_running.clear();
-            self.jobs_toasts.clear();
-            self.jobs_known.clear();
-            return changed;
-        };
-        let jobs = crate::core::code_mode::jobs::list_jobs(&dir);
-        let now_ms = crate::peering::now_ms();
-        let now = Instant::now();
-        let mut changed = false;
-        let before_toasts = self.jobs_toasts.len();
-        self.jobs_toasts
-            .retain(|toast| now.duration_since(toast.at) < JOB_TOAST_TTL);
-        if self.jobs_toasts.len() != before_toasts {
-            changed = true;
-        }
-        let mut new_running = Vec::new();
-        let mut newly_finished = Vec::new();
-        let mut known = std::collections::HashMap::new();
-        for job in jobs {
-            known.insert(job.id, job.state.to_string());
-            if job.state == "running" {
-                new_running.push(job);
-            } else {
-                let previous = self.jobs_known.get(&job.id).map(String::as_str);
-                let transition = previous == Some("running");
-                let fresh = previous.is_none()
-                    && job
-                        .finished_at_ms
-                        .is_some_and(|finished| now_ms.saturating_sub(finished) < 2_000);
-                if transition || fresh {
-                    newly_finished.push(job);
-                }
-            }
-        }
-        if self.jobs_running.len() != new_running.len()
-            || self
-                .jobs_running
-                .iter()
-                .zip(&new_running)
-                .any(|(old, new)| {
-                    old.id != new.id
-                        || old.state != new.state
-                        || old.elapsed_s != new.elapsed_s
-                        || old.command != new.command
-                        || old.lifetime != new.lifetime
-                })
-        {
-            changed = true;
-        }
-        self.jobs_running = new_running;
-        self.jobs_known = known;
-        if !newly_finished.is_empty() {
-            changed = true;
-            let mut notices = Vec::new();
-            for job in newly_finished {
-                if !self.jobs_toasts.iter().any(|toast| toast.job.id == job.id) {
-                    self.jobs_toasts.push(JobToast {
-                        job: job.clone(),
-                        at: now,
-                    });
-                }
-                notices.push(format!(
-                    "job j{:04} {} · {}",
-                    job.id,
-                    if job.state == "exited" {
-                        "finished"
-                    } else {
-                        "stopped"
-                    },
-                    crate::model::jobs::job_status_text(&job)
-                ));
-            }
-            if self.jobs_toasts.len() > 4 {
-                let drop_count = self.jobs_toasts.len() - 4;
-                self.jobs_toasts.drain(..drop_count);
-            }
-            if self.running.is_none() {
-                let notice = match notices.len() {
-                    0 => String::new(),
-                    1 => notices.remove(0),
-                    n => format!("{} · {n} jobs finished", notices.remove(0)),
-                };
-                if !notice.is_empty() {
-                    self.notice(notice);
-                }
-            }
-        }
-        changed
-    }
-
-    /// Cancel the running job selected in the `/jobs` overlay.
-    pub fn cancel_selected_job(&mut self) -> bool {
-        let Some(item) = self
-            .jobs_overlay
-            .as_ref()
-            .and_then(ListOverlay::selected_item)
-            .cloned()
-        else {
-            return false;
-        };
-        if !item.badge.starts_with('●') {
-            self.notice("Selected job is not running");
-            return false;
-        }
-        let id = item
-            .label
-            .strip_prefix('j')
-            .and_then(|rest| rest.get(..4))
-            .and_then(|digits| digits.parse::<u64>().ok());
-        let Some(id) = id else {
-            return false;
-        };
-        let Some(control) = self.jobs_control.clone() else {
-            self.notice("Job control unavailable");
-            return false;
-        };
-        control.cancel(id);
-        self.notice(format!("cancel requested for job j{id:04}"));
-        self.refresh_jobs_overlay();
-        true
-    }
-
     pub fn open_stats_overlay(&mut self) -> Result<(), String> {
         let Some(info) = self.info.as_ref() else {
             return Err("No active session".to_string());
@@ -2339,23 +2625,6 @@ last edit: {}",
         }
     }
 
-    pub fn finish_active_turn(&mut self, status: &str) {
-        let duration_ms = self
-            .running
-            .as_ref()
-            .map(|running| running.started.elapsed().as_millis() as u64)
-            .unwrap_or(0);
-        let active = self
-            .items
-            .iter()
-            .rposition(|item| matches!(item, Item::Turn(turn) if turn.running));
-        if let Some(index) = active
-            && let Some(Item::Turn(turn)) = self.items.get_mut(index)
-        {
-            turn.finish(status, duration_ms);
-        }
-    }
-
     /// Rebuild the open `/sessions` overlay in place after archive/delete.
     pub fn refresh_sessions_picker(
         &mut self,
@@ -2364,7 +2633,8 @@ last edit: {}",
     ) -> Result<(), String> {
         self.refresh_sessions();
         let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-        let items = session_manager_items(&self.sessions, current_id.as_deref(), &self.home);
+        let mut items = session_manager_items(&self.sessions, current_id.as_deref(), &self.home);
+        annotate_session_items(&mut items, &self.tabs, self.active_tab);
         if items.is_empty() {
             self.picker = None;
             return Err("No saved sessions left".to_string());
@@ -2537,11 +2807,6 @@ last edit: {}",
                 Ok(format!("tool set to {value}"))
             }
             PickerKind::Session | PickerKind::Sessions => {
-                if self.active.is_none() {
-                    return Err(
-                        "Wait for the current turn to finish before switching sessions".to_string(),
-                    );
-                }
                 if self
                     .info
                     .as_ref()
@@ -2549,32 +2814,7 @@ last edit: {}",
                 {
                     return Ok("Already in this session".to_string());
                 }
-                let mut session = Session::open(&self.home, value)
-                    .map_err(|error| format!("cannot open session: {error}"))?;
-                if session.meta.archived {
-                    session
-                        .set_archived(false)
-                        .map_err(|error| format!("unarchive failed: {error}"))?;
-                }
-                let runtime = session
-                    .runtime(&self.extra_dirs)
-                    .map_err(|error| format!("cannot start runtime: {error}"))?;
-                let peer = session
-                    .open_peer(&self.home)
-                    .map_err(|error| format!("cannot join peers: {error}"))?;
-                let title = session.meta.title.clone();
-                self.install_session(
-                    Handle {
-                        session,
-                        runtime,
-                        peer,
-                    },
-                    true,
-                )?;
-                Ok(format!(
-                    "resumed {title} ({})",
-                    value.chars().take(8).collect::<String>()
-                ))
+                self.open_session_by_id(value)
             }
             PickerKind::Context | PickerKind::Queue => Ok(String::new()),
         }
@@ -2601,64 +2841,8 @@ last edit: {}",
         }
     }
 
-    /// Newest unread peer message that has not yet auto-woken this session.
-    /// Each message wakes at most once; failed/cancelled turns keep it unread
-    /// for manual handling but do not loop forever.
-    pub fn next_peer_wake(&mut self) -> Option<Message> {
-        let dir = self.info.as_ref()?.dir.clone();
-        self.peer_inbox.next_wake(
-            self.running.is_some(),
-            self.config.workers.auto_wake_max_turns,
-            &dir,
-        )
-    }
-
-    pub fn refresh_peers(&mut self) -> bool {
-        let Some(info) = &self.info else {
-            self.peer_inbox.members.clear();
-            self.peer_inbox.messages.clear();
-            return false;
-        };
-        let cwd = info.cwd.clone();
-        let session_id = info.session_id.clone();
-        let (new_messages, changed) = self.peer_inbox.refresh(&self.home, &cwd, &session_id);
-        for message in new_messages {
-            self.items.push(Item::PeerMessage {
-                from: peer_message_label(&message),
-                text: message.text,
-            });
-            self.view.auto_scroll = true;
-        }
-        self.last_peer_refresh = Instant::now();
-        changed
-    }
-
     pub fn refresh_sessions(&mut self) {
         self.sessions = Session::list(&self.home).unwrap_or_default();
-    }
-
-    pub fn refresh_context(&mut self) {
-        let Some(info) = &self.info else {
-            self.context_items.clear();
-            return;
-        };
-        let path = info.dir.join("transcript.json");
-        match std::fs::read(&path)
-            .ok()
-            .map(|bytes| ContextFile::parse(&bytes))
-        {
-            Some(Ok(context)) => {
-                self.context_items = context.items;
-                self.context_error = None;
-            }
-            Some(Err(error)) => {
-                self.context_error = Some(error);
-            }
-            None => {
-                self.context_items.clear();
-                self.context_error = Some("transcript.json has not been written yet".to_string());
-            }
-        }
     }
 
     pub fn current_model(&self) -> Option<String> {
@@ -2718,10 +2902,6 @@ last edit: {}",
                 .and_then(|info| info.context_window)
         });
         Ok(message)
-    }
-
-    pub fn apply_event(&mut self, event: AgentEvent) {
-        crate::model::event::apply_event(self, event);
     }
 
     pub fn toggle_cells(&mut self) {
@@ -3099,6 +3279,85 @@ mod slash_tests {
             tx,
             PathBuf::from("/tmp"),
         )
+    }
+
+    #[test]
+    fn session_tabs_keep_state_and_switch_without_dropping_handles() {
+        use crate::core::code_mode::CodeModeRuntime;
+        use crate::host::{Config, Home, Session};
+        use crate::tui::state::{App, Handle, Item};
+        use std::collections::BTreeMap;
+        use std::sync::mpsc::channel;
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = Home::at(temp.path().join("home"));
+        let make_handle = |title: &str| -> Handle {
+            let session =
+                Session::create(&home, temp.path(), Some(title), Some("bash"), None).unwrap();
+            let runtime = CodeModeRuntime::new(temp.path(), &session.dir, BTreeMap::new()).unwrap();
+            let peer = session.open_peer(&home).unwrap();
+            Handle {
+                session,
+                runtime,
+                peer,
+            }
+        };
+        let (tx, _rx) = channel();
+        let mut app = App::new(
+            home.clone(),
+            Config::default(),
+            Vec::new(),
+            tx,
+            temp.path().to_path_buf(),
+        );
+        let h1 = make_handle("first");
+        let id1 = h1.session.meta.id.clone();
+        app.open_session_tab(h1, true).unwrap();
+        assert_eq!(app.tabs.len(), 1);
+        app.items.push(Item::User {
+            text: "first tab content".into(),
+            images: Vec::new(),
+        });
+        app.insert_str("draft one");
+        let h2 = make_handle("second");
+        let id2 = h2.session.meta.id.clone();
+        app.open_session_tab(h2, true).unwrap();
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert!(
+            app.items.is_empty(),
+            "new tab starts with its own transcript"
+        );
+        app.items.push(Item::User {
+            text: "second tab content".into(),
+            images: Vec::new(),
+        });
+        // Switching keeps each tab's transcript and composer draft.
+        assert!(app.switch_tab(0));
+        assert_eq!(app.active_tab, 0);
+        assert!(
+            app.items
+                .iter()
+                .any(|item| matches!(item, Item::User { text, .. } if text == "first tab content"))
+        );
+        assert_eq!(app.composer_text(), "draft one");
+        // Selecting an already-open session switches instead of adding a tab.
+        assert!(app.switch_tab(1));
+        let message = app.open_session_by_id(&id1).unwrap();
+        assert!(message.starts_with("switched to"), "message={message}");
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.tabs.len(), 2);
+        // Attention is cleared when a tab becomes active.
+        app.tabs[1].attention = true;
+        assert!(app.switch_tab(1));
+        assert!(!app.tabs[1].attention);
+        // Closing a tab removes only that session.
+        app.switch_tab(0);
+        app.remove_tab(0);
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.tab_index_by_session(&id2), Some(0));
+        assert_eq!(app.tab_index_by_session(&id1), None);
     }
 
     #[cfg(unix)]

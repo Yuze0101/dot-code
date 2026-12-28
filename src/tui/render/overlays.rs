@@ -3,10 +3,11 @@
 use super::*;
 
 pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
+    let tab_index = app.active_tab.min(app.tabs.len().saturating_sub(1));
     let Some(picker) = app.picker.as_ref() else {
         return;
     };
-    let click_regions = &mut app.view.click_regions;
+    let click_regions = &mut app.tabs[tab_index].view.click_regions;
     let max_height = area.height.saturating_sub(4).min(area.height).max(1);
     let list_cap = max_height.saturating_sub(5).max(1) as usize;
     let list_rows = picker.filtered.len().clamp(1, list_cap) as u16;
@@ -106,16 +107,18 @@ pub(super) fn draw_picker(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 pub(super) fn draw_list_overlay(frame: &mut Frame, area: Rect, app: &mut App) {
-    let Some(overlay) = app
+    let tab_index = app.active_tab.min(app.tabs.len().saturating_sub(1));
+    let tab = &mut app.tabs[tab_index];
+    let Some(overlay) = tab
         .peers_overlay
         .as_ref()
-        .or(app.stats_overlay.as_ref())
-        .or(app.help_overlay.as_ref())
-        .or(app.jobs_overlay.as_ref())
+        .or(tab.stats_overlay.as_ref())
+        .or(tab.help_overlay.as_ref())
+        .or(tab.jobs_overlay.as_ref())
     else {
         return;
     };
-    let click_regions = &mut app.view.click_regions;
+    let click_regions = &mut tab.view.click_regions;
     draw_list_overlay_inner(frame, area, overlay, click_regions);
 }
 

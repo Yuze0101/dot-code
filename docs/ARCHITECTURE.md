@@ -308,8 +308,15 @@ reading at the `ESC[5n` reply), then `drain_terminal_replies` discards tty bytes
 the following 250 ms — otherwise late replies (e.g. kitty `ESC_Gi=31;OK ESC\\`) stay queued and
 the event loop parses them as typed keys.
 
-Ratatui 0.30 + Crossterm 0.29; `App` owns an idle `Handle { Session, CodeModeRuntime,
-PeerSession }`. On submit the handle moves to a worker thread running `Session::run_turn`; events
+Ratatui 0.30 + Crossterm 0.29; `App` holds `tabs: Vec<SessionTab>` and derefs to the active tab
+(`SessionTab` owns the per-session `Handle { Session, CodeModeRuntime, PeerSession }`, running turn,
+transcript/composer/view/overlays/jobs/peer state). `/sessions`, `/resume <id>` and `/new` open or
+switch tabs without `require_idle`; a background tab's turn keeps running, `WorkerEvent::Agent`
+carries its `session_id` so events and `Done`/`UserCell` handles route back to that tab, and the
+active tab can start its own turn concurrently (each tab has its own runtime/workers/jobs/peer
+session). The `/sessions` picker annotates open sessions with live status (`tab N ● running /
+✓ new / open`) and switches to the selected one; switching clears unseen markers and never drops
+a Handle. Peer wake and jobs/peer polling run per tab. On submit the handle moves to a worker thread running `Session::run_turn`; events
 return through an mpsc channel while the UI stays responsive, supports cancel (`CancelToken`), and
 streams follow-ups mid-turn through a shared queue (delivered before the next tool call/step),
 rendered Codex-style above the composer with actual message previews and `Shift+←`/`Alt+↑`
@@ -402,7 +409,8 @@ from any directory.
 - Provider support is magpie-only (no in-app OAuth/key management); Responses is the default
   API shape, Chat and Anthropic clients are ported and available through the same `Connection`.
 - Code-mode v1 is Bash, JavaScript (no TypeScript), SQL; OCaml/Starlark/C++ are intentionally out.
-- TUI client is single active session per process (multi-session concurrency = multiple processes
-  + peering).
+- TUI renders one active session at a time (multiple sessions open as tabs in one process; each
+  tab's Handle/runtime/workers run independently, one writer per session `.lock`). Desktop/remote
+  clients cannot attach to the same live session yet (no shared owner/daemon).
 - ACP has no MCP bridge, image prompts, or historical replay; Windows/macOS CI jobs are defined
   but only Linux has been exercised locally in this environment.

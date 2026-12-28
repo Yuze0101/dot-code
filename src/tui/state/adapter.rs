@@ -4,6 +4,35 @@ use super::*;
 
 pub use crate::model::history::history_from_session;
 
+/// Annotate session picker rows with live tab state (open / running / unseen).
+pub(super) fn annotate_session_items(
+    items: &mut [PickerItem],
+    tabs: &[super::SessionTab],
+    active_tab: usize,
+) {
+    for (index, tab) in tabs.iter().enumerate() {
+        let Some(info) = tab.info.as_ref() else {
+            continue;
+        };
+        let status = if tab.running.is_some() {
+            "● running"
+        } else if tab.attention {
+            "✓ new"
+        } else {
+            "open"
+        };
+        for item in items.iter_mut() {
+            if item.value == info.session_id {
+                item.detail
+                    .push_str(&format!(" · tab {} {status}", index + 1));
+                if index == active_tab && !item.label.contains("(current)") {
+                    item.label.push_str("  (active)");
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn session_manager_items(
     sessions: &[SessionMeta],
     current_id: Option<&str>,
