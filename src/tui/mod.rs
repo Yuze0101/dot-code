@@ -1155,19 +1155,6 @@ fn confirm_picker(app: &mut App) {
     if matches!(kind, PickerKind::Context) {
         return;
     }
-    if kind == PickerKind::Queue {
-        if let Some(item) = picker.selected_item()
-            && let Ok(index) = item.value.parse::<usize>()
-            && let Some(draft) = remove_followup_at(app, index)
-        {
-            app.set_composer_draft(&draft.text, draft.images);
-            app.notice(format!(
-                "editing queued message #{} in composer (Ctrl+Enter steers now)",
-                index + 1
-            ));
-        }
-        return;
-    }
     if let Some(item) = picker.selected_item() {
         let value = item.value.clone();
         let label = item.label.clone();
@@ -1179,38 +1166,6 @@ fn confirm_picker(app: &mut App) {
             }
             Err(error) => app.notice(format!("{error} ({label})")),
         }
-    }
-}
-
-fn queue_move(app: &mut App, delta: isize) {
-    let Some(index) = app
-        .picker
-        .as_ref()
-        .and_then(|picker| picker.selected_item())
-        .and_then(|item| item.value.parse::<usize>().ok())
-    else {
-        return;
-    };
-    let query = app
-        .picker
-        .as_ref()
-        .map(|picker| picker.query.clone())
-        .unwrap_or_default();
-    let moved_id = app
-        .followups
-        .get(index.min(app.followups.len().saturating_sub(1)))
-        .map(|queued| queued.id);
-    let target = app.move_followup(index, delta);
-    if let (Some(id), Some(queue)) = (
-        moved_id,
-        app.running
-            .as_ref()
-            .and_then(|running| running.queue.clone()),
-    ) {
-        queue.move_id(id, delta);
-    }
-    if let Err(error) = app.refresh_queue_picker(query, target) {
-        app.notice(error);
     }
 }
 
@@ -1237,36 +1192,6 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
             app.pending_delete = None;
         }
         KeyCode::Enter if !ctrl && !alt => confirm_picker(app),
-        KeyCode::Enter if (ctrl || alt) && kind == Some(PickerKind::Queue) => {
-            let Some(index) = app
-                .picker
-                .as_ref()
-                .and_then(|picker| picker.selected_item())
-                .and_then(|item| item.value.parse::<usize>().ok())
-            else {
-                return;
-            };
-            if send_queued_as_steer(app, index) {
-                let query = app
-                    .picker
-                    .as_ref()
-                    .map(|picker| picker.query.clone())
-                    .unwrap_or_default();
-                let prefer = index.min(app.followups.len().saturating_sub(1));
-                if let Err(error) = app.refresh_queue_picker(query, prefer) {
-                    app.picker = None;
-                    app.notice(error);
-                }
-            } else {
-                app.notice("No running turn to steer");
-            }
-        }
-        KeyCode::Up if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
-            queue_move(app, -1);
-        }
-        KeyCode::Down if (alt || ctrl) && kind == Some(PickerKind::Queue) => {
-            queue_move(app, 1);
-        }
         KeyCode::Char('a') if archive_key => {
             if kind != Some(PickerKind::Sessions) {
                 return;
@@ -1343,7 +1268,7 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                 if app.info.as_ref().is_some_and(|info| info.session_id == id) {
                     app.pending_delete = None;
                     app.notice(
-                        "Cannot delete the active session; switch with /new or /resume first",
+                        "Cannot delete the active session; switch with /new or /sessions first",
                     );
                     return;
                 }
@@ -1380,29 +1305,6 @@ fn handle_picker_key(app: &mut App, key: KeyEvent, ctrl: bool, alt: bool) {
                     app.notice(format!(
                         "Press Ctrl+D or Delete again to permanently delete {label}"
                     ));
-                }
-            }
-            Some(PickerKind::Queue) => {
-                let Some(index) = app
-                    .picker
-                    .as_ref()
-                    .and_then(|picker| picker.selected_item())
-                    .and_then(|item| item.value.parse::<usize>().ok())
-                else {
-                    return;
-                };
-                let query = app
-                    .picker
-                    .as_ref()
-                    .map(|picker| picker.query.clone())
-                    .unwrap_or_default();
-                app.pending_delete = None;
-                remove_followup_at(app, index);
-                let prefer = index.min(app.followups.len().saturating_sub(1));
-                if let Err(error) = app.refresh_queue_picker(query, prefer) {
-                    app.notice(error);
-                } else {
-                    app.notice(format!("removed queued message #{}", index + 1));
                 }
             }
             _ => {}
@@ -1490,7 +1392,7 @@ fn submit(app: &mut App) {
     if app.running.is_some() {
         enqueue_followup(app, text, images);
         app.notice(
-            "queued follow-up for the next tool call (Ctrl+Enter steers now; /queue manages)",
+            "queued follow-up for the next tool call (Ctrl+Enter steers now)",
         );
     } else {
         start_turn(app, text, images);

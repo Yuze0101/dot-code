@@ -281,7 +281,7 @@ Module map:
 | module | responsibility |
 |---|---|
 | `lib.rs` | `run`, event loop, key/mouse/paste input, turn-worker dispatch (`start_turn`), `TuiOptions` |
-| `commands.rs` | slash-command dispatcher plus one function per command (`/help` … `/refresh`) |
+| `commands.rs` | slash-command dispatcher (canonical names + aliases), per-command handlers, table-generated `/help`, nearest-command suggestions for unknown slash input |
 | `state/mod.rs` | `App` (session/transcript/peering/metrics state, 47 fields) with `Composer`, `ViewState`, `PointerState` sub-structs; item, overlay and picker models; state mutations |
 | `state/adapter.rs` | domain → view-model rows: `history_from_session`, session/context picker rows |
 | `render/mod.rs` | `draw` entry, shared styles and text helpers, header, hover highlight, screen capture for selection copy |
@@ -310,7 +310,8 @@ the event loop parses them as typed keys.
 
 Ratatui 0.30 + Crossterm 0.29; `App` holds `tabs: Vec<SessionTab>` and derefs to the active tab
 (`SessionTab` owns the per-session `Handle { Session, CodeModeRuntime, PeerSession }`, running turn,
-transcript/composer/view/overlays/jobs/peer state). `/sessions`, `/resume <id>` and `/new` open or
+transcript/composer/view/overlays/jobs/peer state). `/sessions` (`/sessions <id|prefix>`, alias
+`/resume`; no arg opens the session manager) and `/new` open or
 switch tabs without `require_idle`; a background tab's turn keeps running, `WorkerEvent::Agent`
 carries its `session_id` so events and `Done`/`UserCell` handles route back to that tab, and the
 active tab can start its own turn concurrently (each tab has its own runtime/workers/jobs/peer
@@ -366,8 +367,8 @@ contextual or shows transient notices. Overlays: `/peers` (sectioned Peers/Event
 with filter/detail), `/jobs` (managed jobs: Running/Finished sections, filter, output tail detail with a
 scrollbar when it overflows (`Ctrl+↑↓` scrolls), `Delete` cancels the selected running job,
 refreshed every 500ms while open), `/stats` (KPI cards + charts + recent turns; `/stats text` plain summary),
-`/queue` (edit/reorder/send-next/delete), session/model/effort/tool/context pickers, slash
-palette, and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
+session/model/effort/tool/context pickers, the slash palette (curated order, prefix/alias
+ranking, hidden aliases), and live `Ctrl+F`/`/find` search; overlays/pickers/palette render as full-width bottom
 sheets using the composer slab background. Mouse drag selection copies text (wide-glyph-aware,
 native clipboard or OSC 52); clicks toggle turn/activity/reasoning/cell folds and overlay rows.
 Transcript rendering is cached per item/width (`RenderCache` keyed by full `TurnView` state);

@@ -104,15 +104,15 @@ session is notified; after-the-fact overlaps are reported too. Worker cells get
 ## TUI
 
 `dot-code` (or `dot-code tui [--session ID] [--cwd PATH] [--tool auto] [--model ID]`) opens the
-Claude-Code-style TUI. Open sessions are kept as tabs in one process: `/sessions`, `/resume` or
-`/new` switch/open tabs without interrupting a running turn in another tab (run turns
-concurrently; each tab keeps its own transcript, composer draft, worker runtime, jobs and peer
-session). `/sessions` annotates open sessions with live status (`tab N ● running / ✓ new / open`)
-and switches to the selected one.
+Claude-Code-style TUI. Open sessions are kept as tabs in one process: `/sessions` (aliases
+`/resume` and `/ls`; `/sessions <id|prefix>` switches/resumes directly) or `/new` switch/open tabs
+without interrupting a running turn in another tab (run turns concurrently; each tab keeps its own
+transcript, composer draft, worker runtime, jobs and peer session). `/sessions` annotates open
+sessions with live status (`tab N ● running / ✓ new / open`) and switches to the selected one.
 
 TUI features: collapsible turns/activities/diffs, streaming Markdown, a composer slab,
 the `/` command palette, overlays (`/model` F2, `/effort` F3, `/tool` F4, `/context`,
-`/peers`, `/jobs`, `/stats`, `/queue`, `/sessions`, `/resume`, `/help`), mouse selection auto-copy,
+`/peers`, `/jobs`, `/stats`, `/sessions`, `/help`), mouse selection auto-copy,
 inline images and a Braille `dot code` welcome wordmark.
 
 Above the composer, a running turn shows a background-free thinking row (with a blank row
@@ -133,18 +133,21 @@ the draft. If a terminal maps Ctrl+Enter to plain Enter, pressing Enter on an em
 queued messages also steers the next one. Steers interrupt the in-flight model response or tool call at
 once, append the message to `transcript.json` as a user message, and continue the turn (or start
 the next turn if the current one already ended). `↑/↓` on an empty composer recalls input
-history. `/queue` manages queued follow-ups (Enter edits, Alt+↑↓ reorders, Ctrl+Enter steers the
-selected one now).
+history.
 
 On TUI startup dot-code checks GitHub releases in the background (cached for 24h, failures
 cached for 1h) and shows an `↑ vX update` indicator plus a one-time notice when a newer version
 is available. Disable it with `"check_updates": false` in `~/.dot-code/config.json` or
 `DOT_CODE_NO_UPDATE_CHECK=1`.
 
-Slash commands: `/help`, `/new`, `/sessions`, `/resume`, `/rename`, `/rm`, `/archive`,
-`/unarchive`, `/model`, `/effort`, `/tool`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`,
-`/drop [title]`, `/restore`, `/stats [text]`, `/find <text>`, `/queue`, `/peers`, `/swarm <task>`,
-`/say <id> <text>`, `/refresh`, `/quit`.
+Slash commands: `/help` (`/?`), `/sessions [id|prefix]` (aliases `/resume`, `/ls`; no arg opens the
+session manager, Ctrl+A toggles archive/unarchive), `/new [title]`, `/rename <title>`,
+`/rm [id|prefix]` (alias `/delete`), `/drop [title]`, `/model [id]`, `/effort [level]`,
+`/tool [mode]`, `/window <size|off>`, `/run <tool> <code>`, `/context`, `/clear`, `/restore`,
+`/stats [text]`, `/find <text>` (alias `/search`), `/peers`, `/swarm <task>`, `/jobs`,
+`/refresh` (alias `/reload`), `/quit` (aliases `/exit`, `/q`).
+`/help` is generated from the command table; the palette ranks name/alias prefix matches first,
+accepts aliases, and an unknown slash command suggests the nearest command instead of reaching the model.
 
 Swarm/shared-field mode is always on: every session joins the worktree field in the same
 checkout. `/swarm <task>` submits a task with swarm guidance; the model assesses difficulty and

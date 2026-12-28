@@ -42,7 +42,7 @@ impl SteerQueue {
         }
     }
 
-    /// Remove a queued message by id (used when /queue edits, deletes or steers it).
+    /// Remove a queued message by id (used when a queued message is withdrawn or steered).
     pub fn remove_id(&self, id: u64) -> Option<SteerMessage> {
         let mut queue = self.inner.lock().ok()?;
         let position = queue.iter().position(|message| message.id == Some(id))?;

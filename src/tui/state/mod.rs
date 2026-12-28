@@ -182,199 +182,202 @@ impl QueuedMessage {
         }
     }
 
-    pub fn preview(&self) -> String {
-        let first = self.text.lines().next().unwrap_or("").trim();
-        let mut preview: String = first.chars().take(72).collect();
-        if !self.images.is_empty() {
-            let marker = format!(
-                "[{} image{}]",
-                self.images.len(),
-                if self.images.len() == 1 { "" } else { "s" }
-            );
-            preview = if preview.is_empty() {
-                marker
-            } else {
-                format!("{marker} {preview}")
-            };
-        }
-        preview
-    }
-
-    pub fn detail(&self) -> String {
-        if self.images.is_empty() {
-            return self.text.clone();
-        }
-        let names = self
-            .images
-            .iter()
-            .map(|image| image.name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("images: {names}\n{}", self.text)
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct SlashCommand {
     pub name: &'static str,
+    pub aliases: &'static [&'static str],
     pub usage: &'static str,
     pub description: &'static str,
+    /// True when completion should append a space for a required argument.
     pub takes_arg: bool,
 }
 
+impl SlashCommand {
+    pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        std::iter::once(self.name).chain(self.aliases.iter().copied())
+    }
+
+    pub fn matches_name(&self, name: &str) -> bool {
+        self.names()
+            .any(|candidate| candidate.eq_ignore_ascii_case(name))
+    }
+}
+
+pub fn find_slash_command(name: &str) -> Option<&'static SlashCommand> {
+    SLASH_COMMANDS
+        .iter()
+        .find(|command| command.matches_name(name))
+}
+
+/// Lower is better: exact canonical, prefix canonical, substring canonical,
+/// then the same qualities for aliases. Used to rank palette matches.
+fn slash_name_match_rank(command: &SlashCommand, needle: &str) -> Option<u8> {
+    let mut best: Option<u8> = None;
+    for (position, name) in command.names().enumerate() {
+        let lower = name.to_lowercase();
+        let quality = if lower == needle {
+            0
+        } else if lower.starts_with(needle) {
+            1
+        } else if lower.contains(needle) {
+            2
+        } else {
+            continue;
+        };
+        let rank = quality + if position == 0 { 0 } else { 3 };
+        best = Some(best.map_or(rank, |current| current.min(rank)));
+    }
+    best
+}
+
+/// Curated palette order: frequently used commands first. Aliases are hidden
+/// from the list but matched (and completed to the canonical name).
 pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "help",
+        aliases: &["?"],
         usage: "/help",
         description: "show all commands and key bindings",
         takes_arg: false,
     },
     SlashCommand {
+        name: "sessions",
+        aliases: &["resume", "ls"],
+        usage: "/sessions [id|prefix]",
+        description: "switch/open session tabs, resume or manage saved sessions",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "new",
+        aliases: &[],
+        usage: "/new [title]",
+        description: "open a new session tab in this workspace",
+        takes_arg: false,
+    },
+    SlashCommand {
         name: "model",
-        usage: "/model",
-        description: "pick a magpie model (also F2)",
+        aliases: &[],
+        usage: "/model [id]",
+        description: "pick or set a magpie model (also F2)",
         takes_arg: false,
     },
     SlashCommand {
         name: "effort",
-        usage: "/effort",
-        description: "pick reasoning effort (also F3)",
+        aliases: &[],
+        usage: "/effort [level]",
+        description: "pick or set reasoning effort (also F3)",
         takes_arg: false,
     },
     SlashCommand {
         name: "tool",
-        usage: "/tool",
+        aliases: &[],
+        usage: "/tool [mode]",
         description: "pick code mode auto/bash/javascript/sql (also F4)",
         takes_arg: false,
     },
     SlashCommand {
+        name: "context",
+        aliases: &[],
+        usage: "/context",
+        description: "browse transcript items; Ctrl+D/Delete removes one",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "clear",
+        aliases: &[],
+        usage: "/clear",
+        description: "clear transcript and start a fresh context",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "stats",
+        aliases: &[],
+        usage: "/stats [text]",
+        description: "open the harness metrics overlay (/stats text prints)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "jobs",
+        aliases: &[],
+        usage: "/jobs",
+        description: "manage managed jobs (suspended jobs, output tail, cancel)",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "peers",
+        aliases: &[],
+        usage: "/peers",
+        description: "browse peers, messages and conflict alerts",
+        takes_arg: false,
+    },
+    SlashCommand {
+        name: "swarm",
+        aliases: &[],
+        usage: "/swarm <task>",
+        description: "start a swarm task (model decides how many workers to spawn)",
+        takes_arg: true,
+    },
+    SlashCommand {
+        name: "find",
+        aliases: &["search"],
+        usage: "/find <text>",
+        description: "search transcript; Ctrl+F also opens the search bar",
+        takes_arg: true,
+    },
+    SlashCommand {
         name: "window",
+        aliases: &[],
         usage: "/window <size|off>",
         description: "override context window for the model meter (e.g. 200k, 1m)",
         takes_arg: true,
     },
     SlashCommand {
         name: "run",
+        aliases: &[],
         usage: "/run <tool> <code>",
         description: "run a cell directly in the live notebook",
         takes_arg: true,
     },
     SlashCommand {
-        name: "context",
-        usage: "/context",
-        description: "browse transcript items; Ctrl+D/Delete removes one",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "drop",
-        usage: "/drop [title]",
-        description: "delete this session and start a new one",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "clear",
-        usage: "/clear",
-        description: "clear transcript and start a fresh context",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "restore",
-        usage: "/restore",
-        description: "restore transcript.json from last_good.json",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "stats",
-        usage: "/stats",
-        description: "open the harness metrics overlay (/stats text prints)",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "find",
-        usage: "/find <text>",
-        description: "search transcript; Ctrl+F also opens the search bar",
-        takes_arg: true,
-    },
-    SlashCommand {
-        name: "queue",
-        usage: "/queue",
-        description: "manage queued follow-up messages",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "swarm",
-        usage: "/swarm <task>",
-        description: "start a swarm task (model decides how many workers to spawn)",
-        takes_arg: true,
-    },
-    SlashCommand {
-        name: "peers",
-        usage: "/peers",
-        description: "browse peers, messages and conflict alerts",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "jobs",
-        usage: "/jobs",
-        description: "manage managed jobs (suspended jobs, output tail, cancel)",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "say",
-        usage: "/say <id> <text>",
-        description: "send a message to a peer session",
-        takes_arg: true,
-    },
-    SlashCommand {
-        name: "sessions",
-        usage: "/sessions",
-        description: "switch/open session tabs or manage saved sessions",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "new",
-        usage: "/new [title]",
-        description: "open a new session tab in this workspace",
-        takes_arg: false,
-    },
-    SlashCommand {
-        name: "resume",
-        usage: "/resume [id|prefix]",
-        description: "pick a non-archived session to resume (or /resume <id>)",
-        takes_arg: false,
-    },
-    SlashCommand {
         name: "rename",
+        aliases: &[],
         usage: "/rename <title>",
         description: "rename the current session",
         takes_arg: true,
     },
     SlashCommand {
         name: "rm",
-        usage: "/rm <id|prefix>",
-        description: "delete a saved session",
-        takes_arg: true,
+        aliases: &["delete"],
+        usage: "/rm [id|prefix]",
+        description: "delete a saved session (no id opens the sessions picker)",
+        takes_arg: false,
     },
     SlashCommand {
-        name: "archive",
-        usage: "/archive [id]",
-        description: "archive the current or a named session",
-        takes_arg: true,
+        name: "drop",
+        aliases: &[],
+        usage: "/drop [title]",
+        description: "delete this session and start a new one",
+        takes_arg: false,
     },
     SlashCommand {
-        name: "unarchive",
-        usage: "/unarchive <id>",
-        description: "show an archived session again",
-        takes_arg: true,
+        name: "restore",
+        aliases: &[],
+        usage: "/restore",
+        description: "restore transcript.json from last_good.json",
+        takes_arg: false,
     },
     SlashCommand {
         name: "refresh",
+        aliases: &["reload"],
         usage: "/refresh",
-        description: "refresh models, sessions, peers and context",
+        description: "refresh models, sessions, peers, jobs and context",
         takes_arg: false,
     },
     SlashCommand {
         name: "quit",
+        aliases: &["exit", "q"],
         usage: "/quit",
         description: "leave the TUI",
         takes_arg: false,
@@ -386,10 +389,8 @@ pub enum PickerKind {
     Model,
     Effort,
     Tool,
-    Session,
     Sessions,
     Context,
-    Queue,
 }
 
 impl PickerKind {
@@ -398,10 +399,8 @@ impl PickerKind {
             Self::Model => "Select model",
             Self::Effort => "Select reasoning effort",
             Self::Tool => "Select code mode",
-            Self::Session => "Resume session",
             Self::Sessions => "Sessions",
             Self::Context => "Context",
-            Self::Queue => "Queued messages",
         }
     }
 
@@ -412,9 +411,6 @@ impl PickerKind {
             }
             Self::Context => {
                 " ↑↓ select · Ctrl+D or Delete removes the item · /restore restores last_good.json · Esc close"
-            }
-            Self::Queue => {
-                " ↑↓ select · Enter edit · Alt+↑↓ reorder · Ctrl+Enter send next · Ctrl+D/Delete remove · Esc close"
             }
             _ => {
                 " ↑↓ / PgUp PgDn select · type to filter · Backspace edit · Enter apply · Esc cancel"
@@ -1989,14 +1985,31 @@ impl App {
             return None;
         }
         let needle = rest.to_lowercase();
-        Some(
-            SLASH_COMMANDS
+        if needle.is_empty() {
+            return Some(SLASH_COMMANDS.iter().collect());
+        }
+        let mut ranked: Vec<(u8, usize, &'static SlashCommand)> = SLASH_COMMANDS
+            .iter()
+            .enumerate()
+            .filter_map(|(index, command)| {
+                slash_name_match_rank(command, &needle).map(|rank| (rank, index, command))
+            })
+            .collect();
+        if ranked.is_empty() {
+            // Descriptions are a fallback only: `/mod` must prefer `/model`
+            // instead of also matching every command mentioning "mode".
+            ranked = SLASH_COMMANDS
                 .iter()
-                .filter(|command| {
-                    needle.is_empty()
-                        || command.name.to_lowercase().contains(&needle)
-                        || command.usage.to_lowercase().contains(&needle)
-                })
+                .enumerate()
+                .filter(|(_, command)| command.description.to_lowercase().contains(&needle))
+                .map(|(index, command)| (0, index, command))
+                .collect();
+        }
+        ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+        Some(
+            ranked
+                .into_iter()
+                .map(|(_, _, command)| command)
                 .collect(),
         )
     }
@@ -2127,25 +2140,6 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Tool, items, Some(current)));
                 Ok(())
             }
-            PickerKind::Session => {
-                self.refresh_sessions();
-                let current_id = self.info.as_ref().map(|info| info.session_id.clone());
-                let mut items: Vec<PickerItem> = self
-                    .sessions
-                    .iter()
-                    .filter(|meta| !meta.archived && Some(&meta.id) != current_id.as_ref())
-                    .map(|meta| session_picker_item(meta, &self.home))
-                    .collect();
-                annotate_session_items(&mut items, &self.tabs, self.active_tab);
-                if items.is_empty() {
-                    return Err(
-                        "No other saved sessions to resume (use /sessions to manage archived ones)"
-                            .to_string(),
-                    );
-                }
-                self.picker = Some(Picker::new(PickerKind::Session, items, None));
-                Ok(())
-            }
             PickerKind::Sessions => {
                 self.refresh_sessions();
                 let current_id = self.info.as_ref().map(|info| info.session_id.clone());
@@ -2170,50 +2164,9 @@ impl App {
                 self.picker = Some(Picker::new(PickerKind::Context, items, None));
                 Ok(())
             }
-            PickerKind::Queue => {
-                if self.followups.is_empty() {
-                    return Err("No queued messages".to_string());
-                }
-                let items = self
-                    .followups
-                    .iter()
-                    .enumerate()
-                    .map(|(index, queued)| PickerItem {
-                        value: index.to_string(),
-                        label: format!("#{} · {}", index + 1, queued.preview()),
-                        detail: queued.detail(),
-                    })
-                    .collect();
-                self.picker = Some(Picker::new(PickerKind::Queue, items, None));
-                Ok(())
-            }
         }
     }
 
-    pub fn refresh_queue_picker(&mut self, query: String, prefer: usize) -> Result<(), String> {
-        if self.followups.is_empty() {
-            self.picker = None;
-            return Err("No queued messages left".to_string());
-        }
-        let items = self
-            .followups
-            .iter()
-            .enumerate()
-            .map(|(index, queued)| PickerItem {
-                value: index.to_string(),
-                label: format!("#{} · {}", index + 1, queued.preview()),
-                detail: queued.detail(),
-            })
-            .collect();
-        let mut picker = Picker::new(PickerKind::Queue, items, None);
-        picker.query = query;
-        picker.refilter();
-        if !picker.filtered.is_empty() {
-            picker.selected = prefer.min(picker.filtered.len() - 1);
-        }
-        self.picker = Some(picker);
-        Ok(())
-    }
 
     pub fn remove_followup(&mut self, index: usize) -> Option<QueuedMessage> {
         if index < self.followups.len() {
@@ -2714,7 +2667,7 @@ last edit: {}",
     pub fn delete_session(&mut self, id: &str) -> Result<String, String> {
         if self.info.as_ref().is_some_and(|info| info.session_id == id) {
             return Err(
-                "Cannot delete the active session; switch with /new or /resume first".to_string(),
+                "Cannot delete the active session; switch with /new or /sessions first".to_string(),
             );
         }
         let title = self
@@ -2806,7 +2759,7 @@ last edit: {}",
                 self.sync_info_from_active();
                 Ok(format!("tool set to {value}"))
             }
-            PickerKind::Session | PickerKind::Sessions => {
+            PickerKind::Sessions => {
                 if self
                     .info
                     .as_ref()
@@ -2816,7 +2769,7 @@ last edit: {}",
                 }
                 self.open_session_by_id(value)
             }
-            PickerKind::Context | PickerKind::Queue => Ok(String::new()),
+            PickerKind::Context => Ok(String::new()),
         }
     }
 
@@ -3610,6 +3563,79 @@ mod slash_tests {
         let mut history = Vec::new();
         seed_history(&mut history, &items);
         assert_eq!(history, ["first", "second"]);
+    }
+
+    #[test]
+    fn slash_command_table_has_unique_names_and_aliases() {
+        let mut seen = std::collections::HashSet::new();
+        for command in SLASH_COMMANDS {
+            assert!(
+                seen.insert(command.name),
+                "duplicate command name {}",
+                command.name
+            );
+            for alias in command.aliases {
+                assert!(seen.insert(*alias), "duplicate alias {alias}");
+            }
+        }
+        assert_eq!(find_slash_command("LS").unwrap().name, "sessions");
+        assert_eq!(find_slash_command("resume").unwrap().name, "sessions");
+        assert_eq!(find_slash_command("delete").unwrap().name, "rm");
+        assert_eq!(find_slash_command("search").unwrap().name, "find");
+        for removed in ["archive", "unarchive", "queue", "say"] {
+            assert!(
+                find_slash_command(removed).is_none(),
+                "/{removed} should be pruned"
+            );
+        }
+    }
+
+    #[test]
+    fn slash_palette_ranks_prefix_matches_and_aliases() {
+        let mut app = app();
+        app.insert_char('/');
+        let all: Vec<&str> = app
+            .slash_palette()
+            .unwrap()
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(all.first().copied(), Some("help"));
+        assert_eq!(all.last().copied(), Some("quit"));
+
+        app.clear_composer();
+        app.insert_str("/mod");
+        let matches = app.slash_palette().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "model");
+
+        app.clear_composer();
+        app.insert_str("/resume");
+        let matches = app.slash_palette().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "sessions");
+
+        app.clear_composer();
+        app.insert_str("/re");
+        let names: Vec<&str> = app
+            .slash_palette()
+            .unwrap()
+            .into_iter()
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(names, ["rename", "restore", "refresh", "sessions"]);
+
+        app.clear_composer();
+        app.insert_str("/delete");
+        let matches = app.slash_palette().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "rm");
+
+        app.clear_composer();
+        app.insert_str("/managed");
+        let matches = app.slash_palette().unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "jobs");
     }
 
     #[test]
@@ -4678,10 +4704,8 @@ mod slash_tests {
         app.complete_slash_command(run);
         assert_eq!(app.composer_text(), "/run ");
         assert!(app.slash_palette().is_none());
-        let resume = SLASH_COMMANDS
-            .iter()
-            .find(|command| command.name == "resume")
-            .unwrap();
+        let resume = super::find_slash_command("resume").unwrap();
+        assert_eq!(resume.name, "sessions");
         assert!(!resume.takes_arg);
     }
 

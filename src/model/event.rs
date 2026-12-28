@@ -220,28 +220,21 @@ pub fn apply_event<S: EventSink + ?Sized>(sink: &mut S, event: AgentEvent) {
             sink.set_usage(usage, context_tokens, context_window, cost_usd);
         }
         AgentEvent::ContextEdited {
-            accepted,
-            before_items,
-            after_items,
-            before_tokens,
-            after_tokens,
-            error,
+            accepted, error, ..
         } => {
-            let text = if accepted {
-                format!(
-                    "transcript.json reloaded: {before_items}→{after_items} items, ~{before_tokens}→{after_tokens} tokens"
-                )
-            } else {
-                format!(
+            if !accepted {
+                let text = format!(
                     "transcript edit rejected: {}",
                     error.unwrap_or_else(|| "invalid transcript".to_string())
-                )
-            };
-            sink.items().push(Item::ContextEdited {
-                accepted,
-                text: text.clone(),
-            });
-            sink.push_notice(text);
+                );
+                sink.items().push(Item::ContextEdited {
+                    accepted: false,
+                    text: text.clone(),
+                });
+                sink.push_notice(text);
+            }
+            // Accepted external edits are adopted silently; only refresh
+            // internal views without adding a transcript item or notice.
             sink.on_context_edited();
         }
         AgentEvent::PeerConflict { message } => {
